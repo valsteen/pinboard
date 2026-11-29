@@ -423,7 +423,9 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
                 (Role.PROJECT,),
                 ActionSubjectKind.ATTEMPT,
                 ActionLifecyclePrecondition.ACTIVE_OR_PAUSED_ATTEMPT,
-                "Replace the accepted scope, branch, base revision, and brief while preserving lifecycle state and fencing prior worker authority.",
+                "Replace the accepted scope, branch, base revision, and brief while preserving lifecycle state; "
+                "fences prior worker authority when present and leaves absent worker authority absent until normal "
+                "acquisition.",
                 requires_recorded_route=True,
             )
         case ActionKind.RESUME:
@@ -1017,7 +1019,7 @@ class RebindAttemptChange:
     brief_artifact_ref_id: ArtifactRefId
     accepted_scope_revision: int
     accepted_scope_digest: str
-    authority_change: AttemptAuthorityChange
+    authority_change: AttemptAuthorityChange | None
     carried_unblocker: work_models.Unblocker | None
     """The paused attempt's current unblocker, copied forward unchanged; none while the attempt is active."""
     supersessions: tuple[work_models.AmendmentSupersession, ...]

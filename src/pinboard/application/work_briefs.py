@@ -435,11 +435,16 @@ def validate_reviewed_authority_digests(
     for authority in authorities:
         selected = select_source(authority_selector(authority.selector), True)
         if isinstance(selected, BriefSourceFailure):
-            return work_brief_models.ReviewedAuthoritySelectionFailure(authority.authority_id, selected.message)
+            return work_brief_models.ReviewedAuthoritySelectionFailure(
+                authority.authority_id,
+                authority.selector,
+                selected.message,
+            )
         observed_sha256 = hashlib.sha256(selected.content).hexdigest()
         if observed_sha256 != authority.reviewed_sha256:
             return work_brief_models.ReviewedAuthorityDigestMismatch(
                 authority.authority_id,
+                authority.selector,
                 authority.reviewed_sha256,
                 observed_sha256,
             )

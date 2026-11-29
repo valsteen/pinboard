@@ -489,8 +489,63 @@ class LifecycleDecisionTest(unittest.TestCase):
                 self.assertEqual(
                     (1, DIGEST_A), (accepted.change.accepted_scope_revision, accepted.change.accepted_scope_digest)
                 )
+                assert accepted.change.authority_change is not None
                 self.assertEqual(4, accepted.change.authority_change.after.generation)
                 self.assertIsNone(accepted.change.authority_change.after.lease_id)
+
+    def test_rebind_active_or_paused_attempt_with_absent_worker_authority(self) -> None:
+        brief = work_models.ArtifactRecord(ArtifactRefId(7), work_models.ArtifactKind.BRIEF)
+        definition = definition_anchor("target", 1, DIGEST_A)
+        for state, attempt_state, unblocker, pause_reason in (
+            (work_models.WorkState.ACTIVE, work_models.AttemptState.ACTIVE, None, None),
+            (
+                work_models.WorkState.PAUSED,
+                work_models.AttemptState.PAUSED,
+                work_models.WaitingForOutsideCondition("Wait for updated brief."),
+                "paused before worker",
+            ),
+        ):
+            with self.subTest(state=state):
+                target = replace_dataclass(item("target", state, attempt="target-1"), unblocker=unblocker)
+                snapshot = LedgerSnapshot(
+                    "revision",
+                    (target,),
+                    attempts=(
+                        replace_dataclass(
+                            AttemptRecord("target-1", "target", attempt_state, 1, DIGEST_A), pause_reason=pause_reason
+                        ),
+                    ),
+                    artifacts=(brief,),
+                    definitions=(definition,),
+                    attempt_authorities=(),
+                    accepted_checkpoints=frozenset(),
+                    dependency_facts=(),
+                    dropped_item_ids=frozenset(),
+                )
+                selected = next(
+                    value
+                    for value in available_actions(
+                        snapshot,
+                        decision_models.ActorAuthority(
+                            decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
+                        ),
+                    )
+                    if value.kind == decision_models.ActionKind.REBIND_ATTEMPT
+                )
+                assert isinstance(selected, decision_models.RebindAttemptAction)
+                accepted = decide(
+                    snapshot,
+                    decision_models.RebindAttemptCommand(
+                        selected,
+                        work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+                    ),
+                    NOW,
+                )
+                self.assertIsInstance(accepted.change, decision_models.RebindAttemptChange)
+                assert isinstance(accepted.change, decision_models.RebindAttemptChange)
+                self.assertEqual(attempt_state, accepted.change.attempt_state)
+                self.assertIsNone(accepted.change.authority_change)
+                self.assertEqual(unblocker, accepted.change.carried_unblocker)
 
     def test_definition_stale_active_or_paused_attempt_advertises_rebind_to_current_scope(self) -> None:
         authority = work_models.AttemptAuthority(
@@ -608,6 +663,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                     attempts=(AttemptRecord("target-1", "target", work_models.AttemptState.ACTIVE, 1, DIGEST_A),),
                     artifacts=(brief,),
                     definitions=(definition,),
+                    attempt_authorities=(authority, authority),
                     accepted_checkpoints=frozenset(),
                     dependency_facts=(),
                     dropped_item_ids=frozenset(),

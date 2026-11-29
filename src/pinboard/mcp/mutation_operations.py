@@ -609,6 +609,7 @@ def _transition_rejected(
     action_id: contracts.ActionIdentity,
     failure: DecisionFailure[TransitionOperationCode],
     *,
+    role: decision_models.MutationRole | None,
     continuation: str | None,
 ) -> execution.TypedOperationResult[contracts.TransitionResult]:
     retry = _rejection_retry(failure)
@@ -625,7 +626,7 @@ def _transition_rejected(
             (),
             _observations(failure.details),
             _mismatches(failure.details),
-            _transition_rejection_continuation(action_id.kind, failure.code, retry)
+            _transition_rejection_continuation(action_id.kind, failure.code, retry, role)
             if continuation is None
             else continuation,
         ),
@@ -635,7 +636,10 @@ def _transition_rejected(
 
 
 def _transition_rejection_continuation(
-    kind: decision_models.ActionKind, code: DecisionFailureCode, retry: RetryDisposition
+    kind: decision_models.ActionKind,
+    code: DecisionFailureCode,
+    retry: RetryDisposition,
+    role: decision_models.MutationRole | None,
 ) -> str:
     match retry:
         case RetryDisposition.CORRECT_INPUT:
@@ -650,8 +654,18 @@ def _transition_rejection_continuation(
         case RetryDisposition.REFRESH_ACTION | RetryDisposition.RETRY_SAME_INPUT:
             return "Discover this exact current action through pinboard_actions before another transition."
         case RetryDisposition.REACQUIRE_AUTHORITY:
-            if code in _ATTEMPT_LEASE_CODES:
+            if role == decision_models.Role.WORKER and code in _ATTEMPT_LEASE_CODES:
                 return common.ATTEMPT_LEASE_RECOVERY
+            if role == decision_models.Role.PREPARER:
+                return (
+                    "Read pinboard_preparation_authority operation status for this item_id, reacquire only if "
+                    "permitted, then discover this action through pinboard_actions."
+                )
+            if role == decision_models.Role.PROJECT:
+                return (
+                    "Inspect the current attempt and authority state through pinboard_attempt_inspect and "
+                    "pinboard_attempt_authority operation status, then discover this action through pinboard_actions."
+                )
             return (
                 "Check the relevant authority status, reacquire only if permitted, "
                 "then discover this action through pinboard_actions."
@@ -700,6 +714,7 @@ def _close_route_rejected(
                 alternatives=(),
             ),
         ),
+        role=decision_models.Role.PROJECT,
         continuation=_CLOSE_DECISION_ROUTE,
     )
 
@@ -848,6 +863,7 @@ def _transition(
                 f"Cannot decode transition request: {error}",
                 _transition_decode_details(inner, identity_decoded=identity_decoded),
             ),
+            role=None,
             continuation=None,
         )
     match request:
@@ -958,6 +974,7 @@ def _apply_transition(
         return _transition_rejected(
             identity,
             _with_completion_reinspection(selected, identity, project_root, work_root),
+            role=receipt.role,
             continuation=None,
         )
     token.checkpoint()
@@ -978,7 +995,7 @@ def _apply_transition(
     if isinstance(committed, lifecycle_artifacts.PublishedTransitionFailure):
         return _transition_failed_after_publication(identity, committed.code, committed.message, committed.details)
     if isinstance(committed, lifecycle_artifacts.LandingRejection):
-        return _transition_rejected(identity, committed.failure, continuation=committed.continuation)
+        return _transition_rejected(identity, committed.failure, role=receipt.role, continuation=committed.continuation)
     if isinstance(committed, DecisionFailure):
         if committed.details is not None and committed.details.effect == EffectDisposition.COMMITTED:
             return _transition_failed_after_publication(
@@ -990,6 +1007,7 @@ def _apply_transition(
         return _transition_rejected(
             identity,
             _with_completion_reinspection(committed, identity, project_root, work_root),
+            role=receipt.role,
             continuation=None,
         )
     changed_surfaces: contracts.PublicationSurfaces | contracts.ReferenceSurfaces | contracts.LedgerSurface
@@ -1199,11 +1217,17 @@ def _authority_rejection_message(
             DecisionFailureCode.TRANSITION_INPUT_INVALID,
         ]
     ],
+    *,
+    include_worker_lease_recovery: bool,
 ) -> str:
     return (
         failure.message
         + " Follow next_step_tool with next_step_input in observed to inspect the current subject. This rejection grants no authority; do not borrow a conflicting owner's lease or revoke it without authorization."
-        + (" " + common.ATTEMPT_LEASE_RECOVERY if failure.code in _ATTEMPT_LEASE_CODES else "")
+        + (
+            " " + common.ATTEMPT_LEASE_RECOVERY
+            if include_worker_lease_recovery and failure.code in _ATTEMPT_LEASE_CODES
+            else ""
+        )
     )
 
 
@@ -1444,7 +1468,7 @@ def _preparation_authority(
                 "rejected",
                 request.item_id,
                 result.code,
-                _authority_rejection_message(result),
+                _authority_rejection_message(result, include_worker_lease_recovery=False),
                 conflict,
                 False,
                 "unchanged",
@@ -1594,7 +1618,10 @@ def _attempt_authority(
                 "rejected",
                 request.attempt_id,
                 result.code,
-                _authority_rejection_message(result),
+                _authority_rejection_message(
+                    result,
+                    include_worker_lease_recovery=not isinstance(request, contracts.AttemptAuthorityRevokeRequest),
+                ),
                 conflict,
                 False,
                 "unchanged",

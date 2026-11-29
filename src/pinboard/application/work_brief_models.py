@@ -221,12 +221,14 @@ class ReviewedAuthority(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
 @dataclass(frozen=True, slots=True)
 class ReviewedAuthoritySelectionFailure:
     authority_id: str
+    selector: str
     reason: str
 
 
 @dataclass(frozen=True, slots=True)
 class ReviewedAuthorityDigestMismatch:
     authority_id: str
+    selector: str
     expected_sha256: str
     observed_sha256: str
 

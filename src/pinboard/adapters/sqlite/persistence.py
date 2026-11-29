@@ -651,7 +651,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 return failure
             if carried is not None:
                 write_item_unblocker(connection, change.work_item_id, carried)
-            if (failure := fence_attempt_authority(connection, authority, now)) is not None:
+            if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
             insert_supersessions(connection, mutation.receipt.history_id, change.supersessions)
         case decision_models.ResumeAttemptChange(

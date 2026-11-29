@@ -897,14 +897,20 @@ def _read_dispatch_brief(
         match failure:
             case None:
                 pass
-            case work_brief_models.ReviewedAuthoritySelectionFailure(authority_id=authority_id, reason=reason):
+            case work_brief_models.ReviewedAuthoritySelectionFailure(
+                authority_id=authority_id,
+                selector=selector,
+                reason=reason,
+            ):
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_AUTHORITY_UNREADABLE,
-                    f"Cannot read reviewed authority '{authority_id}': {reason}",
+                    f"Cannot read reviewed authority '{authority_id}' ('{selector}') at accepted base "
+                    f"'{attempt_base_revision}': {reason}",
                     None,
                 )
             case work_brief_models.ReviewedAuthorityDigestMismatch(
                 authority_id=authority_id,
+                selector=selector,
                 expected_sha256=provided_sha256,
                 observed_sha256=current_sha256,
             ):
@@ -912,7 +918,8 @@ def _read_dispatch_brief(
                     authority_id,
                     provided_sha256,
                     current_sha256,
-                    f"Reviewed authority '{authority_id}' changed after review.",
+                    f"Reviewed authority '{authority_id}' ('{selector}') changed after review at accepted base "
+                    f"'{attempt_base_revision}'.",
                 ).dispatch_failure()
             case _ as unreachable:
                 assert_never(unreachable)

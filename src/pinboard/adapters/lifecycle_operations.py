@@ -9,7 +9,7 @@ from typing import Literal, assert_never
 
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.brief_sources import select_checkout_brief_source
+from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
@@ -134,16 +134,38 @@ def resolve_activation(
         brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint
     ):
         authority_failure = validate_reviewed_authority_digests(
-            partial(select_checkout_brief_source, source_checkout),
+            partial(select_base_brief_source, source_checkout, brief.base_revision),
             brief.checkpoint.reviewed_authorities,
         )
         match authority_failure:
             case None:
                 pass
-            case work_brief_models.ReviewedAuthoritySelectionFailure(authority_id=authority_id, reason=reason):
-                return _input_failure(f"Cannot read reviewed authority '{authority_id}': {reason}", ())
-            case work_brief_models.ReviewedAuthorityDigestMismatch(authority_id=authority_id):
-                return _input_failure(f"Reviewed authority '{authority_id}' changed after review.", ())
+            case work_brief_models.ReviewedAuthoritySelectionFailure(
+                authority_id=authority_id,
+                selector=selector,
+                reason=reason,
+            ):
+                return _input_failure(
+                    f"Cannot read reviewed authority '{authority_id}' ('{selector}') at accepted base "
+                    f"'{brief.base_revision}': {reason} "
+                    "Publish a corrected brief citing only sources present at the accepted base (or advance the base "
+                    "revision first), then retry activation while the item stays ready and your preparation claim "
+                    "remains live.",
+                    (),
+                )
+            case work_brief_models.ReviewedAuthorityDigestMismatch(
+                authority_id=authority_id,
+                selector=selector,
+                expected_sha256=expected_sha256,
+                observed_sha256=observed_sha256,
+            ):
+                return _input_failure(
+                    f"Reviewed authority '{authority_id}' ('{selector}') at accepted base '{brief.base_revision}' "
+                    "does not match the reviewed digest. "
+                    "Re-review the authority at the accepted base and publish a corrected brief, then retry activation "
+                    "while the item stays ready and your preparation claim remains live.",
+                    (FailureMismatch(f"reviewed_authority:{authority_id}", expected_sha256, observed_sha256),),
+                )
             case _ as unreachable:
                 assert_never(unreachable)
     return decision_models.ActivateCommand(

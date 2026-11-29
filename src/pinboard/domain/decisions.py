@@ -1721,13 +1721,20 @@ def _rebind_attempt(
     ) is not None:
         return failure
     authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
-    if len(authorities) != 1:
+    if len(authorities) > 1:
         return DecisionFailure(
             DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
-            "Rebinding requires exactly one current attempt-authority record to fence.",
+            "Rebinding cannot proceed when more than one attempt-authority record exists.",
             None,
         )
-    authority = authorities[0]
+    authority_change = (
+        None
+        if not authorities
+        else decision_models.AttemptAuthorityChange(
+            authorities[0],
+            replace(authorities[0], lease_id=None, generation=authorities[0].generation + 1),
+        )
+    )
     # A paused attempt's latest receipt is its only readable pause reason, so the rebind receipt carries it forward;
     # its current unblocker is copied forward unchanged the same way.
     paused = expected_attempt_state == work_models.AttemptState.PAUSED
@@ -1752,10 +1759,7 @@ def _rebind_attempt(
             value.brief_artifact_ref_id,
             definition.revision,
             definition.digest,
-            decision_models.AttemptAuthorityChange(
-                authority,
-                replace(authority, lease_id=None, generation=authority.generation + 1),
-            ),
+            authority_change,
             carried_unblocker,
             value.supersessions,
         ),

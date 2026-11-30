@@ -17,7 +17,8 @@ from pinboard.adapters import (
     review_operations,
 )
 from pinboard.adapters.files import file_io, views
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.files import root as git_root
+from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, FileIOError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
@@ -45,7 +46,7 @@ from pinboard.application.mutation_models import (
     AttemptAuthorityMutationResult,
     PreparationAuthorityMutationResult,
 )
-from pinboard.domain import decision_models
+from pinboard.domain import authority_models, decision_models, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
@@ -256,7 +257,8 @@ def _proposal_created(
         now,
     )
     warning = view_result.warning
-    continuation = "Read item status or inspect the proposal before choosing a project disposition."
+    nested_cue = _nested_live_attempt_continuation(request.project_root, durable, store, request.actor_task_id, now)
+    continuation = "Read item status or inspect the proposal before choosing a project disposition." + nested_cue
     if warning is None:
         result = contracts.ProposalCommitted(
             "pinboard-mcp-proposal-result/v2",
@@ -1046,11 +1048,9 @@ def _apply_transition(
     assert item_id is not None
     item_status = _committed_item_status(durable, store, item_id, datetime.now(UTC))
     replacement_notice = _brief_replacement_notice(selected.command)
-    merge_readiness_notice = _merge_readiness_continuation(identity.kind)
+    action_notice = _transition_action_continuation(identity.kind)
     continuation = (
-        replacement_notice
-        + merge_readiness_notice
-        + _transition_current_state_route(identity.kind, item_status_returned=True)
+        replacement_notice + action_notice + _transition_current_state_route(identity.kind, item_status_returned=True)
     )
     schema = "pinboard-mcp-transition-result/v1"
     revision = committed_effect.receipt.project_revision
@@ -1070,7 +1070,7 @@ def _apply_transition(
             effect="committed",
             retry="do-not-retry",
             changed_surfaces=changed_surfaces,
-            continuation=cleanup_continuation + replacement_notice + merge_readiness_notice + item_status.recovery,
+            continuation=cleanup_continuation + replacement_notice + action_notice + item_status.recovery,
             warning=warning_result,
             item_status=item_status,
             local_cleanup=cleanup,
@@ -1097,7 +1097,63 @@ def _apply_transition(
     )
 
 
-def _merge_readiness_continuation(kind: decision_models.ActionKind) -> str:
+def _nested_live_attempt_continuation(
+    project_root: str,
+    durable: DurableRoots,
+    store: ports.WorkStore,
+    actor_task_id: str,
+    now: datetime,
+) -> str:
+    """Best-effort read-only check for a live active/review attempt owned by this checkout or actor_task_id."""
+    try:
+        attempts = store.read_board_records(now).records.attempts
+    except Exception:
+        return ""
+    live_attempts = tuple(
+        attempt
+        for attempt in attempts
+        if attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
+    )
+    if not live_attempts:
+        return ""
+    checkout_branch: str | None = None
+    try:
+        source_checkout = resolve_source_checkout_root(Path(project_root))
+        checkout_branch, _head = git_root.observe_checkout_identity(source_checkout)
+    except Exception:
+        checkout_branch = None
+    if checkout_branch is not None:
+        for attempt in live_attempts:
+            if attempt.branch == checkout_branch:
+                return _nested_attempt_cue(attempt)
+    for attempt in live_attempts:
+        try:
+            brief = work_briefs.decode_accepted_brief(read_reference(durable.work_root, attempt.brief_reference))
+        except ArtifactError, msgspec.DecodeError:
+            brief = None
+        if brief is not None and brief.owner_task_id == actor_task_id:
+            return _nested_attempt_cue(attempt)
+        try:
+            authority = authority_operations.attempt_authority_status(store, attempt.attempt_id, now)
+        except Exception:
+            authority = None
+        if (
+            authority is not None
+            and authority.status == authority_models.AttemptLeaseStatus.ACTIVE
+            and authority.task_id == actor_task_id
+        ):
+            return _nested_attempt_cue(attempt)
+    return ""
+
+
+def _nested_attempt_cue(attempt: query_models.BoardAttemptRecords) -> str:
+    return (
+        f" Return to live attempt '{attempt.attempt_id}' (item '{attempt.item_id}', state '{attempt.state.value}') "
+        "in this turn rather than ending on this proposal confirmation."
+    )
+
+
+def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
     match kind:
         case decision_models.ActionKind.SUBMIT_REVIEW:
             return (
@@ -1116,10 +1172,19 @@ def _merge_readiness_continuation(kind: decision_models.ActionKind) -> str:
                 "mark it ready or invite merge until a fresh independent ready review covers the current head on the "
                 "current target base. "
             )
+        case decision_models.ActionKind.ACCEPT_CHECKPOINT:
+            return (
+                "Checkpoint accepted; the item remains open. If autonomous progression is already authorized, "
+                "continue directly to rebind/continue the next checkpoint in this turn rather than stopping on a "
+                "status report; ask the human only when a decision or authorization is pending. "
+            )
+        case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
+            return (
+                "Review accepted and attempt remains active. Continue straight into the next authorized round in "
+                "this turn without stopping on a status report; ask the human only when a decision is pending. "
+            )
         case (
-            decision_models.ActionKind.ACCEPT_CHECKPOINT
-            | decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
-            | decision_models.ActionKind.ACTIVATE
+            decision_models.ActionKind.ACTIVATE
             | decision_models.ActionKind.BLOCK
             | decision_models.ActionKind.BLOCK_ITEM
             | decision_models.ActionKind.CANCEL

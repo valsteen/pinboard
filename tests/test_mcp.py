@@ -3382,6 +3382,7 @@ class McpTransportTest(unittest.TestCase):
             (),
             None,
             dispatch_models.NativeInstruction("/instructions/recovery.md", "c" * 64, 1, "one-complete-native-read"),
+            "Attempt 'attempt-1' (item 'item-1') is active with no pending user decision.",
         )
         inspection_result = msgspec.json.decode(msgspec.json.encode(inspection))
         assert isinstance(inspection_result, dict)
@@ -6271,6 +6272,187 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         changed_operation = self.json_object(self.json_object(changed["continuation"])["next_operation"])
         self.assertEqual("review-subagent", changed_operation["kind"])
         self.assertEqual("absent", self.json_object(changed["candidate_review"])["kind"])
+
+
+class ContinuationCueTest(CheckpointPackageSupport):
+    def test_accept_checkpoint_and_accept_review_and_continue_surface_continuation_cues(self) -> None:
+        fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1")
+
+        accepted = self.transition_result(
+            fixture,
+            self.project_action(fixture, "accept-checkpoint:work-a-1"),
+            {
+                "checkpoint": "checkpoint-1",
+                "candidate": fixture.candidate_revision,
+                "evidence": "Checkpoint 1 verified.",
+            },
+        )
+        self.assertEqual("committed", accepted["status"], accepted)
+        self.assertIn("Checkpoint accepted; the item remains open", str(accepted["continuation"]))
+        self.assertIn("rebind/continue", str(accepted["continuation"]))
+
+        # Now test accept-review-and-continue on a non-checkpoint attempt.
+        fixture_continue = self.checkpoint_fixture()
+        continued = self.transition_result(
+            fixture_continue,
+            self.project_action(fixture_continue, "accept-review-and-continue:work-a-1"),
+            {
+                "candidate": fixture_continue.candidate_revision,
+                "evidence": "Round 1 verified.",
+            },
+        )
+        self.assertEqual("committed", continued["status"], continued)
+        self.assertIn("Review accepted and attempt remains active", str(continued["continuation"]))
+        self.assertIn("next authorized round", str(continued["continuation"]))
+
+    def test_attempt_inspect_populates_turn_continuation_only_for_active_and_review_without_decision_batch(
+        self,
+    ) -> None:
+        fixture = self.checkpoint_fixture()
+        # In review state with decision_batch=None -> populated.
+        review_inspect = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        review_cue = review_inspect["turn_continuation"]
+        self.assertIsInstance(review_cue, str)
+        assert isinstance(review_cue, str)
+        self.assertIn("in review", review_cue)
+
+        # Active state with decision_batch=None -> populated.
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        active_inspect = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        active_cue = active_inspect["turn_continuation"]
+        self.assertIsInstance(active_cue, str)
+        assert isinstance(active_cue, str)
+        self.assertIn("is active", active_cue)
+
+        # Paused with decision_batch -> None.
+        paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, "pause:work-a-1"),
+            {
+                "schema": "pinboard-pause-decisions/v1",
+                "reason": "Need choice.",
+                "decisions": [
+                    {
+                        "decision_id": "d1",
+                        "question": "Which option?",
+                        "options": ["A", "B"],
+                        "recommendation": "A",
+                        "unblocks": "Continue",
+                        "deferral_cost": "Blocks",
+                    }
+                ],
+            },
+        )
+        self.assertEqual("committed", paused["status"], paused)
+        paused_inspect = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        self.assertIsNone(paused_inspect["turn_continuation"])
+
+        # Blocked -> None (use a fresh fixture in active state).
+        blocked_fixture = self.checkpoint_fixture()
+        returned_for_block = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active before blocking."},
+        )
+        self.assertEqual("committed", returned_for_block["status"], returned_for_block)
+        blocked = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "block:work-a-1"),
+            {"unblocker": {"kind": "outside-condition", "condition": "Waiting on external service."}},
+        )
+        self.assertEqual("committed", blocked["status"], blocked)
+        blocked_inspect = blocked_fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(blocked_fixture.project),
+                "work_root": str(blocked_fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        self.assertIsNone(blocked_inspect["turn_continuation"])
+
+    def test_proposal_create_appends_nested_attempt_cue_for_checkout_and_actor_task_id_only(self) -> None:
+        fixture = self.checkpoint_fixture()
+        # Nested in calling checkout on active/review branch -> appends cue.
+        nested_checkout = fixture.call_advertised_tool(
+            mcp_server.PROPOSAL_CREATE_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "proposal": {**proposal_input(), "proposal_id": "follow-up-checkout"},
+                "actor_task_id": "other-task",
+                "actor_host_id": "host-1",
+            },
+        )
+        self.assertEqual("committed", nested_checkout["status"], nested_checkout)
+        self.assertIn("Return to live attempt 'work-a-1'", str(nested_checkout["continuation"]))
+
+        # Switch checkout to a different branch so checkout branch no longer matches:
+        subprocess.run(
+            ["git", "checkout", "-b", "other-branch"],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        # Standalone caller with different actor_task_id on main -> no nested attempt cue.
+        standalone = fixture.call_advertised_tool(
+            mcp_server.PROPOSAL_CREATE_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "proposal": {**proposal_input(), "proposal_id": "follow-up-standalone"},
+                "actor_task_id": "unrelated-task",
+                "actor_host_id": "host-1",
+            },
+        )
+        self.assertEqual("committed", standalone["status"], standalone)
+        self.assertNotIn("Return to live attempt", str(standalone["continuation"]))
+
+        # Same owner_task_id as the live review attempt on another branch -> appends cue.
+        nested_owner = fixture.call_advertised_tool(
+            mcp_server.PROPOSAL_CREATE_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "proposal": {**proposal_input(), "proposal_id": "follow-up-owner"},
+                "actor_task_id": fixture.brief.owner_task_id,
+                "actor_host_id": "host-1",
+            },
+        )
+        self.assertEqual("committed", nested_owner["status"], nested_owner)
+        self.assertIn("Return to live attempt 'work-a-1'", str(nested_owner["continuation"]))
 
 
 if __name__ == "__main__":

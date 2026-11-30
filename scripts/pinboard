@@ -24,6 +24,7 @@ check_runtime_entries() {
         'pinboard-claude-pre-tool-use|Claude PreToolUse|Claude permission' \
         'pinboard-claude-post-tool-use|Claude PostToolUse|Claude post-tool reminder' \
         'pinboard-codex-post-tool-use|Codex PostToolUse|Codex post-tool reminder' \
+        'pinboard-codex-stop|Codex Stop|Codex stop reminder' \
         'pinboard-antigravity-session-start|Antigravity SessionStart|Antigravity startup' \
         'pinboard-antigravity-pre-tool-use|Antigravity PreToolUse|Antigravity permission'
     for runtime_row; do
@@ -304,7 +305,7 @@ case "$entry_name" in
         fi
         exit 0
         ;;
-    pinboard-claude-post-tool-use|pinboard-codex-post-tool-use)
+    pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop)
         # Non-blocking fail-open reminder: an unprepared runtime exits 0 silently without touching stdout or stderr.
         exit 0
         ;;

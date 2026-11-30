@@ -2813,8 +2813,33 @@ def _read_attempt_inspection(
         (),
         _review_launch_invocations(request.project_root, request.work_root, continuation),
         instructions.native_document("recovery-launch"),
+        _attempt_turn_continuation(continuation),
     )
     return execution.TypedOperationResult(inspected, "ok", str(context.project_revision))
+
+
+def _attempt_turn_continuation(continuation: query_models.NonterminalAttemptContinuation) -> str | None:
+    match continuation:
+        case query_models.ActiveAttemptContinuation(attempt_id=attempt_id, item_id=item_id, decision_batch=None):
+            return (
+                f"Attempt '{attempt_id}' (item '{item_id}') is active with no pending user decision. "
+                "Continue the next authorized step in this turn rather than stopping on a status report."
+            )
+        case query_models.ReviewAttemptContinuation(attempt_id=attempt_id, item_id=item_id, decision_batch=None):
+            return (
+                f"Attempt '{attempt_id}' (item '{item_id}') is in review with no pending user decision. "
+                "Continue the next authorized review or disposition step in this turn rather than stopping on a "
+                "status report."
+            )
+        case (
+            query_models.ActiveAttemptContinuation()
+            | query_models.ReviewAttemptContinuation()
+            | query_models.PausedAttemptContinuation()
+            | query_models.BlockedAttemptContinuation()
+        ):
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _attempt_brief_invalid(message: str, details: FailureDetails) -> contracts.AttemptBriefInvalid:

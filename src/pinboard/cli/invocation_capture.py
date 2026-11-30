@@ -73,6 +73,7 @@ _LAUNCHER_ONLY_TARGETS = frozenset(
         "--claude-pre-tool-use",
         "--claude-post-tool-use",
         "--codex-post-tool-use",
+        "--codex-stop",
         "--antigravity-session-start",
         "--antigravity-pre-tool-use",
     }

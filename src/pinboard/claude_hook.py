@@ -1,4 +1,4 @@
-"""Claude and Codex native hook entries: startup attribution, own-tool approval, and read-only PR/push reminders."""
+"""Claude and Codex native hook entries: startup attribution, own-tool approval, PR/push reminders, and Codex Stop."""
 
 import os
 import re
@@ -15,8 +15,9 @@ from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files import views
 from pinboard.application import queries, query_models, stored_state
+from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import WorkItemId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeIdentity, NativeText
 from pinboard.mcp import common as mcp_common
 
@@ -26,7 +27,21 @@ type PinboardToolName = Annotated[str, msgspec.Meta(pattern=rf"\A{PINBOARD_TOOL_
 type PermissionDecision = Literal["allow"]
 _GH_PR_RE = re.compile(r"(?:^|[\s;&|()])gh\s+pr(?:\s|$)")
 _GIT_PUSH_RE = re.compile(
-    r"(?:^|[\s;&|()])git(?:\s+(?:-[Cc]\s+\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)))*\s+push(?:\s|$)"
+    r"(?:^|[\s;&|()])git(?:\s+(?:-[Cc](?:\s+\S+|\S+)|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)))*\s+push(?:\s|$)"
+)
+_WAITING_STATEMENT_RE = re.compile(
+    r"\b(?:"
+    r"waiting\s+for\s+your"
+    r"|awaiting\s+your"
+    r"|your\s+call"
+    r"|let\s+me\s+know"
+    r"|please\s+confirm"
+    r"|before\s+i\s+proceed"
+    r"|ready\s+when\s+you\s+are"
+    r"|need\s+your\s+(?:decision|approval|confirmation|input|go-ahead)"
+    r"|(?:pausing|paused|stopping)\s+here\b"
+    r")",
+    re.IGNORECASE,
 )
 _ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 
@@ -73,6 +88,19 @@ class PostToolUse(msgspec.Struct, frozen=True):
     hook_event_name: Literal["PostToolUse"]
     tool_name: Literal["Bash"]
     tool_input: BashToolInput
+
+
+class CodexStop(msgspec.Struct, frozen=True):
+    """Project a Codex Stop event onto required fields; ignore unrelated host extensions."""
+
+    cwd: NativeText
+    stop_hook_active: bool
+    last_assistant_message: str | None
+
+
+class CodexStopOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    decision: Literal["block"]
+    reason: str
 
 
 class StartupContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -202,8 +230,10 @@ def _resolve_command_checkout(cwd: Path, command: str) -> Path:
     return cwd
 
 
-def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
-    """Perform a read-only local .pinboard and local Git lookup; return a reminder only on unreviewed or stale base."""
+def _open_checkout_branch_owners(
+    checkout_dir: Path,
+) -> tuple[Path, mcp_common.DurableRoots, mcp_common.SQLiteWorkStore, str, str, query_models.BranchOwners] | None:
+    """Resolve one checkout's local .pinboard store and branch owners without network or writes."""
     source_checkout = git_root.resolve_source_checkout_root(checkout_dir)
     shared_root = git_root.resolve_shared_repository_root(source_checkout)
     work_root = shared_root / ".pinboard"
@@ -215,6 +245,15 @@ def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
     owners = queries.project_branch_owners(store, branch)
     if owners is None:
         return None
+    return source_checkout, durable, store, branch, head_revision, owners
+
+
+def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
+    """Perform a read-only local .pinboard and local Git lookup; return a reminder only on unreviewed or stale base."""
+    opened = _open_checkout_branch_owners(checkout_dir)
+    if opened is None:
+        return None
+    source_checkout, durable, store, branch, head_revision, owners = opened
     live_owner = next(
         (owner for owner in owners.owners if stored_state.live_work_state(owner.item_state) is not None),
         None,
@@ -284,4 +323,56 @@ def post_tool_use_main() -> int:
         return 0
     output = PostToolUseHookOutput(PostToolUseContext("PostToolUse", reminder))
     print(msgspec.json.encode(output).decode())
+    return 0
+
+
+def _ends_with_question_or_waiting(message: str) -> bool:
+    return "?" in message or bool(_WAITING_STATEMENT_RE.search(message))
+
+
+def _active_attempt_stop_reason(checkout_dir: Path) -> str | None:
+    """Perform a read-only local .pinboard and local Git lookup; return a block reason only on active/review work."""
+    opened = _open_checkout_branch_owners(checkout_dir)
+    if opened is None:
+        return None
+    _source_checkout, _durable, store, branch, _head_revision, owners = opened
+    for owner in owners.owners:
+        if stored_state.live_work_state(owner.item_state) is None:
+            continue
+        context = store.read_attempt_inspection_context(AttemptId(owner.attempt_id))
+        if (
+            isinstance(context, query_models.NonterminalAttemptContextFacts)
+            and context.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
+            and context.decision_batch is None
+        ):
+            return (
+                f"Pinboard active work reminder ({owner.item_id} / {owner.attempt_id} on {branch}, "
+                f"state '{context.state.value}'): no user decision is pending. Continue the next authorized step "
+                "in this turn rather than stopping on a status report; if you genuinely need user input, ask an "
+                "explicit question or state what you are waiting for."
+            )
+    return None
+
+
+def codex_stop_main() -> int:
+    """Nudge premature status-only stops on active/review attempts at most once per turn; always fail open."""
+    if len(sys.argv) != 1:
+        return 0
+    try:
+        event = msgspec.json.decode(sys.stdin.buffer.read(), type=CodexStop)
+    except msgspec.DecodeError:
+        return 0
+    if event.stop_hook_active:
+        return 0
+    if event.last_assistant_message is None or not event.last_assistant_message.strip():
+        return 0
+    if _ends_with_question_or_waiting(event.last_assistant_message):
+        return 0
+    try:
+        reason = _active_attempt_stop_reason(Path(event.cwd))
+    except Exception:
+        return 0
+    if reason is None:
+        return 0
+    print(msgspec.json.encode(CodexStopOutput("block", reason)).decode())
     return 0

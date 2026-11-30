@@ -2409,6 +2409,7 @@ class NonterminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, froz
             description="Read before native launch or launch-response recovery; host activity is not observed by Pinboard."
         ),
     ]
+    turn_continuation: str | None
 
     def __post_init__(self) -> None:
         _require_fixed_state_changed(self)

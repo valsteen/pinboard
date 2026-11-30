@@ -10,6 +10,16 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\" --codex-stop"
+          }
+        ]
+      }
     ]
   }
 }

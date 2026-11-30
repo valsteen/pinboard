@@ -174,6 +174,7 @@ class PreparedReviewJob:
 class RecordedCandidateReview:
     reference: stored_state.ArtifactReference
     review: work_brief_models.CandidateReview
+    base_revision: str
     changed_surfaces: tuple[PublicationSurface, ...]
 
 
@@ -292,7 +293,7 @@ def _candidate_review_record(
     store: ports.WorkStore,
     claim: ReadyReviewClaim,
 ) -> DecisionResult[
-    work_brief_models.CandidateReview,
+    tuple[work_brief_models.CandidateReview, str],
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.REVIEWER_PROMPT_NOT_COMMISSIONED,
@@ -373,7 +374,7 @@ def _candidate_review_record(
         result_sha256=result_sha256,
         review_sha256=review_sha256,
     )
-    return review if failure is None else _review_job_failure(failure.message)
+    return (review, brief.base_revision) if failure is None else _review_job_failure(failure.message)
 
 
 def record_ready_candidate_review(
@@ -389,14 +390,15 @@ def record_ready_candidate_review(
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
     ],
 ]:
-    review = _candidate_review_record(work_root, store, claim)
-    if isinstance(review, DecisionFailure):
-        return review
+    prepared = _candidate_review_record(work_root, store, claim)
+    if isinstance(prepared, DecisionFailure):
+        return prepared
     revalidated = _candidate_review_record(work_root, store, claim)
     if isinstance(revalidated, DecisionFailure):
         return revalidated
-    if revalidated != review:
+    if revalidated != prepared:
         return _review_job_failure("Ready review identity changed during recording.")
+    review, base_revision = prepared
     key = work_briefs.candidate_review_key(
         review.attempt_id,
         review.candidate,
@@ -409,7 +411,7 @@ def record_ready_candidate_review(
     existing = store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
     if existing is not None:
         if artifacts.read(existing) == canonical:
-            return RecordedCandidateReview(existing, review, ())
+            return RecordedCandidateReview(existing, review, base_revision, ())
         return _review_job_failure("A different candidate review is already accepted for the current evidence.")
     publication = publish_accepted_artifact(
         store,
@@ -422,7 +424,9 @@ def record_ready_candidate_review(
         publication, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
     ):
         return publication
-    return RecordedCandidateReview(publication.reference, review, accepted_publication_surfaces(publication))
+    return RecordedCandidateReview(
+        publication.reference, review, base_revision, accepted_publication_surfaces(publication)
+    )
 
 
 @dataclass(frozen=True, slots=True)

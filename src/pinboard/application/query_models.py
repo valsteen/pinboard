@@ -1116,6 +1116,44 @@ class BoardPages(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     html: str
 
 
+class UnreviewedMergeReadiness(
+    msgspec.Struct, tag="unreviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    base_revision: str
+    guidance: str
+
+
+class ReadyReviewedMergeReadiness(
+    msgspec.Struct, tag="ready-reviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    candidate_revision: str
+    base_revision: str
+    guidance: str
+
+
+type MergeReadiness = UnreviewedMergeReadiness | ReadyReviewedMergeReadiness
+
+
+def unreviewed_merge_readiness(base_revision: str) -> UnreviewedMergeReadiness:
+    return UnreviewedMergeReadiness(
+        base_revision,
+        "No current ready candidate review covers this branch head. Keep any PR draft; "
+        "do not mark it ready or invite merge until an independent ready review covers "
+        "the exact current head on the current target base.",
+    )
+
+
+def ready_reviewed_merge_readiness(candidate_revision: str, base_revision: str) -> ReadyReviewedMergeReadiness:
+    return ReadyReviewedMergeReadiness(
+        candidate_revision,
+        base_revision,
+        f"Independent ready review covers candidate {candidate_revision} on base {base_revision}. "
+        f"Before marking a PR ready or inviting merge, verify the PR head matches {candidate_revision} "
+        f"and the target branch has not moved past {base_revision}; if the target moved, refresh onto "
+        "current target and obtain a fresh review before merging.",
+    )
+
+
 class ItemStatus(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: ItemStatusSchema
     authority: ItemStatusAuthority
@@ -1130,6 +1168,7 @@ class ItemStatus(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     intake_context: IntakeContext
     attempts: tuple[ItemStatusAttempt, ...]
     review_verdict: ReviewVerdict
+    merge_readiness: MergeReadiness | None
     closure: ItemClosure | None
     preparation: PreparationStatusView | None
     board: BoardPages

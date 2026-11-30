@@ -3496,6 +3496,7 @@ class ReviewJobReady(PublishedJobReady, frozen=True):
     prior_checkpoint_package: review_operations.PriorCheckpointPackageSelection
     review_round: review_operations.ReviewRound
     return_contract: NonEmptyText
+    merge_readiness: query_models.UnreviewedMergeReadiness
     record_ready: ReviewInvocation[RecordReadyReviewStarter]
 
     def __post_init__(self) -> None:
@@ -3527,6 +3528,7 @@ class CandidateReviewRecorded(_VariableStateChangedResult, msgspec.Struct, froze
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
     candidate_review: CandidateReviewPresent
+    merge_readiness: query_models.ReadyReviewedMergeReadiness
     state_changed: bool
     effect: Literal["unchanged", "committed"]
     retry: Literal["safe-to-repeat", "do-not-retry"]

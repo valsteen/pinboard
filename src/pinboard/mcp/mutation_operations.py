@@ -1046,7 +1046,12 @@ def _apply_transition(
     assert item_id is not None
     item_status = _committed_item_status(durable, store, item_id, datetime.now(UTC))
     replacement_notice = _brief_replacement_notice(selected.command)
-    continuation = replacement_notice + _transition_current_state_route(identity.kind, item_status_returned=True)
+    merge_readiness_notice = _merge_readiness_continuation(identity.kind)
+    continuation = (
+        replacement_notice
+        + merge_readiness_notice
+        + _transition_current_state_route(identity.kind, item_status_returned=True)
+    )
     schema = "pinboard-mcp-transition-result/v1"
     revision = committed_effect.receipt.project_revision
     history_id = int(committed_effect.receipt.history_id)
@@ -1065,7 +1070,7 @@ def _apply_transition(
             effect="committed",
             retry="do-not-retry",
             changed_surfaces=changed_surfaces,
-            continuation=cleanup_continuation + replacement_notice + item_status.recovery,
+            continuation=cleanup_continuation + replacement_notice + merge_readiness_notice + item_status.recovery,
             warning=warning_result,
             item_status=item_status,
             local_cleanup=cleanup,
@@ -1090,6 +1095,64 @@ def _apply_transition(
         "committed" if warning is None else "committed-warning",
         str(revision),
     )
+
+
+def _merge_readiness_continuation(kind: decision_models.ActionKind) -> str:
+    match kind:
+        case decision_models.ActionKind.SUBMIT_REVIEW:
+            return (
+                "The submitted candidate is unreviewed; keep any PR draft and do not mark it ready or invite merge "
+                "until an independent ready review covers this exact head on the current target base. "
+            )
+        case decision_models.ActionKind.RETURN_FOR_CORRECTION:
+            return (
+                "Returned for correction: prior ready review no longer covers this branch; keep any open PR draft and "
+                "do not mark it ready or invite merge until a fresh independent ready review covers the corrected head "
+                "on the current target base. "
+            )
+        case decision_models.ActionKind.REBIND_ATTEMPT:
+            return (
+                "Attempt rebound: prior ready review no longer covers this branch; keep any open PR draft and do not "
+                "mark it ready or invite merge until a fresh independent ready review covers the current head on the "
+                "current target base. "
+            )
+        case (
+            decision_models.ActionKind.ACCEPT_CHECKPOINT
+            | decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
+            | decision_models.ActionKind.ACTIVATE
+            | decision_models.ActionKind.BLOCK
+            | decision_models.ActionKind.BLOCK_ITEM
+            | decision_models.ActionKind.CANCEL
+            | decision_models.ActionKind.CLOSE
+            | decision_models.ActionKind.CLOSE_PR_REVIEW
+            | decision_models.ActionKind.COMPLETE
+            | decision_models.ActionKind.CONSOLIDATE
+            | decision_models.ActionKind.CONTINUE
+            | decision_models.ActionKind.CREATE_PROPOSAL
+            | decision_models.ActionKind.DISPATCH
+            | decision_models.ActionKind.INSPECT
+            | decision_models.ActionKind.INSPECT_INITIATIVE
+            | decision_models.ActionKind.MERGE_PROPOSAL
+            | decision_models.ActionKind.OBSERVE_PR_HEAD
+            | decision_models.ActionKind.ORDER
+            | decision_models.ActionKind.PAUSE
+            | decision_models.ActionKind.PREPARE
+            | decision_models.ActionKind.PREVIEW_PARALLEL
+            | decision_models.ActionKind.RECORD_AMENDMENT
+            | decision_models.ActionKind.RECORD_PR_ROUND
+            | decision_models.ActionKind.RECORD_REPLACEMENT
+            | decision_models.ActionKind.REJECT_PROPOSAL
+            | decision_models.ActionKind.REPORT_BLOCKER
+            | decision_models.ActionKind.RESUME
+            | decision_models.ActionKind.RETAIN_TEMPORARILY
+            | decision_models.ActionKind.REVIEW_CANDIDATE
+            | decision_models.ActionKind.REVIEW_PR_BRIEF
+            | decision_models.ActionKind.REVISE_ITEM
+            | decision_models.ActionKind.START_PR_REVIEW
+        ):
+            return ""
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _brief_replacement_notice(command: decision_models.TransitionCommand) -> str:

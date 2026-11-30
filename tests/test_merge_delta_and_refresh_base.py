@@ -6,8 +6,11 @@ import subprocess
 import unittest
 from pathlib import Path
 
+import msgspec
+
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.application import query_models
+from pinboard.application import query_models, work_brief_models
+from pinboard.domain import decision_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp.contracts import JsonValue
@@ -112,14 +115,8 @@ def _select_project_action(fixture: CheckpointFixture, kind: str, subject: str) 
     return _as_dict(actions[0])
 
 
-def _run_refresh_base(
-    fixture: CheckpointFixture,
-    *,
-    new_base_revision: str,
-    candidate: str,
-    prior_candidate_review_ref_id: int,
-) -> JsonObject:
-    action = _select_project_action(fixture, "refresh-base", fixture.brief.attempt_id)
+def _project_transition(fixture: CheckpointFixture, kind: str, subject: str, payload: JsonObject) -> JsonObject:
+    action = _select_project_action(fixture, kind, subject)
     return fixture.call_advertised_tool(
         "pinboard_transition",
         {
@@ -130,17 +127,129 @@ def _run_refresh_base(
                 "actor_task_id": "coordinator-task",
                 "actor_host_id": "test-host",
                 "receipt": {
-                    "action_id": {"kind": "refresh-base", "subject": fixture.brief.attempt_id},
+                    "action_id": {"kind": kind, "subject": subject},
                     "subject_revision": _as_str(action["subject_revision"]),
                 },
+                "payload": payload,
+            }
+        },
+    )
+
+
+def _run_refresh_base(
+    fixture: CheckpointFixture,
+    *,
+    new_base_revision: str,
+    candidate: str,
+    prior_candidate_review_ref_id: int,
+) -> JsonObject:
+    return _project_transition(
+        fixture,
+        "refresh-base",
+        fixture.brief.attempt_id,
+        {
+            "new_base_revision": new_base_revision,
+            "candidate": candidate,
+            "prior_candidate_review_ref_id": prior_candidate_review_ref_id,
+        },
+    )
+
+
+def _publish_brief(fixture: CheckpointFixture, brief: work_brief_models.AcceptedBrief) -> int:
+    published = fixture.call_advertised_tool(
+        "pinboard_brief_publish",
+        {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "brief": _as_dict(msgspec.json.decode(msgspec.json.encode(brief))),
+        },
+    )
+    assert published["status"] == "committed", published
+    return _as_int(_as_dict(published["reference"])["artifact_ref_id"])
+
+
+def _submit_candidate(fixture: CheckpointFixture, candidate: str) -> JsonObject:
+    acquired = fixture.call_advertised_tool(
+        "pinboard_attempt_authority",
+        {
+            "request": {
+                "operation": "acquire",
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": fixture.brief.attempt_id,
+                "task_id": "worker-task-test",
+                "host_id": "test-host",
+                "ttl_seconds": 3600,
+            }
+        },
+    )
+    assert acquired["status"] == "committed", acquired
+    lease_id = _as_str(acquired["lease_id"])
+    generation = _as_int(acquired["generation"])
+    actions = fixture.call_advertised_tool(
+        "pinboard_actions",
+        {
+            "request": {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "role": "worker",
+                "lease_id": lease_id,
+                "generation": generation,
+                "action_id": {"kind": "submit-review", "subject": fixture.brief.attempt_id},
+            }
+        },
+    )
+    assert actions["status"] == "ok", actions
+    action_list = actions["actions"]
+    assert isinstance(action_list, list) and len(action_list) == 1
+    selected = _as_dict(action_list[0])
+    submitted = fixture.call_advertised_tool(
+        "pinboard_transition",
+        {
+            "request": {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "role": "worker",
+                "lease_id": lease_id,
+                "generation": generation,
+                "receipt": {
+                    "action_id": {"kind": "submit-review", "subject": fixture.brief.attempt_id},
+                    "subject_revision": _as_str(selected["subject_revision"]),
+                },
                 "payload": {
-                    "new_base_revision": new_base_revision,
+                    "schema": "pinboard-candidate-declaration/v1",
                     "candidate": candidate,
-                    "prior_candidate_review_ref_id": prior_candidate_review_ref_id,
+                    "excluded_untracked_paths": [],
                 },
             }
         },
     )
+    fixture.call_advertised_tool(
+        "pinboard_attempt_authority",
+        {
+            "request": {
+                "operation": "release",
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": fixture.brief.attempt_id,
+                "lease_id": lease_id,
+                "generation": generation,
+            }
+        },
+    )
+    return submitted
+
+
+def _create_orphan_commit(project: Path, branch_name: str, file_name: str) -> str:
+    current = _git(project, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(project, "checkout", "--orphan", branch_name)
+    _git(project, "rm", "-rf", "--quiet", ".")
+    (project / file_name).write_text("unrelated history\n", encoding="utf-8")
+    _git(project, "add", file_name)
+    _git(project, "commit", "-m", f"orphan commit: {file_name}")
+    orphan_rev = _git(project, "rev-parse", "HEAD")
+    _git(project, "checkout", current)
+    return orphan_rev
 
 
 class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
@@ -237,6 +346,11 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("matches-mechanical-merge", round_view["branch_interdiff_status"])
         self.assertEqual(["unrelated_target.txt"], round_view["target_files"])
         self.assertEqual(1, round_view["target_commit_count"])
+        delta_prompt = (fixture.work / _as_str(_as_dict(delta_job["prompt_reference"])["selector"])).read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Return one complete ready verdict for the coordinator to record", delta_prompt)
+        self.assertNotIn("Record a standard commissioned", delta_prompt)
 
         second_review_ref_id = _as_int(_as_dict(delta_recorded["candidate_review"])["artifact_ref_id"])
         new_base_2, new_candidate_2 = _advance_target_and_merge(
@@ -315,6 +429,15 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", wt_rejected["status"])
 
+        orphan_base = _create_orphan_commit(fixture_2.project, "orphan-base", "orphan.txt")
+        non_ancestor = _run_refresh_base(
+            fixture_2,
+            new_base_revision=orphan_base,
+            candidate=new_cand_2,
+            prior_candidate_review_ref_id=prior_ref,
+        )
+        self.assertEqual("rejected", non_ancestor["status"])
+
         ret_action = _select_project_action(fixture_2, "return-for-correction", fixture_2.brief.attempt_id)
         returned = fixture_2.call_advertised_tool(
             "pinboard_transition",
@@ -347,27 +470,121 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", active_actions["status"])
 
-    def test_merge_delta_rejects_unmoved_base_wrong_ref_and_working_tree_candidate(self) -> None:
-        wt_fixture = self.checkpoint_fixture(candidate_form="working-tree", review_condition="missing")
-        _, wt_recorded = _record_commissioned_ready(
-            self, wt_fixture, {"kind": "initial", "candidate_revision": wt_fixture.candidate_revision}
+    def test_refresh_base_fences_amendment_delta_and_supports_continued_completion(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        old_base = fixture.brief.base_revision
+
+        # Record an amendment before the initial ready review, then refresh-base and verify SQLite
+        # observes ActionKind.REFRESH_BASE in later_review_actions (fencing amendment-delta) and
+        # recognizes the refresh-base submission for continued completion after accept-review-and-continue.
+        returned = _project_transition(
+            fixture,
+            "return-for-correction",
+            fixture.brief.attempt_id,
+            {"reason": "Apply recorded amendment before base refresh."},
         )
-        wt_ref = _as_int(_as_dict(wt_recorded["candidate_review"])["artifact_ref_id"])
-        bad_ref = self.review_result(
-            self.checkpoint_fixture(candidate_form="current-head", review_condition="missing"),
+        self.assertEqual("committed", returned["status"], returned)
+        amended = _project_transition(
+            fixture,
+            "record-amendment",
+            fixture.brief.attempt_id,
             {
-                "kind": "merge-delta",
-                "candidate_revision": wt_fixture.candidate_revision,
-                "prior_candidate_review_ref_id": 999999,
+                "schema": "pinboard-attempt-amendment/v1",
+                "amendment_class": "stale-documentation",
+                "change": "Fix stale command note.",
+                "reason": "Command changed.",
+                "human_decision": "Yes, fix that stale note.",
             },
         )
-        self.assertEqual("rejected", bad_ref["status"])
+        self.assertIn(amended["status"], ("committed", "committed-with-warning"), amended)
+        submitted = _submit_candidate(fixture, fixture.candidate_revision)
+        self.assertEqual("committed", submitted["status"], submitted)
+        _, initial_recorded = _record_commissioned_ready(
+            self,
+            fixture,
+            {"kind": "initial", "candidate_revision": fixture.candidate_revision},
+            reviewer_task_id="reviewer-initial-amend",
+        )
+        prior_review_ref_id = _as_int(_as_dict(initial_recorded["candidate_review"])["artifact_ref_id"])
 
+        new_base, new_candidate = _advance_target_and_merge(
+            fixture,
+            base_revision=old_base,
+            target_file="continued_target.txt",
+            target_content="target advance for continued completion\n",
+        )
+        refreshed = _run_refresh_base(
+            fixture,
+            new_base_revision=new_base,
+            candidate=new_candidate,
+            prior_candidate_review_ref_id=prior_review_ref_id,
+        )
+        self.assertEqual("committed", refreshed["status"], refreshed)
+
+        fresh_store = mcp_common.compose_store(resolve_durable_roots(fixture.project, fixture.work))
+        reloaded = fresh_store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
+        assert isinstance(reloaded, query_models.NonterminalAttemptContextFacts)
+        self.assertIn(decision_models.ActionKind.REFRESH_BASE, reloaded.amendments.later_review_kinds)
+
+        amendment_delta_rejected = self.review_result(
+            fixture,
+            {
+                "kind": "amendment-delta",
+                "candidate_revision": new_candidate,
+                "prior_candidate_review_ref_id": prior_review_ref_id,
+            },
+        )
+        self.assertEqual("rejected", amendment_delta_rejected["status"], amendment_delta_rejected)
+
+        _, delta_recorded = _record_commissioned_ready(
+            self,
+            fixture,
+            {
+                "kind": "merge-delta",
+                "candidate_revision": new_candidate,
+                "prior_candidate_review_ref_id": prior_review_ref_id,
+            },
+            reviewer_task_id="reviewer-delta-continued",
+        )
+        self.assertEqual("ready-reviewed", _as_dict(delta_recorded["merge_readiness"])["kind"])
+
+        continued = _project_transition(
+            fixture,
+            "accept-review-and-continue",
+            fixture.brief.attempt_id,
+            {"candidate": new_candidate, "evidence": "Merge-delta verified; continuing to completion."},
+        )
+        self.assertEqual("committed", continued["status"], continued)
+
+        completion_after_continue = fresh_store.read_completion_context(AttemptId(fixture.brief.attempt_id))
+        self.assertIsNotNone(completion_after_continue)
+        assert completion_after_continue is not None
+        self.assertIsNotNone(completion_after_continue.continued_submission)
+        assert completion_after_continue.continued_submission is not None
+        self.assertEqual(
+            decision_models.ActionKind.REFRESH_BASE,
+            completion_after_continue.continued_submission.snapshot.receipt.action_kind,
+        )
+        self.assertIsNotNone(completion_after_continue.continued_submission.ready_review)
+
+    def test_merge_delta_rejects_unmoved_base_wrong_ref_and_working_tree_candidate(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         _, recorded = _record_commissioned_ready(
             self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
         )
         prior_ref = _as_int(_as_dict(recorded["candidate_review"])["artifact_ref_id"])
+
+        bad_ref = self.review_result(
+            fixture,
+            {
+                "kind": "merge-delta",
+                "candidate_revision": fixture.candidate_revision,
+                "prior_candidate_review_ref_id": 999999,
+            },
+        )
+        self.assertEqual("rejected", bad_ref["status"])
+        self.assertEqual("ACTION_NOT_AVAILABLE", bad_ref["code"])
+
         (fixture.work / "attempts" / fixture.brief.attempt_id / "review.md").write_text(
             "Updated review note.\n", encoding="utf-8"
         )
@@ -382,7 +599,170 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("rejected", unmoved["status"])
         self.assertEqual("ACTION_NOT_AVAILABLE", unmoved["code"])
         self.assertIn("initial", _as_str(unmoved["message"]))
-        self.assertGreater(wt_ref, 0)
+
+        # Working-tree candidate rejection on a moved base.
+        wt_fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        wt_old_base = wt_fixture.brief.base_revision
+        _, wt_recorded = _record_commissioned_ready(
+            self, wt_fixture, {"kind": "initial", "candidate_revision": wt_fixture.candidate_revision}
+        )
+        wt_prior_ref = _as_int(_as_dict(wt_recorded["candidate_review"])["artifact_ref_id"])
+        wt_new_base, _wt_new_head = _advance_target_and_merge(
+            wt_fixture, base_revision=wt_old_base, target_file="wt_target.txt", target_content="wt\n"
+        )
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                wt_fixture,
+                "return-for-correction",
+                wt_fixture.brief.attempt_id,
+                {"reason": "Rebind onto moved base with working-tree edit."},
+            )["status"],
+        )
+        wt_rebound_brief = msgspec.structs.replace(
+            wt_fixture.brief,
+            artifact_revision=wt_fixture.brief.artifact_revision + 1,
+            base_revision=wt_new_base,
+        )
+        wt_brief_ref = _publish_brief(wt_fixture, wt_rebound_brief)
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                wt_fixture,
+                "rebind-attempt",
+                wt_fixture.brief.attempt_id,
+                {
+                    "branch": wt_fixture.brief.branch,
+                    "base_revision": wt_new_base,
+                    "brief_artifact_ref_id": wt_brief_ref,
+                },
+            )["status"],
+        )
+        (wt_fixture.project / "wt_target.txt").write_text("wt dirty edit\n", encoding="utf-8")
+        _git(wt_fixture.project, "reset", "--soft", wt_new_base)
+        observed_submittable = wt_fixture.call_advertised_tool(
+            "pinboard_candidate_observe",
+            {
+                "project_root": str(wt_fixture.project),
+                "work_root": str(wt_fixture.work),
+                "attempt_id": wt_fixture.brief.attempt_id,
+            },
+        )
+        wt_submittable_candidate = _as_str(observed_submittable["candidate"])
+        self.assertTrue(wt_submittable_candidate.startswith("working-tree-state-sha256:"), wt_submittable_candidate)
+        self.assertEqual("committed", _submit_candidate(wt_fixture, wt_submittable_candidate)["status"])
+        wt_rejected = self.review_result(
+            wt_fixture,
+            {
+                "kind": "merge-delta",
+                "candidate_revision": wt_submittable_candidate,
+                "prior_candidate_review_ref_id": wt_prior_ref,
+            },
+        )
+        self.assertEqual("rejected", wt_rejected["status"], wt_rejected)
+        self.assertEqual("ACTION_NOT_AVAILABLE", wt_rejected["code"])
+        self.assertIn("initial", _as_str(wt_rejected["message"]))
+
+    def test_merge_delta_rejects_scope_change_and_non_ancestor_base(self) -> None:
+        # Scope-changed / cross-checkpoint brief rejection.
+        scope_fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        scope_old_base = scope_fixture.brief.base_revision
+        _, scope_recorded = _record_commissioned_ready(
+            self, scope_fixture, {"kind": "initial", "candidate_revision": scope_fixture.candidate_revision}
+        )
+        scope_prior_ref = _as_int(_as_dict(scope_recorded["candidate_review"])["artifact_ref_id"])
+        scope_new_base, scope_new_head = _advance_target_and_merge(
+            scope_fixture, base_revision=scope_old_base, target_file="scope_target.txt", target_content="scope\n"
+        )
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                scope_fixture,
+                "return-for-correction",
+                scope_fixture.brief.attempt_id,
+                {"reason": "Change brief scope."},
+            )["status"],
+        )
+        altered_brief = msgspec.structs.replace(
+            scope_fixture.brief,
+            artifact_revision=scope_fixture.brief.artifact_revision + 1,
+            base_revision=scope_new_base,
+            title="Altered scope title",
+        )
+        altered_brief_ref = _publish_brief(scope_fixture, altered_brief)
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                scope_fixture,
+                "rebind-attempt",
+                scope_fixture.brief.attempt_id,
+                {
+                    "branch": scope_fixture.brief.branch,
+                    "base_revision": scope_new_base,
+                    "brief_artifact_ref_id": altered_brief_ref,
+                },
+            )["status"],
+        )
+        self.assertEqual("committed", _submit_candidate(scope_fixture, scope_new_head)["status"])
+        scope_rejected = self.review_result(
+            scope_fixture,
+            {
+                "kind": "merge-delta",
+                "candidate_revision": scope_new_head,
+                "prior_candidate_review_ref_id": scope_prior_ref,
+            },
+        )
+        self.assertEqual("rejected", scope_rejected["status"], scope_rejected)
+        self.assertEqual("ACTION_NOT_AVAILABLE", scope_rejected["code"])
+        self.assertIn("initial", _as_str(scope_rejected["message"]))
+
+        # Non-ancestor base rejection in merge-delta.
+        non_anc_fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        _, non_anc_recorded = _record_commissioned_ready(
+            self, non_anc_fixture, {"kind": "initial", "candidate_revision": non_anc_fixture.candidate_revision}
+        )
+        non_anc_prior_ref = _as_int(_as_dict(non_anc_recorded["candidate_review"])["artifact_ref_id"])
+        orphan_base = _create_orphan_commit(non_anc_fixture.project, "orphan-delta-base", "orphan_delta.txt")
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                non_anc_fixture,
+                "return-for-correction",
+                non_anc_fixture.brief.attempt_id,
+                {"reason": "Rebind onto unrelated base."},
+            )["status"],
+        )
+        orphan_brief = msgspec.structs.replace(
+            non_anc_fixture.brief,
+            artifact_revision=non_anc_fixture.brief.artifact_revision + 1,
+            base_revision=orphan_base,
+        )
+        orphan_brief_ref = _publish_brief(non_anc_fixture, orphan_brief)
+        self.assertEqual(
+            "committed",
+            _project_transition(
+                non_anc_fixture,
+                "rebind-attempt",
+                non_anc_fixture.brief.attempt_id,
+                {
+                    "branch": non_anc_fixture.brief.branch,
+                    "base_revision": orphan_base,
+                    "brief_artifact_ref_id": orphan_brief_ref,
+                },
+            )["status"],
+        )
+        self.assertEqual("committed", _submit_candidate(non_anc_fixture, non_anc_fixture.candidate_revision)["status"])
+        non_anc_rejected = self.review_result(
+            non_anc_fixture,
+            {
+                "kind": "merge-delta",
+                "candidate_revision": non_anc_fixture.candidate_revision,
+                "prior_candidate_review_ref_id": non_anc_prior_ref,
+            },
+        )
+        self.assertEqual("rejected", non_anc_rejected["status"], non_anc_rejected)
+        self.assertEqual("ACTION_NOT_AVAILABLE", non_anc_rejected["code"])
+        self.assertIn("initial", _as_str(non_anc_rejected["message"]))
 
 
 if __name__ == "__main__":

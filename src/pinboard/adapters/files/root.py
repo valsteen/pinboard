@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal, assert_never
 
+import msgspec
+
 from pinboard.adapters.files.errors import RootError, RootErrorCode
 from pinboard.adapters.files.file_io import (
     DanglingSymlink,
@@ -119,14 +121,9 @@ type MergeDeltaUnavailableReason = Literal[
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class MergeDeltaFacts:
-    """Lock-free local Git merge-delta analysis between a prior reviewed candidate and a base-refreshed candidate."""
+class MergeDeltaSummary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Shared lock-free local Git merge-delta analysis fields."""
 
-    old_base: str
-    new_base: str
-    old_candidate: str
-    new_candidate: str
     clean_auto_merge: bool
     auto_merge_tree: str
     conflict_paths: tuple[str, ...]
@@ -136,6 +133,15 @@ class MergeDeltaFacts:
     target_commit_count: int
     target_commits: tuple[str, ...]
     target_files: tuple[str, ...]
+
+
+class MergeDeltaFacts(MergeDeltaSummary, frozen=True, forbid_unknown_fields=True):
+    """Lock-free local Git merge-delta analysis between a prior reviewed candidate and a base-refreshed candidate."""
+
+    old_base: str
+    new_base: str
+    old_candidate: str
+    new_candidate: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -709,19 +715,19 @@ def observe_merge_delta(
         )
         target_commits = tuple(line for line in log_raw.decode(errors="replace").splitlines() if line)
         return MergeDeltaFacts(
-            resolved_old_base,
-            resolved_new_base,
-            resolved_old_candidate,
-            resolved_new_candidate,
-            clean_auto_merge,
-            auto_merge_tree,
-            conflict_paths,
-            overlapping_files,
-            branch_interdiff_status,
-            interdiff_files,
-            len(target_commits),
-            target_commits,
-            target_files,
+            old_base=resolved_old_base,
+            new_base=resolved_new_base,
+            old_candidate=resolved_old_candidate,
+            new_candidate=resolved_new_candidate,
+            clean_auto_merge=clean_auto_merge,
+            auto_merge_tree=auto_merge_tree,
+            conflict_paths=conflict_paths,
+            overlapping_files=overlapping_files,
+            branch_interdiff_status=branch_interdiff_status,
+            interdiff_files=interdiff_files,
+            target_commit_count=len(target_commits),
+            target_commits=target_commits,
+            target_files=target_files,
         )
     except (RootError, OSError) as error:
         return MergeDeltaUnavailable("git-unavailable", str(error))

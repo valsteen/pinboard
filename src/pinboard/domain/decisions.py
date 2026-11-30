@@ -829,6 +829,20 @@ def _release_holds_after_item_finishes(
     return release_unstarted_holds(post_snapshot, candidates)
 
 
+def _released_holds_for_closure(
+    snapshot: LedgerSnapshot,
+    finished_id: WorkItemId,
+    terminal_state: work_models.CloseOutcome,
+) -> tuple[decision_models.ReleasedItemHold, ...]:
+    match terminal_state:
+        case work_models.CloseOutcome.DONE:
+            return _release_holds_after_item_finishes(snapshot, finished_id)
+        case work_models.CloseOutcome.SUPERSEDED | work_models.CloseOutcome.DROPPED:
+            return ()
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def released_holds_for_change(
     snapshot: LedgerSnapshot,
     change: (
@@ -839,6 +853,8 @@ def released_holds_for_change(
 ) -> tuple[decision_models.ReleasedItemHold, ...]:
     """Evaluate commit-time release of unstarted items holds on the post-mutation snapshot."""
 
+    if isinstance(change, decision_models.LOCAL_STATE_CHANGE_TYPES):
+        return ()
     match change:
         case (
             decision_models.CompletionChange(work_item_id=finished_id)
@@ -846,13 +862,7 @@ def released_holds_for_change(
         ):
             return _release_holds_after_item_finishes(snapshot, finished_id)
         case decision_models.WorkItemClosureChange(work_item_id=finished_id, terminal_state=terminal_state):
-            match terminal_state:
-                case work_models.CloseOutcome.DONE:
-                    return _release_holds_after_item_finishes(snapshot, finished_id)
-                case work_models.CloseOutcome.SUPERSEDED | work_models.CloseOutcome.DROPPED:
-                    return ()
-                case _ as unreachable:
-                    assert_never(unreachable)
+            return _released_holds_for_closure(snapshot, finished_id, terminal_state)
         case decision_models.MergedProposalChange(proposal=proposal_id):
             return _release_holds_after_item_finishes(snapshot, WorkItemId(proposal_id))
         case decision_models.CheckpointAcceptanceChange(work_item_id=item_id, checkpoint=checkpoint):
@@ -888,21 +898,7 @@ def released_holds_for_change(
                 replacement_dispositions=(*snapshot.replacement_dispositions, disposition),
             )
             return release_unstarted_holds(post_snapshot, (disposition.affected_item,))
-        case (
-            decision_models.WorkItemStateChange()
-            | decision_models.ActivationChange()
-            | decision_models.AttemptStateChange()
-            | decision_models.BlockAttemptChange()
-            | decision_models.BlockWorkItemChange()
-            | decision_models.RebindAttemptChange()
-            | decision_models.RefreshBaseChange()
-            | decision_models.ResumeAttemptChange()
-            | decision_models.ReviewSubmissionChange()
-            | decision_models.ReviewReturnChange()
-            | decision_models.ReviewAcceptanceChange()
-            | decision_models.AmendmentChange()
-            | decision_models.RejectedProposalChange()
-        ):
+        case decision_models.ActivationChange() | decision_models.RejectedProposalChange():
             return ()
         case _ as unreachable:
             assert_never(unreachable)

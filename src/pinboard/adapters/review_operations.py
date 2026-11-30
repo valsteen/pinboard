@@ -26,8 +26,8 @@ from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.root import (
-    BranchInterdiffStatus,
     LandingRangeUnavailable,
+    MergeDeltaSummary,
     MergeDeltaUnavailable,
     observe_checkout_candidate_match,
     observe_merge_delta,
@@ -121,7 +121,7 @@ class AmendmentDeltaReviewRound(
 
 
 class MergeDeltaReviewRound(
-    msgspec.Struct, tag="merge-delta", tag_field="kind", frozen=True, forbid_unknown_fields=True
+    MergeDeltaSummary, tag="merge-delta", tag_field="kind", frozen=True, forbid_unknown_fields=True
 ):
     """A focused independent delta review after refreshing a ready-reviewed attempt onto a newer target base."""
 
@@ -135,15 +135,6 @@ class MergeDeltaReviewRound(
     prior_brief_sha256: str
     prior_snapshot_path: str
     prior_snapshot_sha256: str
-    clean_auto_merge: bool
-    auto_merge_tree: str
-    conflict_paths: tuple[str, ...]
-    overlapping_files: tuple[str, ...]
-    branch_interdiff_status: BranchInterdiffStatus
-    interdiff_files: tuple[str, ...]
-    target_commit_count: int
-    target_commits: tuple[str, ...]
-    target_files: tuple[str, ...]
 
 
 type ReviewRound = InitialReviewRound | CorrectionReviewRound | AmendmentDeltaReviewRound | MergeDeltaReviewRound
@@ -1630,25 +1621,25 @@ def _select_merge_delta_round(
     prior_brief_path = str(work_root / verified.brief_reference.selector)
     prior_snapshot_path = str(work_root / verified.snapshot_reference.selector)
     round_view = MergeDeltaReviewRound(
-        verified.review.candidate,
-        delta.old_base,
-        delta.new_base,
-        int(verified.review_reference.artifact_ref_id),
-        prior_review_path,
-        verified.review_reference.content_sha256,
-        prior_brief_path,
-        verified.brief_reference.content_sha256,
-        prior_snapshot_path,
-        verified.snapshot_reference.content_sha256,
-        delta.clean_auto_merge,
-        delta.auto_merge_tree,
-        delta.conflict_paths,
-        delta.overlapping_files,
-        delta.branch_interdiff_status,
-        delta.interdiff_files,
-        delta.target_commit_count,
-        delta.target_commits,
-        delta.target_files,
+        prior_candidate=verified.review.candidate,
+        prior_base_revision=delta.old_base,
+        current_base_revision=delta.new_base,
+        prior_candidate_review_ref_id=int(verified.review_reference.artifact_ref_id),
+        prior_review_path=prior_review_path,
+        prior_review_sha256=verified.review_reference.content_sha256,
+        prior_brief_path=prior_brief_path,
+        prior_brief_sha256=verified.brief_reference.content_sha256,
+        prior_snapshot_path=prior_snapshot_path,
+        prior_snapshot_sha256=verified.snapshot_reference.content_sha256,
+        clean_auto_merge=delta.clean_auto_merge,
+        auto_merge_tree=delta.auto_merge_tree,
+        conflict_paths=delta.conflict_paths,
+        overlapping_files=delta.overlapping_files,
+        branch_interdiff_status=delta.branch_interdiff_status,
+        interdiff_files=delta.interdiff_files,
+        target_commit_count=delta.target_commit_count,
+        target_commits=delta.target_commits,
+        target_files=delta.target_files,
     )
     overlap_text = ", ".join(delta.overlapping_files) if delta.overlapping_files else "(none)"
     conflict_text = ", ".join(delta.conflict_paths) if delta.conflict_paths else "(none)"

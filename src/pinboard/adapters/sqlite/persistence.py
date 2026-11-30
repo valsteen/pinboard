@@ -305,60 +305,51 @@ def _committed_effect_ids(  # noqa: C901, PLR0912 - exhaustively projects every 
             | CheckpointAcceptanceMutation(decision=decision)
             | CompletionAcceptanceMutation(decision=decision)
         ):
-            match decision.change:
-                case decision_models.ActivationChange(attempt=attempt):
-                    attempt_ids = (*attempt_ids, attempt)
-                case decision_models.CheckpointAcceptanceChange(work_item_id=item, checkpoint=checkpoint):
-                    affected_items.extend(
-                        decode_row(row, ItemIdRow).item_id
-                        for row in connection.execute(
-                            """SELECT dependency.item_id FROM item_dependencies AS dependency
-                               INDEXED BY item_dependencies_by_dependency
-                               JOIN work_items AS owner ON owner.item_id = dependency.item_id
-                               WHERE dependency.dependency_id = ? AND dependency.checkpoint_id = ?
-                               AND owner.queue_position IS NOT NULL ORDER BY owner.queue_position""",
-                            (item, checkpoint),
-                        )
-                    )
-                case (
-                    decision_models.CompletionChange(work_item_id=item)
-                    | decision_models.CoveredCompletionChange(work_item_id=item)
-                    | decision_models.WorkItemClosureChange(work_item_id=item)
-                    | decision_models.MergedProposalChange(proposal=item)
-                    | decision_models.RejectedProposalChange(proposal=item)
-                ):
-                    selected_item = WorkItemId(item)
-                    liveness_flip_roots.append(selected_item)
-                    selected = connection.execute(
-                        "SELECT queue_position FROM work_items WHERE item_id = ?", (selected_item,)
-                    ).fetchone()
-                    if selected is not None and selected["queue_position"] is not None:
+            change = decision.change
+            if not isinstance(change, decision_models.LOCAL_STATE_CHANGE_TYPES):
+                match change:
+                    case decision_models.ActivationChange(attempt=attempt):
+                        attempt_ids = (*attempt_ids, attempt)
+                    case decision_models.CheckpointAcceptanceChange(work_item_id=item, checkpoint=checkpoint):
                         affected_items.extend(
                             decode_row(row, ItemIdRow).item_id
                             for row in connection.execute(
-                                "SELECT item_id FROM work_items WHERE queue_position > ? ORDER BY queue_position",
-                                (selected["queue_position"],),
-                            ).fetchall()
+                                """SELECT dependency.item_id FROM item_dependencies AS dependency
+                                   INDEXED BY item_dependencies_by_dependency
+                                   JOIN work_items AS owner ON owner.item_id = dependency.item_id
+                                   WHERE dependency.dependency_id = ? AND dependency.checkpoint_id = ?
+                                   AND owner.queue_position IS NOT NULL ORDER BY owner.queue_position""",
+                                (item, checkpoint),
+                            )
                         )
-                case (
-                    decision_models.WorkItemStateChange()
-                    | decision_models.AttemptStateChange()
-                    | decision_models.BlockAttemptChange()
-                    | decision_models.BlockWorkItemChange()
-                    | decision_models.RebindAttemptChange()
-                    | decision_models.RefreshBaseChange()
-                    | decision_models.ResumeAttemptChange()
-                    | decision_models.ReviewSubmissionChange()
-                    | decision_models.ReviewReturnChange()
-                    | decision_models.ReviewAcceptanceChange()
-                    | decision_models.AmendmentChange()
-                    | DefinitionRevisionDecision()
-                    | decision_models.PlannedReplacementChange()
-                    | decision_models.ReplacementDispositionChange()
-                ):
-                    pass
-                case _ as unreachable:
-                    assert_never(unreachable)
+                    case (
+                        decision_models.CompletionChange(work_item_id=item)
+                        | decision_models.CoveredCompletionChange(work_item_id=item)
+                        | decision_models.WorkItemClosureChange(work_item_id=item)
+                        | decision_models.MergedProposalChange(proposal=item)
+                        | decision_models.RejectedProposalChange(proposal=item)
+                    ):
+                        selected_item = WorkItemId(item)
+                        liveness_flip_roots.append(selected_item)
+                        selected = connection.execute(
+                            "SELECT queue_position FROM work_items WHERE item_id = ?", (selected_item,)
+                        ).fetchone()
+                        if selected is not None and selected["queue_position"] is not None:
+                            affected_items.extend(
+                                decode_row(row, ItemIdRow).item_id
+                                for row in connection.execute(
+                                    "SELECT item_id FROM work_items WHERE queue_position > ? ORDER BY queue_position",
+                                    (selected["queue_position"],),
+                                ).fetchall()
+                            )
+                    case (
+                        DefinitionRevisionDecision()
+                        | decision_models.PlannedReplacementChange()
+                        | decision_models.ReplacementDispositionChange()
+                    ):
+                        pass
+                    case _ as unreachable:
+                        assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
     for item_id in dict.fromkeys(liveness_flip_roots):

@@ -1199,6 +1199,20 @@ class TransitionReceipt:
     decided_at: datetime
 
 
+LOCAL_STATE_CHANGE_TYPES = (
+    WorkItemStateChange,
+    AttemptStateChange,
+    BlockAttemptChange,
+    BlockWorkItemChange,
+    RebindAttemptChange,
+    RefreshBaseChange,
+    ResumeAttemptChange,
+    ReviewSubmissionChange,
+    ReviewReturnChange,
+    ReviewAcceptanceChange,
+    AmendmentChange,
+)
+
 type NonCheckpointDecisionChange = (
     WorkItemStateChange
     | ActivationChange

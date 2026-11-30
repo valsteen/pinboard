@@ -485,6 +485,13 @@ class RebindAttemptInput:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshBaseInput:
+    new_base_revision: str
+    candidate: CandidateId
+    prior_candidate_review_ref_id: ArtifactRefId
+
+
+@dataclass(frozen=True, slots=True)
 class ActivateInput:
     attempt: AttemptId
     branch: str

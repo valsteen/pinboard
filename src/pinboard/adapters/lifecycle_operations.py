@@ -303,6 +303,7 @@ def select_transition(
         (
             decision_models.AcceptCheckpointCommand,
             decision_models.CoveredCompleteCommand,
+            decision_models.RefreshBaseCommand,
             decision_models.SubmitReviewCommand,
         ),
     ):

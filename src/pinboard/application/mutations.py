@@ -25,6 +25,7 @@ from pinboard.application.mutation_models import (
     OrderMutation,
     PreparationAuthorityMutation,
     ProposalCreationMutation,
+    RefreshBaseMutation,
     ReviewSubmissionMutation,
     StoredStateMutation,
     TransitionMutation,
@@ -67,12 +68,17 @@ def _history_outcome(mutation: StoredStateMutation) -> HistoryOutcome:
                     outcome=decision.receipt.outcome,
                 ),
             )
-        case TransitionMutation(decision=decision) | ReviewSubmissionMutation(decision=decision):
+        case (
+            TransitionMutation(decision=decision)
+            | ReviewSubmissionMutation(decision=decision)
+            | RefreshBaseMutation(decision=decision)
+        ):
             candidate = None
             match decision.change:
                 case (
                     decision_models.ReviewAcceptanceChange(candidate=accepted_candidate)
                     | decision_models.ReviewSubmissionChange(protected_candidate_after=accepted_candidate)
+                    | decision_models.RefreshBaseChange(protected_candidate_after=accepted_candidate)
                     | decision_models.ReviewReturnChange(candidate=accepted_candidate)
                 ):
                     candidate = str(accepted_candidate)
@@ -382,6 +388,48 @@ def project_review_submission_mutation(
                 )
             ),
         ),
+        candidate_snapshot,
+        snapshot_id,
+    )
+
+
+def project_refresh_base_mutation(
+    allocation: CheckpointMutationAllocation,
+    decision: decision_models.TransitionDecision,
+    *,
+    candidate: CandidateId,
+    refreshed_brief: ArtifactRef,
+    candidate_snapshot: EvidenceArtifactRef,
+    candidate_snapshot_schema: str,
+    actor_task_id: TaskId | None,
+    actor_host_id: HostId | None,
+) -> RefreshBaseMutation:
+    """Project one coordinator base refresh with atomic acceptance of its refreshed brief and candidate snapshot."""
+
+    refreshed_brief_id, snapshot_id = _artifact_ids(allocation, (refreshed_brief, candidate_snapshot))
+    return RefreshBaseMutation(
+        decision,
+        _transition_receipt(
+            allocation,
+            decision.action.capability,
+            decision.action.kind,
+            decision.receipt,
+            snapshot_id,
+            actor_task_id,
+            actor_host_id,
+            candidate_snapshot_schema,
+            work_models.CanonicalJson(
+                msgspec.json.encode(
+                    {
+                        "candidate": str(candidate),
+                        "snapshot_artifact_ref_id": int(snapshot_id),
+                    },
+                    order="sorted",
+                )
+            ),
+        ),
+        refreshed_brief,
+        refreshed_brief_id,
         candidate_snapshot,
         snapshot_id,
     )

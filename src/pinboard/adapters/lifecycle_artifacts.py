@@ -23,10 +23,12 @@ from pinboard.adapters.files.root import (
     DifferentHeadCandidate,
     DirtyHeadCandidate,
     WorkingTreeCandidate,
+    is_ancestor,
     observe_checkout_identity,
     read_current_head_candidate,
     read_untracked_paths,
     read_working_tree_candidate,
+    resolve_local_ref_revision,
 )
 from pinboard.adapters.lifecycle_operations import SelectedArtifactTransition
 from pinboard.adapters.sqlite.errors import StorageError
@@ -68,6 +70,7 @@ from pinboard.application.work_briefs import (
     canonical_checkpoint_review_package_bytes,
     canonical_completion_review_package_bytes,
     canonical_reviewed_authority_set_bytes,
+    canonical_work_brief_bytes,
     current_attempt_work_brief_identity,
     decode_canonical_accepted_brief,
     decode_canonical_work_brief_review,
@@ -1319,6 +1322,187 @@ def _complete(
     return _publication_terminal_result(result, created, local_cleanup)
 
 
+def _validate_refresh_base_checkout(
+    source_checkout: Path,
+    context: query_models.NonterminalAttemptContextFacts,
+    new_base_revision: str,
+    candidate: str,
+) -> DecisionResult[tuple[str, CurrentHeadCandidate], Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+    if new_base_revision == context.base_revision:
+        return _unchanged(
+            "Base refresh requires a new_base_revision distinct from the current base_revision.",
+            candidate=candidate,
+        )
+    try:
+        if resolve_local_ref_revision(source_checkout, new_base_revision) != new_base_revision:
+            return _unchanged(
+                f"Cannot resolve local commit for new_base_revision '{new_base_revision}'.",
+                candidate=candidate,
+            )
+        if not is_ancestor(source_checkout, context.base_revision, new_base_revision):
+            return _unchanged(
+                f"new_base_revision '{new_base_revision}' does not descend from current base "
+                f"'{context.base_revision}'.",
+                candidate=candidate,
+            )
+        branch, _ = observe_checkout_identity(source_checkout)
+        if branch != context.branch:
+            return _unchanged("Base refresh requires the attempt's exact branch.", candidate=candidate)
+        observed_commit = read_current_head_candidate(
+            source_checkout, candidate, new_base_revision, excluded_untracked_paths=()
+        )
+    except RootError as error:
+        return _unchanged(f"Cannot observe the base-refreshed checkout: {error}", candidate=candidate)
+    match observed_commit:
+        case CurrentHeadCandidate():
+            return branch, observed_commit
+        case DifferentHeadCandidate():
+            return _unchanged(
+                "Base refresh requires a clean commit candidate matching the exact current HEAD.",
+                candidate=candidate,
+            )
+        case DirtyHeadCandidate():
+            return _unchanged(
+                "Base refresh requires a clean working tree for the commit candidate.",
+                candidate=candidate,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _refresh_base(
+    source_checkout: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    selected: SelectedArtifactTransition,
+    command: decision_models.RefreshBaseCommand,
+    operation_time: datetime,
+    read_authorization_time: Callable[[], datetime],
+) -> ArtifactTransitionResult:
+    attempt_id = command.action.capability.subject
+    value = command.value
+    candidate = str(value.candidate)
+    context = store.read_attempt_context(attempt_id)
+    if (
+        not isinstance(context, query_models.NonterminalAttemptContextFacts)
+        or context.state != work_models.AttemptState.REVIEW
+        or context.candidate_revision is None
+    ):
+        return _unchanged(
+            "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
+        )
+    brief = _read_current_attempt_brief(artifacts, context)
+    if isinstance(brief, DecisionFailure):
+        return brief
+    verified_review = review_operations.verify_commissioned_ready_review_by_id(
+        store, artifacts, attempt_id=attempt_id, review_ref_id=value.prior_candidate_review_ref_id
+    )
+    if isinstance(verified_review, DecisionFailure):
+        return _unchanged(verified_review.message, candidate=candidate)
+    current_snapshot = store.read_candidate_snapshot_context(attempt_id)
+    if (
+        verified_review.review.candidate != context.candidate_revision
+        or verified_review.brief_reference.content_sha256 != context.brief_reference.content_sha256
+        or current_snapshot is None
+        or verified_review.snapshot_reference.content_sha256 != current_snapshot.reference.content_sha256
+    ):
+        return _unchanged(
+            f"Prior candidate review {value.prior_candidate_review_ref_id} does not cover the current protected "
+            f"candidate '{context.candidate_revision}' and accepted brief.",
+            candidate=candidate,
+        )
+    checked = _validate_refresh_base_checkout(source_checkout, context, value.new_base_revision, candidate)
+    if isinstance(checked, DecisionFailure):
+        return checked
+    branch, observed_commit = checked
+    refreshed_brief = msgspec.structs.replace(
+        brief, artifact_revision=brief.artifact_revision + 1, base_revision=value.new_base_revision
+    )
+    refreshed_brief_bytes = canonical_work_brief_bytes(refreshed_brief)
+    existing_brief = store.read_artifact_reference(
+        work_models.ArtifactKind.BRIEF, refreshed_brief.attempt_id, refreshed_brief.artifact_revision
+    )
+    if (
+        existing_brief is not None
+        and existing_brief.content_sha256 != hashlib.sha256(refreshed_brief_bytes).hexdigest()
+    ):
+        return _unchanged(
+            f"Brief revision {refreshed_brief.artifact_revision} for '{refreshed_brief.attempt_id}' already exists "
+            "with different bytes.",
+            candidate=candidate,
+        )
+    snapshot = candidate_snapshots.CommitCandidateSnapshot(
+        "pinboard-candidate-snapshot/v1",
+        str(context.attempt_id),
+        str(context.work_item_id),
+        candidate,
+        branch,
+        value.new_base_revision,
+        value.new_base_revision,
+        operation_time.isoformat(),
+        observed_commit.diff,
+    )
+    created: list[str] = []
+    brief_publication = _publish_artifact(
+        artifacts,
+        NewArtifact(
+            work_models.ArtifactKind.BRIEF,
+            refreshed_brief.attempt_id,
+            refreshed_brief.artifact_revision,
+            ".json",
+            refreshed_brief_bytes,
+        ),
+        created,
+    )
+    if isinstance(brief_publication, PublishedTransitionFailure):
+        return brief_publication
+    snapshot_publication = _publish_artifact(
+        artifacts,
+        NewArtifact(
+            work_models.ArtifactKind.EVIDENCE,
+            candidate_snapshots.candidate_snapshot_key(snapshot),
+            1,
+            ".json",
+            candidate_snapshots.canonical_candidate_snapshot_bytes(snapshot),
+        ),
+        created,
+    )
+    if isinstance(snapshot_publication, PublishedTransitionFailure):
+        return snapshot_publication
+    brief_ref = ArtifactRef(
+        work_models.ArtifactKind.BRIEF,
+        brief_publication.reference.key,
+        brief_publication.reference.revision,
+        brief_publication.reference.selector,
+        brief_publication.reference.content_sha256,
+        brief_publication.reference.size_bytes,
+    )
+    snapshot_ref = EvidenceArtifactRef(
+        snapshot_publication.reference.key,
+        snapshot_publication.reference.revision,
+        snapshot_publication.reference.selector,
+        snapshot_publication.reference.content_sha256,
+        snapshot_publication.reference.size_bytes,
+    )
+    try:
+        result = service.decide_and_commit_refresh_base(
+            store,
+            command,
+            operation_time,
+            brief_ref,
+            snapshot_ref,
+            snapshot.schema,
+            actor_task_id=selected.actor_task_id,
+            actor_host_id=selected.actor_host_id,
+            read_authorization_time=read_authorization_time,
+        )
+    except StorageError as error:
+        if error.invariant_violation:
+            raise
+        return _publication_terminal_result(error, tuple(created), None)
+    return _publication_terminal_result(result, tuple(created), None)
+
+
 def execute_artifact_transition(
     source_checkout: Path,
     work_root: Path,
@@ -1332,6 +1516,10 @@ def execute_artifact_transition(
     match selected.command:
         case decision_models.SubmitReviewCommand() as command:
             return _submit_review(source_checkout, store, artifacts, command, operation_time, read_authorization_time)
+        case decision_models.RefreshBaseCommand() as command:
+            return _refresh_base(
+                source_checkout, store, artifacts, selected, command, operation_time, read_authorization_time
+            )
         case decision_models.AcceptCheckpointCommand() as command:
             return _accept_checkpoint(
                 work_root, store, artifacts, selected, command, operation_time, read_authorization_time

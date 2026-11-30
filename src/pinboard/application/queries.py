@@ -1088,7 +1088,7 @@ def _board_condition(facts: query_models.BoardAttemptFacts) -> query_models.Boar
             if isinstance(carried, query_models.DamagedTransitionReceipt):
                 return _unreadable_condition(carried)
             return query_models.ReboundCondition(at, records.state, carried)
-        case decision_models.ActionKind.SUBMIT_REVIEW:
+        case decision_models.ActionKind.SUBMIT_REVIEW | decision_models.ActionKind.REFRESH_BASE:
             ready = facts.ready_record
             if records.state == work_models.AttemptState.REVIEW and ready is not None:
                 return query_models.ReviewedReadyCondition(at, ready.accepted_at)
@@ -1543,7 +1543,7 @@ def _review_verdict(
     if event is None:
         return query_models.NoReviewVerdict()
     match event.action_kind:
-        case decision_models.ActionKind.SUBMIT_REVIEW:
+        case decision_models.ActionKind.SUBMIT_REVIEW | decision_models.ActionKind.REFRESH_BASE:
             if attempt.state != work_models.AttemptState.REVIEW or isinstance(
                 brief, work_brief_models.WorkBriefFailure
             ):
@@ -1623,6 +1623,7 @@ def _closure_action(
             | decision_models.ActionKind.RECORD_AMENDMENT
             | decision_models.ActionKind.RECORD_REPLACEMENT
             | decision_models.ActionKind.REBIND_ATTEMPT
+            | decision_models.ActionKind.REFRESH_BASE
             | decision_models.ActionKind.REPORT_BLOCKER
             | decision_models.ActionKind.RESUME
             | decision_models.ActionKind.RETURN_FOR_CORRECTION

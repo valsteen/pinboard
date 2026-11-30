@@ -718,7 +718,7 @@ def _read_returned_candidate_snapshot(
     # shortcut: v7 walks intervening revision-index entries; revisit when focused recovery is noticeably slow.
     submission_row = connection.execute(
         """SELECT history_id FROM transition_history
-           WHERE subject_id = ? AND action_kind = 'submit-review' AND project_revision < ?
+           WHERE subject_id = ? AND action_kind IN ('submit-review', 'refresh-base') AND project_revision < ?
            ORDER BY project_revision DESC LIMIT 1""",
         (attempt_id, correction_receipt.project_revision),
     ).fetchone()

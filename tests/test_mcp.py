@@ -224,6 +224,15 @@ def _representative_transition_requests() -> tuple[dict[str, contracts.JsonValue
                 "brief_artifact_ref_id": 1,
             },
         ),
+        (
+            "refresh-base",
+            "project",
+            {
+                "new_base_revision": "1" * 40,
+                "candidate": "2" * 40,
+                "prior_candidate_review_ref_id": 1,
+            },
+        ),
         ("resume", "project", {}),
         (
             "resume",

@@ -323,13 +323,22 @@ def project_attempt_action_groups(  # noqa: C901, PLR0912 - one exhaustive live-
                     context.attempt_record is not None
                     and context.attempt_record.protected_candidate_revision is not None
                 ):
-                    attempt_actions.append(
-                        decision_models.ReviewCandidateAction(
-                            factory.make(
-                                context.attempt,
-                                f"Read candidate-review instructions for {context.work_item_id}",
-                                context.attempt_subject_revision,
-                            )
+                    attempt_actions.extend(
+                        (
+                            decision_models.ReviewCandidateAction(
+                                factory.make(
+                                    context.attempt,
+                                    f"Read candidate-review instructions for {context.work_item_id}",
+                                    context.attempt_subject_revision,
+                                )
+                            ),
+                            decision_models.RefreshBaseAction(
+                                factory.make(
+                                    context.attempt,
+                                    f"Refresh base revision and candidate for {context.work_item_id}",
+                                    context.attempt_subject_revision,
+                                )
+                            ),
                         )
                     )
                 attempt_actions.append(
@@ -886,6 +895,7 @@ def released_holds_for_change(
             | decision_models.BlockAttemptChange()
             | decision_models.BlockWorkItemChange()
             | decision_models.RebindAttemptChange()
+            | decision_models.RefreshBaseChange()
             | decision_models.ResumeAttemptChange()
             | decision_models.ReviewSubmissionChange()
             | decision_models.ReviewReturnChange()
@@ -1814,6 +1824,80 @@ def _submit_review(
     )
 
 
+def _refresh_base(
+    snapshot: LedgerSnapshot,
+    command: decision_models.RefreshBaseCommand,
+    now: datetime,
+) -> DecisionResult[
+    decision_models.TransitionDecision,
+    Literal[
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
+        DecisionFailureCode.ATTEMPT_NOT_FOUND,
+        DecisionFailureCode.ITEM_DEFINITION_STALE,
+        DecisionFailureCode.TRANSITION_INPUT_INVALID,
+    ],
+]:
+    action = command.action
+    value = command.value
+    attempt_id = action.capability.subject
+    item = _require_review_item(snapshot, attempt_id, "Only an attempt in review can refresh its base revision.")
+    if isinstance(item, DecisionFailure):
+        return item
+    if _definition_stale(snapshot, item):
+        return DecisionFailure(
+            DecisionFailureCode.ITEM_DEFINITION_STALE,
+            "The attempt has not accepted the item's current definition.",
+            None,
+        )
+    if not _replacement_resolved(snapshot, item.work_item_id):
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE,
+            "Base refresh is unavailable while a planned replacement for this item remains unresolved.",
+            None,
+        )
+    attempt = snapshot.attempt(attempt_id)
+    if attempt is None or attempt.protected_candidate_revision is None:
+        return DecisionFailure(
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            "Base refresh requires an exact current protected candidate.",
+            None,
+        )
+    authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
+    if len(authorities) > 1:
+        return DecisionFailure(
+            DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
+            "Base refresh cannot proceed when more than one attempt-authority record exists.",
+            None,
+        )
+    authority_change = (
+        None
+        if not authorities
+        else decision_models.AttemptAuthorityChange(
+            authorities[0],
+            replace(authorities[0], lease_id=None, generation=authorities[0].generation + 1),
+        )
+    )
+    return _accepted_transition_decision(
+        snapshot,
+        action,
+        now,
+        decision_models.RefreshBaseChange(
+            item.work_item_id,
+            attempt_id,
+            value.new_base_revision,
+            attempt.protected_candidate_revision,
+            value.candidate,
+            value.prior_candidate_review_ref_id,
+            now,
+            authority_change,
+        ),
+        work_item_id=item.work_item_id,
+        outcome=None,
+        evidence=None,
+    )
+
+
 def _return_for_correction(
     snapshot: LedgerSnapshot,
     command: decision_models.ReturnForCorrectionCommand,
@@ -2443,6 +2527,8 @@ def decide(  # noqa: C901, PLR0912
             return _close(snapshot, command, now)
         case decision_models.RebindAttemptCommand():
             return _rebind_attempt(snapshot, command, now)
+        case decision_models.RefreshBaseCommand():
+            return _refresh_base(snapshot, command, now)
         case decision_models.ResumeCommand():
             return _resume(snapshot, command, now)
         case decision_models.SubmitReviewCommand():

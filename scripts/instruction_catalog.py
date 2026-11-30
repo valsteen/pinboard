@@ -152,7 +152,7 @@ def _applies(consumer: str, phase: str, runtime: str, small: bool, checkpoints: 
     parts = consumer.split(":")
     if parts[0] not in (phase, "all-actions", "all-attributed-actions", "all-mutating-legal-actions") and not (
         (phase == "inspect" and parts[0] == "native-diagnosis")
-        or (phase == "review-candidate" and parts[0] == "review-coordinator")
+        or (phase in ("review-candidate", "refresh-base") and parts[0] == "review-coordinator")
     ):
         return False
     if parts[0] == "all-mutating-legal-actions":

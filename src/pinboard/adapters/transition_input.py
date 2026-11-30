@@ -316,6 +316,17 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                     supersessions_from_payload(payload.supersessions),
                 ),
             )
+        case decision_models.RefreshBaseAction():
+            if isinstance(payload := _decode(data, transition_models.RefreshBaseInputPayload), TransitionInputFailure):
+                return payload
+            return decision_models.RefreshBaseCommand(
+                action,
+                work_models.RefreshBaseInput(
+                    payload.new_base_revision,
+                    CandidateId(payload.candidate),
+                    ArtifactRefId(payload.prior_candidate_review_ref_id),
+                ),
+            )
         case decision_models.ReviseWorkItemAction():
             if isinstance(payload := _decode(data, transition_models.ReviseItemInputPayload), TransitionInputFailure):
                 return payload

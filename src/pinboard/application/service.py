@@ -8,6 +8,7 @@ from pinboard.application import obligation_coverage, query_models, stored_state
 from pinboard.application.actions import action_subject_ids
 from pinboard.application.artifact_publication import validate_transition_work_brief
 from pinboard.application.artifacts import (
+    ArtifactRef,
     CheckpointArtifacts,
     CompletionArtifacts,
     CurrentAttemptWorkBriefIdentity,
@@ -30,6 +31,7 @@ from pinboard.application.mutation_models import (
 from pinboard.application.mutations import (
     project_checkpoint_acceptance_mutation,
     project_completion_acceptance_mutation,
+    project_refresh_base_mutation,
     project_review_submission_mutation,
     project_transition_mutation,
 )
@@ -732,6 +734,7 @@ def _transition_decision_scope(
         case (
             decision_models.AcceptReviewAndContinueCommand()
             | decision_models.PauseCommand()
+            | decision_models.RefreshBaseCommand()
             | decision_models.SubmitReviewCommand()
             | decision_models.ReturnForCorrectionCommand()
             | decision_models.RecordAmendmentCommand()
@@ -878,6 +881,40 @@ def decide_and_commit_review_submission(
         allocation = transaction.read_checkpoint_mutation_allocation((candidate_snapshot,))
         mutation = project_review_submission_mutation(
             allocation, decision_result, command.value.candidate, candidate_snapshot, candidate_snapshot_schema
+        )
+        return transaction.commit(mutation)
+
+
+def decide_and_commit_refresh_base(
+    store: WorkStore,
+    command: decision_models.RefreshBaseCommand,
+    now: datetime,
+    refreshed_brief: ArtifactRef,
+    candidate_snapshot: EvidenceArtifactRef,
+    candidate_snapshot_schema: str,
+    *,
+    actor_task_id: TaskId | None,
+    actor_host_id: HostId | None,
+    read_authorization_time: Callable[[], datetime],
+) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
+    """Atomically accept the base-refreshed brief and new candidate snapshot and update the review-state attempt."""
+
+    with store.write() as transaction:
+        decision_result = _read_authorize_and_decide(
+            transaction, command, now, None, actor_task_id, actor_host_id, read_authorization_time
+        )
+        if isinstance(decision_result, DecisionFailure):
+            return decision_result
+        allocation = transaction.read_checkpoint_mutation_allocation((refreshed_brief, candidate_snapshot))
+        mutation = project_refresh_base_mutation(
+            allocation,
+            decision_result,
+            candidate=command.value.candidate,
+            refreshed_brief=refreshed_brief,
+            candidate_snapshot=candidate_snapshot,
+            candidate_snapshot_schema=candidate_snapshot_schema,
+            actor_task_id=actor_task_id,
+            actor_host_id=actor_host_id,
         )
         return transaction.commit(mutation)
 

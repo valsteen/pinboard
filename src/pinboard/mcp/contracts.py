@@ -1036,6 +1036,12 @@ class AmendmentDeltaReviewChoice(ReviewChoiceBase, tag="amendment-delta", tag_fi
     """Review only the diff since the ready-reviewed candidate an amendment captured, when Pinboard records one."""
 
 
+class MergeDeltaReviewChoice(ReviewChoiceBase, tag="merge-delta", tag_field="kind", frozen=True):
+    """Commission an independent focused delta review after refreshing a ready-reviewed attempt onto a newer base."""
+
+    prior_candidate_review_ref_id: PositiveInt
+
+
 class RecordReadyReviewChoice(
     msgspec.Struct, tag="record-ready", tag_field="kind", frozen=True, forbid_unknown_fields=True
 ):
@@ -1057,6 +1063,7 @@ type ReviewLaunchChoice = (
     | CorrectionReviewChoice
     | PackageCorrectionReviewChoice
     | AmendmentDeltaReviewChoice
+    | MergeDeltaReviewChoice
 )
 
 
@@ -1229,6 +1236,9 @@ type RecordReplacementTransitionRequest = ProjectTransitionRequest[
 type RebindAttemptTransitionRequest = ProjectTransitionRequest[
     Literal["rebind-attempt"], action_models.RebindAttemptInputPayload
 ]
+type RefreshBaseTransitionRequest = ProjectTransitionRequest[
+    Literal["refresh-base"], action_models.RefreshBaseInputPayload
+]
 type ResumeTransitionRequest = ProjectTransitionRequest[Literal["resume"], action_models.ResumeInputPayload]
 type ResolveDecisionsTransitionRequest = ProjectTransitionRequest[
     Literal["resume"], decision_batches.ResolveDecisionsInput
@@ -1266,6 +1276,7 @@ type TransitionRequest = (
     | RecordAmendmentTransitionRequest
     | RecordReplacementTransitionRequest
     | RebindAttemptTransitionRequest
+    | RefreshBaseTransitionRequest
     | ResumeTransitionRequest
     | ResolveDecisionsTransitionRequest
     | ReturnForCorrectionTransitionRequest
@@ -1398,6 +1409,8 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
             ).request
         case "rebind-attempt":
             request = msgspec.convert(raw, type=TransitionEnvelope[RebindAttemptTransitionRequest], strict=True).request
+        case "refresh-base":
+            request = msgspec.convert(raw, type=TransitionEnvelope[RefreshBaseTransitionRequest], strict=True).request
         case "resume":
             payload = inner.get("payload") if isinstance(inner, dict) else None
             schema = payload.get("schema") if isinstance(payload, dict) else None
@@ -1848,6 +1861,7 @@ def action_invocation_tool(
             | decision_models.ActionKind.REJECT_PROPOSAL
             | decision_models.ActionKind.RECORD_REPLACEMENT
             | decision_models.ActionKind.REBIND_ATTEMPT
+            | decision_models.ActionKind.REFRESH_BASE
             | decision_models.ActionKind.RESUME
             | decision_models.ActionKind.RETURN_FOR_CORRECTION
             | decision_models.ActionKind.RETAIN_TEMPORARILY
@@ -2125,6 +2139,7 @@ _ACTIVE_CONTINUATION_ACTION_KINDS = (
 )
 _REVIEW_CONTINUATION_ACTION_KINDS = (
     decision_models.ActionKind.REVIEW_CANDIDATE,
+    decision_models.ActionKind.REFRESH_BASE,
     decision_models.ActionKind.COMPLETE,
     decision_models.ActionKind.RETURN_FOR_CORRECTION,
     decision_models.ActionKind.ACCEPT_CHECKPOINT,
@@ -2764,7 +2779,11 @@ def _committed_transition_surfaces(kind: decision_models.ActionKind) -> tuple[tu
             | decision_models.ActionKind.REPORT_BLOCKER
         ):
             return ()
-        case decision_models.ActionKind.ACCEPT_CHECKPOINT | decision_models.ActionKind.SUBMIT_REVIEW:
+        case (
+            decision_models.ActionKind.ACCEPT_CHECKPOINT
+            | decision_models.ActionKind.REFRESH_BASE
+            | decision_models.ActionKind.SUBMIT_REVIEW
+        ):
             return (
                 ("accepted-artifact-reference", "ledger"),
                 ("immutable-artifact", "accepted-artifact-reference", "ledger"),
@@ -3496,6 +3515,7 @@ class ReviewJobReady(PublishedJobReady, frozen=True):
     result_sha256: Sha256
     prior_checkpoint_package: review_operations.PriorCheckpointPackageSelection
     review_round: review_operations.ReviewRound
+    verification_packet: review_operations.ReviewVerificationPacket
     return_contract: NonEmptyText
     merge_readiness: query_models.UnreviewedMergeReadiness
     record_ready: ReviewInvocation[RecordReadyReviewStarter]

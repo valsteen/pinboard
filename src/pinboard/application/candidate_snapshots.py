@@ -228,10 +228,10 @@ def verify_candidate_snapshot_context(
         raise ValueError("The candidate snapshot receipt schema does not match its accepted bytes.")
     outcome = msgspec.json.Decoder(history.TransitionReceiptOutcome, strict=True).decode(bytes(receipt.outcome_payload))
     if (
-        receipt.action_kind != decision_models.ActionKind.SUBMIT_REVIEW
+        receipt.action_kind not in {decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE}
         or receipt.outcome_schema != "transition-receipt/v1"
         or msgspec.json.encode(outcome, order="sorted") != bytes(receipt.outcome_payload)
-        or outcome.outcome != decision_models.ActionKind.SUBMIT_REVIEW.value
+        or outcome.outcome != receipt.action_kind.value
         or outcome.candidate != receipt_input.candidate
     ):
         raise ValueError("The candidate snapshot receipt outcome is not canonical or correlated.")
@@ -268,7 +268,11 @@ def validate_candidate_snapshot_history(
     verified: list[CandidateSnapshotEvidence] = []
     linked: set[ArtifactRefId] = set()
     for receipt in state.transition_receipts:
-        if receipt.action_kind != decision_models.ActionKind.SUBMIT_REVIEW or receipt.input_schema == "decision/v1":
+        if (
+            receipt.action_kind
+            not in {decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE}
+            or receipt.input_schema == "decision/v1"
+        ):
             continue
         if (
             receipt.input_schema

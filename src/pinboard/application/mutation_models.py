@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pinboard.application import cancellation_models, consolidation_models, query_models, stored_state
-from pinboard.application.artifacts import EvidenceArtifactRef, ResultArtifactRef
+from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
 from pinboard.domain import authority_models, consolidation, decision_models, work_models
 from pinboard.domain.identifiers import (
     ArtifactRefId,
@@ -150,6 +150,18 @@ class ReviewSubmissionMutation:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshBaseMutation:
+    """Persists a coordinator base refresh with its base-refreshed brief and new candidate snapshot."""
+
+    decision: decision_models.TransitionDecision
+    receipt: MutationReceipt
+    refreshed_brief: ArtifactRef
+    refreshed_brief_id: ArtifactRefId
+    candidate_snapshot: EvidenceArtifactRef
+    candidate_snapshot_id: ArtifactRefId
+
+
+@dataclass(frozen=True, slots=True)
 class CheckpointAcceptanceMutation:
     """Persists checkpoint acceptance with its required result, review, and package artifacts."""
 
@@ -199,6 +211,7 @@ type StoredStateMutation = (
     | OrderMutation
     | TransitionMutation
     | ReviewSubmissionMutation
+    | RefreshBaseMutation
     | CheckpointAcceptanceMutation
     | ProposalCreationMutation
     | AttemptAuthorityMutation

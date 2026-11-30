@@ -237,7 +237,7 @@ def read_brief_artifact_reference(
 
 def accept_checkpoint_artifact(
     connection: sqlite3.Connection,
-    published: ResultArtifactRef | EvidenceArtifactRef,
+    published: ArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
     expected_id: ArtifactRefId,
     revision: int,
     now: datetime,

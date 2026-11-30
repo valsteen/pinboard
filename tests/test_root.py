@@ -15,9 +15,12 @@ from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
+    MergeDeltaFacts,
+    MergeDeltaUnavailable,
     classify_checkout,
     ensure_git_exclude,
     observe_checkout_identity,
+    observe_merge_delta,
     read_current_head_candidate,
     resolve_shared_repository_root,
     resolve_source_checkout_root,
@@ -302,6 +305,167 @@ class RootResolutionTest(unittest.TestCase):
                 self.assertIn(str(broken_link), str(error.exception))
                 self.assertIn(str(expected_target), str(error.exception))
                 self.assertIn(expected_repair, str(error.exception))
+
+    def _make_merge_delta_repo(self) -> tuple[Path, str]:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        repo = Path(temporary.name) / "repo"
+        repo.mkdir()
+        for cmd in (
+            ("init", "-b", "main"),
+            ("config", "user.name", "Test"),
+            ("config", "user.email", "test@example.com"),
+        ):
+            subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
+        (repo / "shared.txt").write_text("line1\nline2\nline3\nline4\nline5\n", encoding="utf-8")
+        (repo / "conflict.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+        old_base = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        return repo, old_base
+
+    def test_observe_merge_delta_handles_clean_disjoint_diverged_and_unavailable(self) -> None:
+        repo, old_base = self._make_merge_delta_repo()
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+        git("checkout", "-b", "feat-disjoint", old_base)
+        (repo / "branch.txt").write_text("branch work\n", encoding="utf-8")
+        git("add", "branch.txt")
+        git("commit", "-m", "branch work")
+        old_cand = git("rev-parse", "HEAD")
+
+        git("checkout", "main")
+        (repo / "target.txt").write_text("target work\n", encoding="utf-8")
+        git("add", "target.txt")
+        git("commit", "-m", "target work")
+        new_base = git("rev-parse", "HEAD")
+
+        git("checkout", "feat-disjoint")
+        git("merge", "--no-edit", "main")
+        new_cand = git("rev-parse", "HEAD")
+
+        objects_dir = repo / ".git" / "objects"
+        before_objects = sorted(str(p.relative_to(objects_dir)) for p in objects_dir.rglob("*"))
+        delta = observe_merge_delta(
+            repo, old_base=old_base, new_base=new_base, old_candidate=old_cand, new_candidate=new_cand
+        )
+        after_objects = sorted(str(p.relative_to(objects_dir)) for p in objects_dir.rglob("*"))
+        self.assertEqual(before_objects, after_objects)
+        self.assertIsInstance(delta, MergeDeltaFacts)
+        assert isinstance(delta, MergeDeltaFacts)
+        self.assertTrue(delta.clean_auto_merge)
+        self.assertEqual((), delta.conflict_paths)
+        self.assertEqual((), delta.overlapping_files)
+        self.assertEqual("matches-mechanical-merge", delta.branch_interdiff_status)
+        self.assertEqual((), delta.interdiff_files)
+        self.assertEqual(1, delta.target_commit_count)
+        self.assertEqual(("target.txt",), delta.target_files)
+        self.assertIn("target work", delta.target_commits[0])
+
+        (repo / "extra.txt").write_text("manual edit\n", encoding="utf-8")
+        git("add", "extra.txt")
+        git("commit", "-m", "manual tweak after merge")
+        diverged = observe_merge_delta(
+            repo, old_base=old_base, new_base=new_base, old_candidate=old_cand, new_candidate=git("rev-parse", "HEAD")
+        )
+        self.assertIsInstance(diverged, MergeDeltaFacts)
+        assert isinstance(diverged, MergeDeltaFacts)
+        self.assertEqual("diverges-from-mechanical-merge", diverged.branch_interdiff_status)
+        self.assertEqual(("extra.txt",), diverged.interdiff_files)
+
+        wt = observe_merge_delta(
+            repo,
+            old_base=old_base,
+            new_base=new_base,
+            old_candidate="working-tree-state-sha256:" + "a" * 64,
+            new_candidate=new_cand,
+        )
+        self.assertEqual(
+            MergeDeltaUnavailable("unresolvable-revision", wt.message)
+            if isinstance(wt, MergeDeltaUnavailable)
+            else None,
+            wt,
+        )
+        same = observe_merge_delta(
+            repo, old_base=old_base, new_base=old_base, old_candidate=old_cand, new_candidate=new_cand
+        )
+        self.assertIsInstance(same, MergeDeltaUnavailable)
+        assert isinstance(same, MergeDeltaUnavailable)
+        self.assertEqual("base-unchanged", same.reason)
+        non_linear = observe_merge_delta(
+            repo, old_base=new_base, new_base=old_base, old_candidate=old_cand, new_candidate=new_cand
+        )
+        self.assertIsInstance(non_linear, MergeDeltaUnavailable)
+        assert isinstance(non_linear, MergeDeltaUnavailable)
+        self.assertEqual("non-linear-base", non_linear.reason)
+
+    def test_observe_merge_delta_handles_overlapping_and_conflicted_merges(self) -> None:
+        repo, old_base = self._make_merge_delta_repo()
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+        git("checkout", "-b", "feat-overlap", old_base)
+        (repo / "shared.txt").write_text("line1-branch\nline2\nline3\nline4\nline5\n", encoding="utf-8")
+        git("add", "shared.txt")
+        git("commit", "-m", "branch top line")
+        old_cand_overlap = git("rev-parse", "HEAD")
+
+        git("checkout", "main")
+        (repo / "shared.txt").write_text("line1\nline2\nline3\nline4\nline5-target\n", encoding="utf-8")
+        git("add", "shared.txt")
+        git("commit", "-m", "target bottom line")
+        new_base_overlap = git("rev-parse", "HEAD")
+
+        git("checkout", "feat-overlap")
+        git("merge", "--no-edit", "main")
+        overlap = observe_merge_delta(
+            repo,
+            old_base=old_base,
+            new_base=new_base_overlap,
+            old_candidate=old_cand_overlap,
+            new_candidate=git("rev-parse", "HEAD"),
+        )
+        self.assertIsInstance(overlap, MergeDeltaFacts)
+        assert isinstance(overlap, MergeDeltaFacts)
+        self.assertTrue(overlap.clean_auto_merge)
+        self.assertEqual(("shared.txt",), overlap.overlapping_files)
+        self.assertEqual("matches-mechanical-merge", overlap.branch_interdiff_status)
+
+        git("checkout", "-b", "feat-conflict", old_base)
+        (repo / "conflict.txt").write_text("branch side\n", encoding="utf-8")
+        git("add", "conflict.txt")
+        git("commit", "-m", "branch conflict")
+        old_cand_conflict = git("rev-parse", "HEAD")
+
+        git("checkout", "main")
+        (repo / "conflict.txt").write_text("target side\n", encoding="utf-8")
+        git("add", "conflict.txt")
+        git("commit", "-m", "target conflict")
+        new_base_conflict = git("rev-parse", "HEAD")
+
+        git("checkout", "feat-conflict")
+        subprocess.run(["git", "merge", "main"], cwd=repo, check=False, capture_output=True)
+        (repo / "conflict.txt").write_text("resolved both\n", encoding="utf-8")
+        git("add", "conflict.txt")
+        git("commit", "-m", "resolve conflict")
+        conflict = observe_merge_delta(
+            repo,
+            old_base=old_base,
+            new_base=new_base_conflict,
+            old_candidate=old_cand_conflict,
+            new_candidate=git("rev-parse", "HEAD"),
+        )
+        self.assertIsInstance(conflict, MergeDeltaFacts)
+        assert isinstance(conflict, MergeDeltaFacts)
+        self.assertFalse(conflict.clean_auto_merge)
+        self.assertEqual(("conflict.txt",), conflict.conflict_paths)
+        self.assertEqual(("conflict.txt",), conflict.overlapping_files)
+        self.assertEqual("manual-conflict-resolution", conflict.branch_interdiff_status)
 
 
 if __name__ == "__main__":

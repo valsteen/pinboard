@@ -1679,8 +1679,9 @@ def _select_merge_delta_round(
         "the target commits between old_base and new_base, any overlapping files, any manual conflict resolutions or "
         "interdiff files beyond the mechanical merge, and any semantic interaction between target changes and branch "
         "changes (such as moved/changed imports, schemas, tests, or contracts) even when changed file sets are "
-        "disjoint. Record a standard commissioned pinboard-candidate-review/v2 via pinboard_review_job(kind:'record-ready') "
-        "when ready, or return concrete findings without recording ready if anything is broken or unverified."
+        "disjoint. Return one complete ready verdict for the coordinator to record as a standard commissioned "
+        "pinboard-candidate-review/v2 via pinboard_review_job(kind:'record-ready'), or return concrete findings "
+        "if anything is broken or unverified."
     )
     return round_view, prompt
 

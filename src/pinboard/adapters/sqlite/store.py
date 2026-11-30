@@ -20,6 +20,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
+    REFRESH_BASE_HISTORY_JOIN_SQL,
     read_amendment_facts,
     read_amendments_by_history,
     read_attempt_amendments,
@@ -741,15 +742,20 @@ def _read_continued_completion_submission(
     receipts = tuple(
         decode_row(row, HistoryIdRow).history_id
         for row in connection.execute(
-            """
-            SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
-            WHERE subject_id = ? AND (action_kind = 'resume') = 0
-              AND (action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                                  'accept-review-and-continue', 'accept-checkpoint')
-                   OR (action_kind = 'resume' AND input_schema != 'pinboard-same-brief-resume/v1'))
+            f"""
+            SELECT history_id FROM (
+                SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+                WHERE subject_id = ? AND (action_kind = 'resume') = 0
+                  AND (action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
+                                      'accept-review-and-continue', 'accept-checkpoint')
+                       OR (action_kind = 'resume' AND input_schema != 'pinboard-same-brief-resume/v1'))
+                UNION ALL
+                SELECT history.history_id
+                {REFRESH_BASE_HISTORY_JOIN_SQL}
+            )
             ORDER BY history_id DESC LIMIT 2
             """,
-            (attempt.attempt_id,),
+            (attempt.attempt_id, attempt.attempt_id, attempt.attempt_id),
         )
     )
     if len(receipts) != 2:
@@ -780,7 +786,11 @@ def _read_continued_completion_submission(
     submission = sqlite_state.read_history_receipt(connection, submission_id)
     if (
         submission is None
-        or submission.action_kind != decision_models.ActionKind.SUBMIT_REVIEW
+        or submission.action_kind
+        not in {
+            decision_models.ActionKind.SUBMIT_REVIEW,
+            decision_models.ActionKind.REFRESH_BASE,
+        }
         or submission.artifact_ref_id is None
     ):
         return None

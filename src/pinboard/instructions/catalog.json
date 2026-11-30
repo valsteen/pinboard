@@ -33,8 +33,8 @@
     },
     "reviewer-codex": {
       "path": "reviewer-codex.md",
-      "sha256": "74f3ad08968c424d9720c8986d84cc6d9a648eb4c35581cc90dffc751279876c",
-      "size_bytes": 14364,
+      "sha256": "641de32faf61606998377cacf5ca955e9c73838ce474d2a1076d88dd52df06b7",
+      "size_bytes": 14362,
       "owners": [
         "procedure.reviewer",
         "shared.protocol",
@@ -82,8 +82,8 @@
     },
     "reviewer-claude-code": {
       "path": "reviewer-claude-code.md",
-      "sha256": "968099d624ef9c302cbb09a29d254c769c4fc703d8397e002b99b361baa07f2f",
-      "size_bytes": 17584,
+      "sha256": "082097d2eae425480a86fe7a12e74f11be4cb8056dcee1ac9ee4f7c2ab56d85a",
+      "size_bytes": 17582,
       "owners": [
         "procedure.reviewer",
         "shared.protocol",
@@ -130,8 +130,8 @@
     },
     "reviewer-antigravity": {
       "path": "reviewer-antigravity.md",
-      "sha256": "01b637d393e816862a8005ce83f776ef33b719def4275a26e7666d8be4b4c87d",
-      "size_bytes": 17885,
+      "sha256": "baa7b4d3383dcc50cdee6a7d8903d0802f96b3a2f1c4790755e5d2d50f325293",
+      "size_bytes": 17883,
       "owners": [
         "procedure.reviewer",
         "shared.protocol",

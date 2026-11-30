@@ -194,6 +194,19 @@ def read_amendment_at_revision(
     return None if row is None else _stored(row)
 
 
+REFRESH_BASE_HISTORY_JOIN_SQL = """
+    FROM artifact_ownership AS ownership INDEXED BY artifact_ownership_by_attempt
+    JOIN artifact_refs AS artifact ON artifact.artifact_ref_id = ownership.artifact_ref_id
+    JOIN transition_history AS history ON history.project_revision = artifact.accepted_revision
+    WHERE ownership.attempt_id = ?
+      AND artifact.kind = 'evidence'
+      AND artifact.artifact_key GLOB '*-candidate-snapshot-*'
+      AND history.subject_id = ?
+      AND history.artifact_ref_id = artifact.artifact_ref_id
+      AND history.action_kind = 'refresh-base'
+"""
+
+
 def _read_later_review_actions(
     connection: sqlite3.Connection, attempt_id: AttemptId, item_id: WorkItemId, history_id: HistoryId
 ) -> tuple[_ReviewActionRow, ...]:
@@ -203,20 +216,27 @@ def _read_later_review_actions(
         decode_row(row, _ReviewActionRow)
         for row in connection.execute(
             f"""WITH review_subjects(subject_id, is_resume) AS (VALUES (?, 0), (?, 1))
-                SELECT history.history_id, history.action_kind, history.input_schema
-                FROM review_subjects
-                CROSS JOIN transition_history AS history INDEXED BY review_basis_history_by_subject
-                WHERE history.subject_id = review_subjects.subject_id
-                  AND (history.action_kind = 'resume') = review_subjects.is_resume
-                  AND history.history_id > ?
-                  AND (
-                      history.action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                                              'accept-review-and-continue', 'accept-checkpoint')
-                      OR (history.action_kind = 'resume' AND
-                          history.input_schema != '{decision_batches.SAME_BRIEF_RESUME_SCHEMA}')
-                  )
-                ORDER BY history.history_id""",
-            (attempt_id, item_id, history_id),
+                SELECT history_id, action_kind, input_schema
+                FROM (
+                    SELECT history.history_id, history.action_kind, history.input_schema
+                    FROM review_subjects
+                    CROSS JOIN transition_history AS history INDEXED BY review_basis_history_by_subject
+                    WHERE history.subject_id = review_subjects.subject_id
+                      AND (history.action_kind = 'resume') = review_subjects.is_resume
+                      AND history.history_id > ?
+                      AND (
+                          history.action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
+                                                  'accept-review-and-continue', 'accept-checkpoint')
+                          OR (history.action_kind = 'resume' AND
+                              history.input_schema != '{decision_batches.SAME_BRIEF_RESUME_SCHEMA}')
+                      )
+                    UNION ALL
+                    SELECT history.history_id, history.action_kind, history.input_schema
+                    {REFRESH_BASE_HISTORY_JOIN_SQL}
+                      AND history.history_id > ?
+                )
+                ORDER BY history_id""",
+            (attempt_id, item_id, history_id, attempt_id, attempt_id, history_id),
         ).fetchall()
     )
 

@@ -1661,6 +1661,26 @@ def presented_item_state(value: stored_state.StoredWorkItemState) -> stored_stat
     return stored_state.StoredWorkItemState.READY if value == stored_state.StoredWorkItemState.INTAKE else value
 
 
+def _merge_readiness(
+    attempt: query_models.ItemStatusAttemptFacts | None,
+    verdict: query_models.ReviewVerdict,
+) -> query_models.MergeReadiness | None:
+    if attempt is None:
+        return None
+    match verdict:
+        case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision):
+            return query_models.ready_reviewed_merge_readiness(candidate_revision, attempt.base_revision)
+        case (
+            query_models.NoReviewVerdict()
+            | query_models.ReturnedForCorrectionVerdict()
+            | query_models.AcceptedAndContinuedVerdict()
+            | query_models.CheckpointAcceptedVerdict()
+        ):
+            return query_models.unreviewed_merge_readiness(attempt.base_revision)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def project_item_status(
     reader: ports.ItemStatusReader,
     artifacts: ports.ItemStatusArtifactReader,
@@ -1759,6 +1779,7 @@ def project_item_status(
         query_models.IntakeContext("original-context", item.next_action, item.notes),
         tuple(attempts),
         verdict,
+        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict),
         _project_closure(facts.closure),
         _project_selected_preparation_status(facts.preparation, now),
         board,

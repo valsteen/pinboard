@@ -303,6 +303,34 @@ def observe_candidate_checkout_identity(cwd: Path) -> tuple[str | None, str]:
     return branch, revision
 
 
+def resolve_local_ref_revision(cwd: Path, ref: str) -> str | None:
+    """Resolve one local Git ref to its commit SHA without network access or writes, or None if absent."""
+
+    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    value = result.stdout.strip()
+    return value if result.returncode == 0 and value else None
+
+
+def is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
+    """Return True when local Git records ancestor as an ancestor of descendant, without writes."""
+
+    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -> bytes:
     """Read an applicable binary patch independently of external drivers and presentation settings."""
     return _git_bytes(

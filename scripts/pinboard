@@ -22,6 +22,8 @@ check_runtime_entries() {
         'pinboard-claude-subagent-start|Claude SubagentStart|Claude startup' \
         'pinboard-claude-session-start|Claude SessionStart|Claude parent startup' \
         'pinboard-claude-pre-tool-use|Claude PreToolUse|Claude permission' \
+        'pinboard-claude-post-tool-use|Claude PostToolUse|Claude post-tool reminder' \
+        'pinboard-codex-post-tool-use|Codex PostToolUse|Codex post-tool reminder' \
         'pinboard-antigravity-session-start|Antigravity SessionStart|Antigravity startup' \
         'pinboard-antigravity-pre-tool-use|Antigravity PreToolUse|Antigravity permission'
     for runtime_row; do
@@ -300,6 +302,10 @@ case "$entry_name" in
         else
             printf '{"decision":"ask","reason":"Pinboard runtime is not prepared; Antigravity'"'"'s own approval settings decide."}\n'
         fi
+        exit 0
+        ;;
+    pinboard-claude-post-tool-use|pinboard-codex-post-tool-use)
+        # Non-blocking fail-open reminder: an unprepared runtime exits 0 silently without touching stdout or stderr.
         exit 0
         ;;
     *)

@@ -65,6 +65,8 @@ EXPECTED_ENTRY_POINTS: Final = {
     "pinboard-claude-subagent-start": "pinboard.claude_hook:main",
     "pinboard-claude-session-start": "pinboard.claude_hook:session_start_main",
     "pinboard-claude-pre-tool-use": "pinboard.claude_hook:pre_tool_use_main",
+    "pinboard-claude-post-tool-use": "pinboard.claude_hook:post_tool_use_main",
+    "pinboard-codex-post-tool-use": "pinboard.claude_hook:post_tool_use_main",
     "pinboard-antigravity-session-start": "pinboard.antigravity_hook:session_start_main",
     "pinboard-antigravity-pre-tool-use": "pinboard.antigravity_hook:pre_tool_use_main",
 }
@@ -109,6 +111,7 @@ class PluginManifest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     keywords: tuple[str, ...]
     skills: str
     mcp_servers: Literal["./mcp-codex.json"] = msgspec.field(name="mcpServers")
+    hooks: Literal["./hooks/codex-hooks.json"]
     interface: PluginInterface
 
 
@@ -192,6 +195,16 @@ class ClaudePermissionMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields
     hooks: Annotated[tuple[ClaudePermissionCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
 
 
+class ClaudePostToolUseCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    type: Literal["command"]
+    command: Literal['"${CLAUDE_PLUGIN_ROOT}/scripts/pinboard" --claude-post-tool-use']
+
+
+class ClaudePostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    matcher: Literal["Bash"]
+    hooks: Annotated[tuple[ClaudePostToolUseCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
+
+
 class ClaudeHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     session_start: Annotated[tuple[ClaudeParentStartupMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="SessionStart")
@@ -202,10 +215,33 @@ class ClaudeHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     pre_tool_use: Annotated[tuple[ClaudePermissionMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="PreToolUse")
     )
+    post_tool_use: Annotated[tuple[ClaudePostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
+        msgspec.field(name="PostToolUse")
+    )
 
 
 class ClaudeHookConfiguration(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     hooks: ClaudeHooks
+
+
+class CodexPostToolUseCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    type: Literal["command"]
+    command: Literal['"${CODEX_PLUGIN_ROOT}/scripts/pinboard" --codex-post-tool-use']
+
+
+class CodexPostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    matcher: Literal["Bash"]
+    hooks: Annotated[tuple[CodexPostToolUseCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
+
+
+class CodexHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    post_tool_use: Annotated[tuple[CodexPostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
+        msgspec.field(name="PostToolUse")
+    )
+
+
+class CodexHookConfiguration(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    hooks: CodexHooks
 
 
 class AntigravityPluginManifest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -372,6 +408,7 @@ def validate_plugin() -> None:
         raise ValueError("plugin interface identity or capabilities are invalid")
     if value.repository != "https://github.com/valsteen/pinboard" or value.homepage != f"{value.repository}#readme":
         raise ValueError("plugin repository or homepage is invalid")
+    msgspec.json.decode((ROOT / value.hooks).read_bytes(), type=CodexHookConfiguration)
 
 
 def validate_claude_plugin() -> None:

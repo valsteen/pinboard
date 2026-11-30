@@ -511,6 +511,7 @@ def _record_ready_review(
             reference.size_bytes,
             reference.accepted_revision,
         ),
+        query_models.ready_reviewed_merge_readiness(choice.candidate_revision, recorded.base_revision),
         bool(surfaces),
         "committed" if surfaces else "unchanged",
         "do-not-retry" if surfaces else "safe-to-repeat",
@@ -1126,6 +1127,7 @@ def _review_job(
         prepared.prior_checkpoint_package,
         prepared.review_round,
         prepared.return_contract,
+        query_models.unreviewed_merge_readiness(brief.base_revision),
         contracts.ReviewInvocation(
             "pinboard_review_job",
             contracts.ReviewStarterArguments(

@@ -766,6 +766,12 @@ class PluginPackagingTests(unittest.TestCase):
             (manifest_path, json.dumps({**manifest, "hooks": {}})),
             (manifest_path, json.dumps({**manifest, "hooks": None})),
             ("hooks/hooks.json", (ROOT / manifest["hooks"]).read_text(encoding="utf-8")),
+            (".codex-plugin/plugin.json", json.dumps({k: v for k, v in codex_manifest.items() if k != "hooks"})),
+            (".codex-plugin/plugin.json", json.dumps({**codex_manifest, "hooks": "./hooks/hooks.json"})),
+            ("hooks/codex-hooks.json", None),
+            ("hooks/codex-hooks.json", '{"hooks":{"PostToolUse":[]}}'),
+            ("hooks/claude-hooks.json", json.dumps({"hooks": {k: v for k, v in hooks.items() if k != "PostToolUse"}})),
+            ("hooks/claude-hooks.json", json.dumps({"hooks": {**hooks, "PostToolUse": []}})),
             ("mcp-codex.json", '{"mcpServers":{"pinboard":{"command":"sh","args":["--mcp"],"cwd":"."}}}'),
             (
                 "mcp-codex.json",

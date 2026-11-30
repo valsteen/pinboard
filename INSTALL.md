@@ -26,7 +26,9 @@ Start a Codex task in the repository where you want to use Pinboard and ask:
 
 > Set up Pinboard here and explain how I can use it from one task or several tasks.
 
-The plugin manifest selects `mcp-codex.json` at the plugin root. Codex resolves its `cwd` to that root and starts `sh ./scripts/pinboard --mcp`. The connected Pinboard tools take explicit project and work roots for each request; they do not use the client's current directory as a board selection.
+The plugin manifest selects `mcp-codex.json` at the plugin root and registers `hooks/codex-hooks.json`. Codex resolves its `cwd` to that root and starts `sh ./scripts/pinboard --mcp`. The connected Pinboard tools take explicit project and work roots for each request; they do not use the client's current directory as a board selection.
+
+Because the Codex plugin bundles `hooks/codex-hooks.json`, Codex may show a plugin hook trust prompt when installing or enabling Pinboard. That hook is a non-blocking, fail-open `PostToolUse` `Bash` reminder for `gh pr` and `git push` commands: it performs only read-only local `.pinboard` and local Git lookups (no network fetches, no writes) and injects a merge-readiness reminder only when `HEAD` is unreviewed or local `origin/main` moved past the reviewed base. It never blocks PR creation or alters shell permissions, and exits 0 silently outside Pinboard repositories or when the runtime is unprepared.
 
 Codex starts [runtime preparation](#the-launcher-says-runtime-preparation-is-required) through that MCP connection. If tools stay unavailable, see [reconnecting](#reconnect-when-pinboard-stays-unavailable).
 
@@ -120,7 +122,7 @@ Start Claude Code in the target project and ask it to set up Pinboard there. See
 
 Claude Code copies each installed version to `~/.claude/plugins/cache/pinboard/pinboard/<version>/`, where `<version>` is the plugin version with `+` written as `-`. `claude plugin list --json` reports the exact `installPath`. To use a local checkout as the marketplace source, run `claude plugin marketplace add /path/to/pinboard`.
 
-The Claude manifest selects `mcp-claude.json`. Claude expands `${CLAUDE_PLUGIN_ROOT}` in its command and invokes that root's `scripts/pinboard --mcp`, independent of the target project's current directory.
+The Claude manifest selects `mcp-claude.json` and `hooks/claude-hooks.json`. Claude expands `${CLAUDE_PLUGIN_ROOT}` in its command and invokes that root's `scripts/pinboard --mcp`, independent of the target project's current directory. In addition to startup attribution and Pinboard MCP tool approval, `hooks/claude-hooks.json` registers a non-blocking, fail-open `PostToolUse` `Bash` reminder on `gh pr` and `git push` commands that performs read-only local `.pinboard` and local Git lookups (no network or writes) and emits merge-readiness context only when `HEAD` is unreviewed or local `origin/main` moved past the reviewed base.
 
 ### Permissions
 

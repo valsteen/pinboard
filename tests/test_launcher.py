@@ -89,6 +89,8 @@ class LauncherTest(unittest.TestCase):
             ("--claude-subagent-start", "pinboard-claude-subagent-start"),
             ("--claude-session-start", "pinboard-claude-session-start"),
             ("--claude-pre-tool-use", "pinboard-claude-pre-tool-use"),
+            ("--claude-post-tool-use", "pinboard-claude-post-tool-use"),
+            ("--codex-post-tool-use", "pinboard-codex-post-tool-use"),
             ("--antigravity-session-start", "pinboard-antigravity-session-start"),
             ("--antigravity-pre-tool-use", "pinboard-antigravity-pre-tool-use"),
         ):
@@ -264,6 +266,8 @@ class LauncherTest(unittest.TestCase):
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-subagent-start"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-pre-tool-use"\n'
+            'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-post-tool-use"\n'
+            'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n'
         )
@@ -330,6 +334,13 @@ class LauncherTest(unittest.TestCase):
                     self.assertEqual(0, permission.returncode, permission.stderr)
                     self.assertEqual(decision, json.loads(permission.stdout)["decision"])
                     self.assertEqual("runtime-preparation-required", json.loads(permission.stderr)["status"])
+            self.assertEqual(before, tuple(sorted(root.rglob("*"))))
+            for selector in ("--claude-post-tool-use", "--codex-post-tool-use"):
+                with self.subTest(selector=selector):
+                    post_tool = self.run_launcher(launcher, selector, path="/usr/bin:/bin")
+                    self.assertEqual(0, post_tool.returncode)
+                    self.assertEqual("", post_tool.stdout)
+                    self.assertEqual("", post_tool.stderr)
             self.assertEqual(before, tuple(sorted(root.rglob("*"))))
             for argument in ("--prepare-runtime", "--mcp", "--claude-session-start", "--version", ""):
                 with self.subTest(argument=argument):
@@ -491,6 +502,8 @@ class LauncherTest(unittest.TestCase):
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-subagent-start"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-session-start"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-pre-tool-use"\n'
+                    'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-post-tool-use"\n'
+                    'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
                 )
@@ -651,6 +664,8 @@ class LauncherTest(unittest.TestCase):
                 "pinboard-claude-subagent-start",
                 "pinboard-claude-session-start",
                 "pinboard-claude-pre-tool-use",
+                "pinboard-claude-post-tool-use",
+                "pinboard-codex-post-tool-use",
                 "pinboard-antigravity-session-start",
                 "pinboard-antigravity-pre-tool-use",
             )
@@ -779,6 +794,8 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-subagent-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-pre-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-post-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )
@@ -812,6 +829,8 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-subagent-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-pre-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-post-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )
@@ -932,6 +951,8 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-subagent-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-pre-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-post-tool-use"\n'
+                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )

@@ -847,3 +847,87 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         fixture = self.native_fixture(self.checkpoint_fixture())
         with self.assertRaises(ToolError):
             fixture.call_native_tool(mcp_server.ITEM_STATUS_TOOL, {**self.roots(fixture), "item_id": "work-a"})
+
+    def test_merge_readiness_guidance_tracks_unreviewed_and_ready_states_across_tools(self) -> None:
+        fixture = self.native_fixture(self.checkpoint_fixture())
+        base = fixture.brief.base_revision
+
+        # return-for-correction invalidates prior review state and warns in continuation + item_status.
+        returned = self.transition(fixture, "return-for-correction:work-a-1", {"reason": "Fix edge case."})
+        self.assertIn("draft", str(returned["continuation"]).lower())
+        returned_status = self.json_object(returned["item_status"])
+        self.assertEqual("unreviewed", self.json_object(returned_status["merge_readiness"])["kind"])
+
+        # submit-review reports unreviewed candidate in both continuation and item_status.
+        (fixture.project / "tracked.txt").write_text("reviewed-head\n", encoding="utf-8")
+        observed = fixture.call_native_tool(
+            mcp_server.CANDIDATE_OBSERVE_TOOL, {**self.roots(fixture), "attempt_id": "work-a-1"}
+        )
+        candidate = observed["candidate"]
+        assert isinstance(candidate, str)
+        lease = self.native_attempt_acquire(fixture, "worker-reviewed")
+        submission = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+        submitted = self.transition_result(fixture, submission, {"candidate": candidate})
+        self.assertEqual("committed", submitted["status"], submitted)
+        self.assertIn("draft", str(submitted["continuation"]).lower())
+        submitted_readiness = self.json_object(self.json_object(submitted["item_status"])["merge_readiness"])
+        self.assertEqual("unreviewed", submitted_readiness["kind"])
+        self.assertEqual(base, submitted_readiness["base_revision"])
+
+        # Unstarted item has no merge_readiness.
+        ready_item_status = self.item_leaf(fixture, "work-c")
+        self.assertIsNone(ready_item_status["merge_readiness"])
+
+        # Commissioning a review job reports unreviewed merge_readiness.
+        review_job = fixture.call_advertised_tool(
+            mcp_server.REVIEW_JOB_TOOL,
+            {
+                **self.roots(fixture),
+                "review": {
+                    "kind": "initial",
+                    "attempt_id": "work-a-1",
+                    "candidate_revision": candidate,
+                    "runtime": "codex",
+                    "background": False,
+                },
+            },
+        )
+        self.assertEqual("ready", review_job["status"], review_job)
+        job_readiness = self.json_object(review_job["merge_readiness"])
+        self.assertEqual("unreviewed", job_readiness["kind"])
+        self.assertEqual(base, job_readiness["base_revision"])
+
+        # Recording a ready review surfaces ready-reviewed bound to exact (candidate_revision, base_revision).
+        recorded = self.record_ready(fixture, candidate)
+        self.assertEqual("recorded", recorded["status"], recorded)
+        recorded_readiness = self.json_object(recorded["merge_readiness"])
+        self.assertEqual("ready-reviewed", recorded_readiness["kind"])
+        self.assertEqual(candidate, recorded_readiness["candidate_revision"])
+        self.assertEqual(base, recorded_readiness["base_revision"])
+        self.assertIn(candidate, str(recorded_readiness["guidance"]))
+        self.assertIn(base, str(recorded_readiness["guidance"]))
+
+        # Item status agrees on ready-reviewed.
+        ready_status = self.item_leaf(fixture)
+        self.assertEqual(recorded_readiness, self.json_object(ready_status["merge_readiness"]))
+
+        # rebind-attempt warns in continuation and leaves item_status unreviewed.
+        self.return_for_review(fixture, "Rebind onto new branch.")
+        rebound_brief = replace_struct(fixture.brief, artifact_revision=2, branch="feature/work-a-rebound")
+        published = fixture.call_native_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {**self.roots(fixture), "brief": self.json_object(msgspec.json.decode(msgspec.json.encode(rebound_brief)))},
+        )
+        rebound = self.transition(
+            fixture,
+            "rebind-attempt:work-a-1",
+            {
+                "branch": rebound_brief.branch,
+                "base_revision": rebound_brief.base_revision,
+                "brief_artifact_ref_id": self.json_object(published["reference"])["artifact_ref_id"],
+            },
+        )
+        self.assertIn("draft", str(rebound["continuation"]).lower())
+        self.assertEqual(
+            "unreviewed", self.json_object(self.json_object(rebound["item_status"])["merge_readiness"])["kind"]
+        )

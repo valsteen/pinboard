@@ -10,6 +10,7 @@ _REVIEW_BASE_BREAKS = frozenset(
     {
         decision_models.ActionKind.RETURN_FOR_CORRECTION,
         decision_models.ActionKind.REBIND_ATTEMPT,
+        decision_models.ActionKind.REFRESH_BASE,
         decision_models.ActionKind.RESUME,
         decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE,
         decision_models.ActionKind.ACCEPT_CHECKPOINT,

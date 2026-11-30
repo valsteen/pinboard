@@ -539,6 +539,8 @@ def _review_round_selection(choice: contracts.ReviewLaunchChoice) -> review_oper
             )
         case contracts.AmendmentDeltaReviewChoice():
             return review_operations.AmendmentDeltaReviewSelection()
+        case contracts.MergeDeltaReviewChoice():
+            return review_operations.MergeDeltaReviewSelection(ArtifactRefId(choice.prior_candidate_review_ref_id))
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1064,6 +1066,7 @@ def _review_job(
     token.checkpoint()
     # Cancellation cannot turn an entered publication into an unchanged/replayable result.
     prepared = review_operations.prepare_review_job(
+        source_checkout,
         durable.work_root,
         store,
         ArtifactRepository(durable),
@@ -1126,6 +1129,7 @@ def _review_job(
         prepared.result_sha256,
         prepared.prior_checkpoint_package,
         prepared.review_round,
+        prepared.verification_packet,
         prepared.return_contract,
         query_models.unreviewed_merge_readiness(brief.base_revision),
         contracts.ReviewInvocation(

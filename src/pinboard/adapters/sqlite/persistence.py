@@ -51,6 +51,7 @@ from pinboard.adapters.sqlite.lifecycle import (
     read_current_definitions,
     read_held_attempt_ids,
     rebind_attempt,
+    refresh_base_attempt,
     replace_dependencies,
     set_attempt_state,
     set_item_state,
@@ -93,6 +94,7 @@ from pinboard.application.mutation_models import (
     OrderMutation,
     PreparationAuthorityMutation,
     ProposalCreationMutation,
+    RefreshBaseMutation,
     ReviewSubmissionMutation,
     StoredStateMutation,
     TransitionMutation,
@@ -159,6 +161,7 @@ def _transition_subjects(
             | decision_models.BlockAttemptChange(work_item_id=item, attempt=attempt)
             | decision_models.ResumeAttemptChange(work_item_id=item, attempt=attempt)
             | decision_models.ReviewSubmissionChange(work_item_id=item, attempt=attempt)
+            | decision_models.RefreshBaseChange(work_item_id=item, attempt=attempt)
             | decision_models.ReviewAcceptanceChange(work_item_id=item, attempt=attempt)
             | decision_models.ReviewReturnChange(work_item_id=item, attempt=attempt)
             | decision_models.AmendmentChange(work_item_id=item, attempt=attempt)
@@ -201,7 +204,11 @@ def _mutation_subjects(
             )
         case CancellationMutation(preview=preview):
             return (preview.item_id,), (() if preview.attempt is None else (preview.attempt.attempt_id,))
-        case TransitionMutation(decision=decision) | ReviewSubmissionMutation(decision=decision):
+        case (
+            TransitionMutation(decision=decision)
+            | ReviewSubmissionMutation(decision=decision)
+            | RefreshBaseMutation(decision=decision)
+        ):
             items, attempts = _transition_subjects(decision.change)
             return tuple(dict.fromkeys((*items, *(value.work_item_id for value in decision.released_holds)))), attempts
         case CheckpointAcceptanceMutation(decision=decision) | CompletionAcceptanceMutation(decision=decision):
@@ -294,6 +301,7 @@ def _committed_effect_ids(  # noqa: C901, PLR0912 - exhaustively projects every 
         case (
             TransitionMutation(decision=decision)
             | ReviewSubmissionMutation(decision=decision)
+            | RefreshBaseMutation(decision=decision)
             | CheckpointAcceptanceMutation(decision=decision)
             | CompletionAcceptanceMutation(decision=decision)
         ):
@@ -338,6 +346,7 @@ def _committed_effect_ids(  # noqa: C901, PLR0912 - exhaustively projects every 
                     | decision_models.BlockAttemptChange()
                     | decision_models.BlockWorkItemChange()
                     | decision_models.RebindAttemptChange()
+                    | decision_models.RefreshBaseChange()
                     | decision_models.ResumeAttemptChange()
                     | decision_models.ReviewSubmissionChange()
                     | decision_models.ReviewReturnChange()
@@ -509,6 +518,8 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
     connection: sqlite3.Connection,
     facts: _PersistenceFacts,
     mutation: TransitionMutation,
+    *,
+    refreshed_brief_id: ArtifactRefId | None,
 ) -> DecisionFailure[CommitFailureCode] | None:
     change = mutation.decision.change
     revision = mutation.receipt.project_revision
@@ -654,6 +665,18 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
             insert_supersessions(connection, mutation.receipt.history_id, change.supersessions)
+        case decision_models.RefreshBaseChange(authority_change=authority):
+            assert refreshed_brief_id is not None
+            if (failure := advance_item_revision(change.work_item_id)) is not None:
+                return failure
+            if (
+                failure := refresh_base_attempt(
+                    connection, facts.attempt(change.attempt), change, refreshed_brief_id, revision, now
+                )
+            ) is not None:
+                return failure
+            if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
+                return failure
         case decision_models.ResumeAttemptChange(
             work_item_id=item,
             item_before=item_before,
@@ -1127,7 +1150,7 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
         case OrderMutation(change=change):
             return _persist_order(connection, change)
         case TransitionMutation():
-            return _persist_transition(connection, facts, mutation)
+            return _persist_transition(connection, facts, mutation, refreshed_brief_id=None)
         case ReviewSubmissionMutation():
             accept_checkpoint_artifact(
                 connection,
@@ -1143,6 +1166,31 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
                 connection,
                 facts,
                 TransitionMutation(mutation.decision, mutation.receipt),
+                refreshed_brief_id=None,
+            )
+        case RefreshBaseMutation():
+            attempt_id = AttemptId(str(mutation.decision.action.capability.subject))
+            accept_checkpoint_artifact(
+                connection,
+                mutation.refreshed_brief,
+                mutation.refreshed_brief_id,
+                mutation.receipt.project_revision,
+                mutation.decision.receipt.decided_at,
+                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            )
+            accept_checkpoint_artifact(
+                connection,
+                mutation.candidate_snapshot,
+                mutation.candidate_snapshot_id,
+                mutation.receipt.project_revision,
+                mutation.decision.receipt.decided_at,
+                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            )
+            return _persist_transition(
+                connection,
+                facts,
+                TransitionMutation(mutation.decision, mutation.receipt),
+                refreshed_brief_id=mutation.refreshed_brief_id,
             )
         case CheckpointAcceptanceMutation():
             return _persist_checkpoint_acceptance(connection, facts, mutation)
@@ -1165,6 +1213,7 @@ def _mutation_released_holds(mutation: StoredStateMutation) -> tuple[decision_mo
         case (
             TransitionMutation(decision=decision)
             | ReviewSubmissionMutation(decision=decision)
+            | RefreshBaseMutation(decision=decision)
             | CheckpointAcceptanceMutation(decision=decision)
             | CompletionAcceptanceMutation(decision=decision)
         ):

@@ -51,6 +51,14 @@ class RebindAttemptInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fiel
     supersessions: tuple[AmendmentSupersessionPayload, ...] = ()
 
 
+class RefreshBaseInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Refresh a ready-reviewed review-state attempt onto a newer ancestor-descendant base with a clean commit candidate."""
+
+    new_base_revision: FullGitCommit
+    candidate: FullGitCommit
+    prior_candidate_review_ref_id: PositiveInt
+
+
 class ActivateInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     brief_artifact_ref_id: Annotated[int, msgspec.Meta(ge=1)]
 
@@ -386,6 +394,7 @@ type InputPayload = (
     | decision_batches.PauseDecisionsInput
     | decision_batches.ResolveDecisionsInput
     | RebindAttemptInputPayload
+    | RefreshBaseInputPayload
     | ActivateInputPayload
     | SubmitReviewInputPayload
     | DeclaredSubmitReviewInputPayload
@@ -449,6 +458,8 @@ def action_input_model(kind: decision_models.ActionKind) -> InputModel | None:  
             return ResumeInputPayload
         case decision_models.ActionKind.REBIND_ATTEMPT:
             return RebindAttemptInputPayload
+        case decision_models.ActionKind.REFRESH_BASE:
+            return RefreshBaseInputPayload
         case decision_models.ActionKind.REVISE_ITEM:
             return ReviseItemInputPayload
         case decision_models.ActionKind.SUBMIT_REVIEW:

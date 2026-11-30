@@ -1172,6 +1172,13 @@ def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
                 "mark it ready or invite merge until a fresh independent ready review covers the current head on the "
                 "current target base. "
             )
+        case decision_models.ActionKind.REFRESH_BASE:
+            return (
+                "Base refreshed in review state: prior ready review no longer covers the new head on the updated "
+                "target base; keep any open PR draft and do not mark it ready or invite merge until you commission "
+                "an independent focused delta review via pinboard_review_job with kind 'merge-delta' and record its "
+                "ready verdict. "
+            )
         case decision_models.ActionKind.ACCEPT_CHECKPOINT:
             return (
                 "Checkpoint accepted; the item remains open. If autonomous progression is already authorized, "

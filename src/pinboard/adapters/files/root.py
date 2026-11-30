@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, assert_never
+from typing import BinaryIO, Literal, assert_never
 
 from pinboard.adapters.files.errors import RootError, RootErrorCode
 from pinboard.adapters.files.file_io import (
@@ -104,6 +104,49 @@ class LandingRange:
 @dataclass(frozen=True, slots=True)
 class LandingRangeUnavailable:
     message: str
+
+
+type BranchInterdiffStatus = Literal[
+    "matches-mechanical-merge",
+    "diverges-from-mechanical-merge",
+    "manual-conflict-resolution",
+]
+type MergeDeltaUnavailableReason = Literal[
+    "unresolvable-revision",
+    "base-unchanged",
+    "non-linear-base",
+    "git-unavailable",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class MergeDeltaFacts:
+    """Lock-free local Git merge-delta analysis between a prior reviewed candidate and a base-refreshed candidate."""
+
+    old_base: str
+    new_base: str
+    old_candidate: str
+    new_candidate: str
+    clean_auto_merge: bool
+    auto_merge_tree: str
+    conflict_paths: tuple[str, ...]
+    overlapping_files: tuple[str, ...]
+    branch_interdiff_status: BranchInterdiffStatus
+    interdiff_files: tuple[str, ...]
+    target_commit_count: int
+    target_commits: tuple[str, ...]
+    target_files: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MergeDeltaUnavailable:
+    """Why local Git merge-delta analysis could not be computed for the given revisions."""
+
+    reason: MergeDeltaUnavailableReason
+    message: str
+
+
+type MergeDeltaObservation = MergeDeltaFacts | MergeDeltaUnavailable
 
 
 def _verify_checkout_directory_links(cwd: Path, code: RootErrorCode) -> None:
@@ -225,10 +268,15 @@ def _git_text(cwd: Path, *arguments: str) -> str:
 
 
 def _git_bytes(cwd: Path, *arguments: str, unavailable_message: str) -> bytes:
+    return _git_bytes_env(cwd, None, *arguments, unavailable_message=unavailable_message)
+
+
+def _git_bytes_env(cwd: Path, env: dict[str, str] | None, *arguments: str, unavailable_message: str) -> bytes:
     _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
     result = subprocess.run(
         ["git", *arguments],
         cwd=cwd,
+        env=env,
         capture_output=True,
         check=False,
     )
@@ -504,6 +552,210 @@ def observe_reviewed_diff_at_target(cwd: Path, target: str, diff: bytes) -> Targ
                 RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE,
                 applied.stderr.decode(errors="replace").strip() or f"Cannot check the reviewed diff at '{resolved}'.",
             )
+
+
+def _diff_name_only(cwd: Path, env: dict[str, str] | None, left: str, right: str) -> tuple[str, ...]:
+    raw = _git_bytes_env(
+        cwd,
+        env,
+        "--no-optional-locks",
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        left,
+        right,
+        unavailable_message=f"Cannot diff '{left}' against '{right}'.",
+    )
+    return tuple(sorted({os.fsdecode(path) for path in raw.split(b"\0") if path}))
+
+
+def _resolve_merge_delta_revisions(
+    cwd: Path,
+    *,
+    old_base: str,
+    new_base: str,
+    old_candidate: str,
+    new_candidate: str,
+) -> tuple[str, str, str, str] | MergeDeltaUnavailable:
+    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    resolved: list[str] = []
+    for label, rev in (
+        ("prior base", old_base),
+        ("new base", new_base),
+        ("prior candidate", old_candidate),
+        ("new candidate", new_candidate),
+    ):
+        commit = resolve_local_ref_revision(cwd, rev)
+        if commit is None:
+            return MergeDeltaUnavailable("unresolvable-revision", f"Cannot resolve local commit for {label} '{rev}'.")
+        resolved.append(commit)
+    resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = resolved
+    if resolved_old_base == resolved_new_base:
+        return MergeDeltaUnavailable(
+            "base-unchanged", f"New base '{resolved_new_base}' is identical to prior base '{resolved_old_base}'."
+        )
+    if not is_ancestor(cwd, resolved_old_base, resolved_new_base):
+        return MergeDeltaUnavailable(
+            "non-linear-base",
+            f"New base '{resolved_new_base}' does not descend from prior base '{resolved_old_base}'.",
+        )
+    return resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate
+
+
+def _run_merge_tree_delta(
+    cwd: Path,
+    resolved_old_base: str,
+    resolved_new_base: str,
+    resolved_old_candidate: str,
+    resolved_new_candidate: str,
+) -> tuple[bool, str, tuple[str, ...], tuple[str, ...]] | MergeDeltaUnavailable:
+    common_objects = _resolve_git_common_directory(cwd) / "objects"
+    existing_alternates = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
+    alternates = f"{common_objects}{os.pathsep}{existing_alternates}" if existing_alternates else str(common_objects)
+    with tempfile.TemporaryDirectory(prefix="pinboard-merge-delta-") as directory:
+        temp_objects = Path(directory) / "objects"
+        temp_objects.mkdir()
+        environment = {
+            **os.environ,
+            "GIT_OBJECT_DIRECTORY": str(temp_objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternates,
+        }
+        merged = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                f"--merge-base={resolved_old_base}",
+                resolved_new_base,
+                resolved_old_candidate,
+            ],
+            cwd=cwd,
+            env=environment,
+            capture_output=True,
+            check=False,
+        )
+        if merged.returncode not in (0, 1):
+            return MergeDeltaUnavailable(
+                "git-unavailable",
+                merged.stderr.decode(errors="replace").strip() or "git merge-tree failed.",
+            )
+        parts = merged.stdout.split(b"\0")
+        auto_merge_tree = parts[0].decode().strip() if parts else ""
+        if not auto_merge_tree:
+            return MergeDeltaUnavailable("git-unavailable", "git merge-tree returned no tree identity.")
+        clean_auto_merge = merged.returncode == 0
+        conflict_paths: tuple[str, ...] = ()
+        if not clean_auto_merge:
+            conflict_set: set[str] = set()
+            for entry in parts[1:]:
+                if not entry:
+                    break
+                conflict_set.add(os.fsdecode(entry))
+            conflict_paths = tuple(sorted(conflict_set))
+        interdiff_files = _diff_name_only(cwd, environment, auto_merge_tree, resolved_new_candidate)
+    return clean_auto_merge, auto_merge_tree, conflict_paths, interdiff_files
+
+
+def observe_merge_delta(
+    cwd: Path,
+    *,
+    old_base: str,
+    new_base: str,
+    old_candidate: str,
+    new_candidate: str,
+) -> MergeDeltaObservation:
+    """Compute lock-free local Git merge-delta facts without writing to .git/objects, index, or worktree."""
+
+    try:
+        revisions = _resolve_merge_delta_revisions(
+            cwd,
+            old_base=old_base,
+            new_base=new_base,
+            old_candidate=old_candidate,
+            new_candidate=new_candidate,
+        )
+        if isinstance(revisions, MergeDeltaUnavailable):
+            return revisions
+        resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = revisions
+        merged = _run_merge_tree_delta(
+            cwd, resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate
+        )
+        if isinstance(merged, MergeDeltaUnavailable):
+            return merged
+        clean_auto_merge, auto_merge_tree, conflict_paths, interdiff_files = merged
+        branch_interdiff_status: BranchInterdiffStatus
+        if not clean_auto_merge:
+            branch_interdiff_status = "manual-conflict-resolution"
+        elif not interdiff_files:
+            branch_interdiff_status = "matches-mechanical-merge"
+        else:
+            branch_interdiff_status = "diverges-from-mechanical-merge"
+        target_files = _diff_name_only(cwd, None, resolved_old_base, resolved_new_base)
+        branch_files = set(_diff_name_only(cwd, None, resolved_old_base, resolved_old_candidate))
+        overlapping_files = tuple(sorted(set(target_files) & branch_files))
+        log_raw = _git_bytes(
+            cwd,
+            "--no-optional-locks",
+            "log",
+            "--format=%H %s",
+            f"{resolved_old_base}..{resolved_new_base}",
+            unavailable_message=f"Cannot read target commits '{resolved_old_base}..{resolved_new_base}'.",
+        )
+        target_commits = tuple(line for line in log_raw.decode(errors="replace").splitlines() if line)
+        return MergeDeltaFacts(
+            resolved_old_base,
+            resolved_new_base,
+            resolved_old_candidate,
+            resolved_new_candidate,
+            clean_auto_merge,
+            auto_merge_tree,
+            conflict_paths,
+            overlapping_files,
+            branch_interdiff_status,
+            interdiff_files,
+            len(target_commits),
+            target_commits,
+            target_files,
+        )
+    except (RootError, OSError) as error:
+        return MergeDeltaUnavailable("git-unavailable", str(error))
+
+
+def observe_checkout_candidate_match(
+    cwd: Path,
+    *,
+    expected_branch: str,
+    candidate: str,
+    preimage_revision: str,
+    diff: bytes,
+    excluded_untracked_paths: tuple[str, ...],
+) -> tuple[str | None, str | None, bool]:
+    """Read-only checkout inspection reporting (branch, head, matches_candidate) without mutating Git state."""
+
+    try:
+        branch, head = observe_candidate_checkout_identity(cwd)
+        if branch != expected_branch:
+            return branch, head, False
+        if candidate.startswith("working-tree-state-sha256:"):
+            if head != preimage_revision:
+                return branch, head, False
+            current = read_working_tree_candidate(cwd)
+            matches = (
+                working_tree_identity(current.preimage_revision, diff) == candidate
+                and candidate_diffs_match(diff, current.diff)
+                and not (set(read_untracked_paths(cwd)) - set(excluded_untracked_paths))
+            )
+            return branch, head, matches
+        matches = head == candidate and not _has_unexcluded_changes(_working_tree_status(cwd), excluded_untracked_paths)
+        return branch, head, matches
+    except RootError, OSError:
+        return None, None, False
 
 
 def read_current_head_candidate(

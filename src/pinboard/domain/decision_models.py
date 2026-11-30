@@ -108,6 +108,7 @@ class ActionKind(Enum):
     RECORD_AMENDMENT = "record-amendment"
     RECORD_REPLACEMENT = "record-replacement"
     REBIND_ATTEMPT = "rebind-attempt"
+    REFRESH_BASE = "refresh-base"
     REPORT_BLOCKER = "report-blocker"
     RESUME = "resume"
     RETURN_FOR_CORRECTION = "return-for-correction"
@@ -428,6 +429,19 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
                 "acquisition.",
                 requires_recorded_route=True,
             )
+        case ActionKind.REFRESH_BASE:
+            return ActionSemantics(
+                "Refresh a ready-reviewed review-state attempt onto a newer ancestor-descendant base with a clean "
+                "commit candidate.",
+                LifecycleEffect.CHANGES_LIFECYCLE,
+                (Role.PROJECT,),
+                ActionSubjectKind.ATTEMPT,
+                ActionLifecyclePrecondition.REVIEW_ATTEMPT,
+                "Publish the base-refreshed brief and new candidate snapshot, update base revision, brief reference "
+                "and protected candidate while remaining in review, fence prior worker authority, and invalidate "
+                "prior ready coverage.",
+                requires_recorded_route=True,
+            )
         case ActionKind.RESUME:
             return ActionSemantics(
                 "Restore paused or blocked work once what it waits for is resolved and its dependencies are clear.",
@@ -648,6 +662,12 @@ class RebindAttemptAction:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshBaseAction:
+    capability: MutationActionCapability[AttemptId]
+    kind: ActionKind = field(init=False, default=ActionKind.REFRESH_BASE)
+
+
+@dataclass(frozen=True, slots=True)
 class ReportBlockerAction:
     capability: MutationActionCapability[AttemptId]
     kind: ActionKind = field(init=False, default=ActionKind.REPORT_BLOCKER)
@@ -695,6 +715,7 @@ type LifecycleAction = (
     | PauseAction
     | RejectProposalAction
     | RebindAttemptAction
+    | RefreshBaseAction
     | RecordAmendmentAction
     | RecordReplacementAction
     | ResumeAction
@@ -715,6 +736,7 @@ type NonCheckpointTransitionAction = (
     | PauseAction
     | RejectProposalAction
     | RebindAttemptAction
+    | RefreshBaseAction
     | RecordAmendmentAction
     | RecordReplacementAction
     | ResumeAction
@@ -748,6 +770,7 @@ type LiveAttemptAction = (
     | DispatchAction
     | PauseAction
     | RebindAttemptAction
+    | RefreshBaseAction
     | RecordAmendmentAction
     | ReturnForCorrectionAction
     | ReviewCandidateAction
@@ -827,6 +850,12 @@ class RebindAttemptCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class RefreshBaseCommand:
+    action: RefreshBaseAction
+    value: work_models.RefreshBaseInput
+
+
+@dataclass(frozen=True, slots=True)
 class SubmitReviewCommand:
     action: SubmitReviewAction
     value: work_models.SubmitReviewInput | work_models.DeclaredSubmitReviewInput
@@ -880,7 +909,9 @@ class RejectProposalCommand:
     value: work_models.ReasonInput
 
 
-type ArtifactSensitiveCommand = AcceptCheckpointCommand | CoveredCompleteCommand | SubmitReviewCommand
+type ArtifactSensitiveCommand = (
+    AcceptCheckpointCommand | CoveredCompleteCommand | RefreshBaseCommand | SubmitReviewCommand
+)
 type DirectTransitionCommand = (
     AcceptReviewAndContinueCommand
     | ActivateCommand
@@ -908,6 +939,7 @@ type NonCheckpointTransitionCommand = (
     | CompleteCommand
     | CloseCommand
     | RebindAttemptCommand
+    | RefreshBaseCommand
     | ResumeCommand
     | SubmitReviewCommand
     | ReturnForCorrectionCommand
@@ -1031,6 +1063,18 @@ class ReviewSubmissionChange:
     attempt: AttemptId
     protected_candidate_after: CandidateId
     candidate_observed_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshBaseChange:
+    work_item_id: WorkItemId
+    attempt: AttemptId
+    new_base_revision: str
+    prior_candidate: CandidateId
+    protected_candidate_after: CandidateId
+    prior_candidate_review_ref_id: ArtifactRefId
+    candidate_observed_at: datetime
+    authority_change: AttemptAuthorityChange | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1162,6 +1206,7 @@ type NonCheckpointDecisionChange = (
     | BlockAttemptChange
     | BlockWorkItemChange
     | RebindAttemptChange
+    | RefreshBaseChange
     | ResumeAttemptChange
     | ReviewSubmissionChange
     | ReviewReturnChange

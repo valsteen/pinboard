@@ -352,7 +352,7 @@ def _read_review_event(
         FROM transition_history
         WHERE project_revision <= ?
           AND ((subject_id = ? AND action_kind IN (
-                  'submit-review', 'return-for-correction', 'accept-review-and-continue',
+                  'submit-review', 'refresh-base', 'return-for-correction', 'accept-review-and-continue',
                   'accept-checkpoint', 'rebind-attempt'))
                OR (subject_id = ? AND action_kind = 'activate'))
         ORDER BY project_revision DESC
@@ -366,6 +366,7 @@ def _read_review_event(
                 rebound = True
             case (
                 decision_models.ActionKind.SUBMIT_REVIEW
+                | decision_models.ActionKind.REFRESH_BASE
                 | decision_models.ActionKind.RETURN_FOR_CORRECTION
                 | decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
                 | decision_models.ActionKind.ACCEPT_CHECKPOINT
@@ -1684,6 +1685,42 @@ def rebind_attempt(
             ),
         ),
         "The targeted attempt rebind is stale.",
+    )
+
+
+def refresh_base_attempt(
+    connection: sqlite3.Connection,
+    current: stored_state.StoredAttempt,
+    change: decision_models.RefreshBaseChange,
+    brief_artifact_ref_id: ArtifactRefId,
+    revision: int,
+    now: datetime,
+) -> DecisionFailure[StaleWriteCode] | None:
+    return require_one_changed_row(
+        connection.execute(
+            """
+            UPDATE attempts
+            SET base_revision = ?, brief_artifact_ref_id = ?, candidate_revision = ?,
+                candidate_recorded_at = ?, subject_revision = ?, updated_at = ?
+            WHERE attempt_id = ? AND item_id = ? AND state = ? AND subject_revision = ?
+                AND base_revision = ? AND candidate_revision = ?
+            """,
+            (
+                change.new_base_revision,
+                brief_artifact_ref_id,
+                str(change.protected_candidate_after),
+                change.candidate_observed_at.isoformat(),
+                revision,
+                now.isoformat(),
+                change.attempt,
+                change.work_item_id,
+                work_models.AttemptState.REVIEW.value,
+                current.subject_revision,
+                current.base_revision,
+                str(change.prior_candidate),
+            ),
+        ),
+        "The targeted attempt base refresh is stale.",
     )
 
 

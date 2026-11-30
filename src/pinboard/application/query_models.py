@@ -343,6 +343,7 @@ def continuation_action_identity(action: decision_models.LiveAttemptAction) -> C
             | decision_models.DispatchAction()
             | decision_models.PauseAction()
             | decision_models.RebindAttemptAction()
+            | decision_models.RefreshBaseAction()
             | decision_models.RecordAmendmentAction()
             | decision_models.ReturnForCorrectionAction()
             | decision_models.ReviewCandidateAction()
@@ -829,6 +830,7 @@ class ConsumedTransitionReceipt:
 
 type ReviewActionKind = Literal[
     decision_models.ActionKind.SUBMIT_REVIEW,
+    decision_models.ActionKind.REFRESH_BASE,
     decision_models.ActionKind.RETURN_FOR_CORRECTION,
     decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE,
     decision_models.ActionKind.ACCEPT_CHECKPOINT,

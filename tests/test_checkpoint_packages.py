@@ -974,8 +974,15 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
         self.assertEqual(3, receipt_reads.call_count)
         self.assertTrue(git_calls.call_args_list)
+        allowed_git_prefixes = (
+            ["rev-parse", "--path-format=absolute"],
+            ["rev-parse", "--verify"],
+            ["symbolic-ref", "--quiet"],
+            ["--no-optional-locks", "status"],
+        )
         self.assertTrue(
-            all(call.args[0][1:3] == ["rev-parse", "--path-format=absolute"] for call in git_calls.call_args_list)
+            all(call.args[0][1:3] in allowed_git_prefixes for call in git_calls.call_args_list),
+            [call.args[0] for call in git_calls.call_args_list],
         )
 
     def package_failure_codes(self, fixture: AcceptedPackageFixture) -> tuple[str, str]:

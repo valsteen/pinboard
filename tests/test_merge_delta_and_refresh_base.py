@@ -19,7 +19,13 @@ from tests.support import JsonObject
 
 
 def _git(cwd: Path, *args: str) -> str:
-    completed = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    completed = subprocess.run(
+        ["git", "-c", "user.name=Pinboard Tests", "-c", "user.email=pinboard@example.invalid", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     return completed.stdout.strip()
 
 

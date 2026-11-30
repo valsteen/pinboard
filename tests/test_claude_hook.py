@@ -46,7 +46,13 @@ def _run_post_tool_use(payload: bytes, argv: list[str] | None = None) -> tuple[i
 def _commit_change(project: Path, filename: str, content: str, message: str) -> str:
     (project / filename).write_text(content, encoding="utf-8")
     subprocess.run(["git", "add", filename], cwd=project, check=True, capture_output=True, text=True)
-    subprocess.run(["git", "commit", "-m", message], cwd=project, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Pinboard Tests", "-c", "user.email=pinboard@example.invalid", "commit", "-m", message],
+        cwd=project,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=project, check=True, capture_output=True, text=True
     ).stdout.strip()

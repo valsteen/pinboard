@@ -770,6 +770,14 @@ class PluginPackagingTests(unittest.TestCase):
             (".codex-plugin/plugin.json", json.dumps({**codex_manifest, "hooks": "./hooks/hooks.json"})),
             ("hooks/codex-hooks.json", None),
             ("hooks/codex-hooks.json", '{"hooks":{"PostToolUse":[]}}'),
+            (
+                "hooks/codex-hooks.json",
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}]}}',
+            ),
+            (
+                "hooks/codex-hooks.json",
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}],"Stop":[]}}',
+            ),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {k: v for k, v in hooks.items() if k != "PostToolUse"}})),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {**hooks, "PostToolUse": []}})),
             ("mcp-codex.json", '{"mcpServers":{"pinboard":{"command":"sh","args":["--mcp"],"cwd":"."}}}'),

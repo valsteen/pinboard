@@ -67,6 +67,7 @@ EXPECTED_ENTRY_POINTS: Final = {
     "pinboard-claude-pre-tool-use": "pinboard.claude_hook:pre_tool_use_main",
     "pinboard-claude-post-tool-use": "pinboard.claude_hook:post_tool_use_main",
     "pinboard-codex-post-tool-use": "pinboard.claude_hook:post_tool_use_main",
+    "pinboard-codex-stop": "pinboard.claude_hook:codex_stop_main",
     "pinboard-antigravity-session-start": "pinboard.antigravity_hook:session_start_main",
     "pinboard-antigravity-pre-tool-use": "pinboard.antigravity_hook:pre_tool_use_main",
 }
@@ -234,10 +235,20 @@ class CodexPostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields
     hooks: Annotated[tuple[CodexPostToolUseCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
 
 
+class CodexStopCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    type: Literal["command"]
+    command: Literal['"${CODEX_PLUGIN_ROOT}/scripts/pinboard" --codex-stop']
+
+
+class CodexStopMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    hooks: Annotated[tuple[CodexStopCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
+
+
 class CodexHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     post_tool_use: Annotated[tuple[CodexPostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="PostToolUse")
     )
+    stop: Annotated[tuple[CodexStopMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = msgspec.field(name="Stop")
 
 
 class CodexHookConfiguration(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

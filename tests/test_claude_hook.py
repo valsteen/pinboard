@@ -112,6 +112,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             "gh pr create --draft --title test",
             "git push -u origin feature/work-a",
             f"git -C {fixture.project} push origin feature/work-a",
+            f"git -C{fixture.project} push origin feature/work-a",
         ):
             with self.subTest(command=command):
                 cwd = fixture.project.parent if "-C" in command else fixture.project
@@ -193,3 +194,167 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("ready-reviewed", self.json_object(status["merge_readiness"])["kind"])
+
+
+def _codex_stop_payload(
+    cwd: Path,
+    last_assistant_message: str | None,
+    *,
+    stop_hook_active: bool = False,
+) -> bytes:
+    return json.dumps(
+        {
+            "session_id": "codex-session-1",
+            "cwd": str(cwd),
+            "hook_event_name": "Stop",
+            "stop_hook_active": stop_hook_active,
+            "last_assistant_message": last_assistant_message,
+            "extra_host_field": "ignored",
+        }
+    ).encode("utf-8")
+
+
+def _run_codex_stop(payload: bytes, argv: list[str] | None = None) -> tuple[int, str, str]:
+    stdin = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with (
+        patch.object(sys, "argv", argv or ["pinboard-codex-stop"]),
+        patch.object(sys, "stdin", stdin),
+        redirect_stdout(stdout),
+        redirect_stderr(stderr),
+    ):
+        code = claude_hook.codex_stop_main()
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class CodexStopHookTest(CheckpointPackageSupport):
+    def test_active_and_review_attempts_block_once_with_flat_decision_and_reason(self) -> None:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
+
+        # In review state (checkpoint_fixture starts in review) with a status-only reply:
+        review_payload = _codex_stop_payload(
+            fixture.project,
+            "Checkpoint 1 review is recorded. Next step is checkpoint acceptance.",
+        )
+        code, stdout, stderr = _run_codex_stop(review_payload)
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        raw = json.loads(stdout)
+        self.assertEqual({"decision", "reason"}, set(raw))
+        self.assertEqual("block", raw["decision"])
+        self.assertNotIn("hookSpecificOutput", raw)
+        self.assertIn("work-a-1", raw["reason"])
+        self.assertIn("review", raw["reason"])
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+        # Max-once-per-turn guard: stop_hook_active=True always exits 0 silently.
+        second_payload = _codex_stop_payload(
+            fixture.project,
+            "Checkpoint 1 review is recorded.",
+            stop_hook_active=True,
+        )
+        self.assertEqual((0, "", ""), _run_codex_stop(second_payload))
+
+        # Return to active state and verify active attempt also blocks once on status-only reply.
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active for Stop hook check."},
+        )
+        active_payload = _codex_stop_payload(
+            fixture.project,
+            "Returned work-a-1 to active state.",
+        )
+        code, stdout, stderr = _run_codex_stop(active_payload)
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=claude_hook.CodexStopOutput)
+        self.assertEqual("block", decoded.decision)
+        self.assertIn("active", decoded.reason)
+
+    def test_questions_waiting_statements_paused_blocked_and_non_pinboard_exit_zero_silently(self) -> None:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+
+        for message in (
+            None,
+            "   ",
+            "Should I proceed to Checkpoint 2?",
+            "Status updated; waiting for your go-ahead.",
+            "Awaiting your decision on the architecture trade-off.",
+            "Your call on option A or B.",
+            "Let me know how you want to proceed.",
+            "Please confirm before merging.",
+            "I need your approval before I proceed.",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    (0, "", ""),
+                    _run_codex_stop(_codex_stop_payload(fixture.project, message)),
+                )
+
+        # Malformed JSON, extra argv, and non-Pinboard directories fail open silently.
+        with tempfile.TemporaryDirectory() as directory:
+            non_repo = Path(directory)
+            for payload, argv in (
+                (_codex_stop_payload(non_repo, "Done with step 1."), None),
+                (b"not-json", None),
+                (b'{"cwd":"/tmp"}', None),
+                (_codex_stop_payload(fixture.project, "Done."), ["pinboard-codex-stop", "--extra"]),
+            ):
+                with self.subTest(payload=payload[:32], argv=argv):
+                    self.assertEqual((0, "", ""), _run_codex_stop(payload, argv=argv))
+
+        # Paused with a pending decision batch allows stop silently.
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active before pausing."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, "pause:work-a-1"),
+            {
+                "schema": "pinboard-pause-decisions/v1",
+                "reason": "Need human decision.",
+                "decisions": [
+                    {
+                        "decision_id": "d1",
+                        "question": "Pick approach?",
+                        "options": ["Option A", "Option B"],
+                        "recommendation": "Option A",
+                        "unblocks": "Proceed",
+                        "deferral_cost": "Blocks delivery",
+                    }
+                ],
+            },
+        )
+        self.assertEqual("committed", paused["status"], paused)
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(_codex_stop_payload(fixture.project, "Paused work-a-1.")),
+        )
+
+        # Blocked attempt also allows stop silently (use a fresh fixture in active state).
+        blocked_fixture = self.checkpoint_fixture()
+        _link_default_board(blocked_fixture)
+        returned_for_block = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active before blocking."},
+        )
+        self.assertEqual("committed", returned_for_block["status"], returned_for_block)
+        blocked = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "block:work-a-1"),
+            {"unblocker": {"kind": "outside-condition", "condition": "External CI outage."}},
+        )
+        self.assertEqual("committed", blocked["status"], blocked)
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(_codex_stop_payload(blocked_fixture.project, "Blocked work-a-1.")),
+        )

@@ -24,6 +24,7 @@ pinboard-claude-session-start = "pinboard.claude_hook:session_start_main"
 pinboard-claude-pre-tool-use = "pinboard.claude_hook:pre_tool_use_main"
 pinboard-claude-post-tool-use = "pinboard.claude_hook:post_tool_use_main"
 pinboard-codex-post-tool-use = "pinboard.claude_hook:post_tool_use_main"
+pinboard-codex-stop = "pinboard.claude_hook:codex_stop_main"
 pinboard-antigravity-session-start = "pinboard.antigravity_hook:session_start_main"
 pinboard-antigravity-pre-tool-use = "pinboard.antigravity_hook:pre_tool_use_main"
 

@@ -6,6 +6,7 @@ from typing import assert_never
 
 import msgspec
 
+from pinboard.adapters.sqlite.authority import read_preparation_authority_statuses
 from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids
 from pinboard.adapters.sqlite.dependencies import DependencyRow, read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -521,8 +522,8 @@ class RoadmapItemRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     queue_position: int | None
 
 
-def read_roadmap(connection: sqlite3.Connection) -> roadmap.Facts:
-    """Read initiative history, live/unassigned items and selected member dependency closure with batched keys."""
+def read_roadmap(connection: sqlite3.Connection, now: datetime) -> roadmap.Facts:
+    """Read initiative history, live/unassigned items, preparation authority, and selected member dependency closure with batched keys."""
     project_row = connection.execute("SELECT revision FROM project_meta WHERE singleton = 1").fetchone()
     if project_row is None:
         raise StorageError(StorageErrorCode.INVALID_STATE, "Project metadata is missing.")
@@ -573,6 +574,12 @@ def read_roadmap(connection: sqlite3.Connection) -> roadmap.Facts:
         )
     )
     held = read_item_unblockers(connection, live)
+    preparable = tuple(
+        item.item_id
+        for item in items.values()
+        if item.state in {stored_state.StoredWorkItemState.INTAKE, stored_state.StoredWorkItemState.READY}
+    )
+    preparations = read_preparation_authority_statuses(connection, preparable)
     replacements, dispositions = read_current_replacements(connection, live)
     disposition_by_relation = {(value.affected_item, value.relation_revision): value for value in dispositions}
     unresolved = {
@@ -598,6 +605,12 @@ def read_roadmap(connection: sqlite3.Connection) -> roadmap.Facts:
                         tuple(dependencies.get(item.item_id, ())),
                         item.queue_position,
                         item.item_id in started,
+                        roadmap.is_preparing(
+                            item.state,
+                            None if (preparation := preparations.get(item.item_id)) is None else preparation.status,
+                            None if preparation is None else preparation.expires_at,
+                            now,
+                        ),
                         held.get(item.item_id),
                         unresolved.get(item.item_id),
                     )

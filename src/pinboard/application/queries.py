@@ -895,6 +895,7 @@ def _project_current_items(
     snapshot = facts.snapshot
     definitions = {value.work_item_id: value.definition for value in snapshot.definitions}
     proposals, prerequisite_proposals = _proposal_maps(facts.proposals)
+    preparations = {value.work_item_id: value for value in facts.preparations}
 
     return tuple(
         _project_overview_item(
@@ -906,7 +907,7 @@ def _project_current_items(
             snapshot.accepted_checkpoints,
             proposals,
             prerequisite_proposals,
-            None,
+            preparations.get(item.work_item_id),
             snapshot.current_replacement(item.work_item_id),
             None
             if (replacement := snapshot.current_replacement(item.work_item_id)) is None
@@ -1362,7 +1363,7 @@ def project_board_portfolio(
 def project_live_portfolio(
     facts: query_models.LivePortfolioFacts, history: query_models.BoardHistoryFacts, now: datetime
 ) -> query_models.BoardPortfolio:
-    """Project the board from the live read, which never carries preparation authority."""
+    """Project the board from the live read, including live items' preparation authority evaluated at ``now``."""
 
     updated_at = {str(item_id): value for item_id, value in facts.item_updated_at}
     items = _project_current_items(facts, now)

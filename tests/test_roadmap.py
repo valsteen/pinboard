@@ -65,6 +65,7 @@ class RoadmapTest(unittest.TestCase):
                 tuple(WorkItemId(value) for value in prerequisites),
                 None if identity in completed else position,
                 False,
+                False,
                 work_models.WaitingForItemsToFinish(tuple(WorkItemId(value) for value in prerequisites))
                 if identity == "b" and identity not in completed
                 else None,
@@ -247,6 +248,7 @@ class RoadmapTest(unittest.TestCase):
             (),
             None,
             False,
+            False,
             None,
             None,
         )
@@ -272,3 +274,21 @@ class RoadmapTest(unittest.TestCase):
         self.assertIn(b"Missing prerequisite", renderer.render(value)[1])
         self.assertIn(b"Cyclic or invalid", renderer.render(value)[1])
         self.assertEqual(facts.items, keyboard.items)
+
+    def test_preparing_status_renders_in_unheld_and_held_roadmap_cards(self) -> None:
+        facts = self.facts(frozenset())
+        preparing_items = tuple(
+            replace(item, preparing=True) if item.item_id in {WorkItemId("o"), WorkItemId("b")} else item
+            for item in facts.items
+        )
+        markdown, html = renderer.render(roadmap.project(replace(facts, items=preparing_items)))
+        text = markdown.decode("utf-8")
+        page = html.decode("utf-8")
+        self.assertIn("- [o](items/o.md) · ready · preparing · Remaining wave 1", text)
+        self.assertIn("ready · preparing · Remaining wave 1", page)
+        self.assertIn("- [b](items/b.md) · ", text)
+        self.assertIn(" · preparing\n  Dependency order: Remaining wave 4", text)
+        self.assertIn("Recorded state: blocked · preparing · Dependency order: Remaining wave 4", page)
+        # Non-preparing item omits preparing.
+        self.assertIn("- [p](items/p.md) · ready · Remaining wave 1", text)
+        self.assertNotIn("[p](items/p.md) · ready · preparing", text)

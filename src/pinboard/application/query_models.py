@@ -51,7 +51,7 @@ class RecentReceiptFacts:
 
 @dataclass(frozen=True, slots=True)
 class LivePortfolioFacts:
-    """Live items with direct dependency reasons and open attempts; no authority, receipts, or artifacts.
+    """Live items with direct dependency reasons, open attempts, and preparation authority; no attempt authority, receipts, or artifacts.
 
     Each live item's stored record-change time comes from its item row, so the board shows when things changed without
     reading transition receipts or the project record.
@@ -59,6 +59,7 @@ class LivePortfolioFacts:
 
     snapshot: LedgerSnapshot
     proposals: tuple[stored_state.StoredProposal, ...]
+    preparations: tuple[PreparationAuthorityStatus, ...]
     item_updated_at: tuple[tuple[WorkItemId, datetime], ...]
 
 

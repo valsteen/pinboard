@@ -111,7 +111,7 @@ class WorkStore(Protocol):
         self, source_item: WorkItemId, replacement_item: WorkItemId | None
     ) -> obligation_coverage.CoverageFacts: ...
 
-    def read_roadmap(self) -> roadmap.Projection: ...
+    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
 
     def read_cancellation_preview(self, item_id: WorkItemId) -> cancellation_models.CancellationPreview | None: ...
 
@@ -299,10 +299,10 @@ class ParallelPreviewReader(Protocol):
 class BoardRecordReader(Protocol):
     """Read the live portfolio and the selected records its board cards show, in one SQLite read transaction.
 
-    Beyond live items and their direct dependency reasons, the read selects, for open attempts only, the current
-    brief references, the receipts at their subject revisions, their checkpoint acceptances and, for review-state
-    attempts, their candidate snapshot references, plus every accepted definition revision of each live item. It
-    reads no artifact bytes or files and no other retained history.
+    Beyond live items, their direct dependency reasons, and live preparation authority statuses, the read selects, for
+    open attempts only, the current brief references, the receipts at their subject revisions, their checkpoint
+    acceptances and, for review-state attempts, their candidate snapshot references, plus every accepted definition
+    revision of each live item. It reads no artifact bytes or files and no other retained history.
     """
 
     def read_board_records(self, now: datetime) -> query_models.LiveBoardRecords: ...
@@ -317,13 +317,13 @@ class CandidateReviewReferenceReader(Protocol):
 
 
 class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
-    def read_roadmap(self) -> roadmap.Projection: ...
+    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
 
     """The SQLite reads a composed board refresh needs: its selected records, then keyed ready-review references."""
 
 
 class BoardReader(Protocol):
-    def read_roadmap(self) -> roadmap.Projection: ...
+    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
 
     """Read the composed board for one refresh; called under the board lock."""
 

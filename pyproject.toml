@@ -105,6 +105,9 @@ unknown-variable-type = "error"
 [tool.ty.environment]
 python-version = "3.15"
 
+[tool.ty.project-manager]
+project = "uv"
+
 [tool.ty.src]
 include = ["src", "tests", "docs/how_it_works", "scripts/check_duplication.py", "scripts/check_raising_arms.py", "scripts/verify.py", "evals"]
 respect-ignore-files = false
@@ -114,19 +117,20 @@ all = "error"
 # Optional soundness rules reject Any/Unknown from library typing and inference.
 # https://docs.astral.sh/ty/reference/rules/#unsound-assignment
 # https://docs.astral.sh/ty/reference/rules/#unsound-return
-# https://docs.astral.sh/ty/reference/rules/#unsound-yield
 # msgspec schema typing: https://github.com/msgspec/msgspec/issues/682
 # ty empty collection inference: https://github.com/astral-sh/ty/issues/4697
-# ty empty frozenset inference: https://github.com/astral-sh/ty/issues/4294
-# shortcut: optional soundness checks stay off; reconsider when upstream typing
-# and inference can express the existing validated boundaries without duplicate validation.
-# Opt in by replacing the corresponding ignore values with these error values:
-# unsound-assignment = "error"
-# unsound-return = "error"
-# unsound-yield = "error"
+# unsound-yield is enforced globally via all = "error"; unsound-return is enforced
+# on src/** below and ignored outside src/**; unsound-assignment stays ignored until
+# upstream typing and inference can express existing validated boundaries without
+# duplicate validation.
 unsound-assignment = "ignore"
 unsound-return = "ignore"
-unsound-yield = "ignore"
+
+[[tool.ty.overrides]]
+include = ["src/**"]
+
+[tool.ty.overrides.rules]
+unsound-return = "error"
 
 [tool.ty.analysis]
 respect-type-ignore-comments = false
@@ -154,6 +158,6 @@ dev = [
     "pyyaml>=6.0.3",
     "pyrefly>=1.5.0",
     "ruff>=0.17.5",
-    "ty>=0.0.104",
+    "ty>=1.0.0",
     "markdown-it-py>=4.3.0",
 ]

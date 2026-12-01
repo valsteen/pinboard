@@ -56,11 +56,13 @@ def select_by_ids(
     """Read selected keys in bounded batches; query contains one ``{ids}`` slot."""
 
     selected = tuple(dict.fromkeys(ids))
-    return tuple(
-        row
-        for group in batched(selected, 400, strict=False)
-        for row in connection.execute(query.format(ids=", ".join("?" for _ in group)), group).fetchall()
-    )
+    rows: list[sqlite3.Row] = []
+    for group in batched(selected, 400, strict=False):
+        for row in connection.execute(query.format(ids=", ".join("?" for _ in group)), group).fetchall():
+            if not isinstance(row, sqlite3.Row):
+                raise TypeError("SQLite connection must use sqlite3.Row as its row_factory.")
+            rows.append(row)
+    return tuple(rows)
 
 
 def stale_write(message: str) -> DecisionFailure[StaleWriteCode]:

@@ -37,11 +37,20 @@ def nest_record_text(text: str, indent: str) -> str:
     accepted bytes. Single-line text is returned unchanged.
     """
 
-    first, *rest = _RECORD_LINE_BREAK.split(text)
-    breaks_and_lines = zip(rest[::2], rest[1::2], strict=True)
-    return first + "".join(
-        f"{line_break}{indent}{line}" if line else line_break for line_break, line in breaks_and_lines
-    )
+    parts: list[str] = []
+    cursor = 0
+    for match in _RECORD_LINE_BREAK.finditer(text):
+        line = text[cursor : match.start()]
+        if cursor > 0 and line:
+            parts.append(indent)
+        parts.append(line)
+        parts.append(match.group(0))
+        cursor = match.end()
+    tail = text[cursor:]
+    if cursor > 0 and tail:
+        parts.append(indent)
+    parts.append(tail)
+    return "".join(parts)
 
 
 def _encoded_record(value: msgspec.Struct) -> bytes:

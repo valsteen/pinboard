@@ -173,6 +173,16 @@ def decode_candidate_snapshot(value: bytes) -> CandidateSnapshot:
         )
     except msgspec.DecodeError:
         decoded = msgspec.json.decode(value, type=WorkingTreeCandidateSnapshot | CommitCandidateSnapshot, strict=True)
+    if not isinstance(
+        decoded,
+        (
+            DeclaredWorkingTreeCandidateSnapshot,
+            DeclaredCommitCandidateSnapshot,
+            WorkingTreeCandidateSnapshot,
+            CommitCandidateSnapshot,
+        ),
+    ):
+        raise msgspec.ValidationError("candidate snapshot has an unsupported shape")
     if canonical_candidate_snapshot_bytes(decoded) != value:
         raise ValueError("candidate snapshot is not canonical")
     return decoded

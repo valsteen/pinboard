@@ -22,12 +22,14 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files import views as views_module
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
+from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.files.views import derive_expected_view_bytes, rebuild_facts, refresh_facts
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
+    authority_operations,
     definition_compatibility,
     ports,
     query_models,
@@ -42,7 +44,7 @@ from pinboard.cli.entrypoint import main
 from pinboard.domain import decision_models, history, initiatives, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import work_item_definition_digest
-from pinboard.domain.identifiers import AttemptId, HistoryId, HostId, ProposalId, TaskId, WorkItemId
+from pinboard.domain.identifiers import AttemptId, HistoryId, HostId, LeaseId, ProposalId, TaskId, WorkItemId
 from pinboard.domain.proposal_models import CreateProposalOperation, ProposalIntake
 from pinboard.mcp import contracts as mcp_contracts
 from pinboard.mcp import execution as mcp_execution
@@ -63,6 +65,7 @@ from tests.support import (
     loaded_board_history,
     test_definition,
     with_definition_dependencies,
+    work_root_durable,
 )
 from tests.test_item_status_facts import ItemLifecycleSupport
 
@@ -346,8 +349,8 @@ class _GatedBoard:
         self.read = read
         self.release = release
 
-    def read_roadmap(self) -> roadmap.Projection:
-        return self.board.read_roadmap()
+    def read_roadmap(self, now: datetime) -> roadmap.Projection:
+        return self.board.read_roadmap(now)
 
     def read_board(self, now: datetime) -> query_models.BoardPortfolio:
         facts = self.board.read_board(now)
@@ -358,7 +361,8 @@ class _GatedBoard:
 
 
 class _FixedBoard:
-    def read_roadmap(self) -> roadmap.Projection:
+    def read_roadmap(self, now: datetime) -> roadmap.Projection:
+        del now
         return roadmap.project(roadmap.Facts(0, (), (), frozenset(), ()))
 
     """A board reader returning one already projected board, for presentation tests."""
@@ -1401,8 +1405,10 @@ class BoardHistoryTest(ItemLifecycleSupport):
         self.assertEqual(len(before_statements), len(after_statements))
         keyed = [value for value in after_statements if "artifact_key = '" in value]
         self.assertEqual(1, len(keyed), keyed)
-        self.assertTrue({"transition_history", "artifact_refs", "work_item_definition_revisions"} <= tables)
-        self.assertNotIn("preparation_leases", tables)
+        self.assertTrue(
+            {"transition_history", "artifact_refs", "work_item_definition_revisions", "preparation_leases"} <= tables
+        )
+        self.assertNotIn("attempt_leases", tables)
         records = fixture.store.read_board_records(LATER).records
         self.assertEqual(["work-a-1"], [str(value.attempt_id) for value in records.attempts])
         self.assertTrue(
@@ -1787,6 +1793,138 @@ class BoardHistoryTest(ItemLifecycleSupport):
         retained = self.condition(fixture)
         self.assertEqual(("returned", "Retained reason."), (retained["kind"], retained["text"]))
         self.assert_board_parity(fixture)
+
+    def test_preparation_authority_drives_board_and_roadmap_preparing_status_with_validation_parity(self) -> None:
+        fixture = self.checkpoint_fixture()
+        item_id = WorkItemId("work-c")
+        acquired_at = SQLITE_NOW
+        expires_at = acquired_at + timedelta(minutes=30)
+
+        def assert_parity_at(now: datetime) -> tuple[str, str, str, str]:
+            refresh = work_views.refresh(work_root_durable(fixture.work), fixture.store, AffectedViews((), (), ()), now)
+            self.assertIsNone(refresh.warning)
+            view_root = fixture.work / "views"
+            live_bytes = {
+                name: (view_root / name).read_bytes()
+                for name in ("board.md", "board.html", "roadmap.md", "roadmap.html")
+            }
+            rebuilt = rebuild_facts(
+                fixture.store.read_all_generated_view_facts(now),
+                fixture.work,
+                {},
+                board_reader(fixture.work, fixture.store),
+                now,
+            )
+            self.assertIsNone(rebuilt.warning)
+            for name, expected in live_bytes.items():
+                self.assertEqual(expected, (view_root / name).read_bytes(), name)
+            state = fixture.store.validated_snapshot()
+            expected = derive_expected_view_bytes(
+                state,
+                {},
+                loaded_board_history(fixture.work, state),
+                now=now,
+            )
+            for name, content in live_bytes.items():
+                self.assertEqual(expected.views[name], content, name)
+            return (
+                live_bytes["board.md"].decode("utf-8"),
+                live_bytes["board.html"].decode("utf-8"),
+                live_bytes["roadmap.md"].decode("utf-8"),
+                live_bytes["roadmap.html"].decode("utf-8"),
+            )
+
+        def assert_not_preparing_at(now: datetime) -> None:
+            board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(now)
+            self.assertNotIn(("work-c", "ready"), _markdown_groups(board_md)["In progress"])
+            self.assertIn(("work-c", "ready"), _markdown_groups(board_md)["Ready"])
+            self.assertNotIn("Preparing:", board_md)
+            page = _page_data(board_html)
+            self.assertEqual(("paused", "review", "active", "ready", "blocked"), page.states)
+            work_c = next(item for item in page.items if item.item_id == "work-c")
+            self.assertEqual(("ready", "Ready", None), (work_c.state, work_c.group, work_c.preparation))
+            self.assertNotIn("preparing", roadmap_md)
+            self.assertNotIn("preparing", roadmap_html)
+
+        # Absent lease: work-c is under Ready with no preparing indicator.
+        assert_not_preparing_at(acquired_at)
+
+        # Active non-expired preparation lease: work-c moves to In progress with explicit preparing status.
+        started = expect_success(
+            authority_operations.start_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                task_id=TaskId("prep-task-1"),
+                host_id=HostId("prep-host"),
+                lease_id=LeaseId("prep-lease-1"),
+                acquired_at=acquired_at,
+                expires_at=expires_at,
+            )
+        )
+        board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(acquired_at + timedelta(minutes=5))
+        self.assertIn(("work-c", "ready"), _markdown_groups(board_md)["In progress"])
+        self.assertNotIn(("work-c", "ready"), _markdown_groups(board_md)["Ready"])
+        self.assertIn(f"  - Preparing: prep-task-1 on prep-host, lease expires {_utc_label(expires_at)}", board_md)
+        page = _page_data(board_html)
+        self.assertEqual(("paused", "review", "active", "ready", "blocked"), page.states)
+        work_c = next(item for item in page.items if item.item_id == "work-c")
+        self.assertEqual(
+            (
+                "ready",
+                "In progress",
+                views_module._BoardPagePreparation("prep-task-1", "prep-host", _utc_instant(expires_at)),
+            ),
+            (work_c.state, work_c.group, work_c.preparation),
+        )
+        assert isinstance(work_c.standing, views_module._BoardPageNextStep)
+        self.assertIn("Preparation is in progress", work_c.standing.text)
+        self.assertIn('item.preparation ? "preparing" : item.state', board_html)
+        self.assertIn(
+            'item.preparation ? ["preparing", item.preparation.task_id, item.preparation.host_id] : []', board_html
+        )
+        self.assertIn("ready · preparing", roadmap_md)
+        self.assertIn("ready · preparing", roadmap_html)
+
+        # Expired lease (boundary expires_at == now and after): returns to Ready with no preparing indicator.
+        for expired_now in (expires_at, expires_at + timedelta(seconds=1)):
+            assert_not_preparing_at(expired_now)
+
+        # Released lease: stays under Ready with no preparing indicator even before prior expiry.
+        expect_success(
+            authority_operations.release_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                lease_id=started.authority.lease_id,
+                generation=started.authority.generation,
+                released_at=acquired_at + timedelta(minutes=10),
+            )
+        )
+        assert_not_preparing_at(acquired_at + timedelta(minutes=11))
+
+        # Revoked lease: acquire a second generation, revoke it, verify no preparing indicator.
+        second = expect_success(
+            authority_operations.start_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                task_id=TaskId("prep-task-2"),
+                host_id=HostId("prep-host"),
+                lease_id=LeaseId("prep-lease-2"),
+                acquired_at=acquired_at + timedelta(minutes=12),
+                expires_at=acquired_at + timedelta(minutes=42),
+            )
+        )
+        expect_success(
+            authority_operations.revoke_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                lease_id=second.authority.lease_id,
+                generation=second.authority.generation,
+                revoked_at=acquired_at + timedelta(minutes=13),
+                actor_task_id=TaskId("coordinator"),
+                actor_host_id=HostId("local"),
+            )
+        )
+        assert_not_preparing_at(acquired_at + timedelta(minutes=14))
 
 
 if __name__ == "__main__":

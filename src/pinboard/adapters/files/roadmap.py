@@ -138,19 +138,20 @@ def render(projection: roadmap.Projection) -> tuple[bytes, bytes]:  # noqa: C901
             "Intentionally off-roadmap" if item_id in off_roadmap else _placement(projection.placements.get(item_id))
         )
         shared = " · Shared across initiatives" if appearances.get(item_id, 0) > 1 else ""
+        preparing = " · preparing" if item.preparing else ""
         target = f"items/{quote(item_id, safe='')}.md"
         hold = projection.holds.get(item_id)
         if hold is None:
-            text.append(f"- [{item.title}]({target}) · {item.state.value} · {position}{shared}")
+            text.append(f"- [{item.title}]({target}) · {item.state.value}{preparing} · {position}{shared}")
             page.append(
-                f'<article><strong>{_link(target, item.title)}</strong><p class="muted">{escape(item.state.value + " · " + position + shared)}</p>'
+                f'<article><strong>{_link(target, item.title)}</strong><p class="muted">{escape(item.state.value + preparing + " · " + position + shared)}</p>'
             )
         else:
             # A held item states what it waits for; its dependency order is context, never the hold itself.
-            text.append(f"- [{item.title}]({target}) · {_hold_markdown(hold.parts)}{shared}")
+            text.append(f"- [{item.title}]({target}) · {_hold_markdown(hold.parts)}{preparing}{shared}")
             text.append(f"  Dependency order: {position}")
             page.append(
-                f'<article><strong>{_link(target, item.title)}</strong><p>{_hold_html(hold.parts)}</p><p class="muted">{escape("Recorded state: " + item.state.value + " · Dependency order: " + position + shared)}</p>'
+                f'<article><strong>{_link(target, item.title)}</strong><p>{_hold_html(hold.parts)}</p><p class="muted">{escape("Recorded state: " + item.state.value + preparing + " · Dependency order: " + position + shared)}</p>'
             )
         if item.dependencies:
             labels = tuple(

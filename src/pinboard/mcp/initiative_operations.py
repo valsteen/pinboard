@@ -53,7 +53,7 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
         )
     store = common.compose_store(durable)
     if isinstance(request, contracts.Roadmap):
-        return _roadmap_result(store.read_roadmap())
+        return _roadmap_result(store.read_roadmap(datetime.now(UTC)))
     if isinstance(request, contracts.Read):
         initiative_id = models.InitiativeId(request.initiative_id)
         value = store.read_initiative(initiative_id)

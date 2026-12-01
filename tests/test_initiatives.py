@@ -4,6 +4,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
@@ -19,13 +20,14 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import compact_queue, move_item_state_count
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import initiative_records, project_export, roadmap, stored_state
+from pinboard.application import authority_operations, initiative_records, project_export, roadmap, stored_state
 from pinboard.application import initiatives as initiative_application
 from pinboard.cli import work_views
 from pinboard.domain import initiatives
-from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
+from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, work_root_durable
 from tests.test_proposals import proposal
@@ -651,7 +653,7 @@ class InitiativeTest(CheckpointPackageSupport):
         )
         self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-a"})
         self.mutate(fixture, "member-remove", {"expected_revision": 2, "item_id": "work-a", "reason": hostile})
-        projection = fixture.store.read_roadmap()
+        projection = fixture.store.read_roadmap(SQLITE_NOW)
         markdown, html = roadmap_files.render(projection)
         self.assertIn(hostile.encode(), markdown)
         self.assertNotIn(b"<img", html)
@@ -670,8 +672,8 @@ class InitiativeTest(CheckpointPackageSupport):
                     for index in range(1000)
                 ),
             )
-        self.assertEqual(projection, fixture.store.read_roadmap())
-        self.assertNotIn(b"unrelated-archive", roadmap_files.render(fixture.store.read_roadmap())[1])
+        self.assertEqual(projection, fixture.store.read_roadmap(SQLITE_NOW))
+        self.assertNotIn(b"unrelated-archive", roadmap_files.render(fixture.store.read_roadmap(SQLITE_NOW))[1])
 
     def test_shared_terminal_member_removal_and_readdition_use_single_item_identity(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -710,11 +712,11 @@ class InitiativeTest(CheckpointPackageSupport):
             move_item_state_count(
                 connection, stored_state.StoredWorkItemState.REVIEW, stored_state.StoredWorkItemState.DONE
             )
-        value = SQLiteWorkStore(fixture.work / "state.sqlite3").read_roadmap()
+        value = SQLiteWorkStore(fixture.work / "state.sqlite3").read_roadmap(SQLITE_NOW)
         self.assertEqual(1, value.totals.delivered)
         self.assertEqual(2, roadmap_files.render(value)[0].count(b"](items/work-a.md)"))
         self.assertEqual((), next(item.dependencies for item in value.facts.items if item.item_id == "work-a"))
-        self.assertEqual(value, roadmap.from_state(fixture.store.validated_snapshot()))
+        self.assertEqual(value, roadmap.from_state(fixture.store.validated_snapshot(), SQLITE_NOW))
         code, output, error = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, code, (output, error))
         code, output, error = self.run_cli(*fixture.common, "validate", "--json")
@@ -723,15 +725,15 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual(
             "committed", self.mutate(fixture, "member-remove", {"expected_revision": 2, "item_id": "work-a"})["status"]
         )
-        self.assertEqual(1, fixture.store.read_roadmap().totals.delivered)
+        self.assertEqual(1, fixture.store.read_roadmap(SQLITE_NOW).totals.delivered)
         self.assertEqual(
             "committed", self.mutate(fixture, "member-add", {"expected_revision": 3, "item_id": "work-a"})["status"]
         )
-        self.assertEqual(1, fixture.store.read_roadmap().totals.delivered)
+        self.assertEqual(1, fixture.store.read_roadmap(SQLITE_NOW).totals.delivered)
         self.assertEqual(
             "committed", self.mutate(fixture, "member-add", {"expected_revision": 4, "item_id": "work-b"})["status"]
         )
-        reloaded = fixture.store.read_roadmap()
+        reloaded = fixture.store.read_roadmap(SQLITE_NOW)
         self.assertEqual((1, 1), (reloaded.totals.delivered, reloaded.totals.superseded))
         self.assertEqual(3, len(self.read(fixture).memberships))
         self.assertIsNotNone(self.read(fixture).memberships[0].removed)
@@ -768,7 +770,7 @@ class InitiativeTest(CheckpointPackageSupport):
     def test_older_refresh_cannot_overwrite_newer_snapshot(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.create(fixture)
-        old_revision = fixture.store.read_roadmap().facts.project_revision
+        old_revision = fixture.store.read_roadmap(SQLITE_NOW).facts.project_revision
         snapshot_read, release, second_started = Event(), Event(), Event()
         real_render = roadmap_files.render
 
@@ -828,7 +830,7 @@ class InitiativeTest(CheckpointPackageSupport):
             return connection
 
         with patch("pinboard.adapters.sqlite.store.open_database", side_effect=opened):
-            fixture.store.read_roadmap()
+            fixture.store.read_roadmap(SQLITE_NOW)
         baseline = len(statements)
         with fixture.store.write() as transaction:
             connection = transaction.connection
@@ -843,7 +845,103 @@ class InitiativeTest(CheckpointPackageSupport):
             self.assertTrue(any("initiative_active_member" in str(tuple(row)) for row in plan))
         statements.clear()
         with patch("pinboard.adapters.sqlite.store.open_database", side_effect=opened):
-            value = fixture.store.read_roadmap()
+            value = fixture.store.read_roadmap(SQLITE_NOW)
         self.assertEqual(baseline, len(statements))
         self.assertFalse(any(item.item_id.startswith("query-archive-") for item in value.facts.items))
         self.assertLess(baseline, 25)
+
+    def test_roadmap_preparing_matches_from_state_across_preparation_lease_states_and_keeps_mcp_schema(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.create(fixture)
+        self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-c"})
+        item_id = WorkItemId("work-c")
+        acquired_at = SQLITE_NOW
+        expires_at = acquired_at + timedelta(minutes=30)
+
+        def item_preparing(projection: roadmap.Projection) -> bool:
+            return next(item.preparing for item in projection.facts.items if item.item_id == item_id)
+
+        # Absent lease.
+        live = fixture.store.read_roadmap(acquired_at)
+        self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), acquired_at), live)
+        self.assertFalse(item_preparing(live))
+
+        # Active non-expired lease.
+        started = expect_success(
+            authority_operations.start_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                task_id=TaskId("prep-task"),
+                host_id=HostId("local"),
+                lease_id=LeaseId("prep-lease-roadmap-1"),
+                acquired_at=acquired_at,
+                expires_at=expires_at,
+            )
+        )
+        active_now = acquired_at + timedelta(minutes=5)
+        live = fixture.store.read_roadmap(active_now)
+        self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), active_now), live)
+        self.assertTrue(item_preparing(live))
+        markdown, html = roadmap_files.render(live)
+        self.assertIn(b"ready \xc2\xb7 preparing", markdown)
+        self.assertIn(b"ready \xc2\xb7 preparing", html)
+
+        # MCP roadmap operation succeeds and preserves RoadmapItem schema without adding preparing.
+        mcp_roadmap = self.operation(fixture, "roadmap", {})
+        self.assertEqual("ok", mcp_roadmap["status"])
+        mcp_items = self.json_array(mcp_roadmap["items"])
+        mcp_work_c = next(
+            self.json_object(entry) for entry in mcp_items if self.json_object(entry)["item_id"] == "work-c"
+        )
+        self.assertNotIn("preparing", mcp_work_c)
+
+        # Expired lease (at and after expires_at).
+        for expired_now in (expires_at, expires_at + timedelta(seconds=1)):
+            live = fixture.store.read_roadmap(expired_now)
+            self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), expired_now), live)
+            self.assertFalse(item_preparing(live))
+
+        # Released lease.
+        expect_success(
+            authority_operations.release_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                lease_id=started.authority.lease_id,
+                generation=started.authority.generation,
+                released_at=acquired_at + timedelta(minutes=10),
+            )
+        )
+        live = fixture.store.read_roadmap(acquired_at + timedelta(minutes=11))
+        self.assertEqual(
+            roadmap.from_state(fixture.store.validated_snapshot(), acquired_at + timedelta(minutes=11)), live
+        )
+        self.assertFalse(item_preparing(live))
+
+        # Revoked lease.
+        second = expect_success(
+            authority_operations.start_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                task_id=TaskId("prep-task-2"),
+                host_id=HostId("local"),
+                lease_id=LeaseId("prep-lease-roadmap-2"),
+                acquired_at=acquired_at + timedelta(minutes=12),
+                expires_at=acquired_at + timedelta(minutes=42),
+            )
+        )
+        expect_success(
+            authority_operations.revoke_preparation_authority(
+                fixture.store,
+                work_item_id=item_id,
+                lease_id=second.authority.lease_id,
+                generation=second.authority.generation,
+                revoked_at=acquired_at + timedelta(minutes=13),
+                actor_task_id=TaskId("coordinator"),
+                actor_host_id=HostId("local"),
+            )
+        )
+        live = fixture.store.read_roadmap(acquired_at + timedelta(minutes=14))
+        self.assertEqual(
+            roadmap.from_state(fixture.store.validated_snapshot(), acquired_at + timedelta(minutes=14)), live
+        )
+        self.assertFalse(item_preparing(live))

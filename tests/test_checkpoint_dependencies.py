@@ -24,7 +24,7 @@ from pinboard.domain.ledger import LedgerSnapshot
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
-from tests.support import JsonObject, JsonValue
+from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 from tests.test_work_item_definitions import definition
 from tests.work_brief_support import work_c_brief
@@ -179,9 +179,9 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         )
         self.assertEqual("after-checkpoint", self.json_object(self.json_array(preview["launchable"])[0])["item_id"])
         self.assertEqual("after-campaign", self.json_object(self.json_array(preview["excluded"])[0])["item_id"])
-        layout = fresh.read_roadmap()
+        layout = fresh.read_roadmap(SQLITE_NOW)
         self.assertEqual(roadmap.Wave(1), layout.placements[WorkItemId("after-checkpoint")])
-        self.assertEqual(roadmap.from_state(state), layout)
+        self.assertEqual(roadmap.from_state(state, SQLITE_NOW), layout)
         view = (fixture.work / "views/items/after-checkpoint.md").read_text()
         self.assertIn("Dependency eligibility: yes", view)
         self.assertIn(f"Checkpoint {checkpoint} accepted", view)
@@ -227,7 +227,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(0, retained["after-checkpoint"]["unsatisfied_dependency_count"])
         self.assertEqual(1, retained["after-campaign"]["unsatisfied_dependency_count"])
         self.assertEqual(1, retained["after-next"]["unsatisfied_dependency_count"])
-        after_cancel = fresh.read_roadmap()
+        after_cancel = fresh.read_roadmap(SQLITE_NOW)
         self.assertEqual(roadmap.Wave(1), after_cancel.placements[WorkItemId("after-checkpoint")])
         self.assertIsInstance(after_cancel.placements[WorkItemId("after-campaign")], roadmap.Blocked)
         before = fresh.validated_snapshot()

@@ -3,11 +3,12 @@
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 from typing import assert_never
 
 from pinboard.application import stored_state, unblockers
-from pinboard.domain import initiatives, work_models
+from pinboard.domain import authority_models, initiatives, work_models
 from pinboard.domain.identifiers import WorkItemId
 
 
@@ -19,8 +20,25 @@ class Item:
     dependencies: tuple[work_models.Dependency, ...]
     queue_position: int | None
     started: bool
+    preparing: bool
     unblocker: work_models.Unblocker | None
     unresolved_replacement: WorkItemId | None
+
+
+def is_preparing(
+    state: stored_state.StoredWorkItemState,
+    lease_status: authority_models.PreparationLeaseStatus | None,
+    expires_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """True when an intake or ready item holds an active non-expired preparation lease at ``now``."""
+
+    return (
+        state in {stored_state.StoredWorkItemState.INTAKE, stored_state.StoredWorkItemState.READY}
+        and lease_status == authority_models.PreparationLeaseStatus.ACTIVE
+        and expires_at is not None
+        and expires_at > now
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +247,7 @@ def item_order(value: Item | stored_state.StoredWorkItem) -> tuple[bool, int, st
     return value.queue_position is None, value.queue_position or 0, value.item_id
 
 
-def from_state(state: stored_state.StoredWorkState) -> Projection:
+def from_state(state: stored_state.StoredWorkState, now: datetime) -> Projection:
     definitions: dict[WorkItemId, stored_state.ItemDefinitionRevision] = {}
     for revision in state.lifecycle.definition_revisions:
         current = definitions.get(revision.item_id)
@@ -245,6 +263,7 @@ def from_state(state: stored_state.StoredWorkState) -> Projection:
     started = frozenset(
         attempt.item_id for attempt in state.lifecycle.attempts if attempt.state != work_models.AttemptState.DONE
     )
+    preparations = {lease.item_id: lease for lease in state.authority.preparation_leases}
     held = {value.item_id: value.unblocker for value in state.lifecycle.unblockers}
     unresolved = unblockers.stored_unresolved_replacements(state.replacements)
     pending = list(selected)
@@ -270,6 +289,12 @@ def from_state(state: stored_state.StoredWorkState) -> Projection:
                     tuple(dependencies.get(item.item_id, ())) if is_unfinished(item.state) else (),
                     item.queue_position,
                     item.item_id in started,
+                    is_preparing(
+                        item.state,
+                        None if (lease := preparations.get(item.item_id)) is None else lease.state,
+                        None if lease is None else lease.expires_at,
+                        now,
+                    ),
                     held.get(item.item_id),
                     unresolved.get(item.item_id),
                 )

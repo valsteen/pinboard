@@ -470,7 +470,7 @@ def _read_overview_proposals(
 def _read_live_portfolio_facts(
     connection: sqlite3.Connection, snapshot: LedgerSnapshot
 ) -> query_models.LivePortfolioFacts:
-    """Add the live items' stored change times to one live snapshot."""
+    """Add live items' stored change times and preparation authority statuses to one live snapshot."""
 
     item_times = tuple(
         decode_row(row, _ItemUpdatedAtRow)
@@ -478,9 +478,13 @@ def _read_live_portfolio_facts(
             "SELECT item_id, updated_at FROM work_items WHERE queue_position IS NOT NULL ORDER BY queue_position"
         ).fetchall()
     )
+    preparations = read_preparation_authority_statuses(connection, tuple(item.work_item_id for item in snapshot.items))
     return query_models.LivePortfolioFacts(
         snapshot,
         _read_overview_proposals(connection, snapshot),
+        tuple(
+            preparation for item in snapshot.items if (preparation := preparations.get(item.work_item_id)) is not None
+        ),
         tuple((row.item_id, row.updated_at) for row in item_times),
     )
 
@@ -925,11 +929,11 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
-    def read_roadmap(self) -> roadmap.Projection:
+    def read_roadmap(self, now: datetime) -> roadmap.Projection:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return roadmap.project(initiative_storage.read_roadmap(connection))
+                return roadmap.project(initiative_storage.read_roadmap(connection, now))
         finally:
             connection.close()
 

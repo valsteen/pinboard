@@ -42,7 +42,7 @@ from pinboard.application.queries import (
     decode_recorded_pause_reason,
     project_board_portfolio,
 )
-from pinboard.domain import decision_models, history, work_models
+from pinboard.domain import authority_models, decision_models, history, work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
 NOTICE = "Generated projection; SQLite is authoritative."
@@ -477,13 +477,31 @@ class _BoardGroup(Enum):
 _BOARD_FILTER_STATES: tuple[str, ...] = ("paused", "review", "active", "ready", "blocked")
 
 
-def _board_group(state: work_models.WorkState, hold: unblockers.HoldDescription | None) -> _BoardGroup:
+def _active_preparation(
+    state: work_models.WorkState, preparation: query_models.PreparationStatusView | None
+) -> query_models.PreparationStatusView | None:
+    if (
+        state == work_models.WorkState.READY
+        and preparation is not None
+        and preparation.status == authority_models.PreparationLeaseStatus.ACTIVE
+    ):
+        return preparation
+    return None
+
+
+def _board_group(
+    state: work_models.WorkState,
+    hold: unblockers.HoldDescription | None,
+    preparation: query_models.PreparationStatusView | None,
+) -> _BoardGroup:
     if (
         state in {work_models.WorkState.PAUSED, work_models.WorkState.BLOCKED}
         and hold is not None
         and hold.resume_needed
     ):
         return _BoardGroup.READY_TO_RESUME
+    if _active_preparation(state, preparation) is not None:
+        return _BoardGroup.IN_PROGRESS
     match state:
         case work_models.WorkState.PAUSED | work_models.WorkState.REVIEW:
             return _BoardGroup.WAITING_ON_HUMAN
@@ -497,13 +515,19 @@ def _board_group(state: work_models.WorkState, hold: unblockers.HoldDescription 
             assert_never(unreachable)
 
 
-def _board_next_step(state: work_models.WorkState, hold: unblockers.HoldDescription | None) -> str:
+def _board_next_step(
+    state: work_models.WorkState,
+    hold: unblockers.HoldDescription | None,
+    preparation: query_models.PreparationStatusView | None,
+) -> str:
     if (
         state in {work_models.WorkState.PAUSED, work_models.WorkState.BLOCKED}
         and hold is not None
         and hold.resume_needed
     ):
         return "What it waited for is ready to resume: resume it when its recorded hold is resolved."
+    if _active_preparation(state, preparation) is not None:
+        return "Preparation is in progress: let the preparing agent finish the agreed brief, or check its preparation authority."
     match state:
         case work_models.WorkState.READY:
             return (
@@ -527,7 +551,14 @@ def _board_groups(
     """Partition live items into display groups while keeping saved order within each."""
 
     return tuple(
-        (group, tuple(item for item in items if _board_group(item.overview.state, item.overview.hold) is group))
+        (
+            group,
+            tuple(
+                item
+                for item in items
+                if _board_group(item.overview.state, item.overview.hold, item.overview.preparation) is group
+            ),
+        )
         for group in _BoardGroup
     )
 
@@ -569,6 +600,12 @@ def _render_board_markdown(board: query_models.BoardPortfolio) -> bytes:
         entries = "".join(
             f"- [{_markdown_link_text(item.overview.label)}](items/{item.overview.item_id}.md) "
             + f"`{item.overview.item_id}` ({item.overview.state.value}), changed {_utc_label(item.updated_at)}\n"
+            + (
+                ""
+                if (preparation := _active_preparation(item.overview.state, item.overview.preparation)) is None
+                else f"  - Preparing: {preparation.task_id} on {preparation.host_id}, "
+                f"lease expires {_utc_label(datetime.fromisoformat(preparation.expires_at))}\n"
+            )
             + (
                 ""
                 if item.overview.hold is None
@@ -737,6 +774,14 @@ class _BoardPageScope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     route_facts: history.RouteFactsPayload | None
 
 
+class _BoardPagePreparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Active non-expired preparation authority held on a ready item."""
+
+    task_id: str
+    host_id: str
+    expires_at: str
+
+
 class _BoardPageItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: str
     title: str
@@ -747,6 +792,7 @@ class _BoardPageItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     unlock: str
     dependencies: tuple[_BoardPageDependency, ...]
     hold: _BoardPageHold | None
+    preparation: _BoardPagePreparation | None
     standing: _BoardPageNextStep | _BoardPageStanding
     intake_next_action: str | None
     intake_notes: str | None
@@ -941,7 +987,7 @@ def _page_checkpoint(
 def _standing(item: query_models.BoardItem) -> _BoardPageNextStep | _BoardPageStanding:
     attempt = item.attempt
     if attempt is None:
-        return _BoardPageNextStep(_board_next_step(item.overview.state, item.overview.hold))
+        return _BoardPageNextStep(_board_next_step(item.overview.state, item.overview.hold, item.overview.preparation))
     return _BoardPageStanding(
         _page_checkpoint(attempt.checkpoint),
         _condition(attempt.condition),
@@ -1070,13 +1116,24 @@ def _page_hold(hold: unblockers.HoldDescription | None, live_item_ids: frozenset
     return _BoardPageHold(tuple(parts), hold.resume_needed)
 
 
+def _page_preparation(
+    state: work_models.WorkState, preparation: query_models.PreparationStatusView | None
+) -> _BoardPagePreparation | None:
+    active = _active_preparation(state, preparation)
+    if active is None:
+        return None
+    return _BoardPagePreparation(
+        active.task_id, active.host_id, _utc_instant(datetime.fromisoformat(active.expires_at))
+    )
+
+
 def _board_page_item(value: query_models.BoardItem, live_item_ids: frozenset[str]) -> _BoardPageItem:
     item = value.overview
     return _BoardPageItem(
         item.item_id,
         item.label,
         item.state.value,
-        _board_group(item.state, item.hold).value,
+        _board_group(item.state, item.hold, item.preparation).value,
         _utc_instant(value.updated_at),
         item.effect,
         item.unlock,
@@ -1092,6 +1149,7 @@ def _board_page_item(value: query_models.BoardItem, live_item_ids: frozenset[str
             )
         ),
         _page_hold(item.hold, live_item_ids),
+        _page_preparation(item.state, item.preparation),
         _standing(value),
         item.next_action,
         item.notes,
@@ -1131,7 +1189,7 @@ _BOARD_PAGE_HEAD = """<!doctype html>
 <title>Pinboard board</title>
 <style>
 :root { color-scheme: light dark; --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6a6a64; --line: #deded8; --card: #ffffff;
-  --accent: #2f5fb3; --add: #2e7d32; --remove: #b3261e; --badge-width: 4.5rem; }
+  --accent: #2f5fb3; --add: #2e7d32; --remove: #b3261e; --badge-width: 5.5rem; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #171716; --fg: #ececea; --muted: #a2a29b; --line: #3a3a37; --card: #20201f; --accent: #8fb0ea;
     --add: #7cc47f; --remove: #f28b82; }
@@ -1228,15 +1286,18 @@ _BOARD_PAGE_TAIL = """</script>
   }
 
   function relativeAge(instant) {
-    var seconds = Math.floor((Date.now() - Date.parse(instant)) / 1000);
+    var diff = Math.floor((Date.now() - Date.parse(instant)) / 1000);
+    var future = diff < 0;
+    var seconds = Math.abs(diff);
     var units = [["year", 31536000], ["month", 2592000], ["day", 86400], ["hour", 3600], ["minute", 60]];
     for (var index = 0; index < units.length; index += 1) {
       if (seconds >= units[index][1]) {
         var amount = Math.floor(seconds / units[index][1]);
-        return amount + " " + units[index][0] + (amount === 1 ? "" : "s") + " ago";
+        var label = amount + " " + units[index][0] + (amount === 1 ? "" : "s");
+        return future ? "in " + label : label + " ago";
       }
     }
-    return "just now";
+    return future ? "in under a minute" : "just now";
   }
 
   function localTime(instant) {
@@ -1345,8 +1406,19 @@ _BOARD_PAGE_TAIL = """</script>
     }
   }
 
-  function standingLine(summary, standing) {
-    if (standing.kind !== "attempt") { return; }
+  function standingLine(summary, item) {
+    var standing = item.standing;
+    if (standing.kind !== "attempt") {
+      if (!item.preparation) { return; }
+      var prep = node("span", "standing");
+      prep.appendChild(node("span", "checkpoint-title", "Preparing"));
+      prep.appendChild(document.createTextNode(" · "));
+      prep.appendChild(node("span", "condition", item.preparation.task_id + " on " + item.preparation.host_id +
+        ", lease expires "));
+      prep.appendChild(stamp("stamp", item.preparation.expires_at, "Preparation lease expires"));
+      summary.appendChild(prep);
+      return;
+    }
     var line = node("span", "standing");
     if (standing.checkpoint.kind === "checkpoint") {
       line.appendChild(node("span", "checkpoint-title", standing.checkpoint.title));
@@ -1392,6 +1464,17 @@ _BOARD_PAGE_TAIL = """</script>
       var waits = node("p");
       holdSentence(waits, item.hold);
       body.appendChild(waits);
+    }
+    if (item.preparation) {
+      body.appendChild(node("h3", null, "Preparation"));
+      var prep = node("p");
+      prep.appendChild(node("strong", null, "Preparing: "));
+      prep.appendChild(document.createTextNode(item.preparation.task_id + " on " + item.preparation.host_id +
+        " · lease expires "));
+      prep.appendChild(stamp("stamp", item.preparation.expires_at, "Preparation lease expires"));
+      body.appendChild(prep);
+      body.appendChild(node("p", "context", "\\u201c" + item.state +
+        "\\u201d is the recorded state; an active preparation lease is held for brief preparation."));
     }
     var standing = item.standing;
     if (standing.kind !== "attempt") {
@@ -1591,7 +1674,7 @@ _BOARD_PAGE_TAIL = """</script>
     details.id = "item-" + item.item_id;
     var summary = node("summary");
     summary.appendChild(node("span", "title", item.title));
-    summary.appendChild(node("span", "state", item.state));
+    summary.appendChild(node("span", "state", item.preparation ? "preparing" : item.state));
     var meta = node("span", "meta");
     meta.appendChild(node("code", "id", item.item_id));
     meta.appendChild(stamp("stamp item-time", item.updated_at, "Item record changed"));
@@ -1601,7 +1684,7 @@ _BOARD_PAGE_TAIL = """</script>
       holdSentence(held, item.hold);
       summary.appendChild(held);
     }
-    standingLine(summary, item.standing);
+    standingLine(summary, item);
     var applying = item.dependencies.filter(function (value) { return value.unsatisfied; });
     if (applying.length) {
       summary.appendChild(node("span", "deps", "Depends on " + applying.map(function (value) {
@@ -1655,6 +1738,7 @@ _BOARD_PAGE_TAIL = """</script>
     var standingText = item.standing.kind === "attempt" ? [item.standing.condition.label].concat(
       item.standing.checkpoint.kind === "checkpoint" ? [item.standing.checkpoint.title] : []) : [item.standing.text];
     details.dataset.search = [item.item_id, item.title, item.state, item.effect, item.unlock].concat(standingText)
+      .concat(item.preparation ? ["preparing", item.preparation.task_id, item.preparation.host_id] : [])
       .concat(item.hold ? [holdText(item.hold)] : [])
       .concat(item.dependencies.map(function (value) { return value.item_id + " " + value.reason; }))
       .join(" ").toLowerCase();
@@ -1741,7 +1825,7 @@ def _write_board(view_root: Path, board_reader: ports.BoardReader, now: datetime
 
     with _board_lock(view_root):
         board = board_reader.read_board(now)
-        roadmap_markdown, roadmap_html = roadmap_files.render(board_reader.read_roadmap())
+        roadmap_markdown, roadmap_html = roadmap_files.render(board_reader.read_roadmap(now))
         atomic_replace(view_root / "roadmap.md", roadmap_markdown)
         atomic_replace(view_root / "roadmap.html", roadmap_html)
         atomic_replace(view_root / BOARD_MARKDOWN, _render_board_markdown(board))
@@ -1963,7 +2047,7 @@ def derive_expected_view_bytes(
         )
         for receipt in state.transition_receipts
     )
-    roadmap_markdown, roadmap_html = roadmap_files.render(roadmap.from_state(state))
+    roadmap_markdown, roadmap_html = roadmap_files.render(roadmap.from_state(state, now))
     expected_views["roadmap.md"] = roadmap_markdown
     expected_views["roadmap.html"] = roadmap_html
     expected_views[BOARD_MARKDOWN] = _render_board_markdown(view_inputs.board)

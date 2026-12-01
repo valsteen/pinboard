@@ -15,8 +15,8 @@ class ComposedBoardReader:
     durable: DurableRoots
     store: ports.BoardStore
 
-    def read_roadmap(self) -> roadmap.Projection:
-        return self.store.read_roadmap()
+    def read_roadmap(self, now: datetime) -> roadmap.Projection:
+        return self.store.read_roadmap(now)
 
     def read_board(self, now: datetime) -> query_models.BoardPortfolio:
         live = self.store.read_board_records(now)

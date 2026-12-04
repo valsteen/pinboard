@@ -1,7 +1,7 @@
 """Predecessor connections, postimage identity, and the v6 and v7 upgrades."""
 
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -126,6 +126,8 @@ def current_schema_logical_digest(path: Path) -> str:
                 database._verify_v14_schema(connection)
             elif version == 15:
                 database._verify_v15_schema(connection)
+            elif version == 16:
+                database._verify_v16_schema(connection)
             else:
                 database._verify_current_schema(connection)
             database.verify_database_integrity(connection)
@@ -210,6 +212,28 @@ def _upgrade_v7_connection(connection: sqlite3.Connection) -> bool:
         database._verify_v8_schema(connection)
         database.verify_database_integrity(connection)
     return True
+
+
+def inspect_label_free_migration(
+    path: Path, upgrade: Callable[[sqlite3.Connection, str | None], bool], label: str
+) -> tuple[str, str]:
+    """Predict one label-free schema step's exact logical postimage without changing the selected ledger."""
+
+    try:
+        source = sha256(path.read_bytes()).hexdigest()
+        with (
+            closing(sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True)) as ledger,
+            closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation,
+        ):
+            database._configure_connection(ledger)
+            ledger.backup(simulation)
+            database._configure_connection(simulation)
+            upgrade(simulation, None)
+            return source, schema_logical_digest(simulation)
+    except OSError as error:
+        raise StorageError(StorageErrorCode.IO_ERROR, f"The {label} migration could not read the database.") from error
+    except sqlite3.Error as error:
+        raise database.translate_database_error(error, opening=True).with_database_path(path) from error
 
 
 def migrate_v7_database(path: Path) -> bool:

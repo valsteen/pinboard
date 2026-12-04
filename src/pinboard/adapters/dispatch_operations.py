@@ -768,9 +768,12 @@ def _amendments_context(current: tuple[stored_state.StoredAttemptAmendment, ...]
     return (
         "Recorded amendments current at dispatch:\n"
         f"{listed}"
-        "Each recorded amendment is part of the contract within its class and stated change. Before submitting, read "
-        "the attempt's current amendments from pinboard_attempt_inspect, because a coordinator may record one after "
-        "this launch; a direction that is not recorded as an amendment is not one.\n\n"
+        "Each recorded amendment is part of the contract within its class and stated change. An in-scope-behavioral "
+        "amendment is bounded to the stated behavior change and observable verification check within the attempt's "
+        "existing objective, obligations, exclusions, architecture boundary, and wire/persistence contracts; do not "
+        "widen beyond them. Before submitting, read the attempt's current amendments from pinboard_attempt_inspect, "
+        "because a coordinator may record one after this launch; a direction that is not recorded as an amendment is "
+        "not one.\n\n"
     )
 
 

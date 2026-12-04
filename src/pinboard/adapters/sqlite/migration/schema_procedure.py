@@ -29,6 +29,10 @@ from pinboard.adapters.sqlite.migration.database import (
 )
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import inspect_v15_migration, migrate_v15_database
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import migrate_v13_database
+from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import (
+    inspect_v16_migration,
+    migrate_v16_database,
+)
 from pinboard.adapters.sqlite.migration.schema_decisions_v10 import migrate_v10_database
 from pinboard.adapters.sqlite.migration.schema_dependencies_v9 import migrate_v9_database
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import (
@@ -342,6 +346,35 @@ class AmendmentLifetimeRestorePlan(
     backup_sha256: str
 
 
+class BehavioralAmendmentAdvancePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="behavioral-amendment-advance", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v11"]
+    database_path: str
+    source_version: Literal[16]
+    target_version: Literal[17]
+    source_sha256: str
+    postimage_sha256: str
+
+
+class BehavioralAmendmentCurrentPlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="behavioral-amendment-current", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v11"]
+    database_path: str
+    source_sha256: str
+
+
+class BehavioralAmendmentRestorePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="behavioral-amendment-restore", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v11"]
+    database_path: str
+    forward_plan_id: str
+    postimage_sha256: str
+    backup_sha256: str
+
+
 type SchemaPlan = (
     CompatibilityForwardPlan
     | CompatibilityUnchangedPlan
@@ -373,6 +406,9 @@ type SchemaPlan = (
     | AmendmentLifetimeAdvancePlan
     | AmendmentLifetimeCurrentPlan
     | AmendmentLifetimeRestorePlan
+    | BehavioralAmendmentAdvancePlan
+    | BehavioralAmendmentCurrentPlan
+    | BehavioralAmendmentRestorePlan
 )
 
 
@@ -387,7 +423,7 @@ class AppliedSchema:
     plan_id: str
     direction: Literal["forward", "reverse", "unchanged"]
     changed_surfaces: tuple[str, ...]
-    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,6 +455,7 @@ def _identity(plan: SchemaPlan) -> str:
             AmendmentRestorePlan,
             HoldReleaseRestorePlan,
             AmendmentLifetimeRestorePlan,
+            BehavioralAmendmentRestorePlan,
         ),
     ):
         return f"reverse-{plan.forward_plan_id}-{digest}"
@@ -656,6 +693,13 @@ def _preview_advancement(  # noqa: C901, PLR0912 - exact supported predecessor s
             return SchemaProcedureFailure(f"Schema preview refused the v15 step: {error}", (), "correct-input")
         plan = AmendmentLifetimeAdvancePlan("pinboard-schema-plan/v10", str(path), 15, 16, source, postimage)
         return PlannedSchema(_identity(plan), plan)
+    if version == 16:
+        try:
+            source, postimage = inspect_v16_migration(path)
+        except (StorageError, ValueError, msgspec.ValidationError) as error:
+            return SchemaProcedureFailure(f"Schema preview refused the v16 step: {error}", (), "correct-input")
+        plan = BehavioralAmendmentAdvancePlan("pinboard-schema-plan/v11", str(path), 16, 17, source, postimage)
+        return PlannedSchema(_identity(plan), plan)
     if version == 7 and postimage is not None:
         plan = CompatibilityAdvancePlanV2("pinboard-schema-plan/v2", str(path), 7, 8, source, postimage)
     elif version == 8 and postimage is not None:
@@ -669,7 +713,7 @@ def _preview_advancement(  # noqa: C901, PLR0912 - exact supported predecessor s
     elif version == 13 and postimage is not None:
         plan = AmendmentAdvancePlan("pinboard-schema-plan/v8", str(path), 13, 14, source, postimage)
     else:
-        plan = AmendmentLifetimeCurrentPlan("pinboard-schema-plan/v10", str(path), source)
+        plan = BehavioralAmendmentCurrentPlan("pinboard-schema-plan/v11", str(path), source)
     return PlannedSchema(_identity(plan), plan)
 
 
@@ -696,6 +740,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 AmendmentAdvancePlan,
                 HoldReleaseAdvancePlan,
                 AmendmentLifetimeAdvancePlan,
+                BehavioralAmendmentAdvancePlan,
             ),
         ) or forward.database_path != str(path):
             return SchemaProcedureFailure(
@@ -746,6 +791,10 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
             case AmendmentLifetimeAdvancePlan():
                 plan = AmendmentLifetimeRestorePlan(
                     "pinboard-schema-plan/v10", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
+                )
+            case BehavioralAmendmentAdvancePlan():
+                plan = BehavioralAmendmentRestorePlan(
+                    "pinboard-schema-plan/v11", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
             case _ as unreachable:
                 assert_never(unreachable)
@@ -803,6 +852,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 AmendmentCurrentPlan,
                 HoldReleaseCurrentPlan,
                 AmendmentLifetimeCurrentPlan,
+                BehavioralAmendmentCurrentPlan,
             ),
         ):
             match selected:
@@ -824,6 +874,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     expected_version = 15
                 case AmendmentLifetimeCurrentPlan():
                     expected_version = 16
+                case BehavioralAmendmentCurrentPlan():
+                    expected_version = 17
                 case _ as unreachable:
                     assert_never(unreachable)
             if version != expected_version or source != selected.source_sha256:
@@ -843,6 +895,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 AmendmentAdvancePlan,
                 HoldReleaseAdvancePlan,
                 AmendmentLifetimeAdvancePlan,
+                BehavioralAmendmentAdvancePlan,
             ),
         ):
             selected_labels: LabelInput | None = None
@@ -923,6 +976,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     migrated = migrate_v14_database(path, selected.postimage_sha256)
                 case AmendmentLifetimeAdvancePlan():
                     migrated = migrate_v15_database(path, selected.postimage_sha256)
+                case BehavioralAmendmentAdvancePlan():
+                    migrated = migrate_v16_database(path, selected.postimage_sha256)
                 case _ as unreachable:
                     assert_never(unreachable)
             if migrated:
@@ -952,6 +1007,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 AmendmentAdvancePlan,
                 HoldReleaseAdvancePlan,
                 AmendmentLifetimeAdvancePlan,
+                BehavioralAmendmentAdvancePlan,
             ),
         ):
             return SchemaProcedureFailure("The original forward migration is unavailable.", (), "correct-input")
@@ -991,9 +1047,10 @@ def _restore_predecessor(
     | UnblockerRestorePlan
     | AmendmentRestorePlan
     | HoldReleaseRestorePlan
-    | AmendmentLifetimeRestorePlan,
+    | AmendmentLifetimeRestorePlan
+    | BehavioralAmendmentRestorePlan,
     backup: bytes,
-    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     changed: list[str],
 ) -> SchemaApplication:
     """Publish the bound reverse plan, replace exact predecessor bytes and retain confirmed effects."""

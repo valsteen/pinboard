@@ -322,6 +322,8 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
                 return migration_database.inspect_schema_migration(path)
             if version == database.SCHEMA_VERSION:
                 database._verify_current_schema(connection)
+            elif version == 16:
+                database._verify_v16_schema(connection)
             elif version == 15:
                 database._verify_v15_schema(connection)
             elif version == 14:
@@ -345,7 +347,7 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
                     StorageErrorCode.SCHEMA_UNSUPPORTED, f"Schema sqlite-v{version} has no supported migration step."
                 )
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

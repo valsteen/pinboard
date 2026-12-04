@@ -181,10 +181,18 @@ class StorageMigrationTests(unittest.TestCase):
             self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", current)[0])
             with contextlib.closing(sqlite3.connect(path)) as connection:
                 sqlite_database._verify_v10_schema(connection)
-            for _step in ("v10-to-v11", "v11-to-v12", "v12-to-v13", "v13-to-v14", "v14-to-v15", "v15-to-v16"):
+            for _step in (
+                "v10-to-v11",
+                "v11-to-v12",
+                "v12-to-v13",
+                "v13-to-v14",
+                "v14-to-v15",
+                "v15-to-v16",
+                "v16-to-v17",
+            ):
                 current = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
                 self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", current)[0])
-            self.assertEqual(16, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
+            self.assertEqual(17, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
             roots = resolve_durable_roots(project)
             publication = ArtifactRepository(roots).publish(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "later", 1, ".txt", b"later")
@@ -1167,13 +1175,13 @@ class StorageMigrationTests(unittest.TestCase):
                 self.assertEqual(12, code, subcommand)
                 self.assertEqual("SCHEMA_UNSUPPORTED", refused_cli["code"])
                 self.assertIn("sqlite-v14", str(refused_cli["message"]))
-                self.assertIn("sqlite-v16", str(refused_cli["message"]))
+                self.assertIn("sqlite-v17", str(refused_cli["message"]))
                 self.assertIn("migrate-schema", str(refused_cli["message"]))
             validate_code, refused_validate = self.run_cli(project, "validate")
             self.assertNotEqual(0, validate_code, refused_validate)
             self.assertFalse(refused_validate["valid"], refused_validate)
             self.assertIn("sqlite-v14", str(refused_validate["diagnostics"]))
-            self.assertIn("sqlite-v16", str(refused_validate["diagnostics"]))
+            self.assertIn("sqlite-v17", str(refused_validate["diagnostics"]))
             refused_mcp = call_advertised_tool(
                 mcp_server.OVERVIEW_TOOL,
                 {
@@ -1251,11 +1259,13 @@ class StorageMigrationTests(unittest.TestCase):
             self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", plan_id)[0])
             next_plan = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
             self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", next_plan)[0])
+            final_plan = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
+            self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", final_plan)[0])
             self.assertEqual(0, self.run_cli(project, "validate")[0])
             code, exported = self.run_cli(project, "export")
             self.assertEqual(0, code, exported)
             self.assertEqual(
-                ("pinboard-project-export/v8", "sqlite-v16", [], []),
+                ("pinboard-project-export/v8", "sqlite-v17", [], []),
                 (exported["schema"], exported["authority"], exported["amendments"], exported["released_holds"]),
             )
             publication = ArtifactRepository(roots).publish(

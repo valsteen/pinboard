@@ -35,8 +35,8 @@ from pinboard.application.ports import StaleWriteCode
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 
 APPLICATION: Final = "pinboard"
-SCHEMA_VERSION: Final = 16
-SCHEMA_ID = "sqlite-v16"
+SCHEMA_VERSION: Final = 17
+SCHEMA_ID = "sqlite-v17"
 BUSY_TIMEOUT_MS = 2_000
 _PREDECESSOR_SCHEMA_DIRECTORY = Path(__file__).with_name("migration")
 
@@ -348,8 +348,27 @@ def _verify_v15_schema(connection: sqlite3.Connection) -> None:
         raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v15 schema.")
 
 
-def _verify_predecessor_schema(connection: sqlite3.Connection, version: int, database_file: str) -> None:
-    if version == 15:
+@cache
+def _build_v16_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.executescript(
+            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v16.sql").read_text(encoding="utf-8")
+        )
+        return _read_schema_signature(connection)
+
+
+def _verify_v16_schema(connection: sqlite3.Connection) -> None:
+    if (
+        _read_pinboard_schema_version(connection) != 16
+        or _read_schema_signature(connection) != _build_v16_schema_signature()
+    ):
+        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v16 schema.")
+
+
+def _verify_predecessor_schema(connection: sqlite3.Connection, version: int, database_file: str) -> None:  # noqa: C901 - exact supported predecessor schema versions
+    if version == 16:
+        _verify_v16_schema(connection)
+    elif version == 15:
         _verify_v15_schema(connection)
     elif version == 14:
         _verify_v14_schema(connection)

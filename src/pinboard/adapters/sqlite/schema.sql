@@ -1,10 +1,10 @@
--- SQLite authority schema version 16.
+-- SQLite authority schema version 17.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE project_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     application TEXT NOT NULL CHECK (application = 'pinboard'),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 16),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 17),
     revision INTEGER NOT NULL CHECK (revision >= 0),
     host_epoch INTEGER NOT NULL CHECK (host_epoch >= 1),
     created_at TEXT NOT NULL,
@@ -329,7 +329,7 @@ CREATE TABLE attempt_amendments (
     brief_artifact_kind TEXT NOT NULL CHECK (brief_artifact_kind = 'brief'),
     amendment_class TEXT NOT NULL CHECK (amendment_class IN (
         'stale-documentation', 'flaky-or-broken-test', 'lint-or-tooling', 'comment-or-name',
-        'mechanical-baseline-cleanup'
+        'mechanical-baseline-cleanup', 'in-scope-behavioral'
     )),
     change TEXT NOT NULL CHECK (length(trim(change)) >= 1),
     reason TEXT NOT NULL CHECK (length(trim(reason)) >= 1),

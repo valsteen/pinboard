@@ -20,7 +20,13 @@ from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture
 from tests.native_support import native_tools
-from tests.sqlite_support import advanced_v14_copy, downgrade_to_v13, downgrade_to_v15
+from tests.sqlite_support import (
+    advanced_v14_copy,
+    advanced_v16_copy,
+    downgrade_to_v13,
+    downgrade_to_v15,
+    downgrade_to_v16,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
 from tests.work_brief_support import work_c_brief
@@ -31,6 +37,14 @@ STALE_DOCUMENTATION: JsonObject = {
     "change": "Correct the stale install command in INSTALL.md.",
     "reason": "The documented command no longer exists.",
     "human_decision": "Yes, fix that stale install line while you are there.",
+}
+
+IN_SCOPE_BEHAVIORAL: JsonObject = {
+    "schema": "pinboard-attempt-amendment/v1",
+    "amendment_class": "in-scope-behavioral",
+    "change": "Reject blank labels at the existing input boundary; verify via unit test asserting validation error on whitespace.",
+    "reason": "Stays within the attempt's existing input-validation obligation and wire contract.",
+    "human_decision": "Yes, reject whitespace-only labels too and add the unit test.",
 }
 
 
@@ -410,8 +424,9 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                             (resumed["history_id"],),
                         )
                     downgrade_to_v15(path)
-                    plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
+                    for _step in ("v15-to-v16", "v16-to-v17"):
+                        plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
+                        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
                 self.assertEqual([approval], [value["history_id"] for value in self.current_amendments(fixture)])
                 candidate = self.resubmit(fixture, "after-resume")
                 delta = self.review_result(fixture, {"kind": "amendment-delta", "candidate_revision": candidate})
@@ -454,8 +469,9 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                 approval = self.amend(fixture)["history_id"]
                 if migrated:
                     downgrade_to_v15(fixture.work / "state.sqlite3")
-                    plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
+                    for _step in ("v15-to-v16", "v16-to-v17"):
+                        plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
+                        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
                 self.transition(fixture, "rebind-attempt:work-a-1", self.replacement(fixture, 2))
                 # Seed an unrelated key so both reads encounter the same index range boundary.
                 add_unrelated_hold_cycle(fixture)
@@ -549,6 +565,9 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         lifetime = schema_procedure.preview_schema(path)
         assert isinstance(lifetime, schema_procedure.PlannedSchema), lifetime
         self.assertIsInstance(schema_procedure.apply_schema(path, lifetime.plan_id), schema_procedure.AppliedSchema)
+        behavioral = schema_procedure.preview_schema(path)
+        assert isinstance(behavioral, schema_procedure.PlannedSchema), behavioral
+        self.assertIsInstance(schema_procedure.apply_schema(path, behavioral.plan_id), schema_procedure.AppliedSchema)
         self.amend(fixture)
         later = path.read_bytes()
         self.assertIsInstance(
@@ -586,7 +605,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             ("migrated", "sqlite-v16", None), (applied["status"], applied["authority"], applied["warning"])
         )
         self.assertEqual(predecessor, (path.parent / "migration" / f"{plan}.v15").read_bytes())
-        after = SQLiteWorkStore(path).validated_snapshot()
+        after = SQLiteWorkStore(advanced_v16_copy(path)).validated_snapshot()
         self.assertEqual(before.transition_receipts, after.transition_receipts)
         self.assertEqual(before.lifecycle.project.revision, after.lifecycle.project.revision)
         self.assertEqual(before.artifact_references, after.artifact_references)
@@ -596,14 +615,124 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         )
         self.assertIsInstance(after.lifecycle.amendments[0].end, stored_state.MigratedAmendmentEnd)
         self.assertIsNone(after.lifecycle.amendments[1].end)
-        self.assertEqual([current], [value["history_id"] for value in self.current_amendments(fixture)])
-        self.assert_valid(fixture)
         reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan)
         restored = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
         self.assertEqual("sqlite-v15", restored["authority"])
         self.assertEqual(predecessor, path.read_bytes())
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan)
+        behavioral = self.run_json_cli(*fixture.common, "migrate-schema")
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(behavioral["plan_id"]))
+        self.assertEqual([current], [value["history_id"] for value in self.current_amendments(fixture)])
+        self.assert_valid(fixture)
         self.transition(fixture, "rebind-attempt:work-a-1", self.replacement(fixture, 3))
         self.assertEqual([current], [value["history_id"] for value in self.current_amendments(fixture)])
+        blocked = schema_procedure.preview_schema(path, plan)
+        self.assertIsInstance(blocked, schema_procedure.SchemaProcedureFailure)
+
+    def test_in_scope_behavioral_amendment_round_trips_views_export_and_delta_review(self) -> None:
+        fixture, reviewed = self.reviewed_fixture()
+        recorded = self.amend(fixture, IN_SCOPE_BEHAVIORAL)
+        history_id = recorded["history_id"]
+
+        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        self.assertEqual(1, len(reloaded.lifecycle.amendments))
+        stored = reloaded.lifecycle.amendments[0]
+        self.assertEqual(work_models.AmendmentClass.IN_SCOPE_BEHAVIORAL, stored.amendment.amendment_class)
+        self.assertEqual(IN_SCOPE_BEHAVIORAL["change"], stored.amendment.change)
+        self.assertEqual(IN_SCOPE_BEHAVIORAL["reason"], stored.amendment.reason)
+        self.assertEqual(IN_SCOPE_BEHAVIORAL["human_decision"], stored.amendment.human_decision)
+
+        attempt_view = (fixture.work / "views" / "attempts" / "work-a-1.md").read_text(encoding="utf-8")
+        self.assertIn("in-scope-behavioral", attempt_view)
+        self.assertIn(str(IN_SCOPE_BEHAVIORAL["change"]), attempt_view)
+        exported = self.run_json_cli(*fixture.common, "export")
+        self.assertEqual("sqlite-v17", exported["authority"])
+        self.assertEqual(17, self.json_object(exported["project"])["schema_version"])
+        exported_amendments = self.json_array(exported["amendments"])
+        self.assertEqual(1, len(exported_amendments))
+        self.assertEqual("in-scope-behavioral", self.json_object(exported_amendments[0])["amendment_class"])
+        self.assert_valid(fixture)
+
+        resubmitted = self.resubmit(fixture, "behavioral-amended")
+        job = self.review_result(fixture, {"kind": "amendment-delta", "candidate_revision": resubmitted})
+        self.assertEqual("ready", job["status"], job)
+        review_round = self.json_object(job["review_round"])
+        self.assertEqual("amendment-delta", review_round["kind"])
+        self.assertEqual(reviewed, review_round["reviewed_candidate"])
+        self.assertEqual([history_id], review_round["amendment_history_ids"])
+        prompt = self.prompt_text(fixture, job)
+        self.assertIn("in-scope-behavioral", prompt)
+        self.assertIn("observable verification check", prompt)
+        self.assertIn("overreach", prompt)
+        self.assertIn(str(IN_SCOPE_BEHAVIORAL["change"]), prompt)
+        self.assertIn(str(IN_SCOPE_BEHAVIORAL["human_decision"]), prompt)
+        prompt_digest = self.json_object(job["prompt_reference"])["sha256"]
+        assert isinstance(prompt_digest, str)
+        ready = fixture.call_advertised_tool(
+            mcp_server.REVIEW_JOB_TOOL,
+            {
+                **self.roots(fixture),
+                "review": self.ready_review_request(fixture, resubmitted, "reviewer-two", prompt_digest),
+            },
+        )
+        self.assertEqual("recorded", ready["status"], ready)
+        self.assertEqual("ready", self.verdict(fixture)["kind"])
+        self.assert_valid(fixture)
+
+    def test_v16_advance_preserves_existing_amendments_and_ends_under_foreign_keys_and_reverses_cleanly(self) -> None:
+        fixture = self.native(self.active_fixture())
+        path = fixture.work / "state.sqlite3"
+        ended_id = self.amend(fixture)["history_id"]
+        self.transition(
+            fixture,
+            "rebind-attempt:work-a-1",
+            self.replacement(fixture, 2)
+            | {"supersessions": [{"history_id": ended_id, "human_decision": "Drop the earlier doc fix."}]},
+        )
+        active_id = self.amend(fixture, STALE_DOCUMENTATION | {"human_decision": "Yes, keep this second doc fix."})[
+            "history_id"
+        ]
+        before = fixture.store.validated_snapshot()
+        self.assertEqual(2, len(before.lifecycle.amendments))
+        self.assertIsNotNone(before.lifecycle.amendments[0].end)
+        self.assertIsNone(before.lifecycle.amendments[1].end)
+
+        downgrade_to_v16(path)
+        predecessor = path.read_bytes()
+        refusal, stdout, _ = self.run_cli(*fixture.common, "status", "--json")
+        self.assertNotEqual(0, refusal)
+        self.assertIn("SCHEMA_UNSUPPORTED", stdout)
+        self.assertEqual(predecessor, path.read_bytes())
+
+        preview = self.run_json_cli(*fixture.common, "migrate-schema")
+        plan_obj = self.json_object(preview["plan"])
+        self.assertEqual("pinboard-schema-plan/v11", plan_obj["schema"])
+        self.assertEqual("behavioral-amendment-advance", plan_obj["kind"])
+        self.assertEqual(predecessor, path.read_bytes())
+        plan = str(preview["plan_id"])
+
+        applied = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan)
+        self.assertEqual(
+            ("migrated", "sqlite-v17", None), (applied["status"], applied["authority"], applied["warning"])
+        )
+        self.assertEqual(predecessor, (path.parent / "migration" / f"{plan}.v16").read_bytes())
+        after = SQLiteWorkStore(path).validated_snapshot()
+        self.assertEqual(before.transition_receipts, after.transition_receipts)
+        self.assertEqual(before.lifecycle.project.revision, after.lifecycle.project.revision)
+        self.assertEqual(before.artifact_references, after.artifact_references)
+        self.assertEqual(before.lifecycle.amendments, after.lifecycle.amendments)
+        self.assertEqual([active_id], [value["history_id"] for value in self.current_amendments(fixture)])
+        self.assert_valid(fixture)
+
+        reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan)
+        restored = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
+        self.assertEqual("sqlite-v16", restored["authority"])
+        self.assertEqual(predecessor, path.read_bytes())
+
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan)
+        behavioral_id = self.amend(fixture, IN_SCOPE_BEHAVIORAL)["history_id"]
+        self.assertEqual(
+            [active_id, behavioral_id], [value["history_id"] for value in self.current_amendments(fixture)]
+        )
         blocked = schema_procedure.preview_schema(path, plan)
         self.assertIsInstance(blocked, schema_procedure.SchemaProcedureFailure)

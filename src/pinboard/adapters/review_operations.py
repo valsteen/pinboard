@@ -1360,10 +1360,13 @@ def _amendments_prompt(current: tuple[stored_state.StoredAttemptAmendment, ...])
         "An approval covers its stated change even when the brief omits that repair or lists the usual allowed paths. "
         "If the brief includes the same repair, check it once and cite the amendment's original approval. If the "
         "brief contradicts a current amendment, report the conflict for the human to decide. "
-        "Check each amended diff against its recorded class and stated change. A change outside its class or "
-        "beyond its stated change is a product decision for the human, not a worker defect: report it with the human's "
-        "words, the product-level effect beyond them, why that effect matters, the options with their cost and your "
-        "recommendation, and explain it rather than citing a rule in its place."
+        "Check each amended diff against its recorded class and stated change. For an in-scope-behavioral amendment, "
+        "verify the diff against the stated behavior change, its observable verification check, and the attempt's "
+        "existing objective, obligations, exclusions, architecture boundary, and wire/persistence contracts. Any "
+        "change outside its class, beyond its stated change, or crossing those contracts is overreach and a product "
+        "decision for the human, not a worker defect: report it with the human's words, the product-level effect "
+        "beyond them, why that effect matters, the options with their cost and your recommendation, and explain it "
+        "rather than citing a rule in its place."
     )
 
 

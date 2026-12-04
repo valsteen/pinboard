@@ -659,13 +659,14 @@ class AcceptReviewAndContinueInput:
 
 
 class AmendmentClass(Enum):
-    """The closed kinds of human-approved incidental repair an attempt amendment may record."""
+    """The closed kinds of human-approved repair or bounded in-scope fix an attempt amendment may record."""
 
     STALE_DOCUMENTATION = "stale-documentation"
     FLAKY_OR_BROKEN_TEST = "flaky-or-broken-test"
     LINT_OR_TOOLING = "lint-or-tooling"
     COMMENT_OR_NAME = "comment-or-name"
     MECHANICAL_BASELINE_CLEANUP = "mechanical-baseline-cleanup"
+    IN_SCOPE_BEHAVIORAL = "in-scope-behavioral"
 
 
 @dataclass(frozen=True, slots=True)

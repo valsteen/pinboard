@@ -21,7 +21,7 @@ from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import native_tools
-from tests.sqlite_support import downgrade_to_v12, downgrade_to_v15
+from tests.sqlite_support import downgrade_to_v12, downgrade_to_v16
 from tests.support import HOLD_UNBLOCKER, JsonObject
 
 
@@ -229,13 +229,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
         markdown_views = tuple(
-            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v16" in view.read_text()
+            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v17" in view.read_text()
         )
         self.assertTrue(markdown_views)
         for view in markdown_views:
             current = view.read_text()
-            self.assertIn("authority: sqlite-v16", current)
-            stale = current.replace("authority: sqlite-v16", "authority: sqlite-v12")
+            self.assertIn("authority: sqlite-v17", current)
+            stale = current.replace("authority: sqlite-v17", "authority: sqlite-v12")
             view.write_text(stale)
             self.assertEqual(stale, view.read_text())
         downgrade_to_v12(path)
@@ -280,15 +280,21 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         intermediate_v15 = path.read_bytes()
         lifetime = self.run_json_cli(*fixture.common, "migrate-schema")
         lifetime_plan = str(lifetime["plan_id"])
-        current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lifetime_plan)
-        self.assertEqual("sqlite-v16", current["authority"])
+        migrated_v16 = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lifetime_plan)
+        self.assertEqual("sqlite-v16", migrated_v16["authority"])
+        self.assertIsNone(migrated_v16["warning"])
+        intermediate_v16 = path.read_bytes()
+        behavioral = self.run_json_cli(*fixture.common, "migrate-schema")
+        behavioral_plan = str(behavioral["plan_id"])
+        current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", behavioral_plan)
+        self.assertEqual("sqlite-v17", current["authority"])
         self.assertIsNone(current["warning"])
         for view in markdown_views:
-            self.assertIn("authority: sqlite-v16", view.read_text())
+            self.assertIn("authority: sqlite-v17", view.read_text())
             self.assertNotIn("authority: sqlite-v12", view.read_text())
         self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual(16, self.json_object(exported["project"])["schema_version"])
+        self.assertEqual(17, self.json_object(exported["project"])["schema_version"])
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"])
         self.assertNotIn(
@@ -296,6 +302,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             [self.json_object(value)["code"] for value in self.json_array(validated["diagnostics"])],
         )
         for forward, authority, restored in (
+            (behavioral_plan, "sqlite-v16", intermediate_v16),
             (lifetime_plan, "sqlite-v15", intermediate_v15),
             (holds_plan, "sqlite-v14", intermediate_v14),
             (amendment_plan, "sqlite-v13", intermediate),
@@ -310,6 +317,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", amendment_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", holds_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lifetime_plan)
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", behavioral_plan)
         changed = self.transition_result(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),
@@ -334,12 +342,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 fixture = self.checkpoint_fixture()
                 path = fixture.work / "state.sqlite3"
                 expected = fixture.store.validated_snapshot()
-                downgrade_to_v15(path)
+                downgrade_to_v16(path)
                 plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 with patch("pinboard.cli.migration.schema_migration.work_views.rebuild", side_effect=failure):
                     migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
                 self.assertEqual(
-                    ("migrated", "committed", "do-not-retry", True, "sqlite-v16"),
+                    ("migrated", "committed", "do-not-retry", True, "sqlite-v17"),
                     (
                         migrated["status"],
                         migrated["effect"],

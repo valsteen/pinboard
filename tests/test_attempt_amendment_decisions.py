@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import msgspec
 
+from pinboard.adapters import dispatch_operations, review_operations
 from pinboard.application import action_models, amendments, stored_state
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.decisions import decide as decision_outcome
@@ -303,6 +304,33 @@ class AmendmentPayloadTest(unittest.TestCase):
                 msgspec.json.encode(payload | {"amendment_class": "comment-or-name", "change": ""}),
                 type=action_models.RecordAmendmentInputPayload,
             )
+
+    def test_dispatch_and_review_prompts_carry_behavioral_amendment_guardrails(self) -> None:
+        recorded = stored_state.StoredAttemptAmendment(
+            HistoryId(11),
+            AttemptId("target-1"),
+            2,
+            NOW,
+            work_models.AttemptAmendment(
+                work_models.AmendmentClass.IN_SCOPE_BEHAVIORAL,
+                "Reject whitespace labels; verify via unit test asserting validation error.",
+                "Stays within existing input validation obligation and wire contract.",
+                "Yes, reject whitespace labels too.",
+                BRIEF,
+                None,
+                None,
+                None,
+            ),
+            end=None,
+        )
+        worker_prompt = dispatch_operations._amendments_context((recorded,))
+        self.assertIn("in-scope-behavioral", worker_prompt)
+        self.assertIn("observable verification check", worker_prompt)
+        self.assertIn("wire/persistence contracts", worker_prompt)
+        reviewer_prompt = review_operations._amendments_prompt((recorded,))
+        self.assertIn("in-scope-behavioral", reviewer_prompt)
+        self.assertIn("observable verification check", reviewer_prompt)
+        self.assertIn("overreach", reviewer_prompt)
 
 
 if __name__ == "__main__":

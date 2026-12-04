@@ -51,6 +51,7 @@ class SchemaMigrationView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
         "sqlite-v14",
         "sqlite-v15",
         "sqlite-v16",
+        "sqlite-v17",
     ]
     state_changed: bool
     effect: Literal["committed", "unchanged"]
@@ -188,7 +189,7 @@ def _refresh_committed_views(roots: DurableRoots, store: ports.GeneratedViewSetR
     return None
 
 
-def _authority(
+def _authority(  # noqa: C901, PLR0912 - exact supported schema authority versions
     version: int,
 ) -> Literal[
     "sqlite-v6",
@@ -202,6 +203,7 @@ def _authority(
     "sqlite-v14",
     "sqlite-v15",
     "sqlite-v16",
+    "sqlite-v17",
 ]:
     """Name the migration authority of one stored schema version at the stored-schema decoding boundary.
 
@@ -231,5 +233,7 @@ def _authority(
             return "sqlite-v15"
         case 16:
             return "sqlite-v16"
+        case 17:
+            return "sqlite-v17"
         case _:
             raise ValueError(f"Unsupported schema authority version: {version}")

@@ -82,20 +82,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                         continue
                     self.assertEqual(0, code, preview)
                     self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-                    dependencies = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(dependencies["plan_id"]))
-                    decisions = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(decisions["plan_id"]))
-                    membership = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(membership["plan_id"]))
-                    unblockers = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(unblockers["plan_id"]))
-                    amendments = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(amendments["plan_id"]))
-                    holds = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(holds["plan_id"]))
-                    lifetime = self.run_json_cli(*fixture.common, "migrate-schema")
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(lifetime["plan_id"]))
+                    for _step in range(8):
+                        next_step = self.run_json_cli(*fixture.common, "migrate-schema")
+                        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(next_step["plan_id"]))
                     after = SQLiteWorkStore(path).validated_snapshot()
                     self.assertEqual(before.artifact_references, after.artifact_references)
                     self.assertEqual(
@@ -153,6 +142,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         lifetime = schema_procedure.preview_schema(path)
         assert isinstance(lifetime, schema_procedure.PlannedSchema), lifetime
         self.assertIsInstance(schema_procedure.apply_schema(path, lifetime.plan_id), schema_procedure.AppliedSchema)
+        behavioral = schema_procedure.preview_schema(path)
+        assert isinstance(behavioral, schema_procedure.PlannedSchema), behavioral
+        self.assertIsInstance(schema_procedure.apply_schema(path, behavioral.plan_id), schema_procedure.AppliedSchema)
         after = SQLiteWorkStore(path).validated_snapshot()
         shared = next(
             value for value in after.artifact_references if value.artifact_ref_id == accepted.reference.artifact_ref_id

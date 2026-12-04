@@ -2,14 +2,12 @@
 
 import sqlite3
 from contextlib import closing
-from hashlib import sha256
 from pathlib import Path
 
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
-from pinboard.adapters.sqlite.models import OpenMode
-from pinboard.adapters.sqlite.state import read_state
+from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 
 
 def upgrade_v15_connection(connection: sqlite3.Connection, expected_postimage: str | None) -> bool:
@@ -18,11 +16,11 @@ def upgrade_v15_connection(connection: sqlite3.Connection, expected_postimage: s
     connection.row_factory = sqlite3.Row
     with database.write_transaction(connection):
         if database._read_pinboard_schema_version(connection) == 16:
-            database._verify_current_schema(connection)
+            database._verify_v16_schema(connection)
             return False
         database._verify_v15_schema(connection)
         database.verify_database_integrity(connection)
-        statements = {name: sql for _, name, _, sql in database._build_expected_schema_signature()}
+        statements = {name: sql for _, name, _, sql in database._build_v16_schema_signature()}
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v15")
         for name in ("project_meta", "attempt_amendment_ends", "review_basis_history_by_subject"):
             statement = statements[name]
@@ -39,9 +37,12 @@ def upgrade_v15_connection(connection: sqlite3.Connection, expected_postimage: s
                JOIN attempts AS attempt ON attempt.attempt_id = amendment.attempt_id
                WHERE amendment.brief_artifact_ref_id IS NOT attempt.brief_artifact_ref_id"""
         )
-        database._verify_current_schema(connection)
+        database._verify_v16_schema(connection)
         database.verify_database_integrity(connection)
-        read_state(connection)
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as projection:
+            projection.executescript("\n".join(connection.iterdump()))
+            database._configure_connection(projection)
+            upgrade_v16_connection(projection, None)
         if (
             expected_postimage is not None
             and migration_database.schema_logical_digest(connection) != expected_postimage
@@ -55,21 +56,8 @@ def upgrade_v15_connection(connection: sqlite3.Connection, expected_postimage: s
 
 def inspect_v15_migration(path: Path) -> tuple[str, str]:
     """Predict the exact v16 postimage without changing the selected ledger."""
-    try:
-        source = sha256(path.read_bytes()).hexdigest()
-        with (
-            closing(sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True)) as ledger,
-            closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation,
-        ):
-            database._configure_connection(ledger)
-            ledger.backup(simulation)
-            database._configure_connection(simulation)
-            upgrade_v15_connection(simulation, None)
-            return source, migration_database.schema_logical_digest(simulation)
-    except OSError as error:
-        raise StorageError(StorageErrorCode.IO_ERROR, "The v15 migration could not read the database.") from error
-    except sqlite3.Error as error:
-        raise database.translate_database_error(error, opening=True).with_database_path(path) from error
+
+    return migration_database.inspect_label_free_migration(path, upgrade_v15_connection, "v15")
 
 
 def migrate_v15_database(path: Path, expected_postimage: str) -> bool:

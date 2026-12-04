@@ -14,6 +14,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import upgrade_v15_connection
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import upgrade_v13_connection
+from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
@@ -22,9 +23,47 @@ from pinboard.domain import work_models
 from tests.domain_support import TEST_HOLD
 
 
+def downgrade_to_v16(path: Path) -> None:
+    """Reconstruct the exact v16 schema for test ledgers without in-scope-behavioral amendments."""
+
+    statements = {name: sql for _, name, _, sql in sqlite_database._build_v16_schema_signature()}
+    with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute(
+            "SELECT count(*) FROM attempt_amendments WHERE amendment_class = 'in-scope-behavioral'"
+        ).fetchone()[0]:
+            raise AssertionError(
+                "Only a ledger without in-scope-behavioral amendments can be rewritten as a v16 fixture."
+            )
+        connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v17")
+        connection.execute("ALTER TABLE attempt_amendment_ends RENAME TO attempt_amendment_ends_v17")
+        connection.execute("ALTER TABLE attempt_amendments RENAME TO attempt_amendments_v17")
+        connection.execute("DROP INDEX attempt_amendments_by_attempt")
+        for name in (
+            "project_meta",
+            "attempt_amendments",
+            "attempt_amendments_by_attempt",
+            "attempt_amendment_ends",
+        ):
+            connection.execute(str(statements[name]))
+        connection.execute(
+            "INSERT INTO project_meta SELECT singleton, application, 16, revision, host_epoch, created_at, updated_at FROM project_meta_v17"
+        )
+        connection.execute("INSERT INTO attempt_amendments SELECT * FROM attempt_amendments_v17")
+        connection.execute("INSERT INTO attempt_amendment_ends SELECT * FROM attempt_amendment_ends_v17")
+        connection.execute("DROP TABLE attempt_amendment_ends_v17")
+        connection.execute("DROP TABLE attempt_amendments_v17")
+        connection.execute("DROP TABLE project_meta_v17")
+        sqlite_database._verify_v16_schema(connection)
+        connection.execute("COMMIT")
+        connection.execute("PRAGMA foreign_keys = ON")
+
+
 def downgrade_to_v15(path: Path) -> None:
     """Reconstruct the exact v15 schema for test ledgers without v16 supersessions."""
 
+    downgrade_to_v16(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v15_schema_signature()}
     with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as connection:
         connection.execute("PRAGMA foreign_keys = OFF")
@@ -66,24 +105,36 @@ def downgrade_to_v14(path: Path) -> None:
         connection.execute("PRAGMA foreign_keys = ON")
 
 
+def advanced_v16_copy(path: Path) -> Path:
+    """Advance a copy so current readers can check v16 facts."""
+
+    copy = path.with_name("state-v17-from-v16-check.sqlite3")
+    copy.write_bytes(path.read_bytes())
+    with migration_database.migration_connection(copy) as connection:
+        upgrade_v16_connection(connection, None)
+    return copy
+
+
 def advanced_v15_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v15 facts."""
 
-    copy = path.with_name("state-v16-from-v15-check.sqlite3")
+    copy = path.with_name("state-v17-from-v15-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v15_connection(connection, None)
+        upgrade_v16_connection(connection, None)
     return copy
 
 
 def advanced_v14_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v14 facts."""
 
-    copy = path.with_name("state-v16-from-v14-check.sqlite3")
+    copy = path.with_name("state-v17-from-v14-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v14_connection(connection, None)
         upgrade_v15_connection(connection, None)
+        upgrade_v16_connection(connection, None)
     return copy
 
 
@@ -112,12 +163,13 @@ def downgrade_to_v13(path: Path) -> None:
 def advanced_v13_copy(path: Path) -> Path:
     """Copy a v13 ledger beside itself and advance only the copy, so current readers can check v13 facts."""
 
-    copy = path.with_name("state-v16-from-v13-check.sqlite3")
+    copy = path.with_name("state-v17-from-v13-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v13_connection(connection, None)
         upgrade_v14_connection(connection, None)
         upgrade_v15_connection(connection, None)
+        upgrade_v16_connection(connection, None)
     return copy
 
 

@@ -153,8 +153,8 @@
     },
     "coordinator-codex": {
       "path": "coordinator-codex.md",
-      "sha256": "808f79b7a0150836789e0d0b5a36717fa8fe3d36faa6bbcc94c214d3ed1e5f58",
-      "size_bytes": 15425,
+      "sha256": "422a1f7cf7fe6f8c38298c27f94e46d25c9735243631f6696bca8556e8e41e64",
+      "size_bytes": 15430,
       "owners": [
         "core.route",
         "core.authority",
@@ -177,8 +177,8 @@
     },
     "coordinator-claude-code": {
       "path": "coordinator-claude-code.md",
-      "sha256": "808f79b7a0150836789e0d0b5a36717fa8fe3d36faa6bbcc94c214d3ed1e5f58",
-      "size_bytes": 15425,
+      "sha256": "422a1f7cf7fe6f8c38298c27f94e46d25c9735243631f6696bca8556e8e41e64",
+      "size_bytes": 15430,
       "owners": [
         "core.route",
         "core.authority",
@@ -201,8 +201,8 @@
     },
     "coordinator-antigravity": {
       "path": "coordinator-antigravity.md",
-      "sha256": "808f79b7a0150836789e0d0b5a36717fa8fe3d36faa6bbcc94c214d3ed1e5f58",
-      "size_bytes": 15425,
+      "sha256": "422a1f7cf7fe6f8c38298c27f94e46d25c9735243631f6696bca8556e8e41e64",
+      "size_bytes": 15430,
       "owners": [
         "core.route",
         "core.authority",

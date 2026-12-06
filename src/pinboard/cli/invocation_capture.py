@@ -84,8 +84,8 @@ _INVALID_CAPTURE_EXIT = 64
 
 
 class RuntimeLocation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    base: Literal["launcher-root"]
-    relative: Literal[".pinboard-runtime"]
+    base: Literal["xdg-cache"]
+    relative: Annotated[str, msgspec.Meta(pattern=r"^pinboard/runtimes(?:/[0-9a-f]{16}-[0-9a-f]{16})?$")]
 
 
 class LauncherResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -507,7 +507,7 @@ def _invalid_capture(observation: str) -> RejectedBeforeTarget:
                 "pinboard-launcher-result/v1",
                 "invalid-capture-arguments",
                 False,
-                RuntimeLocation("launcher-root", ".pinboard-runtime"),
+                RuntimeLocation("xdg-cache", "pinboard/runtimes"),
                 (observation,),
                 None,
                 "correct-input",
@@ -526,7 +526,7 @@ def _publication_failure(destination: Path, error: OSError, status: int) -> byte
             "pinboard-launcher-result/v1",
             "capture-publication-failed",
             True,
-            RuntimeLocation("launcher-root", ".pinboard-runtime"),
+            RuntimeLocation("xdg-cache", "pinboard/runtimes"),
             (
                 f"The target ran once, but its exact capture could not be published at {destination}: {error.strerror or error}.",
                 f"Do not replay a mutation to recover it; inspect {destination} and its directory before choosing a fresh destination for a later call.",

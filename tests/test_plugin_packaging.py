@@ -25,6 +25,42 @@ from tests.support import JsonObject, JsonValue
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def expected_xdg_runtime(plugin_root: Path, xdg_cache_home: Path) -> tuple[str, Path]:
+    canonical = plugin_root.resolve()
+    root_hash = hashlib.sha256(os.fsencode(str(canonical))).hexdigest()[:16]
+    pyproject = canonical / "pyproject.toml"
+    uv_lock = canonical / "uv.lock"
+    pyproject_sha = hashlib.sha256(pyproject.read_bytes()).hexdigest() if pyproject.is_file() else "missing"
+    uv_lock_sha = hashlib.sha256(uv_lock.read_bytes()).hexdigest() if uv_lock.is_file() else "missing"
+    lock_hash = hashlib.sha256(f"pyproject.toml:{pyproject_sha}\nuv.lock:{uv_lock_sha}\n".encode()).hexdigest()[:16]
+    key = f"{root_hash}-{lock_hash}"
+    return key, xdg_cache_home / "pinboard" / "runtimes" / key
+
+
+def isolated_xdg_environment(xdg_cache_home: Path, runtime: str) -> dict[str, str]:
+    uv_cache_dir = os.environ.get("UV_CACHE_DIR")
+    if uv_cache_dir is None or uv_cache_dir == "":
+        uv_cache_dir = subprocess.run(["uv", "cache", "dir"], check=True, capture_output=True, text=True).stdout.strip()
+    return {
+        **os.environ,
+        "PINBOARD_RUNTIME": runtime,
+        "UV_CACHE_DIR": uv_cache_dir,
+        "XDG_CACHE_HOME": str(xdg_cache_home),
+    }
+
+
+def set_tree_writable(root: Path, *, writable: bool) -> None:
+    paths = sorted(root.rglob("*"), key=lambda path: len(path.parts), reverse=not writable)
+    for path in (root, *paths) if writable else (*paths, root):
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            continue
+        if writable:
+            path.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+        else:
+            path.chmod(stat.S_IMODE(mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
 def subagent_start_event() -> dict[str, str]:
     return {
         "agent_id": "native-worker",
@@ -646,9 +682,10 @@ class PluginPackagingTests(unittest.TestCase):
                     self.assertEqual("ready", result.structured_content["state"])
 
         asyncio.run(scenario())
+        _key, runtime_root = expected_xdg_runtime(plugin_root, Path(environment["XDG_CACHE_HOME"]))
         origin = subprocess.run(
             [
-                str(plugin_root / ".pinboard-runtime" / "environment" / "bin" / "python"),
+                str(runtime_root / "environment" / "bin" / "python"),
                 "-c",
                 "import importlib.metadata, pinboard, sys; print(pinboard.__file__); "
                 "print(importlib.metadata.distribution('pinboard').locate_file('')); "
@@ -663,12 +700,10 @@ class PluginPackagingTests(unittest.TestCase):
         provenance = (
             f"module_origin={module_origin!s} installation_origin={installation_origin!s} "
             f"expected_module_root={plugin_root / 'src'!s} "
-            f"expected_runtime_root={plugin_root / '.pinboard-runtime' / 'environment'!s}; stderr={origin.stderr!r}"
+            f"expected_runtime_root={runtime_root / 'environment'!s}; stderr={origin.stderr!r}"
         )
         self.assertTrue(module_origin.is_relative_to(plugin_root / "src"), provenance)
-        self.assertTrue(
-            installation_origin.is_relative_to(plugin_root / ".pinboard-runtime" / "environment"), provenance
-        )
+        self.assertTrue(installation_origin.is_relative_to(runtime_root / "environment"), provenance)
         self.assertEqual(
             (ROOT / "scripts" / "pinboard").read_bytes(), (plugin_root / "scripts" / "pinboard").read_bytes()
         )
@@ -772,11 +807,19 @@ class PluginPackagingTests(unittest.TestCase):
             ("hooks/codex-hooks.json", '{"hooks":{"PostToolUse":[]}}'),
             (
                 "hooks/codex-hooks.json",
-                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}]}}',
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}]}}',
             ),
             (
                 "hooks/codex-hooks.json",
-                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}],"Stop":[]}}',
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}],"Stop":[]}}',
+            ),
+            (
+                "hooks/codex-hooks.json",
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}],"Stop":[{"hooks":[{"type":"command","command":"\\"${PLUGIN_ROOT}/scripts/pinboard\\" --codex-stop"}]}]}}',
+            ),
+            (
+                "hooks/codex-hooks.json",
+                '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\\"${PLUGIN_ROOT}/scripts/pinboard\\" --codex-post-tool-use"}]}],"Stop":[{"hooks":[{"type":"command","command":"\\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\\" --codex-stop"}]}]}}',
             ),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {k: v for k, v in hooks.items() if k != "PostToolUse"}})),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {**hooks, "PostToolUse": []}})),
@@ -1029,7 +1072,8 @@ class PluginPackagingTests(unittest.TestCase):
     def prepare_copied_launcher(
         self, sandbox: Path, plugin_root: Path, project: Path
     ) -> tuple[Path, dict[str, str], tuple[tuple[str, str, int, str, str], ...]]:
-        environment = {**os.environ, "PINBOARD_RUNTIME": "claude"}
+        xdg_cache_home = sandbox / "xdg-cache"
+        environment = isolated_xdg_environment(xdg_cache_home, "claude")
         launcher = plugin_root / "scripts" / "pinboard"
         metadata_validation = subprocess.run(
             [sys.executable, str(plugin_root / "scripts" / "validate-metadata.py")],
@@ -1039,6 +1083,8 @@ class PluginPackagingTests(unittest.TestCase):
             text=True,
         )
         self.assertIn("Codex, Claude and Antigravity plugins", metadata_validation.stdout)
+        before_prepare = tree_fingerprint(plugin_root)
+        runtime_key, runtime_root = expected_xdg_runtime(plugin_root, xdg_cache_home)
 
         missing_runtime = subprocess.run(
             [str(launcher), "--project-root", str(project), "status", "--json"],
@@ -1070,8 +1116,11 @@ class PluginPackagingTests(unittest.TestCase):
         self.assertEqual("", prepared.stderr)
         prepared_payload = json.loads(prepared.stdout)
         self.assertEqual("runtime-ready", prepared_payload["status"])
-        self.assertEqual([".pinboard-runtime"], prepared_payload["changed_surfaces"])
-        self.assertTrue((plugin_root / ".pinboard-runtime" / ".pinboard-ready").is_file())
+        self.assertEqual([f"pinboard/runtimes/{runtime_key}"], prepared_payload["changed_surfaces"])
+        self.assertTrue((runtime_root / ".pinboard-ready").is_file())
+        self.assertFalse((plugin_root / ".pinboard-runtime").exists())
+        self.assertEqual(before_prepare, tree_fingerprint(plugin_root))
+        self.assertFalse(any(path.is_symlink() for path in plugin_root.rglob("*")))
 
         unusable_cache = sandbox / "unusable-cache"
         unusable_cache.write_text("not a directory", encoding="utf-8")
@@ -1088,7 +1137,8 @@ class PluginPackagingTests(unittest.TestCase):
         declared = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         self.assertEqual(f"{declared}\n", version.stdout)
         self.assertEqual("", version.stderr)
-        return launcher, environment, tree_fingerprint(plugin_root)
+        self.assertEqual(before_prepare, tree_fingerprint(plugin_root))
+        return launcher, environment, before_prepare
 
     def assert_prepared_runtime_capture_records_the_launcher(
         self, launcher: Path, project: Path, sandbox: Path, environment: dict[str, str]
@@ -1181,8 +1231,11 @@ class PluginPackagingTests(unittest.TestCase):
             plugin_root = sandbox / "copied plugin"
             plugin_root.mkdir()
             copied_repository_payload(ROOT, plugin_root)
+            xdg_cache_home = sandbox / "xdg-cache"
+            before = tree_fingerprint(plugin_root)
+            _key, runtime_root = expected_xdg_runtime(plugin_root, xdg_cache_home)
             launcher = plugin_root / "scripts" / "pinboard"
-            environment = {**os.environ, "PINBOARD_RUNTIME": "claude"}
+            environment = isolated_xdg_environment(xdg_cache_home, "claude")
 
             result = subprocess.run(
                 [str(launcher), "--mcp"],
@@ -1197,7 +1250,74 @@ class PluginPackagingTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual("", result.stdout)
             self.assertIn('"status":"runtime-ready"', result.stderr)
-            self.assertTrue((plugin_root / ".pinboard-runtime" / ".pinboard-ready").is_file())
+            self.assertTrue((runtime_root / ".pinboard-ready").is_file())
+            self.assertFalse((plugin_root / ".pinboard-runtime").exists())
+            self.assertEqual(before, tree_fingerprint(plugin_root))
+            self.assertFalse(any(path.is_symlink() for path in plugin_root.rglob("*")))
+
+    def test_read_only_installed_plugin_root_prepares_and_runs_without_writes_or_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory).resolve()
+            plugin_root = sandbox / "readonly-plugin"
+            plugin_root.mkdir()
+            copied_repository_payload(ROOT, plugin_root)
+            xdg_cache_home = sandbox / "xdg-cache"
+            _key, runtime_root = expected_xdg_runtime(plugin_root, xdg_cache_home)
+            launcher = plugin_root / "scripts" / "pinboard"
+            environment = isolated_xdg_environment(xdg_cache_home, "codex")
+            set_tree_writable(plugin_root, writable=False)
+            try:
+                before = tree_fingerprint(plugin_root)
+                prepared = subprocess.run(
+                    [str(launcher), "--prepare-runtime"],
+                    cwd=sandbox,
+                    env=environment,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, prepared.returncode, prepared.stderr)
+                self.assertEqual("runtime-ready", json.loads(prepared.stdout)["status"])
+                self.assertTrue((runtime_root / ".pinboard-ready").is_file())
+
+                version = subprocess.run(
+                    [str(launcher), "--version"],
+                    cwd=sandbox,
+                    env={**environment, "PATH": "/usr/bin:/bin"},
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, version.returncode, version.stderr)
+
+                mcp = subprocess.run(
+                    [str(launcher), "--mcp"],
+                    cwd=sandbox,
+                    env={**environment, "PATH": "/usr/bin:/bin"},
+                    input="",
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, mcp.returncode, mcp.stderr)
+
+                for hook_flag in ("--codex-post-tool-use", "--codex-stop", "--claude-post-tool-use"):
+                    hook = subprocess.run(
+                        [str(launcher), hook_flag],
+                        cwd=sandbox,
+                        env={**environment, "PATH": "/usr/bin:/bin"},
+                        input="{}",
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(0, hook.returncode, hook.stderr)
+
+                self.assertEqual(before, tree_fingerprint(plugin_root))
+                self.assertFalse(any(path.is_symlink() for path in plugin_root.rglob("*")))
+                self.assertFalse(any(path.name == "__pycache__" for path in plugin_root.rglob("*")))
+            finally:
+                set_tree_writable(plugin_root, writable=True)
 
     def test_copied_plugin_launcher_runs_complete_no_model_workflow_without_mutating_plugin_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

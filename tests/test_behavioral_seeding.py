@@ -23,10 +23,10 @@ from pinboard.mcp import contracts
 
 RECOVERY = (
     '{"schema":"pinboard-launcher-result/v1","status":"runtime-preparation-required","pinboard_started":false,'
-    '"runtime_location":{"base":"launcher-root","relative":".pinboard-runtime"},"observations":["not ready"],'
-    '"upstream_exit_code":null,"retry_disposition":"retry-original-command","effect_disposition":"unchanged",'
-    '"changed_surfaces":[],"next_action":{"launcher":"self","arguments":["--prepare-runtime"],'
-    '"display_command":"scripts/pinboard --prepare-runtime","requires":["uv"]}}'
+    '"runtime_location":{"base":"xdg-cache","relative":"pinboard/runtimes/0123456789abcdef-fedcba9876543210"},'
+    '"observations":["not ready"],"upstream_exit_code":null,"retry_disposition":"retry-original-command",'
+    '"effect_disposition":"unchanged","changed_surfaces":[],"next_action":{"launcher":"self",'
+    '"arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["uv"]}}'
 )
 
 
@@ -53,6 +53,62 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.assertRaises(SeedFailure),
         ):
             export.prepare_runtime(Path("plugin"), Window(None))
+
+    def test_load_export_accepts_keyed_xdg_runtime_and_legacy_launcher_root_runtime(self) -> None:
+        for layout in ("xdg", "legacy", "missing"):
+            with self.subTest(layout=layout), TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                cache_home = root / "xdg-cache"
+                export_dir = root / "export"
+                plugin = export_dir / "plugin"
+                (plugin / "skills").mkdir(parents=True)
+                (plugin / "pyproject.toml").write_text('[project]\nname = "pinboard"\n', encoding="utf-8")
+                (plugin / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+                record = export.ExportRecord(
+                    "pinboard-behavioral-export/v1", "a" * 40, export.skills_sha256(plugin), str(plugin)
+                )
+                export.write_new(export_dir / export.EXPORT_RECORD, record)
+                env = {"XDG_CACHE_HOME": str(cache_home), "HOME": str(root / "home")}
+                if layout == "xdg":
+                    runtime_root = export.xdg_runtime_root(plugin, env)
+                    assert runtime_root is not None
+                    runtime_root.mkdir(parents=True)
+                    (runtime_root / ".pinboard-ready").write_text("", encoding="utf-8")
+                elif layout == "legacy":
+                    (plugin / ".pinboard-runtime").mkdir()
+                    (plugin / ".pinboard-runtime" / ".pinboard-ready").write_text("", encoding="utf-8")
+                with patch.dict(export.os.environ, env, clear=False):
+                    if layout == "missing":
+                        with self.assertRaises(SeedFailure):
+                            export.load_export(export_dir)
+                    else:
+                        loaded = export.load_export(export_dir)
+                        self.assertEqual(record, loaded)
+
+    def test_prepare_runtime_rejects_legacy_runtime_dir_when_xdg_cache_is_reported(self) -> None:
+        ready = (
+            '{"schema":"pinboard-launcher-result/v1","status":"runtime-ready","pinboard_started":false,'
+            '"runtime_location":{"base":"xdg-cache","relative":"pinboard/runtimes/0123456789abcdef-fedcba9876543210"},'
+            '"observations":["ready"],"upstream_exit_code":null,"retry_disposition":"retry-original-command",'
+            '"effect_disposition":"changed","changed_surfaces":["pinboard/runtimes/0123456789abcdef-fedcba9876543210"],'
+            '"next_action":null}'
+        )
+        with TemporaryDirectory() as temporary:
+            plugin = Path(temporary) / "plugin"
+            (plugin / ".pinboard-runtime").mkdir(parents=True)
+            with (
+                patch.object(export.processes, "launcher_prepare_runtime", return_value=Completed(0, ready, "", False)),
+                self.assertRaises(SeedFailure),
+            ):
+                export.prepare_runtime(plugin, Window(None))
+
+    def test_claude_environment_preserves_xdg_cache_home_when_set(self) -> None:
+        with patch.dict(processes.os.environ, {"HOME": "/home/test", "XDG_CACHE_HOME": "/tmp/xdg-cache"}, clear=True):
+            env = processes.claude_environment()
+        self.assertEqual("/tmp/xdg-cache", env["XDG_CACHE_HOME"])
+        with patch.dict(processes.os.environ, {"HOME": "/home/test"}, clear=True):
+            env_without = processes.claude_environment()
+        self.assertNotIn("XDG_CACHE_HOME", env_without)
 
 
 class ToolResultTest(unittest.TestCase):

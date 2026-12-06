@@ -227,7 +227,7 @@ class ClaudeHookConfiguration(msgspec.Struct, frozen=True, forbid_unknown_fields
 
 class CodexPostToolUseCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     type: Literal["command"]
-    command: Literal['"${CODEX_PLUGIN_ROOT}/scripts/pinboard" --codex-post-tool-use']
+    command: Literal['"${PLUGIN_ROOT}/scripts/pinboard" --codex-post-tool-use']
 
 
 class CodexPostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -237,7 +237,7 @@ class CodexPostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields
 
 class CodexStopCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     type: Literal["command"]
-    command: Literal['"${CODEX_PLUGIN_ROOT}/scripts/pinboard" --codex-stop']
+    command: Literal['"${PLUGIN_ROOT}/scripts/pinboard" --codex-stop']
 
 
 class CodexStopMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

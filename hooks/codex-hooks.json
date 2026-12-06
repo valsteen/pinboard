@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\" --codex-post-tool-use"
+            "command": "\"${PLUGIN_ROOT}/scripts/pinboard\" --codex-post-tool-use"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CODEX_PLUGIN_ROOT}/scripts/pinboard\" --codex-stop"
+            "command": "\"${PLUGIN_ROOT}/scripts/pinboard\" --codex-stop"
           }
         ]
       }

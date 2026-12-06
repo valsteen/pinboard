@@ -7,8 +7,10 @@ or an unready runtime is a typed seed failure (``SeedFailure``), because the rev
 
 import hashlib
 import io
+import os
 import shutil
 import tarfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -83,6 +85,27 @@ def export_revision(source: Path, revision: str, destination: Path, window: proc
     return record
 
 
+def xdg_runtime_root(plugin_root: Path, environment: Mapping[str, str]) -> Path | None:
+    """Resolve the keyed external XDG cache runtime directory for an exported plugin root."""
+    xdg = environment.get("XDG_CACHE_HOME", "")
+    if xdg.startswith("/"):
+        cache_home = Path(xdg)
+    else:
+        home = environment.get("HOME", "")
+        if not home.startswith("/"):
+            return None
+        cache_home = Path(home) / ".cache"
+    canonical = plugin_root.resolve()
+    root_hash = hashlib.sha256(os.fsencode(str(canonical))).hexdigest()[:16]
+    pyproject = canonical / "pyproject.toml"
+    uv_lock = canonical / "uv.lock"
+    pyproject_sha = hashlib.sha256(pyproject.read_bytes()).hexdigest() if pyproject.is_file() else "missing"
+    uv_lock_sha = hashlib.sha256(uv_lock.read_bytes()).hexdigest() if uv_lock.is_file() else "missing"
+    lock_frame = f"pyproject.toml:{pyproject_sha}\nuv.lock:{uv_lock_sha}\n".encode()
+    lock_hash = hashlib.sha256(lock_frame).hexdigest()[:16]
+    return cache_home / "pinboard" / "runtimes" / f"{root_hash}-{lock_hash}"
+
+
 def prepare_runtime(plugin_root: Path, window: processes.Window) -> None:
     completed = processes.launcher_prepare_runtime(plugin_root / "scripts" / "pinboard", window=window)
     try:
@@ -93,12 +116,17 @@ def prepare_runtime(plugin_root: Path, window: processes.Window) -> None:
         raise SeedFailure(f"--prepare-runtime did not become ready: {result.status}: {'; '.join(result.observations)}")
     if (plugin_root / ".venv").exists():
         raise SeedFailure("the exported plugin root contains a development .venv")
+    if result.runtime_location.base == "xdg-cache" and (plugin_root / ".pinboard-runtime").exists():
+        raise SeedFailure("the exported plugin root contains a legacy .pinboard-runtime directory")
 
 
 def load_export(destination: Path) -> ExportRecord:
     record = msgspec.json.decode((destination / EXPORT_RECORD).read_bytes(), type=ExportRecord)
     plugin_root = Path(record.plugin_root)
-    if not (plugin_root / ".pinboard-runtime" / ".pinboard-ready").is_file():
+    legacy_ready = (plugin_root / ".pinboard-runtime" / ".pinboard-ready").is_file()
+    xdg_root = xdg_runtime_root(plugin_root, os.environ)
+    xdg_ready = xdg_root is not None and (xdg_root / ".pinboard-ready").is_file()
+    if not (legacy_ready or xdg_ready):
         raise SeedFailure(f"the exported plugin root at {plugin_root} has no prepared runtime")
     if skills_sha256(plugin_root) != record.skills_sha256:
         raise SeedFailure(f"the exported skills at {plugin_root} no longer match their recorded digest")

@@ -1,16 +1,37 @@
 #!/bin/sh
 set -eu
 
-plugin_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_root="$plugin_root/.pinboard-runtime"
-runtime_environment="$runtime_root/environment"
+plugin_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 entry_name=pinboard
 result_output_fd=1
-ready_marker="$runtime_root/.pinboard-ready"
-diagnostics="$runtime_root/.preparation-output"
-preparation_lock="$runtime_root/.preparing"
-preparation_action='{"launcher":"self","arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["uv and write access to launcher-root .pinboard-runtime"]}'
+runtime_relative="pinboard/runtimes"
 export PYTHONDONTWRITEBYTECODE=1
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+sha256_stdin() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        digest_line=$(sha256sum) || return $?
+    elif command -v shasum >/dev/null 2>&1; then
+        digest_line=$(shasum -a 256) || return $?
+    else
+        return 127
+    fi
+    digest_hex=
+    IFS=' 	' read -r digest_hex _unused <<EOF
+$digest_line
+EOF
+    case "$digest_hex" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*)
+            printf '%s\n' "$digest_hex"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
 # Scan executable, hook event label, and post-install diagnostic label in readiness order without temporary files.
 check_runtime_entries() {
@@ -53,8 +74,8 @@ check_runtime_entries() {
 }
 
 launcher_result() {
-    printf '{"schema":"pinboard-launcher-result/v1","status":"%s","pinboard_started":false,"runtime_location":{"base":"launcher-root","relative":".pinboard-runtime"},"observations":%s,"upstream_exit_code":%s,"retry_disposition":"%s","effect_disposition":"%s","changed_surfaces":%s,"next_action":%s}\n' \
-        "$1" "$2" "$3" "$4" "$5" "$6" "$7" >&"$result_output_fd"
+    printf '{"schema":"pinboard-launcher-result/v1","status":"%s","pinboard_started":false,"runtime_location":{"base":"xdg-cache","relative":"%s"},"observations":%s,"upstream_exit_code":%s,"retry_disposition":"%s","effect_disposition":"%s","changed_surfaces":%s,"next_action":%s}\n' \
+        "$1" "$runtime_relative" "$2" "$3" "$4" "$5" "$6" "$7" >&"$result_output_fd"
 }
 
 invalid_capture_arguments() {
@@ -109,17 +130,131 @@ if check_runtime_entries startup "${1:-}"; then
         exit 64
     fi
 fi
-runtime_executable="$runtime_environment/bin/$entry_name"
+
+# Source checkouts prepared by scripts/prepare-worktree keep checkout-local .venv precedence for all non-prepare calls.
+if ! { [ "$entry_name" = pinboard ] && [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; }; then
+    if [ -x "$plugin_root/.venv/bin/$entry_name" ]; then
+        if [ "$entry_name" = pinboard ]; then
+            PINBOARD_LAUNCHER_PATH=$0 exec "$plugin_root/.venv/bin/$entry_name" "$@"
+        fi
+        exec "$plugin_root/.venv/bin/$entry_name" "$@"
+    fi
+fi
+
+resolve_external_runtime() {
+    runtime_resolution_error=
+    runtime_resolution_requires=
+    case "${XDG_CACHE_HOME:-}" in
+        /*) xdg_cache_home=${XDG_CACHE_HOME%/} ;;
+        *)
+            case "${HOME:-}" in
+                /*) xdg_cache_home="${HOME%/}/.cache" ;;
+                *)
+                    runtime_resolution_error='Pinboard requires an absolute XDG_CACHE_HOME or HOME directory to locate its private runtime.'
+                    runtime_resolution_requires='["an absolute XDG_CACHE_HOME or HOME directory"]'
+                    return 1
+                    ;;
+            esac
+            ;;
+    esac
+    root_sha=$(printf '%s' "$plugin_root" | sha256_stdin) || {
+        runtime_resolution_error='Pinboard requires sha256sum or shasum on PATH to key its private runtime.'
+        runtime_resolution_requires='["sha256sum or shasum"]'
+        return 1
+    }
+    root_hash=$(printf '%.16s' "$root_sha")
+    if [ -f "$plugin_root/pyproject.toml" ]; then
+        pyproject_sha=$(sha256_stdin < "$plugin_root/pyproject.toml") || {
+            runtime_resolution_error='Pinboard could not hash pyproject.toml to key its private runtime.'
+            runtime_resolution_requires='["readable pyproject.toml and sha256sum or shasum"]'
+            return 1
+        }
+    else
+        pyproject_sha=missing
+    fi
+    if [ -f "$plugin_root/uv.lock" ]; then
+        uv_lock_sha=$(sha256_stdin < "$plugin_root/uv.lock") || {
+            runtime_resolution_error='Pinboard could not hash uv.lock to key its private runtime.'
+            runtime_resolution_requires='["readable uv.lock and sha256sum or shasum"]'
+            return 1
+        }
+    else
+        uv_lock_sha=missing
+    fi
+    lock_sha=$(printf 'pyproject.toml:%s\nuv.lock:%s\n' "$pyproject_sha" "$uv_lock_sha" | sha256_stdin) || {
+        runtime_resolution_error='Pinboard requires sha256sum or shasum on PATH to key its private runtime.'
+        runtime_resolution_requires='["sha256sum or shasum"]'
+        return 1
+    }
+    lock_hash=$(printf '%.16s' "$lock_sha")
+    runtime_key="$root_hash-$lock_hash"
+    runtime_relative="pinboard/runtimes/$runtime_key"
+    runtimes_base="$xdg_cache_home/pinboard/runtimes"
+    runtime_root="$runtimes_base/$runtime_key"
+    runtime_environment="$runtime_root/environment"
+    ready_marker="$runtime_root/.pinboard-ready"
+    diagnostics="$runtime_root/.preparation-output"
+    preparation_lock="$runtime_root/.preparing"
+    runtime_executable="$runtime_environment/bin/$entry_name"
+    runtime_root_json=$(json_escape "$runtime_root")
+    preparation_lock_json=$(json_escape "$preparation_lock")
+    preparation_action="{\"launcher\":\"self\",\"arguments\":[\"--prepare-runtime\"],\"display_command\":\"scripts/pinboard --prepare-runtime\",\"requires\":[\"uv and write access to $runtime_root_json\"]}"
+    return 0
+}
+
+emit_antigravity_pre_tool_use_unprepared() {
+    if grep -q pinboard_close; then
+        printf '{"decision":"force_ask","reason":"Pinboard runtime is not prepared; closing a Pinboard item always needs the human'"'"'s confirmation."}\n'
+    else
+        printf '{"decision":"ask","reason":"Pinboard runtime is not prepared; Antigravity'"'"'s own approval settings decide."}\n'
+    fi
+    exit 0
+}
+
+emit_session_start_message() {
+    escaped=$(json_escape "$1")
+    if [ "$entry_name" = "pinboard-antigravity-session-start" ]; then
+        printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$escaped"
+    else
+        printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$escaped"
+    fi
+    exit 0
+}
+
+if ! resolve_external_runtime; then
+    case "$entry_name" in
+        pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop)
+            exit 0
+            ;;
+    esac
+    launcher_result \
+        "runtime-preparation-required" \
+        "[\"$runtime_resolution_error\"]" \
+        "null" \
+        "correct-environment" \
+        "unchanged" \
+        '[]' \
+        "{\"launcher\":\"self\",\"arguments\":[\"--prepare-runtime\"],\"display_command\":\"scripts/pinboard --prepare-runtime\",\"requires\":$runtime_resolution_requires}"
+    case "$entry_name" in
+        pinboard-antigravity-pre-tool-use)
+            emit_antigravity_pre_tool_use_unprepared
+            ;;
+        pinboard-claude-session-start|pinboard-antigravity-session-start)
+            emit_session_start_message "Pinboard's private runtime was unavailable when this SessionStart hook ran. $runtime_resolution_error Tell the user."
+            ;;
+    esac
+    exit 78
+fi
 
 runtime_write_failure() {
     launcher_result \
         "runtime-write-unavailable" \
-        '["Pinboard could not write its launcher-root private runtime."]' \
+        "[\"Pinboard could not write its private runtime at $runtime_root_json.\"]" \
         "$1" \
         "authorize-runtime-write" \
         "potentially-changed" \
-        '[".pinboard-runtime"]' \
-        '{"launcher":"self","arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["write access to launcher-root .pinboard-runtime"]}'
+        "[\"$runtime_relative\"]" \
+        "{\"launcher\":\"self\",\"arguments\":[\"--prepare-runtime\"],\"display_command\":\"scripts/pinboard --prepare-runtime\",\"requires\":[\"write access to $runtime_root_json\"]}"
     exit 78
 }
 
@@ -137,22 +272,32 @@ release_preparation_lock() {
     fi
 }
 
+prune_stale_runtimes() {
+    for sibling in "$runtimes_base/$root_hash"-*; do
+        [ -e "$sibling" ] || continue
+        [ "$sibling" = "$runtime_root" ] && continue
+        [ -d "$sibling" ] || continue
+        [ -e "$sibling/.preparing" ] && continue
+        rm -rf "$sibling" 2>/dev/null || :
+    done
+}
+
 runtime_entry_not_executable() {
     printf 'prepared %s entry point is not executable: %s\n' "$readiness_label" "$runtime_entry_path" >&2
     rm -f "$diagnostics"
     launcher_result \
         "runtime-entrypoint-invalid" \
         "[\"The locked private runtime $readiness_label entry point is missing or not executable.\"]" \
-        "1" "correct-environment" "potentially-changed" '[".pinboard-runtime"]' \
+        "1" "correct-environment" "potentially-changed" "[\"$runtime_relative\"]" \
         '{"launcher":"self","arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["a valid locked runtime"]}'
     exit 78
 }
 
-if [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
+if [ "$entry_name" = pinboard ] && [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
     if [ -f "$ready_marker" ] && check_runtime_entries ready; then
         launcher_result \
             "runtime-already-ready" \
-            '["The launcher-root private runtime is already ready."]' \
+            '["The private runtime is already ready."]' \
             "null" \
             "retry-original-command" \
             "unchanged" \
@@ -174,18 +319,18 @@ if [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
     fi
 
     if [ -e "$runtime_root" ] && [ ! -d "$runtime_root" ]; then
-        printf 'launcher-root private runtime path is not a directory: %s\n' "$runtime_root" >&2
+        printf 'private runtime path is not a directory: %s\n' "$runtime_root" >&2
         runtime_write_failure 1
     fi
     if ! mkdir -p "$runtime_root" 2>/dev/null; then
-        preparation_required '["Cannot create launcher-root .pinboard-runtime; request write access to that exact directory before retrying the returned preparation action. The target did not run."]'
+        preparation_required "[\"Cannot create $runtime_root_json; request write access to that exact directory before retrying the returned preparation action. The target did not run.\"]"
         exit 78
     fi
     if ! mkdir "$preparation_lock" 2>/dev/null; then
         if [ -d "$preparation_lock" ]; then
-            preparation_required '["Launcher-root .pinboard-runtime/.preparing already exists. Wait for the current preparer to finish before retrying; if no preparer is running, report this exact stale lock to the human for diagnosis. Do not remove an active lock. The target did not run."]'
+            preparation_required "[\"$preparation_lock_json already exists. Wait for the current preparer to finish before retrying; if no preparer is running, report this exact stale lock to the human for diagnosis. Do not remove an active lock. The target did not run.\"]"
         else
-            preparation_required '["Cannot create launcher-root .pinboard-runtime/.preparing; ask the human to inspect that exact path for a conflicting entry or unavailable directory write access before retrying preparation. The target did not run."]'
+            preparation_required "[\"Cannot create $preparation_lock_json; ask the human to inspect that exact path for a conflicting entry or unavailable directory write access before retrying preparation. The target did not run.\"]"
         fi
         exit 78
     fi
@@ -212,11 +357,11 @@ if [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
         rm -f "$diagnostics"
         launcher_result \
             "runtime-sync-failed" \
-            '["Locked synchronization of the launcher-root private runtime failed."]' \
+            '["Locked synchronization of the private runtime failed."]' \
             "$upstream_exit_code" \
             "correct-environment" \
             "potentially-changed" \
-            '[".pinboard-runtime"]' \
+            "[\"$runtime_relative\"]" \
             '{"launcher":"self","arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["a corrected uv environment/cache"]}'
         exit 78
     fi
@@ -233,19 +378,20 @@ if [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
             "$upstream_exit_code" \
             "correct-environment" \
             "potentially-changed" \
-            '[".pinboard-runtime"]' \
+            "[\"$runtime_relative\"]" \
             '{"launcher":"self","arguments":["--prepare-runtime"],"display_command":"scripts/pinboard --prepare-runtime","requires":["a valid locked runtime"]}'
         exit 78
     fi
     check_runtime_entries installed || runtime_entry_not_executable
     if rm -f "$diagnostics" && (: > "$ready_marker"); then
+        prune_stale_runtimes
         launcher_result \
             "runtime-ready" \
-            '["The launcher-root private runtime is ready."]' \
+            '["The private runtime is ready."]' \
             "null" \
             "retry-original-command" \
             "changed" \
-            '[".pinboard-runtime"]' \
+            "[\"$runtime_relative\"]" \
             "null"
         exit 0
     else
@@ -254,18 +400,12 @@ if [ "$#" -eq 1 ] && [ "$1" = "--prepare-runtime" ]; then
     fi
 fi
 
-selected_executable=
-if [ -x "$plugin_root/.venv/bin/$entry_name" ]; then
-    selected_executable="$plugin_root/.venv/bin/$entry_name"
-elif [ -f "$ready_marker" ] && [ -x "$runtime_executable" ]; then
-    selected_executable="$runtime_executable"
-fi
-if [ -n "$selected_executable" ]; then
+if [ -f "$ready_marker" ] && [ -x "$runtime_executable" ]; then
     # Only the CLI learns its launcher path: Python records it as argv[0] and traces only launcher calls.
     if [ "$entry_name" = pinboard ]; then
-        PINBOARD_LAUNCHER_PATH=$0 exec "$selected_executable" "$@"
+        PINBOARD_LAUNCHER_PATH=$0 exec "$runtime_executable" "$@"
     fi
-    exec "$selected_executable" "$@"
+    exec "$runtime_executable" "$@"
 fi
 
 if [ "$entry_name" = "pinboard-mcp" ]; then
@@ -279,38 +419,31 @@ if [ "$entry_name" = "pinboard-mcp" ]; then
         fi
     fi
     if [ "$preparation_exit_code" -eq 0 ]; then
-        preparation_required '["Pinboard has no ready launcher-root private runtime; run the returned same-launcher preparation action before retrying the original command."]'
+        preparation_required '["Pinboard has no ready private runtime; run the returned same-launcher preparation action before retrying the original command."]'
         exit 78
     fi
     exit "$preparation_exit_code"
 fi
 case "$entry_name" in
     pinboard-claude-session-start)
-        session_client="Claude Code"
         reconnect_route="restart Claude Code or reconnect the pinboard MCP server"
         ;;
     pinboard-antigravity-session-start)
-        session_client="Antigravity"
         reconnect_route="start a new agy session so Antigravity reconnects the plugin's pinboard MCP server"
         ;;
     pinboard-antigravity-pre-tool-use)
         # Antigravity sends every MCP server's calls through this hook and blocks a call whose hook fails, so an
         # unprepared runtime still answers: a forced prompt for any call naming pinboard_close, otherwise ask so
         # Antigravity's own approval settings decide. The preparation result goes to stderr.
-        preparation_required '["Pinboard has no ready launcher-root private runtime; run the returned same-launcher preparation action before retrying the original command."]'
-        if grep -q pinboard_close; then
-            printf '{"decision":"force_ask","reason":"Pinboard runtime is not prepared; closing a Pinboard item always needs the human'"'"'s confirmation."}\n'
-        else
-            printf '{"decision":"ask","reason":"Pinboard runtime is not prepared; Antigravity'"'"'s own approval settings decide."}\n'
-        fi
-        exit 0
+        preparation_required '["Pinboard has no ready private runtime; run the returned same-launcher preparation action before retrying the original command."]'
+        emit_antigravity_pre_tool_use_unprepared
         ;;
     pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop)
         # Non-blocking fail-open reminder: an unprepared runtime exits 0 silently without touching stdout or stderr.
         exit 0
         ;;
     *)
-        preparation_required '["Pinboard has no ready launcher-root private runtime; run the returned same-launcher preparation action before retrying the original command."]'
+        preparation_required '["Pinboard has no ready private runtime; run the returned same-launcher preparation action before retrying the original command."]'
         exit 78
         ;;
 esac
@@ -321,17 +454,11 @@ hook_context() {
     if [ -n "$2" ]; then
         printf '%s\n' "$2" >&2
     else
-        preparation_required '["Pinboard has no ready launcher-root private runtime; run the returned same-launcher preparation action before retrying the original command."]'
+        preparation_required '["Pinboard has no ready private runtime; run the returned same-launcher preparation action before retrying the original command."]'
     fi
-    escaped=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    if [ "$session_client" = "Antigravity" ]; then
-        printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$escaped"
-    else
-        printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$escaped"
-    fi
-    exit 0
+    emit_session_start_message "$1"
 }
-manual_route="Run exactly $plugin_root/scripts/pinboard --prepare-runtime once with uv available; it writes only $plugin_root/.pinboard-runtime. When it reports runtime-ready, check Pinboard tool availability; $reconnect_route if the connection remains unavailable. Do not substitute another Python environment or an ad hoc uv command."
+manual_route="Run exactly $plugin_root/scripts/pinboard --prepare-runtime once with uv available; it writes only $runtime_root. When it reports runtime-ready, check Pinboard tool availability; $reconnect_route if the connection remains unavailable. Do not substitute another Python environment or an ad hoc uv command."
 preparation_context="Pinboard's private runtime was unavailable when this SessionStart hook ran. MCP startup also attempts automatic preparation; this hook does not establish the connection's current status."
 if ! command -v uv >/dev/null 2>&1; then
     hook_context "$preparation_context Pinboard could not prepare it automatically because uv is not on PATH. Tell the user. $manual_route" ""

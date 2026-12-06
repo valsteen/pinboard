@@ -7,7 +7,7 @@ Pinboard supports macOS and Linux. Codex is the primary, stress-tested integrati
 Pinboard uses these terms consistently:
 
 - `<launcher-root>` is the directory that contains `scripts/pinboard`. Direct CLI commands invoke this launcher; the plugin's MCP declaration invokes the same launcher with `--mcp`.
-- `<launcher-root>/.pinboard-runtime/environment` is the private Python environment for an installed plugin.
+- `${XDG_CACHE_HOME:-$HOME/.cache}/pinboard/runtimes/<key>/environment` is the private Python environment for an installed plugin, keyed by the canonical `<launcher-root>` path plus `pyproject.toml` and `uv.lock`, keeping `<launcher-root>` completely immutable and symlink-free.
 - `<pinboard-source>/.venv` is the development environment for a prepared Pinboard source checkout. Repository-owned `uv sync` and `uv run` commands create or use this environment only for Pinboard development; `uv build` may use uv's isolated build environment.
 - `<managed-project>` is the repository whose work Pinboard coordinates. CLI callers select it with `--project-root <managed-project>`; native tool requests carry explicit `project_root` and `work_root` fields. Pinboard never uses the managed project's Python environment, `.venv`, or dependency files.
 
@@ -262,7 +262,7 @@ agy plugin uninstall pinboard
 agy plugin install /path/to/pinboard
 ```
 
-Each install is a fresh copy that needs [runtime preparation](#the-launcher-says-runtime-preparation-is-required). Uninstalling removes the copy and leaves `~/.gemini/config/import_manifest.json`, Antigravity's cached Pinboard tool schemas under `~/.gemini/antigravity-cli/mcp/pinboard_pinboard/`, and your `permissions.allow` rule, which you can remove yourself.
+Reinstalling replaces the plugin copy; if `pyproject.toml` or `uv.lock` changed, the new key needs [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and automatically prunes older unlocked keys for that plugin path. Uninstalling removes the copy and leaves `~/.gemini/config/import_manifest.json`, Antigravity's cached Pinboard tool schemas under `~/.gemini/antigravity-cli/mcp/pinboard_pinboard/`, and your `permissions.allow` rule, which you can remove yourself.
 
 ## Local data
 
@@ -388,7 +388,7 @@ Check the session message for the launcher diagnostic, then follow [runtime prep
 
 ### The launcher says runtime preparation is required
 
-Each installed version or one-session checkout needs its own runtime. A [prepared source checkout](#direct-cli-use-from-a-source-checkout) can use its `.venv`. Otherwise MCP startup tries to prepare the private runtime automatically before starting the server. The Claude Code and Antigravity SessionStart hooks can also prepare it. Both routes use the same launcher-local lock and verify the CLI, MCP, and hook executables before marking the runtime ready. Preparation also repairs a runtime with a missing entry point. Ordinary commands using a ready private runtime leave the plugin tree untouched and need neither uv nor access to its cache.
+Each installed version or one-session checkout needs its own runtime under `${XDG_CACHE_HOME:-$HOME/.cache}/pinboard/runtimes/<key>/`. A [prepared source checkout](#direct-cli-use-from-a-source-checkout) can use its `.venv`. Otherwise MCP startup tries to prepare the private runtime automatically before starting the server. The Claude Code and Antigravity SessionStart hooks can also prepare it. Both routes use the same `.preparing` lock inside that keyed runtime directory and verify the CLI, MCP, and hook executables before marking the runtime ready, then prune older unlocked keys for the same canonical plugin path. Preparation also repairs a runtime with a missing entry point. Preparing and running an installed plugin writes zero files, symlinks, or `__pycache__` bytecode inside `<launcher-root>`, and ordinary commands using a ready private runtime need neither uv nor access to its cache.
 
 To prepare it yourself before the first session, when uv is missing from the host's PATH, or when the launcher asks, run the launcher for the plugin you are loading with uv available:
 
@@ -396,7 +396,7 @@ To prepare it yourself before the first session, when uv is missing from the hos
 <launcher-root>/scripts/pinboard --prepare-runtime
 ```
 
-For a [persistent Claude Code installation](#persistent-installation), use the exact `installPath` from `claude plugin list --json`. For a [one-session load](#one-session-without-installation), use the checkout you selected with `--plugin-dir`. In Antigravity, use `~/.gemini/config/plugins/pinboard` as `<launcher-root>`. Grant write access only to that launcher root's `.pinboard-runtime`.
+For a [persistent Claude Code installation](#persistent-installation), use the exact `installPath` from `claude plugin list --json`. For a [one-session load](#one-session-without-installation), use the checkout you selected with `--plugin-dir`. In Antigravity, use `~/.gemini/config/plugins/pinboard` as `<launcher-root>`. Grant write access only to the exact Pinboard runtime directory under `${XDG_CACHE_HOME:-$HOME/.cache}/pinboard/runtimes/<key>` named by the launcher diagnostic.
 
 An unprepared ordinary CLI call reports the recovery action on stdout before running Pinboard. An MCP startup failure reports it on stderr and keeps protocol stdout empty. If the Claude Code or Antigravity SessionStart hook fails to prepare, its session message gives the cause and manual command. The launcher's `pinboard-launcher-result/v1` reports whether anything may have changed. Keep the diagnostic and follow the stated next step, such as waiting for a running preparation or fixing the named uv or write-access issue. See the [launcher contract](ARCHITECTURE.md#launcher) for the entry points and startup diagnostics.
 

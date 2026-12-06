@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -5,11 +6,33 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import override
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def expected_runtime(plugin_root: Path, xdg_cache_home: Path) -> tuple[str, str, Path]:
+    canonical = plugin_root.resolve()
+    root_hash = hashlib.sha256(os.fsencode(str(canonical))).hexdigest()[:16]
+    pyproject = canonical / "pyproject.toml"
+    uv_lock = canonical / "uv.lock"
+    pyproject_sha = hashlib.sha256(pyproject.read_bytes()).hexdigest() if pyproject.is_file() else "missing"
+    uv_lock_sha = hashlib.sha256(uv_lock.read_bytes()).hexdigest() if uv_lock.is_file() else "missing"
+    lock_hash = hashlib.sha256(f"pyproject.toml:{pyproject_sha}\nuv.lock:{uv_lock_sha}\n".encode()).hexdigest()[:16]
+    key = f"{root_hash}-{lock_hash}"
+    relative = f"pinboard/runtimes/{key}"
+    return key, relative, xdg_cache_home / relative
+
+
 class LauncherTest(unittest.TestCase):
+    xdg_cache: Path
+
+    @override
+    def setUp(self) -> None:
+        cache_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(cache_dir.cleanup)
+        self.xdg_cache = Path(cache_dir.name).resolve()
+
     def copy_launcher(self, root: Path) -> Path:
         (root / "scripts").mkdir()
         launcher = root / "scripts" / "pinboard"
@@ -23,11 +46,15 @@ class LauncherTest(unittest.TestCase):
         *arguments: str,
         path: str,
         extra_environment: dict[str, str] | None = None,
+        unset_environment: tuple[str, ...] = (),
         stdin: str = "",
     ) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "PATH": path, "XDG_CACHE_HOME": str(self.xdg_cache), **(extra_environment or {})}
+        for key in unset_environment:
+            env.pop(key, None)
         return subprocess.run(
             [str(launcher), *arguments],
-            env={**os.environ, "PATH": path, **(extra_environment or {})},
+            env=env,
             input=stdin,
             capture_output=True,
             text=True,
@@ -44,6 +71,7 @@ class LauncherTest(unittest.TestCase):
         changed_surfaces: list[str],
         upstream_exit_code: int | None,
         next_action_requires: list[str] | None,
+        runtime_relative: str,
         returncode: int = 78,
     ) -> None:
         self.assertEqual(returncode, result.returncode)
@@ -55,7 +83,7 @@ class LauncherTest(unittest.TestCase):
                 "schema": "pinboard-launcher-result/v1",
                 "status": status,
                 "pinboard_started": False,
-                "runtime_location": {"base": "launcher-root", "relative": ".pinboard-runtime"},
+                "runtime_location": {"base": "xdg-cache", "relative": runtime_relative},
                 "observations": payload["observations"],
                 "upstream_exit_code": upstream_exit_code,
                 "retry_disposition": retry,
@@ -95,18 +123,22 @@ class LauncherTest(unittest.TestCase):
             ("--antigravity-session-start", "pinboard-antigravity-session-start"),
             ("--antigravity-pre-tool-use", "pinboard-antigravity-pre-tool-use"),
         ):
-            for runtime in (".venv", ".pinboard-runtime/environment"):
+            for runtime in (".venv", "xdg-cache"):
                 with self.subTest(selector=selector, runtime=runtime), tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
+                    root = Path(temporary).resolve()
                     launcher = self.copy_launcher(root)
-                    executable = root / runtime / "bin" / entry
-                    executable.parent.mkdir(parents=True)
+                    if runtime == ".venv":
+                        executable = root / ".venv" / "bin" / entry
+                    else:
+                        _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+                        executable = runtime_root / "environment" / "bin" / entry
+                        runtime_root.mkdir(parents=True)
+                        (runtime_root / ".pinboard-ready").touch()
+                    executable.parent.mkdir(parents=True, exist_ok=True)
                     executable.write_text(
                         '#!/bin/sh\nprintf "native:%s:%s\\n" "$*" "${PINBOARD_LAUNCHER_PATH-unset}"\n', encoding="utf-8"
                     )
                     executable.chmod(0o755)
-                    if runtime != ".venv":
-                        (root / ".pinboard-runtime" / ".pinboard-ready").touch()
                     result = self.run_launcher(launcher, selector, path="/usr/bin:/bin")
                     self.assertEqual(0, result.returncode)
                     self.assertEqual("native::unset\n", result.stdout)
@@ -114,13 +146,14 @@ class LauncherTest(unittest.TestCase):
 
     def test_hook_context_entry_does_not_enable_missing_mcp_or_accept_extra_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            executable = root / ".pinboard-runtime" / "environment" / "bin" / "pinboard-claude-subagent-start"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            executable = runtime_root / "environment" / "bin" / "pinboard-claude-subagent-start"
             executable.parent.mkdir(parents=True)
             executable.write_text('#!/bin/sh\nprintf "identity-context\\n"\n', encoding="utf-8")
             executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             hook = self.run_launcher(launcher, "--claude-subagent-start", path="/usr/bin:/bin")
             self.assertEqual(0, hook.returncode)
             self.assertEqual("identity-context\n", hook.stdout)
@@ -136,15 +169,16 @@ class LauncherTest(unittest.TestCase):
 
     def test_preparation_rejects_old_ready_runtime_without_hook_entry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            runtime = root / ".pinboard-runtime" / "environment" / "bin"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            runtime = runtime_root / "environment" / "bin"
             runtime.mkdir(parents=True)
             for entry in ("pinboard", "pinboard-mcp"):
                 executable = runtime / entry
                 executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             self.write_uv(
                 root,
                 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
@@ -156,17 +190,18 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(78, result.returncode)
             self.assertEqual("runtime-entrypoint-invalid", json.loads(result.stdout)["status"])
             self.assertIn("pinboard-claude-subagent-start", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
     def test_parent_context_entry_preserves_independent_mcp_gate_and_rejects_extra_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            executable = root / ".pinboard-runtime" / "environment" / "bin" / "pinboard-claude-session-start"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            executable = runtime_root / "environment" / "bin" / "pinboard-claude-session-start"
             executable.parent.mkdir(parents=True)
             executable.write_text('#!/bin/sh\nprintf "parent-context\\n"\n', encoding="utf-8")
             executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             parent = self.run_launcher(launcher, "--claude-session-start", path="/usr/bin:/bin")
             self.assertEqual(0, parent.returncode)
             self.assertEqual("parent-context\n", parent.stdout)
@@ -182,17 +217,18 @@ class LauncherTest(unittest.TestCase):
 
     def test_permission_entry_preserves_independent_mcp_gate_and_rejects_extra_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             missing = self.run_launcher(launcher, "--claude-pre-tool-use", path="/usr/bin:/bin")
             self.assertEqual(78, missing.returncode)
             self.assertEqual("", missing.stdout)
             self.assertEqual("runtime-preparation-required", json.loads(missing.stderr)["status"])
-            executable = root / ".pinboard-runtime" / "environment" / "bin" / "pinboard-claude-pre-tool-use"
+            executable = runtime_root / "environment" / "bin" / "pinboard-claude-pre-tool-use"
             executable.parent.mkdir(parents=True)
             executable.write_text('#!/bin/sh\nprintf "permission-decision\\n"\n', encoding="utf-8")
             executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             permission = self.run_launcher(launcher, "--claude-pre-tool-use", path="/usr/bin:/bin")
             self.assertEqual(0, permission.returncode)
             self.assertEqual("permission-decision\n", permission.stdout)
@@ -209,9 +245,10 @@ class LauncherTest(unittest.TestCase):
 
     def test_preparation_rejects_previous_ready_runtime_without_permission_entry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            runtime = root / ".pinboard-runtime" / "environment" / "bin"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            runtime = runtime_root / "environment" / "bin"
             runtime.mkdir(parents=True)
             previous_entries = (
                 "pinboard",
@@ -223,7 +260,7 @@ class LauncherTest(unittest.TestCase):
                 executable = runtime / entry
                 executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             stale = self.run_launcher(launcher, "--claude-pre-tool-use", path="/usr/bin:/bin")
             self.assertEqual(78, stale.returncode)
             self.assertEqual("", stale.stdout)
@@ -242,7 +279,7 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(78, result.returncode)
             self.assertEqual("runtime-entrypoint-invalid", json.loads(result.stdout)["status"])
             self.assertIn("pinboard-claude-pre-tool-use", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
     def parent_context(self, result: subprocess.CompletedProcess[str]) -> str:
         self.assertEqual(0, result.returncode, result.stderr)
@@ -277,26 +314,41 @@ class LauncherTest(unittest.TestCase):
     def test_parent_context_entry_names_manual_route_without_uv_and_changes_nothing(self) -> None:
         for path_root in ("plain", 'quote"d back\\slash'):
             with self.subTest(path_root=path_root), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary) / path_root
+                base = Path(temporary).resolve()
+                root = base / path_root
                 root.mkdir()
+                cache_home = base / f"cache-{path_root}"
                 launcher = self.copy_launcher(root)
+                _key, _relative, runtime_root = expected_runtime(root, cache_home)
                 before = tuple(sorted(root.rglob("*")))
-                parent = self.run_launcher(launcher, "--claude-session-start", path="/usr/bin:/bin")
+                parent = self.run_launcher(
+                    launcher,
+                    "--claude-session-start",
+                    path="/usr/bin:/bin",
+                    extra_environment={"XDG_CACHE_HOME": str(cache_home)},
+                )
                 context = self.parent_context(parent)
                 self.assertIn("uv is not on PATH", context)
                 self.assertIn(f"{root}/scripts/pinboard --prepare-runtime", context)
-                self.assertIn(f"{root}/.pinboard-runtime", context)
+                self.assertIn(str(runtime_root), context)
                 self.assertEqual("runtime-preparation-required", json.loads(parent.stderr)["status"])
                 self.assertEqual(before, tuple(sorted(root.rglob("*"))))
-                worker = self.run_launcher(launcher, "--claude-subagent-start", path="/usr/bin:/bin")
+                self.assertFalse(cache_home.exists())
+                worker = self.run_launcher(
+                    launcher,
+                    "--claude-subagent-start",
+                    path="/usr/bin:/bin",
+                    extra_environment={"XDG_CACHE_HOME": str(cache_home)},
+                )
                 self.assertEqual(78, worker.returncode)
                 self.assertEqual("", worker.stdout)
                 self.assertEqual("runtime-preparation-required", json.loads(worker.stderr)["status"])
 
     def test_antigravity_session_entry_names_manual_route_in_injected_step_without_uv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             before = tuple(sorted(root.rglob("*")))
             result = self.run_launcher(launcher, "--antigravity-session-start", path="/usr/bin:/bin")
             self.assertEqual(0, result.returncode, result.stderr)
@@ -310,6 +362,7 @@ class LauncherTest(unittest.TestCase):
             context = step["systemMessage"]["systemMessage"]
             self.assertIn("uv is not on PATH", context)
             self.assertIn(f"{root}/scripts/pinboard --prepare-runtime", context)
+            self.assertIn(str(runtime_root), context)
             self.assertNotIn("Claude Code", context)
             self.assertEqual("runtime-preparation-required", json.loads(result.stderr)["status"])
             self.assertEqual(before, tuple(sorted(root.rglob("*"))))
@@ -344,6 +397,7 @@ class LauncherTest(unittest.TestCase):
                     self.assertEqual("", post_tool.stdout)
                     self.assertEqual("", post_tool.stderr)
             self.assertEqual(before, tuple(sorted(root.rglob("*"))))
+            self.assertFalse((self.xdg_cache / "pinboard").exists())
             for argument in ("--prepare-runtime", "--mcp", "--claude-session-start", "--version", ""):
                 with self.subTest(argument=argument):
                     extra = self.run_launcher(launcher, "--antigravity-session-start", argument, path="/usr/bin:/bin")
@@ -353,8 +407,9 @@ class LauncherTest(unittest.TestCase):
 
     def test_antigravity_session_entry_prepares_runtime_once_then_runs_prepared_entry_with_event(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             calls = root / "uv-calls"
             copied_entry = 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/{}"\n'
             body = self.prepared_entries_uv_body().replace(
@@ -363,38 +418,31 @@ class LauncherTest(unittest.TestCase):
                 "pinboard-claude-session-start"
             )
             self.write_uv(root, f'echo "$@" >> "{calls}"\n' + body)
-            started = subprocess.run(
-                [str(launcher), "--antigravity-session-start"],
-                input="native-event",
-                env={**os.environ, "PATH": f"{root}:/usr/bin:/bin"},
-                capture_output=True,
-                text=True,
-                check=False,
+            started = self.run_launcher(
+                launcher, "--antigravity-session-start", path=f"{root}:/usr/bin:/bin", stdin="native-event"
             )
             self.assertEqual(0, started.returncode, started.stderr)
             self.assertEqual("prepared:1 stdin:native-event\n", started.stdout)
-            self.assertTrue((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertTrue((runtime_root / ".pinboard-ready").exists())
+            self.assertFalse((root / ".pinboard-runtime").exists())
             self.assertEqual(1, len(calls.read_text(encoding="utf-8").splitlines()))
 
     def test_parent_context_entry_prepares_runtime_once_then_runs_prepared_entry_with_event(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             calls = root / "uv-calls"
             self.write_uv(root, f'echo "$@" >> "{calls}"\n' + self.prepared_entries_uv_body())
-            parent = subprocess.run(
-                [str(launcher), "--claude-session-start"],
-                input="native-event",
-                env={**os.environ, "PATH": f"{root}:/usr/bin:/bin"},
-                capture_output=True,
-                text=True,
-                check=False,
+            parent = self.run_launcher(
+                launcher, "--claude-session-start", path=f"{root}:/usr/bin:/bin", stdin="native-event"
             )
             self.assertEqual(0, parent.returncode, parent.stderr)
             self.assertEqual("prepared:1 stdin:native-event\n", parent.stdout)
             self.assertEqual("", parent.stderr)
-            self.assertTrue((root / ".pinboard-runtime" / ".pinboard-ready").exists())
-            self.assertFalse((root / ".pinboard-runtime" / ".preparing").exists())
+            self.assertTrue((runtime_root / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".preparing").exists())
+            self.assertFalse((root / ".pinboard-runtime").exists())
             self.assertEqual(1, len(calls.read_text(encoding="utf-8").splitlines()))
             again = self.run_launcher(launcher, "--claude-session-start", path=f"{root}:/usr/bin:/bin")
             self.assertEqual(0, again.returncode)
@@ -403,8 +451,9 @@ class LauncherTest(unittest.TestCase):
 
     def test_parent_context_entry_reports_failed_or_concurrent_preparation_without_readiness(self) -> None:
         with self.subTest(state="sync-failed"), tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(root, "echo sensitive-sync-detail >&2\nexit 3\n")
             parent = self.run_launcher(launcher, "--claude-session-start", path=f"{root}:/usr/bin:/bin")
             context = self.parent_context(parent)
@@ -412,32 +461,35 @@ class LauncherTest(unittest.TestCase):
             self.assertIn(f"{root}/scripts/pinboard --prepare-runtime", context)
             self.assertNotIn("sensitive-sync-detail", parent.stdout)
             self.assertIn("sensitive-sync-detail", parent.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
-            self.assertFalse((root / ".pinboard-runtime" / ".preparing").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".preparing").exists())
         with self.subTest(state="locked"), tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            lock = root / ".pinboard-runtime" / ".preparing"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            lock = runtime_root / ".preparing"
             lock.mkdir(parents=True)
             sentinel = root / "uv-was-called"
             self.write_uv(root, f'touch "{sentinel}"\n')
             parent = self.run_launcher(launcher, "--claude-session-start", path=f"{root}:/usr/bin:/bin")
             context = self.parent_context(parent)
-            self.assertIn(".pinboard-runtime/.preparing", str(json.loads(parent.stderr)["observations"]))
+            self.assertIn(str(lock), str(json.loads(parent.stderr)["observations"]))
             self.assertIn(str(lock), context)
             self.assertFalse(sentinel.exists())
             self.assertTrue(lock.is_dir())
 
     def test_parent_context_preserves_runtime_and_lock_access_diagnoses(self) -> None:
-        for resource, arguments in ((".pinboard-runtime", "-p "), (".pinboard-runtime/.preparing", "")):
-            with self.subTest(resource=resource), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
+        for suffix, arguments in (("", "-p "), ("/.preparing", "")):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
                 launcher = self.copy_launcher(root)
+                _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+                target = f"{runtime_root}{suffix}"
                 sentinel = root / "uv-was-called"
                 self.write_uv(root, f'touch "{sentinel}"\n')
                 denied_mkdir = root / "mkdir"
                 denied_mkdir.write_text(
-                    f'#!/bin/sh\nif [ "$*" = "{arguments}{root}/{resource}" ]; then exit 41; fi\nexec /bin/mkdir "$@"\n',
+                    f'#!/bin/sh\nif [ "$*" = "{arguments}{target}" ]; then exit 41; fi\nexec /bin/mkdir "$@"\n',
                     encoding="utf-8",
                 )
                 denied_mkdir.chmod(0o755)
@@ -445,24 +497,25 @@ class LauncherTest(unittest.TestCase):
                 context = self.parent_context(parent)
                 diagnostic = json.loads(parent.stderr)
                 self.assertEqual("runtime-preparation-required", diagnostic["status"])
-                self.assertIn(resource, str(diagnostic["observations"]))
+                self.assertIn(target, str(diagnostic["observations"]))
                 self.assertIn("write access", str(diagnostic["observations"]))
                 self.assertIn("write access", context)
                 self.assertEqual("unchanged", diagnostic["effect_disposition"])
                 self.assertFalse(sentinel.exists())
-                self.assertFalse((root / ".pinboard-runtime" / ".preparing").exists())
+                self.assertFalse((runtime_root / ".preparing").exists())
 
     def test_preparation_rejects_previous_ready_runtime_without_parent_entry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            runtime = root / ".pinboard-runtime" / "environment" / "bin"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            runtime = runtime_root / "environment" / "bin"
             runtime.mkdir(parents=True)
             for entry in ("pinboard", "pinboard-mcp", "pinboard-claude-subagent-start"):
                 executable = runtime / entry
                 executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 executable.chmod(0o755)
-            (root / ".pinboard-runtime" / ".pinboard-ready").touch()
+            (runtime_root / ".pinboard-ready").touch()
             self.write_uv(
                 root,
                 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
@@ -475,15 +528,15 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(78, result.returncode)
             self.assertEqual("runtime-entrypoint-invalid", json.loads(result.stdout)["status"])
             self.assertIn("pinboard-claude-session-start", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
     def test_mcp_missing_or_partial_entry_prepares_and_starts_without_protocol_contamination(self) -> None:
         for state in ("missing", "cli-only", "marker-only", "entry-only"):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
+                root = Path(temporary).resolve()
                 launcher = self.copy_launcher(root)
-                private = root / ".pinboard-runtime"
-                private.mkdir()
+                _key, relative, private = expected_runtime(root, self.xdg_cache)
+                private.mkdir(parents=True)
                 if state in ("cli-only", "marker-only"):
                     (private / ".pinboard-ready").touch()
                 if state in ("cli-only", "entry-only"):
@@ -516,14 +569,16 @@ class LauncherTest(unittest.TestCase):
                 preparation = json.loads(result.stderr)
                 self.assertEqual("pinboard-launcher-result/v1", preparation["schema"])
                 self.assertEqual("runtime-ready", preparation["status"])
-                self.assertEqual([".pinboard-runtime"], preparation["changed_surfaces"])
+                self.assertEqual([relative], preparation["changed_surfaces"])
                 self.assertTrue((private / ".pinboard-ready").exists())
+                self.assertFalse((root / ".pinboard-runtime").exists())
 
     def test_mcp_held_preparation_lock_returns_unchanged_result_without_uv_or_server(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            lock = root / ".pinboard-runtime" / ".preparing"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            lock = runtime_root / ".preparing"
             lock.mkdir(parents=True)
             sentinel = root / "uv-was-called"
             self.write_uv(root, f'touch "{sentinel}"\n')
@@ -534,14 +589,15 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual("", result.stdout)
             self.assertEqual("runtime-preparation-required", json.loads(result.stderr)["status"])
             self.assertEqual("run-preparation", json.loads(result.stderr)["retry_disposition"])
-            self.assertIn(".pinboard-runtime/.preparing", str(json.loads(result.stderr)["observations"]))
+            self.assertIn(str(lock), str(json.loads(result.stderr)["observations"]))
             self.assertFalse(sentinel.exists())
 
     def test_explicit_preparation_honors_held_lock_without_running_uv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            lock = root / ".pinboard-runtime" / ".preparing"
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            lock = runtime_root / ".preparing"
             lock.mkdir(parents=True)
             sentinel = root / "uv-was-called"
             self.write_uv(root, f'touch "{sentinel}"\n')
@@ -551,13 +607,13 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(78, result.returncode)
             self.assertEqual("", result.stderr)
             self.assertEqual("runtime-preparation-required", json.loads(result.stdout)["status"])
-            self.assertIn(".pinboard-runtime/.preparing", str(json.loads(result.stdout)["observations"]))
+            self.assertIn(str(lock), str(json.loads(result.stdout)["observations"]))
             self.assertFalse(sentinel.exists())
             self.assertTrue(lock.is_dir())
 
     def test_mcp_missing_uv_keeps_runtime_unchanged_and_protocol_stdout_empty(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
             before = tuple(root.rglob("*"))
 
@@ -571,7 +627,7 @@ class LauncherTest(unittest.TestCase):
     def test_mcp_rejects_every_additional_startup_argument_before_effect(self) -> None:
         for argument in ("--version", "--prepare-runtime", "status", "--project-root", "--mcp", ""):
             with self.subTest(argument=argument), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
+                root = Path(temporary).resolve()
                 launcher = self.copy_launcher(root)
                 result = self.run_launcher(launcher, "--mcp", argument, path="/usr/bin:/bin")
                 self.assertEqual(64, result.returncode)
@@ -582,11 +638,13 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual([], payload["changed_surfaces"])
                 self.assertFalse(payload["pinboard_started"])
                 self.assertFalse((root / ".pinboard-runtime").exists())
+                self.assertFalse((self.xdg_cache / "pinboard").exists())
 
     def test_preparation_does_not_mark_cli_only_runtime_ready(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, _relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(
                 root,
                 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
@@ -598,11 +656,11 @@ class LauncherTest(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertEqual("runtime-entrypoint-invalid", payload["status"])
             self.assertIn("pinboard-mcp", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
-    def test_ready_source_environment_bypasses_uv(self) -> None:
+    def test_ready_source_environment_bypasses_uv_and_external_cache_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
             executable = root / ".venv" / "bin" / "pinboard"
             executable.parent.mkdir(parents=True)
@@ -613,7 +671,13 @@ class LauncherTest(unittest.TestCase):
             executable.chmod(0o755)
             self.write_uv(root, 'printf "uv:%s\\n" "$*"\n')
 
-            result = self.run_launcher(launcher, "status", "--json", path=f"{root}:/usr/bin:/bin")
+            result = self.run_launcher(
+                launcher,
+                "status",
+                "--json",
+                path=f"{root}:/usr/bin:/bin",
+                unset_environment=("XDG_CACHE_HOME", "HOME"),
+            )
 
             self.assertEqual(0, result.returncode)
             self.assertEqual("source:status --json\n", result.stdout)
@@ -701,8 +765,9 @@ class LauncherTest(unittest.TestCase):
 
     def test_normal_launch_requires_explicit_preparation_without_invoking_uv(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             sentinel = root / "uv-was-called"
             self.write_uv(root, f'touch "{sentinel}"\n')
 
@@ -715,16 +780,18 @@ class LauncherTest(unittest.TestCase):
                 effect="unchanged",
                 changed_surfaces=[],
                 upstream_exit_code=None,
-                next_action_requires=["uv and write access to launcher-root .pinboard-runtime"],
+                next_action_requires=[f"uv and write access to {runtime_root}"],
+                runtime_relative=relative,
             )
             self.assertEqual("", result.stderr)
             self.assertFalse(sentinel.exists())
 
     def test_partial_private_runtime_is_not_ready(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            executable = root / ".pinboard-runtime" / "environment" / "bin" / "pinboard"
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            executable = runtime_root / "environment" / "bin" / "pinboard"
             executable.parent.mkdir(parents=True)
             executable.write_text('#!/bin/sh\nprintf "partial\\n"\n', encoding="utf-8")
             executable.chmod(0o755)
@@ -738,14 +805,16 @@ class LauncherTest(unittest.TestCase):
                 effect="unchanged",
                 changed_surfaces=[],
                 upstream_exit_code=None,
-                next_action_requires=["uv and write access to launcher-root .pinboard-runtime"],
+                next_action_requires=[f"uv and write access to {runtime_root}"],
+                runtime_relative=relative,
             )
             self.assertEqual("", result.stderr)
 
     def test_preparation_reports_missing_uv_without_changing_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
 
             result = self.run_launcher(launcher, "--prepare-runtime", path="/usr/bin:/bin")
 
@@ -757,15 +826,18 @@ class LauncherTest(unittest.TestCase):
                 changed_surfaces=[],
                 upstream_exit_code=None,
                 next_action_requires=["uv"],
+                runtime_relative=relative,
             )
             self.assertEqual("", result.stderr)
+            self.assertFalse(runtime_root.exists())
             self.assertFalse((root / ".pinboard-runtime").exists())
 
     def test_preparation_reports_unavailable_runtime_write(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
-            (root / ".pinboard-runtime").mkdir()
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            runtime_root.mkdir(parents=True)
             self.write_uv(root, "exit 0\n")
             denied_rm = root / "rm"
             denied_rm.write_text('#!/bin/sh\nprintf "runtime write denied\\n" >&2\nexit 41\n', encoding="utf-8")
@@ -778,16 +850,18 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-write-unavailable",
                 retry="authorize-runtime-write",
                 effect="potentially-changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=41,
-                next_action_requires=["write access to launcher-root .pinboard-runtime"],
+                next_action_requires=[f"write access to {runtime_root}"],
+                runtime_relative=relative,
             )
             self.assertEqual("runtime write denied\n", result.stderr)
 
     def test_preparation_keeps_diagnostics_inside_private_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             (root / ".pinboard-runtime-preparation-output").mkdir()
             self.write_uv(
                 root,
@@ -812,18 +886,21 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-ready",
                 retry="retry-original-command",
                 effect="changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=None,
                 next_action_requires=None,
+                runtime_relative=relative,
                 returncode=0,
             )
             self.assertEqual("", result.stderr)
             self.assertTrue((root / ".pinboard-runtime-preparation-output").is_dir())
+            self.assertFalse((runtime_root / ".preparation-output").exists())
 
     def test_preparation_reports_ready_marker_write_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(
                 root,
                 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
@@ -845,7 +922,7 @@ class LauncherTest(unittest.TestCase):
                 launcher,
                 "--prepare-runtime",
                 path=f"{root}:/usr/bin:/bin",
-                extra_environment={"READY_MARKER": str(root / ".pinboard-runtime" / ".pinboard-ready")},
+                extra_environment={"READY_MARKER": str(runtime_root / ".pinboard-ready")},
             )
             upstream_exit_code = json.loads(result.stdout)["upstream_exit_code"]
 
@@ -857,15 +934,17 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-write-unavailable",
                 retry="authorize-runtime-write",
                 effect="potentially-changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=upstream_exit_code,
-                next_action_requires=["write access to launcher-root .pinboard-runtime"],
+                next_action_requires=[f"write access to {runtime_root}"],
+                runtime_relative=relative,
             )
 
     def test_preparation_reports_failed_locked_sync(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(root, 'printf "sync stdout\\n"\nprintf "sync stderr\\n" >&2\nexit 23\n')
 
             result = self.run_launcher(launcher, "--prepare-runtime", path=f"{root}:/usr/bin:/bin")
@@ -875,12 +954,13 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-sync-failed",
                 retry="correct-environment",
                 effect="potentially-changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=23,
                 next_action_requires=["a corrected uv environment/cache"],
+                runtime_relative=relative,
             )
             self.assertEqual("sync stdout\nsync stderr\n", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
             mcp = self.run_launcher(launcher, "--mcp", path=f"{root}:/usr/bin:/bin")
             self.assertEqual(78, mcp.returncode)
@@ -890,8 +970,9 @@ class LauncherTest(unittest.TestCase):
 
     def test_preparation_reports_invalid_private_entrypoint(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(
                 root,
                 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
@@ -907,21 +988,23 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-entrypoint-invalid",
                 retry="correct-environment",
                 effect="potentially-changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=37,
                 next_action_requires=["a valid locked runtime"],
+                runtime_relative=relative,
             )
             self.assertEqual("invalid stdout\ninvalid stderr\n", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
     def test_preparation_preserves_missing_private_entrypoint_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             self.write_uv(root, "exit 0\n")
 
             result = self.run_launcher(launcher, "--prepare-runtime", path=f"{root}:/usr/bin:/bin")
-            executable = root / ".pinboard-runtime" / "environment" / "bin" / "pinboard"
+            executable = runtime_root / "environment" / "bin" / "pinboard"
             upstream_exit_code = json.loads(result.stdout)["upstream_exit_code"]
 
             self.assertIsInstance(upstream_exit_code, int)
@@ -932,18 +1015,20 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-entrypoint-invalid",
                 retry="correct-environment",
                 effect="potentially-changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=upstream_exit_code,
                 next_action_requires=["a valid locked runtime"],
+                runtime_relative=relative,
             )
             self.assertIn(str(executable), result.stderr)
             self.assertNotIn("prepared Pinboard entry point is not executable", result.stderr)
-            self.assertFalse((root / ".pinboard-runtime" / ".pinboard-ready").exists())
+            self.assertFalse((runtime_root / ".pinboard-ready").exists())
 
     def test_preparation_creates_and_reuses_private_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             launcher = self.copy_launcher(root)
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
             trace = root / "uv-trace"
             self.write_uv(
                 root,
@@ -977,18 +1062,20 @@ class LauncherTest(unittest.TestCase):
                 status="runtime-ready",
                 retry="retry-original-command",
                 effect="changed",
-                changed_surfaces=[".pinboard-runtime"],
+                changed_surfaces=[relative],
                 upstream_exit_code=None,
                 next_action_requires=None,
+                runtime_relative=relative,
                 returncode=0,
             )
             self.assertEqual("", prepared.stderr)
             self.assertEqual(
-                f"sync --locked --no-dev --project {root}\n{root / '.pinboard-runtime' / 'environment'}\n1\n",
+                f"sync --locked --no-dev --project {root}\n{runtime_root / 'environment'}\n1\n",
                 trace.read_text(encoding="utf-8"),
             )
-            self.assertTrue((root / ".pinboard-runtime" / ".pinboard-ready").is_file())
-            self.assertFalse((root / ".pinboard-runtime" / ".preparation-output").exists())
+            self.assertTrue((runtime_root / ".pinboard-ready").is_file())
+            self.assertFalse((runtime_root / ".preparation-output").exists())
+            self.assertFalse((root / ".pinboard-runtime").exists())
 
             launched = self.run_launcher(
                 launcher,
@@ -1010,9 +1097,210 @@ class LauncherTest(unittest.TestCase):
                 changed_surfaces=[],
                 upstream_exit_code=None,
                 next_action_requires=None,
+                runtime_relative=relative,
                 returncode=0,
             )
             self.assertEqual("", already_ready.stderr)
+
+    def test_runtime_key_uses_canonical_plugin_root_and_framed_lockfile_digests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            real_root = base / "real-plugin"
+            real_root.mkdir()
+            launcher = self.copy_launcher(real_root)
+            (real_root / "pyproject.toml").write_text("ab", encoding="utf-8")
+            (real_root / "uv.lock").write_text("cd", encoding="utf-8")
+            symlink_root = base / "linked-plugin"
+            symlink_root.symlink_to(real_root)
+
+            direct = self.run_launcher(launcher, "status", path="/usr/bin:/bin")
+            via_symlink = self.run_launcher(symlink_root / "scripts" / "pinboard", "status", path="/usr/bin:/bin")
+            direct_rel = json.loads(direct.stdout)["runtime_location"]["relative"]
+            symlink_rel = json.loads(via_symlink.stdout)["runtime_location"]["relative"]
+            key, expected_rel, _runtime_root = expected_runtime(real_root, self.xdg_cache)
+            self.assertEqual(expected_rel, direct_rel)
+            self.assertEqual(direct_rel, symlink_rel)
+
+            # Moving bytes across the pyproject.toml / uv.lock boundary must change the lock hash, keeping root hash.
+            (real_root / "pyproject.toml").write_text("abc", encoding="utf-8")
+            (real_root / "uv.lock").write_text("d", encoding="utf-8")
+            shifted = self.run_launcher(launcher, "status", path="/usr/bin:/bin")
+            shifted_rel = json.loads(shifted.stdout)["runtime_location"]["relative"]
+            shifted_key, expected_shifted_rel, _ = expected_runtime(real_root, self.xdg_cache)
+            self.assertEqual(expected_shifted_rel, shifted_rel)
+            self.assertNotEqual(key, shifted_key)
+            self.assertEqual(key.split("-")[0], shifted_key.split("-")[0])
+
+    def test_xdg_cache_home_fallback_and_missing_home_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root = base / "plugin"
+            root.mkdir()
+            home_dir = base / "home"
+            home_dir.mkdir()
+            launcher = self.copy_launcher(root)
+            _key, relative, fallback_runtime = expected_runtime(root, home_dir / ".cache")
+
+            for case_name, extra, unset in (
+                ("unset-xdg", {"HOME": str(home_dir)}, ("XDG_CACHE_HOME",)),
+                ("empty-xdg", {"HOME": str(home_dir), "XDG_CACHE_HOME": ""}, ()),
+                ("relative-xdg", {"HOME": str(home_dir), "XDG_CACHE_HOME": "relative/cache"}, ()),
+            ):
+                with self.subTest(case=case_name):
+                    result = self.run_launcher(
+                        launcher, "status", path="/usr/bin:/bin", extra_environment=extra, unset_environment=unset
+                    )
+                    self.assert_result(
+                        result,
+                        status="runtime-preparation-required",
+                        retry="run-preparation",
+                        effect="unchanged",
+                        changed_surfaces=[],
+                        upstream_exit_code=None,
+                        next_action_requires=[f"uv and write access to {fallback_runtime}"],
+                        runtime_relative=relative,
+                    )
+
+            for case_name, extra, unset in (
+                ("both-unset", None, ("XDG_CACHE_HOME", "HOME")),
+                ("relative-home", {"HOME": "relative-home"}, ("XDG_CACHE_HOME",)),
+            ):
+                with self.subTest(case=case_name):
+                    result = self.run_launcher(
+                        launcher, "status", path="/usr/bin:/bin", extra_environment=extra, unset_environment=unset
+                    )
+                    self.assert_result(
+                        result,
+                        status="runtime-preparation-required",
+                        retry="correct-environment",
+                        effect="unchanged",
+                        changed_surfaces=[],
+                        upstream_exit_code=None,
+                        next_action_requires=["an absolute XDG_CACHE_HOME or HOME directory"],
+                        runtime_relative="pinboard/runtimes",
+                    )
+                    fail_open = self.run_launcher(
+                        launcher, "--codex-stop", path="/usr/bin:/bin", extra_environment=extra, unset_environment=unset
+                    )
+                    self.assertEqual(0, fail_open.returncode)
+                    self.assertEqual("", fail_open.stdout)
+                    self.assertEqual("", fail_open.stderr)
+
+    def test_portable_sha256_fallback_and_missing_hash_tool_reporting(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root = base / "plugin"
+            root.mkdir()
+            launcher = self.copy_launcher(root)
+            (root / "pyproject.toml").write_text('[project]\nname = "pinboard"\n', encoding="utf-8")
+            _key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
+
+            # Verify sha256sum-only shim works identically to shasum.
+            shim_dir = base / "sha256sum-only"
+            shim_dir.mkdir()
+            real_shasum = shutil.which("shasum") or shutil.which("sha256sum")
+            assert real_shasum is not None
+            sha_body = (
+                f'#!/bin/sh\nexec "{real_shasum}" -a 256 "$@"\n'
+                if Path(real_shasum).name == "shasum"
+                else f'#!/bin/sh\nexec "{real_shasum}" "$@"\n'
+            )
+            (shim_dir / "sha256sum").write_text(sha_body, encoding="utf-8")
+            (shim_dir / "sha256sum").chmod(0o755)
+            for tool in ("dirname", "sed"):
+                tool_path = shutil.which(tool)
+                assert tool_path is not None
+                (shim_dir / tool).symlink_to(tool_path)
+
+            with_sha256sum = self.run_launcher(launcher, "status", path=str(shim_dir))
+            self.assert_result(
+                with_sha256sum,
+                status="runtime-preparation-required",
+                retry="run-preparation",
+                effect="unchanged",
+                changed_surfaces=[],
+                upstream_exit_code=None,
+                next_action_requires=[f"uv and write access to {runtime_root}"],
+                runtime_relative=relative,
+            )
+
+            # Remove sha256sum so neither sha256sum nor shasum exists on PATH.
+            (shim_dir / "sha256sum").unlink()
+            missing_hash = self.run_launcher(launcher, "status", path=str(shim_dir))
+            self.assert_result(
+                missing_hash,
+                status="runtime-preparation-required",
+                retry="correct-environment",
+                effect="unchanged",
+                changed_surfaces=[],
+                upstream_exit_code=None,
+                next_action_requires=["sha256sum or shasum"],
+                runtime_relative="pinboard/runtimes",
+            )
+            fail_open = self.run_launcher(launcher, "--codex-post-tool-use", path=str(shim_dir))
+            self.assertEqual(0, fail_open.returncode)
+            self.assertEqual("", fail_open.stdout)
+            self.assertEqual("", fail_open.stderr)
+
+    def test_pruning_removes_only_unlocked_stale_siblings_during_prepare_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            launcher = self.copy_launcher(root)
+            key, relative, runtime_root = expected_runtime(root, self.xdg_cache)
+            root_hash = key.split("-")[0]
+            runtimes_base = self.xdg_cache / "pinboard" / "runtimes"
+
+            stale_unlocked = runtimes_base / f"{root_hash}-0000000000000000"
+            stale_locked = runtimes_base / f"{root_hash}-1111111111111111"
+            unrelated_plugin = runtimes_base / "ffffffffffffffff-2222222222222222"
+            for directory in (stale_unlocked, stale_locked, unrelated_plugin):
+                directory.mkdir(parents=True)
+                (directory / ".pinboard-ready").touch()
+            (stale_locked / ".preparing").mkdir()
+
+            # Read-only CLI calls and fail-open hooks must never prune or write.
+            self.run_launcher(launcher, "status", path="/usr/bin:/bin")
+            self.run_launcher(launcher, "--codex-post-tool-use", path="/usr/bin:/bin")
+            self.run_launcher(launcher, "--codex-stop", path="/usr/bin:/bin")
+            self.assertTrue(stale_unlocked.is_dir())
+            self.assertTrue(stale_locked.is_dir())
+            self.assertTrue(unrelated_plugin.is_dir())
+
+            # --prepare-runtime builds the new key, then prunes only stale_unlocked.
+            self.write_uv(root, self.prepared_entries_uv_body())
+            prepared = self.run_launcher(launcher, "--prepare-runtime", path=f"{root}:/usr/bin:/bin")
+            self.assert_result(
+                prepared,
+                status="runtime-ready",
+                retry="retry-original-command",
+                effect="changed",
+                changed_surfaces=[relative],
+                upstream_exit_code=None,
+                next_action_requires=None,
+                runtime_relative=relative,
+                returncode=0,
+            )
+            self.assertTrue((runtime_root / ".pinboard-ready").is_file())
+            self.assertFalse(stale_unlocked.exists())
+            self.assertTrue(stale_locked.is_dir())
+            self.assertTrue(unrelated_plugin.is_dir())
+
+            # runtime-already-ready must stay unchanged and never prune newly appearing siblings.
+            late_sibling = runtimes_base / f"{root_hash}-3333333333333333"
+            late_sibling.mkdir(parents=True)
+            already = self.run_launcher(launcher, "--prepare-runtime", path="/usr/bin:/bin")
+            self.assert_result(
+                already,
+                status="runtime-already-ready",
+                retry="retry-original-command",
+                effect="unchanged",
+                changed_surfaces=[],
+                upstream_exit_code=None,
+                next_action_requires=None,
+                runtime_relative=relative,
+                returncode=0,
+            )
+            self.assertTrue(late_sibling.is_dir())
 
 
 if __name__ == "__main__":

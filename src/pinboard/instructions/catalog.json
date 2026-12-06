@@ -1670,9 +1670,9 @@
       ]
     },
     "inspect-codex-standard-single": {
-      "path": "documents/1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938.md",
-      "sha256": "1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938",
-      "size_bytes": 8738,
+      "path": "documents/e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d.md",
+      "sha256": "e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d",
+      "size_bytes": 8927,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1686,9 +1686,9 @@
       ]
     },
     "inspect-codex-standard-checkpoints": {
-      "path": "documents/1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938.md",
-      "sha256": "1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938",
-      "size_bytes": 8738,
+      "path": "documents/e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d.md",
+      "sha256": "e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d",
+      "size_bytes": 8927,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1702,9 +1702,9 @@
       ]
     },
     "inspect-codex-small-single": {
-      "path": "documents/1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938.md",
-      "sha256": "1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938",
-      "size_bytes": 8738,
+      "path": "documents/e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d.md",
+      "sha256": "e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d",
+      "size_bytes": 8927,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1718,9 +1718,9 @@
       ]
     },
     "inspect-codex-small-checkpoints": {
-      "path": "documents/1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938.md",
-      "sha256": "1b683dabf9cc82513ce955e557dbfda8adbdbdb164f604cb3fee80d9db278938",
-      "size_bytes": 8738,
+      "path": "documents/e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d.md",
+      "sha256": "e00cb025b5b0a3f08847c01d8e2a51884faa5513222020e1a10e9f4c7594516d",
+      "size_bytes": 8927,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -3707,9 +3707,9 @@
       ]
     },
     "inspect-claude-code-standard-single": {
-      "path": "documents/efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d.md",
-      "sha256": "efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d",
-      "size_bytes": 10717,
+      "path": "documents/5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48.md",
+      "sha256": "5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48",
+      "size_bytes": 10877,
       "owners": [
         "diagnosis.capture",
         "native.detail.claude-code.mcp-configuration-and-reconnect",
@@ -3726,9 +3726,9 @@
       ]
     },
     "inspect-claude-code-standard-checkpoints": {
-      "path": "documents/efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d.md",
-      "sha256": "efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d",
-      "size_bytes": 10717,
+      "path": "documents/5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48.md",
+      "sha256": "5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48",
+      "size_bytes": 10877,
       "owners": [
         "diagnosis.capture",
         "native.detail.claude-code.mcp-configuration-and-reconnect",
@@ -3745,9 +3745,9 @@
       ]
     },
     "inspect-claude-code-small-single": {
-      "path": "documents/efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d.md",
-      "sha256": "efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d",
-      "size_bytes": 10717,
+      "path": "documents/5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48.md",
+      "sha256": "5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48",
+      "size_bytes": 10877,
       "owners": [
         "diagnosis.capture",
         "native.detail.claude-code.mcp-configuration-and-reconnect",
@@ -3764,9 +3764,9 @@
       ]
     },
     "inspect-claude-code-small-checkpoints": {
-      "path": "documents/efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d.md",
-      "sha256": "efbefc4dd4113b4d71943fb252213f204b3388ebef8f7b591000e2c3c3cc070d",
-      "size_bytes": 10717,
+      "path": "documents/5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48.md",
+      "sha256": "5d6b71d6228a4fdba14daa1e9202d3b5603f836ddb2c70729cb717498cbe4c48",
+      "size_bytes": 10877,
       "owners": [
         "diagnosis.capture",
         "native.detail.claude-code.mcp-configuration-and-reconnect",

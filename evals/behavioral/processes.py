@@ -199,7 +199,7 @@ def claude_environment() -> dict[str, str]:
     ANTHROPIC_API_KEY is authentication-only; desktop, messaging and session context never passes.
     Real HOME retains local OAuth discovery without copying credential files.
     """
-    names = ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "ANTHROPIC_API_KEY")
+    names = ("HOME", "XDG_CACHE_HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "ANTHROPIC_API_KEY")
     return {name: os.environ[name] for name in names if name in os.environ} | {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
 
 

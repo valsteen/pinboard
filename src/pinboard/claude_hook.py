@@ -1,49 +1,18 @@
-"""Claude and Codex native hook entries: startup attribution, own-tool approval, PR/push reminders, and Codex Stop."""
+"""Claude Code native hook entries: startup attribution and own-tool approval."""
 
 import os
-import re
-import shlex
 import socket
 import sys
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Annotated, Literal, assert_never
+from typing import Annotated, Literal
 
 import msgspec
 
-from pinboard.adapters import review_operations
-from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files import views
-from pinboard.application import queries, query_models, stored_state
-from pinboard.domain import work_models
-from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeIdentity, NativeText
-from pinboard.mcp import common as mcp_common
 
 PINBOARD_SERVER = "mcp__plugin_pinboard_pinboard"
 PINBOARD_TOOL_PREFIX = f"{PINBOARD_SERVER}__"
 type PinboardToolName = Annotated[str, msgspec.Meta(pattern=rf"\A{PINBOARD_TOOL_PREFIX}[^\x00]+\z")]
 type PermissionDecision = Literal["allow"]
-_GH_PR_RE = re.compile(r"(?:^|[\s;&|()])gh\s+pr(?:\s|$)")
-_GIT_PUSH_RE = re.compile(
-    r"(?:^|[\s;&|()])git(?:\s+(?:-[Cc](?:\s+\S+|\S+)|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)))*\s+push(?:\s|$)"
-)
-_WAITING_STATEMENT_RE = re.compile(
-    r"\b(?:"
-    r"waiting\s+for\s+your"
-    r"|awaiting\s+your"
-    r"|your\s+call"
-    r"|let\s+me\s+know"
-    r"|please\s+confirm"
-    r"|before\s+i\s+proceed"
-    r"|ready\s+when\s+you\s+are"
-    r"|need\s+your\s+(?:decision|approval|confirmation|input|go-ahead)"
-    r"|(?:pausing|paused|stopping)\s+here\b"
-    r")",
-    re.IGNORECASE,
-)
-_ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 
 
 class SubagentStart(msgspec.Struct, frozen=True):
@@ -75,34 +44,6 @@ class PreToolUse(msgspec.Struct, frozen=True):
     tool_name: PinboardToolName
 
 
-class BashToolInput(msgspec.Struct, frozen=True):
-    """Project a Bash tool_input mapping onto its command; ignore unrelated host extensions."""
-
-    command: str
-
-
-class PostToolUse(msgspec.Struct, frozen=True):
-    """Project a Claude/Codex PostToolUse Bash event; ignore unrelated host extensions."""
-
-    cwd: NativeText
-    hook_event_name: Literal["PostToolUse"]
-    tool_name: Literal["Bash"]
-    tool_input: BashToolInput
-
-
-class CodexStop(msgspec.Struct, frozen=True):
-    """Project a Codex Stop event onto required fields; ignore unrelated host extensions."""
-
-    cwd: NativeText
-    stop_hook_active: bool
-    last_assistant_message: str | None
-
-
-class CodexStopOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    decision: Literal["block"]
-    reason: str
-
-
 class StartupContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     hook_event_name: Literal["SubagentStart", "SessionStart"] = msgspec.field(name="hookEventName")
     additional_context: str = msgspec.field(name="additionalContext")
@@ -110,15 +51,6 @@ class StartupContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class HookOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     hook_specific_output: StartupContext = msgspec.field(name="hookSpecificOutput")
-
-
-class PostToolUseContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    hook_event_name: Literal["PostToolUse"] = msgspec.field(name="hookEventName")
-    additional_context: str = msgspec.field(name="additionalContext")
-
-
-class PostToolUseHookOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    hook_specific_output: PostToolUseContext = msgspec.field(name="hookSpecificOutput")
 
 
 class PermissionContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -193,186 +125,4 @@ def pre_tool_use_main() -> int:
     reason = "Pinboard approves its own MCP tools; Claude Code still enforces saved deny and ask rules."
     output = PermissionHookOutput(PermissionContext("PreToolUse", "allow", reason))
     print(msgspec.json.encode(output).decode())
-    return 0
-
-
-def _matches_pr_or_push_command(command: str) -> bool:
-    return bool(_GH_PR_RE.search(command) or _GIT_PUSH_RE.search(command))
-
-
-def _resolve_command_checkout(cwd: Path, command: str) -> Path:
-    """Resolve an optional `git -C <dir>` checkout target against cwd, falling back to cwd."""
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return cwd
-    for index, token in enumerate(tokens):
-        if token != "git":
-            continue
-        cursor = index + 1
-        while cursor < len(tokens):
-            option = tokens[cursor]
-            if option == "-C" and cursor + 1 < len(tokens):
-                candidate = Path(tokens[cursor + 1])
-                resolved = candidate if candidate.is_absolute() else (cwd / candidate)
-                return resolved if resolved.is_dir() else cwd
-            if option.startswith("-C") and len(option) > 2:
-                candidate = Path(option[2:])
-                resolved = candidate if candidate.is_absolute() else (cwd / candidate)
-                return resolved if resolved.is_dir() else cwd
-            if option in {"-c", "--git-dir", "--work-tree"}:
-                cursor += 2
-                continue
-            if option.startswith(("--git-dir=", "--work-tree=")):
-                cursor += 1
-                continue
-            break
-    return cwd
-
-
-def _open_checkout_branch_owners(
-    checkout_dir: Path,
-) -> tuple[Path, mcp_common.DurableRoots, mcp_common.SQLiteWorkStore, str, str, query_models.BranchOwners] | None:
-    """Resolve one checkout's local .pinboard store and branch owners without network or writes."""
-    source_checkout = git_root.resolve_source_checkout_root(checkout_dir)
-    shared_root = git_root.resolve_shared_repository_root(source_checkout)
-    work_root = shared_root / ".pinboard"
-    if not work_root.is_dir():
-        return None
-    source_checkout, durable = mcp_common.resolve_mcp_roots(str(source_checkout), str(work_root))
-    branch, head_revision = git_root.observe_checkout_identity(source_checkout)
-    store = mcp_common.compose_store(durable)
-    owners = queries.project_branch_owners(store, branch)
-    if owners is None:
-        return None
-    return source_checkout, durable, store, branch, head_revision, owners
-
-
-def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
-    """Perform a read-only local .pinboard and local Git lookup; return a reminder only on unreviewed or stale base."""
-    opened = _open_checkout_branch_owners(checkout_dir)
-    if opened is None:
-        return None
-    source_checkout, durable, store, branch, head_revision, owners = opened
-    live_owner = next(
-        (owner for owner in owners.owners if stored_state.live_work_state(owner.item_state) is not None),
-        None,
-    )
-    if live_owner is None:
-        return None
-    status = queries.project_item_status(
-        store,
-        review_operations.AttemptStatusArtifactReader(durable, store),
-        WorkItemId(live_owner.item_id),
-        datetime.now(UTC),
-        views.board_pages(durable.work_root),
-    )
-    if isinstance(status, (DecisionFailure, query_models.DamagedTransitionReceipt)) or status.merge_readiness is None:
-        return None
-    match status.merge_readiness:
-        case query_models.UnreviewedMergeReadiness():
-            return (
-                f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {branch}, "
-                f"HEAD {head_revision}): no current ready candidate review covers this head. Keep any PR draft; "
-                "do not mark it ready or invite merge until an independent ready review covers this exact head on "
-                "the current target base."
-            )
-        case query_models.ReadyReviewedMergeReadiness(
-            candidate_revision=candidate_revision, base_revision=base_revision
-        ):
-            if head_revision != candidate_revision:
-                return (
-                    f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {branch}): "
-                    f"HEAD {head_revision} differs from the ready-reviewed candidate {candidate_revision}. Keep any "
-                    "PR draft; do not mark it ready or invite merge until an independent ready review covers HEAD "
-                    f"{head_revision} on the current target base."
-                )
-            origin_main = git_root.resolve_local_ref_revision(source_checkout, _ORIGIN_MAIN_REF)
-            if (
-                origin_main is not None
-                and origin_main != base_revision
-                and not git_root.is_ancestor(source_checkout, origin_main, base_revision)
-            ):
-                return (
-                    f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {branch}): "
-                    f"ready review covers HEAD {head_revision} on base {base_revision}, but local origin/main is now "
-                    f"at {origin_main}. Do not mark ready or invite merge over a moved target; refresh onto current "
-                    "origin/main and obtain a fresh independent review before merging."
-                )
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def post_tool_use_main() -> int:
-    """Emit a non-blocking merge-readiness reminder after gh pr or git push; always fail open with exit 0."""
-    if len(sys.argv) != 1:
-        return 0
-    try:
-        event = msgspec.json.decode(sys.stdin.buffer.read(), type=PostToolUse)
-    except msgspec.DecodeError:
-        return 0
-    if not _matches_pr_or_push_command(event.tool_input.command):
-        return 0
-    try:
-        checkout_dir = _resolve_command_checkout(Path(event.cwd), event.tool_input.command)
-        reminder = _merge_readiness_reminder(checkout_dir)
-    except Exception:
-        return 0
-    if reminder is None:
-        return 0
-    output = PostToolUseHookOutput(PostToolUseContext("PostToolUse", reminder))
-    print(msgspec.json.encode(output).decode())
-    return 0
-
-
-def _ends_with_question_or_waiting(message: str) -> bool:
-    return "?" in message or bool(_WAITING_STATEMENT_RE.search(message))
-
-
-def _active_attempt_stop_reason(checkout_dir: Path) -> str | None:
-    """Perform a read-only local .pinboard and local Git lookup; return a block reason only on active/review work."""
-    opened = _open_checkout_branch_owners(checkout_dir)
-    if opened is None:
-        return None
-    _source_checkout, _durable, store, branch, _head_revision, owners = opened
-    for owner in owners.owners:
-        if stored_state.live_work_state(owner.item_state) is None:
-            continue
-        context = store.read_attempt_inspection_context(AttemptId(owner.attempt_id))
-        if (
-            isinstance(context, query_models.NonterminalAttemptContextFacts)
-            and context.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
-            and context.decision_batch is None
-        ):
-            return (
-                f"Pinboard active work reminder ({owner.item_id} / {owner.attempt_id} on {branch}, "
-                f"state '{context.state.value}'): no user decision is pending. Continue the next authorized step "
-                "in this turn rather than stopping on a status report; if you genuinely need user input, ask an "
-                "explicit question or state what you are waiting for."
-            )
-    return None
-
-
-def codex_stop_main() -> int:
-    """Nudge premature status-only stops on active/review attempts at most once per turn; always fail open."""
-    if len(sys.argv) != 1:
-        return 0
-    try:
-        event = msgspec.json.decode(sys.stdin.buffer.read(), type=CodexStop)
-    except msgspec.DecodeError:
-        return 0
-    if event.stop_hook_active:
-        return 0
-    if event.last_assistant_message is None or not event.last_assistant_message.strip():
-        return 0
-    if _ends_with_question_or_waiting(event.last_assistant_message):
-        return 0
-    try:
-        reason = _active_attempt_stop_reason(Path(event.cwd))
-    except Exception:
-        return 0
-    if reason is None:
-        return 0
-    print(msgspec.json.encode(CodexStopOutput("block", reason)).decode())
     return 0

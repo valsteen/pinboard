@@ -225,6 +225,7 @@ class RecordedCandidateReview:
     reference: stored_state.ArtifactReference
     review: work_brief_models.CandidateReview
     base_revision: str
+    checkpoint_disposition: work_brief_models.CheckpointDisposition
     changed_surfaces: tuple[PublicationSurface, ...]
 
 
@@ -481,7 +482,7 @@ def _candidate_review_record(
     store: ports.WorkStore,
     claim: ReadyReviewClaim,
 ) -> DecisionResult[
-    tuple[work_brief_models.CandidateReview, str],
+    tuple[work_brief_models.CandidateReview, str, work_brief_models.CheckpointDisposition],
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.REVIEWER_PROMPT_NOT_COMMISSIONED,
@@ -562,7 +563,11 @@ def _candidate_review_record(
         result_sha256=result_sha256,
         review_sha256=review_sha256,
     )
-    return (review, brief.base_revision) if failure is None else _review_job_failure(failure.message)
+    return (
+        (review, brief.base_revision, work_briefs.accepted_brief_disposition(brief))
+        if failure is None
+        else _review_job_failure(failure.message)
+    )
 
 
 def record_ready_candidate_review(
@@ -586,7 +591,7 @@ def record_ready_candidate_review(
         return revalidated
     if revalidated != prepared:
         return _review_job_failure("Ready review identity changed during recording.")
-    review, base_revision = prepared
+    review, base_revision, checkpoint_disposition = prepared
     key = work_briefs.candidate_review_key(
         review.attempt_id,
         review.candidate,
@@ -599,7 +604,7 @@ def record_ready_candidate_review(
     existing = store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
     if existing is not None:
         if artifacts.read(existing) == canonical:
-            return RecordedCandidateReview(existing, review, base_revision, ())
+            return RecordedCandidateReview(existing, review, base_revision, checkpoint_disposition, ())
         return _review_job_failure("A different candidate review is already accepted for the current evidence.")
     publication = publish_accepted_artifact(
         store,
@@ -613,7 +618,7 @@ def record_ready_candidate_review(
     ):
         return publication
     return RecordedCandidateReview(
-        publication.reference, review, base_revision, accepted_publication_surfaces(publication)
+        publication.reference, review, base_revision, checkpoint_disposition, accepted_publication_surfaces(publication)
     )
 
 

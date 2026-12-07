@@ -898,14 +898,18 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual(base, job_readiness["base_revision"])
 
         # Recording a ready review surfaces ready-reviewed bound to exact (candidate_revision, base_revision).
+        # checkpoint_fixture() uses a continuing checkpoint, so guidance points to advancing the checkpoint rather than landing.
         recorded = self.record_ready(fixture, candidate)
         self.assertEqual("recorded", recorded["status"], recorded)
         recorded_readiness = self.json_object(recorded["merge_readiness"])
         self.assertEqual("ready-reviewed", recorded_readiness["kind"])
         self.assertEqual(candidate, recorded_readiness["candidate_revision"])
         self.assertEqual(base, recorded_readiness["base_revision"])
-        self.assertIn(candidate, str(recorded_readiness["guidance"]))
-        self.assertIn(base, str(recorded_readiness["guidance"]))
+        continuing_guidance = str(recorded_readiness["guidance"])
+        self.assertIn(candidate, continuing_guidance)
+        self.assertIn(base, continuing_guidance)
+        self.assertIn("do not invite landing", continuing_guidance.lower())
+        self.assertIn("next checkpoint step", continuing_guidance.lower())
 
         # Item status agrees on ready-reviewed.
         ready_status = self.item_leaf(fixture)
@@ -931,3 +935,36 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual(
             "unreviewed", self.json_object(self.json_object(rebound["item_status"])["merge_readiness"])["kind"]
         )
+
+    def test_record_ready_closeout_guidance_for_terminal_checkpoint(self) -> None:
+        # A terminal (final) checkpoint surfaces closeout guidance (target currency, draft PR, permitted direct merge).
+        terminal_fixture = self.native_fixture(self.terminalize_brief(self.checkpoint_fixture()))
+        terminal_base = terminal_fixture.brief.base_revision
+        self.transition(terminal_fixture, "return-for-correction:work-a-1", {"reason": "Submit under terminal brief."})
+        (terminal_fixture.project / "tracked.txt").write_text("terminal-reviewed-head\n", encoding="utf-8")
+        terminal_observed = terminal_fixture.call_native_tool(
+            mcp_server.CANDIDATE_OBSERVE_TOOL, {**self.roots(terminal_fixture), "attempt_id": "work-a-1"}
+        )
+        terminal_candidate = terminal_observed["candidate"]
+        assert isinstance(terminal_candidate, str)
+        terminal_lease = self.native_attempt_acquire(terminal_fixture, "worker-terminal-reviewed")
+        terminal_submission = self.native_actions(
+            terminal_fixture, "submit-review", "work-a-1", role="worker", lease=terminal_lease
+        )
+        terminal_submitted = self.transition_result(
+            terminal_fixture, terminal_submission, {"candidate": terminal_candidate}
+        )
+        self.assertEqual("committed", terminal_submitted["status"], terminal_submitted)
+        terminal_recorded = self.record_ready(terminal_fixture, terminal_candidate)
+        self.assertEqual("recorded", terminal_recorded["status"], terminal_recorded)
+        terminal_readiness = self.json_object(terminal_recorded["merge_readiness"])
+        self.assertEqual("ready-reviewed", terminal_readiness["kind"])
+        self.assertEqual(terminal_candidate, terminal_readiness["candidate_revision"])
+        self.assertEqual(terminal_base, terminal_readiness["base_revision"])
+        terminal_guidance = str(terminal_readiness["guidance"])
+        self.assertIn(terminal_candidate, terminal_guidance)
+        self.assertIn(terminal_base, terminal_guidance)
+        self.assertIn("draft pr", terminal_guidance.lower())
+        self.assertIn("direct merge", terminal_guidance.lower())
+        self.assertIn("agreed work left", terminal_guidance.lower())
+        self.assertEqual(terminal_readiness, self.json_object(self.item_leaf(terminal_fixture)["merge_readiness"]))

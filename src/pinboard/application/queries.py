@@ -1666,14 +1666,16 @@ def presented_item_state(value: stored_state.StoredWorkItemState) -> stored_stat
 def _merge_readiness(
     attempt: query_models.ItemStatusAttemptFacts | None,
     verdict: query_models.ReviewVerdict,
+    disposition: work_brief_models.CheckpointDisposition | None,
 ) -> query_models.MergeReadiness | None:
     if attempt is None:
         return None
     match verdict:
-        case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision):
-            return query_models.ready_reviewed_merge_readiness(candidate_revision, attempt.base_revision)
+        case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
+            return query_models.ready_reviewed_merge_readiness(candidate_revision, attempt.base_revision, disposition)
         case (
-            query_models.NoReviewVerdict()
+            query_models.ReadyReviewVerdict()
+            | query_models.NoReviewVerdict()
             | query_models.ReturnedForCorrectionVerdict()
             | query_models.AcceptedAndContinuedVerdict()
             | query_models.CheckpointAcceptedVerdict()
@@ -1740,6 +1742,7 @@ def project_item_status(
         )
     attempts: list[query_models.ItemStatusAttempt] = []
     verdict: query_models.ReviewVerdict = query_models.NoReviewVerdict()
+    disposition: work_brief_models.CheckpointDisposition | None = None
     for selected in facts.attempts:
         if isinstance(selected.pause_reason, query_models.DamagedTransitionReceipt):
             return selected.pause_reason
@@ -1760,6 +1763,11 @@ def project_item_status(
         if isinstance(selected_verdict, query_models.DamagedTransitionReceipt):
             return selected_verdict
         verdict = selected_verdict
+        disposition = (
+            None
+            if isinstance(brief, work_brief_models.WorkBriefFailure)
+            else work_briefs.accepted_brief_disposition(brief)
+        )
     proposals, prerequisites = _proposal_maps(facts.proposals)
     accepted = frozenset(
         target
@@ -1781,7 +1789,7 @@ def project_item_status(
         query_models.IntakeContext("original-context", item.next_action, item.notes),
         tuple(attempts),
         verdict,
-        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict),
+        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict, disposition),
         _project_closure(facts.closure),
         _project_selected_preparation_status(facts.preparation, now),
         board,

@@ -511,7 +511,9 @@ def _record_ready_review(
             reference.size_bytes,
             reference.accepted_revision,
         ),
-        query_models.ready_reviewed_merge_readiness(choice.candidate_revision, recorded.base_revision),
+        query_models.ready_reviewed_merge_readiness(
+            choice.candidate_revision, recorded.base_revision, recorded.checkpoint_disposition
+        ),
         bool(surfaces),
         "committed" if surfaces else "unchanged",
         "do-not-retry" if surfaces else "safe-to-repeat",

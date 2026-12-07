@@ -30,7 +30,7 @@ from pinboard.application.artifacts import (
     NewArtifact,
     WorkBriefIdentity,
 )
-from pinboard.application.brief_source_models import BriefSourceFailure, authority_selector
+from pinboard.application.brief_source_models import BriefSourceFailure, BriefSourcePlan, authority_selector
 from pinboard.application.brief_sources import BriefSourceSelector
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.domain import work_models
@@ -684,12 +684,155 @@ def needs_correction_review_key(
     return f"brief-review-needs-correction-{identity_sha256}"
 
 
-def read_accepted_work_brief(
+def reviewed_authorities_from_source_plan(
+    plan: BriefSourcePlan,
+) -> tuple[work_brief_models.ReviewedAuthority, ...]:
+    """Project verified planned sources 1-to-1 into ReviewedAuthority entries without re-hashing live files."""
+    return tuple(
+        work_brief_models.ReviewedAuthority(
+            source.authority_id,
+            source.selector,
+            source.selected_sha256,
+            source.families,
+        )
+        for source in plan.sources
+    )
+
+
+def diff_reviewed_authorities(
+    previous: tuple[work_brief_models.ReviewedAuthority, ...],
+    current: tuple[work_brief_models.ReviewedAuthority, ...],
+) -> tuple[work_brief_models.BriefDraftAuthorityChange, ...]:
+    """Report exact authority changes between a previous reviewed set and a refreshed set."""
+    previous_by_id = {authority.authority_id: authority for authority in previous}
+    current_by_id = {authority.authority_id: authority for authority in current}
+    changes: list[work_brief_models.BriefDraftAuthorityChange] = []
+    for authority in current:
+        prior = previous_by_id.get(authority.authority_id)
+        if prior is None:
+            changes.append(
+                work_brief_models.BriefDraftAuthorityChange(
+                    authority.authority_id,
+                    authority.selector,
+                    None,
+                    authority.reviewed_sha256,
+                    "added",
+                )
+            )
+        elif prior.reviewed_sha256 != authority.reviewed_sha256:
+            changes.append(
+                work_brief_models.BriefDraftAuthorityChange(
+                    authority.authority_id,
+                    authority.selector,
+                    prior.reviewed_sha256,
+                    authority.reviewed_sha256,
+                    "digest-changed",
+                )
+            )
+        elif prior.selector != authority.selector or prior.families != authority.families:
+            changes.append(
+                work_brief_models.BriefDraftAuthorityChange(
+                    authority.authority_id,
+                    authority.selector,
+                    prior.reviewed_sha256,
+                    authority.reviewed_sha256,
+                    "metadata-changed",
+                )
+            )
+    changes.extend(
+        work_brief_models.BriefDraftAuthorityChange(
+            authority.authority_id,
+            authority.selector,
+            authority.reviewed_sha256,
+            None,
+            "removed",
+        )
+        for authority in previous
+        if authority.authority_id not in current_by_id
+    )
+    return tuple(changes)
+
+
+def bind_source_plan_to_brief_bytes(
+    data: bytes,
+    plan: BriefSourcePlan,
+) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBrief]:
+    """Replace checkpoint.reviewed_authorities from a verified source plan, then strictly decode WorkBrief."""
+    try:
+        raw_brief = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
+        schema_raw = raw_brief.get("schema")
+        schema = None if schema_raw is None else msgspec.json.decode(schema_raw, type=str)
+    except msgspec.DecodeError as error:
+        return _invalid(f"Cannot decode work brief JSON: {error}")
+    if schema != "pinboard-work-brief/v4":
+        return _invalid(
+            "source_plan binding applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+            "omit source_plan for small or local briefs."
+        )
+    checkpoint_raw = raw_brief.get("checkpoint")
+    if checkpoint_raw is None:
+        return _invalid("Work brief is missing required field 'checkpoint'.")
+    try:
+        raw_checkpoint = msgspec.json.decode(checkpoint_raw, type=dict[str, msgspec.Raw])
+        boundary_raw = raw_checkpoint.get("boundary")
+        boundary = None if boundary_raw is None else msgspec.json.decode(boundary_raw, type=str)
+    except msgspec.DecodeError as error:
+        return _invalid(f"Cannot decode work brief checkpoint: {error}")
+    if boundary != "cross-boundary":
+        return _invalid(
+            "source_plan binding applies only to cross-boundary checkpoints; omit source_plan for local checkpoints."
+        )
+    authorities = reviewed_authorities_from_source_plan(plan)
+    raw_checkpoint["reviewed_authorities"] = msgspec.Raw(msgspec.json.encode(authorities, order="sorted"))
+    raw_brief["checkpoint"] = msgspec.Raw(msgspec.json.encode(raw_checkpoint, order="sorted"))
+    bound_bytes = msgspec.json.encode(raw_brief, order="sorted")
+    try:
+        return msgspec.json.decode(bound_bytes, type=work_brief_models.WorkBrief)
+    except (msgspec.DecodeError, ValueError) as error:
+        return _invalid(f"Cannot decode work brief after binding source_plan: {error}")
+
+
+def export_work_brief_draft(
+    brief: work_brief_models.AcceptedBrief,
+    *,
+    base_revision: str | None,
+    source_plan: BriefSourcePlan | None,
+) -> work_brief_models.WorkBriefResult[tuple[bytes, int, str, tuple[work_brief_models.BriefDraftAuthorityChange, ...]]]:
+    """Project accepted brief rev N into deterministic indented rev N+1 JSON without failing on unedited coverage."""
+    if source_plan is not None and not (
+        isinstance(brief, work_brief_models.WorkBrief)
+        and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+    ):
+        return _invalid(
+            "source_plan refresh applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+            "pass source_plan:null for local or small briefs."
+        )
+    raw_brief = msgspec.json.decode(canonical_work_brief_bytes(brief), type=dict[str, msgspec.Raw])
+    next_revision = brief.artifact_revision + 1
+    effective_base = brief.base_revision if base_revision is None else base_revision
+    raw_brief["artifact_revision"] = msgspec.Raw(msgspec.json.encode(next_revision))
+    raw_brief["base_revision"] = msgspec.Raw(msgspec.json.encode(effective_base))
+    changed_authorities: tuple[work_brief_models.BriefDraftAuthorityChange, ...] = ()
+    if (
+        source_plan is not None
+        and isinstance(brief, work_brief_models.WorkBrief)
+        and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+    ):
+        new_authorities = reviewed_authorities_from_source_plan(source_plan)
+        changed_authorities = diff_reviewed_authorities(brief.checkpoint.reviewed_authorities, new_authorities)
+        raw_checkpoint = msgspec.json.decode(raw_brief["checkpoint"], type=dict[str, msgspec.Raw])
+        raw_checkpoint["reviewed_authorities"] = msgspec.Raw(msgspec.json.encode(new_authorities, order="sorted"))
+        raw_brief["checkpoint"] = msgspec.Raw(msgspec.json.encode(raw_checkpoint, order="sorted"))
+    draft_bytes = msgspec.json.format(msgspec.json.encode(raw_brief, order="sorted"), indent=2) + b"\n"
+    return draft_bytes, next_revision, effective_base, changed_authorities
+
+
+def read_accepted_brief(
     store: WorkStore,
     reader: ArtifactReader,
     brief_artifact_ref_id: ArtifactRefId,
-) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedWorkBrief]:
-    """Resolve the exact accepted reference and decode its verified canonical bytes."""
+) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedBriefRecord]:
+    """Resolve any exact accepted brief reference (v4 local, v4 cross-boundary, or small) and verify canonical bytes."""
     reference = store.read_artifact_reference_by_id(brief_artifact_ref_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return work_brief_models.WorkBriefFailure(
@@ -699,12 +842,6 @@ def read_accepted_work_brief(
     brief = decode_canonical_accepted_brief(reader.read(reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return brief
-    if isinstance(brief, work_brief_models.SmallWorkBrief):
-        return work_brief_models.WorkBriefFailure(
-            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
-            "Small briefs take no brief review: a small item's one independent review is the commissioned candidate "
-            "review after its coordinator submits the inline candidate.",
-        )
     brief_reference = stored_state.BriefArtifactReference(
         reference.artifact_ref_id,
         reference.key,
@@ -717,12 +854,31 @@ def read_accepted_work_brief(
         reference.created_at,
         reference.owners,
     )
+    return work_brief_models.AcceptedBriefRecord(brief_reference, brief)
+
+
+def read_accepted_work_brief(
+    store: WorkStore,
+    reader: ArtifactReader,
+    brief_artifact_ref_id: ArtifactRefId,
+) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedWorkBrief]:
+    """Resolve the exact accepted reference and decode its verified canonical bytes."""
+    selected = read_accepted_brief(store, reader, brief_artifact_ref_id)
+    if isinstance(selected, work_brief_models.WorkBriefFailure):
+        return selected
+    brief = selected.brief
+    if isinstance(brief, work_brief_models.SmallWorkBrief):
+        return work_brief_models.WorkBriefFailure(
+            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
+            "Small briefs take no brief review: a small item's one independent review is the commissioned candidate "
+            "review after its coordinator submits the inline candidate.",
+        )
     checkpoint = brief.checkpoint
     if not isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint):
         return work_brief_models.WorkBriefFailure(
             work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, "Local checkpoints do not use brief reviews."
         )
-    return work_brief_models.AcceptedWorkBrief(brief_reference, brief, checkpoint)
+    return work_brief_models.AcceptedWorkBrief(selected.reference, brief, checkpoint)
 
 
 def publish_brief_review_needs_correction(

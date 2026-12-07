@@ -26,6 +26,8 @@ from pinboard.adapters.files.root import resolve_shared_repository_root, resolve
 from pinboard.application import (
     action_models,
     authority_operations,
+    brief_source_codec,
+    brief_source_models,
     ports,
     proposals,
     queries,
@@ -327,6 +329,20 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
     content = file_io.read_verified_input(Path(request.brief_path), request.brief_sha256)
     if isinstance(content, file_io.SelectedInputFailure):
         return _brief_failure(content.code, content.message)
+    if request.source_plan is not None:
+        plan_bytes = file_io.read_verified_input(Path(request.source_plan.path), request.source_plan.sha256)
+        if isinstance(plan_bytes, file_io.SelectedInputFailure):
+            return _brief_failure(plan_bytes.code, plan_bytes.message)
+        source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+        if isinstance(source_plan, brief_source_models.BriefSourceFailure):
+            return _brief_failure("BRIEF_SOURCE_PLAN_INVALID", source_plan.message)
+        bound = work_briefs.bind_source_plan_to_brief_bytes(content, source_plan)
+        if isinstance(bound, work_brief_models.WorkBriefFailure):
+            return _brief_failure(
+                "WORK_BRIEF_INVALID",
+                f"Cannot bind source_plan '{request.source_plan.path}' to selected brief '{request.brief_path}' with verified SHA-256 {request.brief_sha256}: {bound.message}",
+            )
+        return bound
     try:
         return work_briefs.decode_accepted_brief(content)
     except msgspec.DecodeError as error:

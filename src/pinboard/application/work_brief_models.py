@@ -917,6 +917,25 @@ class WorkBriefReviewNeedsCorrection(msgspec.Struct, frozen=True, forbid_unknown
             raise ValueError("Blocking finding identities must be unique.")
 
 
+type AuthorityChangeKind = Literal["digest-changed", "metadata-changed", "added", "removed"]
+
+
+class BriefDraftAuthorityChange(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    authority_id: KebabId
+    selector: NonEmptyLine
+    previous_sha256: Sha256 | None
+    current_sha256: Sha256 | None
+    change: AuthorityChangeKind
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptedBriefRecord:
+    """Any verified accepted brief (v4 local, v4 cross-boundary, or small) and its reference."""
+
+    reference: stored_state.BriefArtifactReference
+    brief: AcceptedBrief
+
+
 @dataclass(frozen=True, slots=True)
 class AcceptedWorkBrief:
     """The verified cross-boundary subject of a brief review."""

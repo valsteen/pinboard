@@ -1304,8 +1304,21 @@ class McpTransportTest(unittest.TestCase):
             )
             status_request: dict[str, contracts.JsonValue] = {"operation": "status", "brief_artifact_ref_id": 1}
             absent = await call(mcp_server.BRIEF_REVIEW_TOOL, status_request)
+            self.assertEqual("pinboard-mcp-brief-review-result/v2", absent["schema"])
             self.assertEqual("no-needs-correction-evidence", absent["status"])
-            self.assertEqual(msgspec.json.decode(canonical_work_brief_bytes(brief)), absent["brief"])
+            self.assertNotIn("brief", absent)
+            self.assertNotIn("current_definition", absent)
+            self.assertEqual(brief.item_id, absent["item_id"])
+            self.assertEqual(brief.accepted_scope.revision, absent["definition_revision"])
+            self.assertEqual(brief.accepted_scope.digest, absent["definition_digest"])
+            self.assertEqual(
+                sha256(canonical_work_brief_bytes(brief)).hexdigest(),
+                absent["accepted_brief_sha256"],
+            )
+            correction = absent["correction"]
+            assert isinstance(correction, dict)
+            self.assertIn("pinboard_brief_draft_export", str(correction["instruction"]))
+            self.assertIn("pinboard_brief_publish_file", str(correction["instruction"]))
             before = reopened.validated_snapshot()
             publication_request: dict[str, contracts.JsonValue] = {
                 "operation": "publish",
@@ -1318,7 +1331,10 @@ class McpTransportTest(unittest.TestCase):
                 ["immutable-artifact", "accepted-artifact-reference", "ledger"], published["changed_surfaces"]
             )
             found = await call(mcp_server.BRIEF_REVIEW_TOOL, status_request)
+            self.assertEqual("pinboard-mcp-brief-review-result/v2", found["schema"])
             self.assertEqual("needs-correction", found["status"])
+            self.assertNotIn("brief", found)
+            self.assertNotIn("current_definition", found)
             self.assertEqual(msgspec.json.decode(needs_correction_review(brief)), found["review"])
             self.assertEqual(published["reference"], found["reference"])
             after = SQLiteWorkStore(roots.database_path).validated_snapshot()
@@ -5389,6 +5405,7 @@ class McpTransportTest(unittest.TestCase):
                 mcp_server.PROPOSAL_CREATE_TOOL,
                 mcp_server.BRIEF_PUBLISH_TOOL,
                 mcp_server.BRIEF_PUBLISH_FILE_TOOL,
+                mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
                 mcp_server.BRIEF_LOOKUP_TOOL,
                 mcp_server.OVERVIEW_TOOL,
                 mcp_server.ACTIONS_TOOL,
@@ -5422,6 +5439,19 @@ class McpTransportTest(unittest.TestCase):
             {tool.name for tool in tools},
         )
         tools_by_name = {tool.name: tool for tool in tools}
+        for name in (
+            mcp_server.BRIEF_CONTRACT_TOOL,
+            mcp_server.BRIEF_PUBLISH_FILE_TOOL,
+            mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
+            mcp_server.BRIEF_REVIEW_TOOL,
+            mcp_server.BRIEF_SOURCES_TOOL,
+            mcp_server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+        ):
+            self.assertLessEqual(
+                len(msgspec.json.encode(tools_by_name[name].input_schema)),
+                65536,
+                f"MCP tool '{name}' input schema exceeds Codex's 65536-byte limit.",
+            )
         read_annotations = tools_by_name[mcp_server.BRIEF_SOURCES_TOOL].annotations
         write_annotations = tools_by_name[mcp_server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL].annotations
         assert read_annotations is not None and write_annotations is not None

@@ -225,7 +225,9 @@ type SelectedInputRejectedCode = Annotated[
     ),
 ]
 
-type BriefRejectedCode = Literal["WORK_BRIEF_INVALID", "ACTION_NOT_AVAILABLE"] | SelectedInputRejectedCode
+type BriefRejectedCode = (
+    Literal["WORK_BRIEF_INVALID", "ACTION_NOT_AVAILABLE", "BRIEF_SOURCE_PLAN_INVALID"] | SelectedInputRejectedCode
+)
 
 type BriefArchitectureImpactRejectedCode = Literal["WORK_BRIEF_INVALID"]
 
@@ -245,6 +247,28 @@ type PublicationInfrastructureFailureResultCode = Annotated[
 type PublicationInfrastructureUnchangedFailureResultCode = Literal[
     "ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"
 ]
+
+type BriefDraftExportRejectedCode = (
+    SelectedInputRejectedCode
+    | Annotated[
+        Literal[
+            "BRIEF_DRAFT_EXPORT_REQUEST_INVALID",
+            "ARTIFACT_BYTES_INVALID",
+            "WORK_BRIEF_INVALID",
+            "WORK_BRIEF_NOT_CANONICAL",
+            "BRIEF_SOURCE_PLAN_INVALID",
+            "DIRECTORY_CREATE_FAILED",
+            "DIRECTORY_INVALID",
+            "DIRECTORY_SYNC_FAILED",
+            "DIRECTORY_VERIFY_FAILED",
+            "FILE_ALREADY_EXISTS",
+            "FILE_PUBLISH_FAILED",
+        ],
+        CodeMeanings(((0, "The brief draft export request could not be decoded or validated."),)),
+    ]
+)
+
+type BriefDraftExportPublishedFailureCode = Literal["DIRECTORY_SYNC_FAILED"]
 
 type BriefReviewRejectedCode = (
     SelectedInputRejectedCode

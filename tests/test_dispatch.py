@@ -183,13 +183,13 @@ class DispatchTest(unittest.TestCase):
                 }
             },
         )
+        self.assertEqual("pinboard-mcp-brief-review-result/v2", review_status["schema"])
         self.assertEqual("no-needs-correction-evidence", review_status["status"], review_status)
-        recorded = review_status["current_definition"]
-        assert isinstance(recorded, dict)
-        self.assertEqual(digest, recorded["definition_digest"])
-        scope = review_status["brief"]
-        assert isinstance(scope, dict)
-        self.assertEqual({"revision": 1, "digest": digest}, scope["accepted_scope"])
+        self.assertNotIn("brief", review_status)
+        self.assertNotIn("current_definition", review_status)
+        self.assertEqual("work-a", review_status["item_id"])
+        self.assertEqual(1, review_status["definition_revision"])
+        self.assertEqual(digest, review_status["definition_digest"])
 
     def test_native_dispatch_rejects_original_ready_review_before_prompt_publication(self) -> None:
         project, roots, store, brief, action, environment = self.initialized()

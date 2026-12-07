@@ -1200,7 +1200,20 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_PUBLISH_FILE_TOOL.md",
       "implementing_tests": [
-        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_large_pretty_brief_file_publishes_same_canonical_bytes_and_reloads"
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_large_pretty_brief_file_publishes_same_canonical_bytes_and_reloads",
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases"
+      ]
+    },
+    "tool-contract.BRIEF_DRAFT_EXPORT_TOOL": {
+      "kind": "tool-returns",
+      "consumers": [
+        "BRIEF_DRAFT_EXPORT_TOOL"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/tool-contract.BRIEF_DRAFT_EXPORT_TOOL.md",
+      "implementing_tests": [
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_draft_export_projects_editable_rev_next_and_reports_authority_changes"
       ]
     },
     "tool-contract.OVERVIEW_TOOL": {

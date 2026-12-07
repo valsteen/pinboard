@@ -331,11 +331,30 @@ class SmallBriefPublishRequest(msgspec.Struct, frozen=True, forbid_unknown_field
     brief: work_brief_models.SmallWorkBrief
 
 
+class VerifiedSourcePlanInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    path: RootPath
+    sha256: Sha256
+
+
 class BriefPublishFileRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_root: RootPath
     work_root: RootPath
     brief_path: RootPath
     brief_sha256: Sha256
+    source_plan: VerifiedSourcePlanInput | None = None
+
+
+class BriefDraftExportRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    project_root: RootPath
+    work_root: RootPath
+    brief_artifact_ref_id: PositiveInt
+    destination: RootPath
+    base_revision: action_models.FullGitCommit | None
+    source_plan: VerifiedSourcePlanInput | None
+
+
+class BriefDraftExportEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    request: BriefDraftExportRequest
 
 
 class OverviewRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -3356,15 +3375,66 @@ class BriefReviewCorrection(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     instruction: NonEmptyText
 
 
+class BriefDraftExportSuccess(_VariableStateChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-brief-draft-export-result/v1"]
+    status: Literal["exported", "unchanged"]
+    destination: RootPath
+    created: bool
+    draft_sha256: Sha256
+    draft_byte_count: PositiveInt
+    source_brief_artifact_ref_id: PositiveInt
+    previous_artifact_revision: PositiveInt
+    draft_artifact_revision: PositiveInt
+    base_revision: work_brief_models.NonEmptyLine
+    changed_authorities: tuple[work_brief_models.BriefDraftAuthorityChange, ...]
+    state_changed: bool
+    effect: Literal["committed", "unchanged"]
+    retry: Literal["do-not-retry", "safe-to-repeat"]
+    changed_surfaces: tuple[Literal["selected-output"], ...]
+
+    def __post_init__(self) -> None:
+        expected = (
+            ("exported", True, "committed", "do-not-retry", ("selected-output",))
+            if self.created
+            else ("unchanged", False, "unchanged", "safe-to-repeat", ())
+        )
+        if (self.status, self.state_changed, self.effect, self.retry, self.changed_surfaces) != expected:
+            raise ValueError("draft export aftermath must agree with created disposition")
+
+
+class BriefDraftExportRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-brief-draft-export-result/v1"]
+    status: Literal["rejected"]
+    code: diagnostic_codes.BriefDraftExportRejectedCode
+    message: NonEmptyText
+    state_changed: bool
+    effect: Literal["unchanged"]
+    retry: Literal["correct-input", "do-not-retry"]
+    changed_surfaces: Empty
+
+
+class BriefDraftExportPublishedFailure(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-brief-draft-export-result/v1"]
+    status: Literal["committed-effect"]
+    code: diagnostic_codes.BriefDraftExportPublishedFailureCode
+    message: NonEmptyText
+    destination: RootPath
+    state_changed: bool
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: tuple[Literal["selected-output"]]
+
+
 class BriefReviewStatusResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
     accepted_brief: ArtifactReferenceResult
     accepted_brief_sha256: Sha256
     checkpoint_sha256: Sha256
     reviewed_authority_set_sha256: Sha256
-    brief: work_brief_models.WorkBrief
+    item_id: work_brief_models.KebabId
+    definition_revision: PositiveInt
+    definition_digest: Sha256
     correction: BriefReviewCorrection
-    current_definition: query_models.ItemDefinition
     state_changed: bool
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
@@ -3382,7 +3452,7 @@ class BriefReviewNeedsCorrection(BriefReviewStatusResult, frozen=True):
 
 
 class BriefReviewCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
     status: Literal["committed", "committed-with-warning"]
     warning: WarningResult | None
     reference: ReviewEvidenceReference
@@ -3398,7 +3468,7 @@ class BriefReviewCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_u
 
 
 class BriefReviewUnchanged(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
     status: Literal["unchanged"]
     warning: WarningResult | None
     reference: ReviewEvidenceReference
@@ -3410,21 +3480,21 @@ class BriefReviewUnchanged(_UnchangedResult, msgspec.Struct, frozen=True, forbid
 
 
 class BriefReviewRejected(_UnchangedReadRejection, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
     code: diagnostic_codes.BriefReviewRejectedCode
     retry: Literal["correct-input", "do-not-retry"]
 
 
 class BriefReviewPublishedRejection(_PublishedBriefRejection, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
 class BriefReviewInfrastructureFailure(_InfrastructureFailure, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
 class BriefReviewInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v1"]
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
 def _require_job_publication(
@@ -4059,3 +4129,4 @@ type ObligationCoverageResult = ObligationCoverageSuccess | ObligationCoverageRe
 type BriefContractResult = WorkBriefContractResult | WorkBriefStarterContractResult | BriefContractRejected
 type BriefSourcesResult = brief_source_models.BriefSourcePlanView | BriefSourceBatchResult | BriefSourcesRejected
 type BriefSourcePlanOutputMcpResult = BriefSourcePlanOutputResult | BriefSourcesRejected | BriefSourcesPublishedFailure
+type BriefDraftExportResult = BriefDraftExportSuccess | BriefDraftExportRejected | BriefDraftExportPublishedFailure

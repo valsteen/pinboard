@@ -11,7 +11,7 @@ from unittest.mock import patch
 import msgspec
 
 from pinboard.adapters.files import file_io
-from pinboard.adapters.files.errors import ArtifactError, FileIOError, FileIOErrorCode
+from pinboard.adapters.files.errors import ArtifactError, FileIOError, FileIOErrorCode, ImmutableFilePublishedError
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_models, work_briefs
 from pinboard.domain import work_models
@@ -598,3 +598,557 @@ class McpFileInputsTest(CheckpointPackageSupport):
         self.assertEqual("unchanged", refused["effect"])
         self.assertEqual(str(settings), refused["resource"])
         self.assertEqual(before, fixture.store.validated_snapshot())
+
+    def test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases(  # noqa: PLR0915 - end-to-end hydration and rejection matrix
+        self,
+    ) -> None:
+        fixture = self.checkpoint_fixture()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        assert isinstance(fixture.brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        manifest: JsonObject = {
+            "schema": "pinboard-brief-sources/v1",
+            "sources": [
+                {
+                    "authority_id": authority.authority_id,
+                    "selector": authority.selector,
+                    "families": list[JsonValue](authority.families),
+                }
+                for authority in fixture.brief.checkpoint.reviewed_authorities
+            ],
+        }
+        plan_path = fixture.work / "source-plan.json"
+        plan_receipt = call_advertised_tool(
+            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+            {
+                "request": roots
+                | {
+                    "operation": "plan-to-file",
+                    "manifest": manifest,
+                    "max_batch_bytes": 16_000,
+                    "destination": str(plan_path),
+                }
+            },
+        )
+        self.assertTrue(plan_receipt["created"], plan_receipt)
+        plan_sha256 = str(plan_receipt["plan_sha256"])
+
+        # Publish indented, unsorted-key JSON with empty reviewed_authorities hydrated from verified source_plan.
+        next_brief = msgspec.structs.replace(fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1)
+        payload = self.json_object(msgspec.to_builtins(next_brief))
+        checkpoint = self.json_object(payload["checkpoint"])
+        checkpoint["reviewed_authorities"] = list[JsonValue]()
+        draft_path = fixture.work / "hydrated-brief.json"
+        raw = json.dumps(payload, indent=2, sort_keys=False).encode()
+        draft_path.write_bytes(raw)
+        published = call_advertised_tool(
+            server.BRIEF_PUBLISH_FILE_TOOL,
+            roots
+            | {
+                "brief_path": str(draft_path),
+                "brief_sha256": hashlib.sha256(raw).hexdigest(),
+                "source_plan": {"path": str(plan_path), "sha256": plan_sha256},
+            },
+        )
+        self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])
+        expected_canonical = work_briefs.canonical_work_brief_bytes(next_brief)
+        self.assertEqual(hashlib.sha256(expected_canonical).hexdigest(), reference["sha256"])
+        self.assertEqual(expected_canonical, (fixture.work / str(reference["selector"])).read_bytes())
+
+        # Also replace stale reviewed_authorities digests cleanly on rev + 2.
+        rev2_brief = msgspec.structs.replace(fixture.brief, artifact_revision=fixture.brief.artifact_revision + 2)
+        stale_payload = self.json_object(msgspec.json.decode(msgspec.json.encode(rev2_brief)))
+        stale_checkpoint = self.json_object(stale_payload["checkpoint"])
+        stale_authorities = self.json_array(stale_checkpoint["reviewed_authorities"])
+        first_authority = self.json_object(stale_authorities[0])
+        first_authority["reviewed_sha256"] = "0" * 64
+        stale_path = fixture.work / "stale-brief.json"
+        stale_raw = json.dumps(stale_payload, indent=2, sort_keys=False).encode()
+        stale_path.write_bytes(stale_raw)
+        published_stale = call_advertised_tool(
+            server.BRIEF_PUBLISH_FILE_TOOL,
+            roots
+            | {
+                "brief_path": str(stale_path),
+                "brief_sha256": hashlib.sha256(stale_raw).hexdigest(),
+                "source_plan": {"path": str(plan_path), "sha256": plan_sha256},
+            },
+        )
+        self.assertEqual("committed", published_stale["status"], published_stale)
+        self.assertEqual(
+            hashlib.sha256(work_briefs.canonical_work_brief_bytes(rev2_brief)).hexdigest(),
+            self.json_object(published_stale["reference"])["sha256"],
+        )
+
+        # Rejection cases: unreadable plan, digest mismatch, invalid plan JSON, local brief, small brief, coverage mismatch.
+        bad_plan_path = fixture.work / "bad-plan.json"
+        bad_plan_raw = b'{"schema":"not-a-plan"}'
+        bad_plan_path.write_bytes(bad_plan_raw)
+        local_payload = self.json_object(msgspec.to_builtins(next_brief))
+        local_payload["checkpoint"] = {
+            "boundary": "local",
+            "checkpoint_id": "local-check",
+            "title": "Local checkpoint",
+            "architecture_impact": {"kind": "none", "reason": "Local only."},
+            "outcome_description": "Local change.",
+            "disposition": {"kind": "terminal"},
+            "acceptance_criteria": [{"number": 1, "requirement": "Done."}],
+            "verification": [
+                {
+                    "authorization_basis": {
+                        "kind": "accepted-scope",
+                        "item_id": next_brief.item_id,
+                        "scope_revision": next_brief.accepted_scope.revision,
+                    },
+                    "obligation": "Run tests.",
+                }
+            ],
+            "deferrals": list[JsonValue](),
+        }
+        local_path = fixture.work / "local-brief.json"
+        local_raw = json.dumps(local_payload, indent=2).encode()
+        local_path.write_bytes(local_raw)
+
+        small_payload: JsonObject = {
+            "schema": "pinboard-small-work-brief/v1",
+            "artifact_revision": 1,
+            "attempt_id": next_brief.attempt_id,
+            "item_id": next_brief.item_id,
+            "branch": next_brief.branch,
+            "base_revision": next_brief.base_revision,
+            "owner_task_id": next_brief.owner_task_id,
+            "accepted_scope": {
+                "revision": next_brief.accepted_scope.revision,
+                "digest": next_brief.accepted_scope.digest,
+            },
+            "checkout_selection": next_brief.checkout_selection.value,
+            "title": "Small brief",
+            "outcome": "Small outcome.",
+            "scope": [{"statement": "Small scope.", "obligations": ["ob-1"]}],
+            "exclusions": [],
+            "check": "Run unit test.",
+            "architecture_impact": {"kind": "none", "reason": "No change."},
+        }
+        small_path = fixture.work / "small-brief.json"
+        small_raw = json.dumps(small_payload, indent=2).encode()
+        small_path.write_bytes(small_raw)
+
+        mismatch_payload = self.json_object(msgspec.to_builtins(next_brief))
+        mismatch_checkpoint = self.json_object(mismatch_payload["checkpoint"])
+        mismatch_checkpoint["coverage"] = list[JsonValue]()
+        mismatch_path = fixture.work / "mismatch-brief.json"
+        mismatch_raw = json.dumps(mismatch_payload, indent=2).encode()
+        mismatch_path.write_bytes(mismatch_raw)
+
+        before = fixture.store.validated_snapshot()
+        cases: tuple[tuple[str, Path, bytes, JsonObject, str], ...] = (
+            (
+                "unreadable-plan",
+                draft_path,
+                raw,
+                {"path": str(fixture.work / "missing-plan.json"), "sha256": "a" * 64},
+                "INPUT_FILE_UNREADABLE",
+            ),
+            (
+                "plan-digest-mismatch",
+                draft_path,
+                raw,
+                {"path": str(plan_path), "sha256": "b" * 64},
+                "INPUT_FILE_DIGEST_MISMATCH",
+            ),
+            (
+                "invalid-plan-json",
+                draft_path,
+                raw,
+                {"path": str(bad_plan_path), "sha256": hashlib.sha256(bad_plan_raw).hexdigest()},
+                "BRIEF_SOURCE_PLAN_INVALID",
+            ),
+            (
+                "local-brief-with-plan",
+                local_path,
+                local_raw,
+                {"path": str(plan_path), "sha256": plan_sha256},
+                "WORK_BRIEF_INVALID",
+            ),
+            (
+                "small-brief-with-plan",
+                small_path,
+                small_raw,
+                {"path": str(plan_path), "sha256": plan_sha256},
+                "WORK_BRIEF_INVALID",
+            ),
+            (
+                "coverage-mismatch",
+                mismatch_path,
+                mismatch_raw,
+                {"path": str(plan_path), "sha256": plan_sha256},
+                "WORK_BRIEF_INVALID",
+            ),
+        )
+        for label, brief_file, brief_bytes, plan_arg, expected_code in cases:
+            with self.subTest(case=label):
+                rejected = call_advertised_tool(
+                    server.BRIEF_PUBLISH_FILE_TOOL,
+                    roots
+                    | {
+                        "brief_path": str(brief_file),
+                        "brief_sha256": hashlib.sha256(brief_bytes).hexdigest(),
+                        "source_plan": plan_arg,
+                    },
+                )
+                self.assertEqual("rejected", rejected["status"], rejected)
+                self.assertEqual(expected_code, rejected["code"], rejected)
+                self.assertEqual("unchanged", rejected["effect"])
+                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
+    def test_brief_draft_export_projects_editable_rev_next_and_reports_authority_changes(  # noqa: PLR0915 - end-to-end draft export, authority diff, round-trip, and failure matrix
+        self,
+    ) -> None:
+        fixture = self.checkpoint_fixture()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        accepted_ref = fixture.store.read_artifact_reference(
+            work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id, fixture.brief.artifact_revision
+        )
+        assert accepted_ref is not None
+        assert isinstance(fixture.brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+
+        # 1. Plain export (no base_revision, no source_plan): indented sorted rev N+1, idempotent reuse, non-overwrite.
+        plain_dest = fixture.work / "draft-plain.json"
+        exported = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": int(accepted_ref.artifact_ref_id),
+                    "destination": str(plain_dest),
+                    "base_revision": None,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("pinboard-brief-draft-export-result/v1", exported["schema"])
+        self.assertEqual("exported", exported["status"], exported)
+        self.assertTrue(exported["created"])
+        self.assertTrue(exported["state_changed"])
+        self.assertEqual(["selected-output"], exported["changed_surfaces"])
+        self.assertEqual(fixture.brief.artifact_revision, exported["previous_artifact_revision"])
+        self.assertEqual(fixture.brief.artifact_revision + 1, exported["draft_artifact_revision"])
+        self.assertEqual(fixture.brief.base_revision, exported["base_revision"])
+        self.assertEqual([], exported["changed_authorities"])
+        draft_bytes = plain_dest.read_bytes()
+        self.assertTrue(draft_bytes.endswith(b"\n"))
+        self.assertIn(b"\n  ", draft_bytes)
+        self.assertEqual(hashlib.sha256(draft_bytes).hexdigest(), exported["draft_sha256"])
+
+        # Idempotent repeat to same destination returns unchanged.
+        repeated = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": int(accepted_ref.artifact_ref_id),
+                    "destination": str(plain_dest),
+                    "base_revision": None,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("unchanged", repeated["status"], repeated)
+        self.assertFalse(repeated["created"])
+        self.assertFalse(repeated["state_changed"])
+        self.assertEqual([], repeated["changed_surfaces"])
+
+        # Differing bytes at destination are never overwritten.
+        new_base = "a" * 40
+        collision = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": int(accepted_ref.artifact_ref_id),
+                    "destination": str(plain_dest),
+                    "base_revision": new_base,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("rejected", collision["status"], collision)
+        self.assertEqual("FILE_ALREADY_EXISTS", collision["code"], collision)
+        self.assertEqual(draft_bytes, plain_dest.read_bytes())
+
+        # 2. Export with base_revision update AND verified source_plan exercising all 4 change kinds:
+        #    digest-changed, metadata-changed, added, removed — without crashing WorkBrief.__post_init__!
+        authorities = fixture.brief.checkpoint.reviewed_authorities
+        first = authorities[0]
+        # Mutate first authority's file content to trigger digest-changed, add a new authority file,
+        # keep a second authority (or add one via a second brief) to test metadata-changed and removed.
+        extra_file = fixture.project / "extra-authority.md"
+        extra_file.write_text("# Extra\n\nNew authority content.\n", encoding="utf-8")
+        meta_file = fixture.project / "meta-authority.md"
+        meta_file.write_text("# Meta\n\nStable content.\n", encoding="utf-8")
+        removed_file = fixture.project / "removed-authority.md"
+        removed_file.write_text("# Removed\n\nOld content.\n", encoding="utf-8")
+        meta_sha = hashlib.sha256(meta_file.read_bytes()).hexdigest()
+        removed_sha = hashlib.sha256(removed_file.read_bytes()).hexdigest()
+
+        rich_brief = msgspec.structs.replace(
+            fixture.brief,
+            artifact_revision=fixture.brief.artifact_revision + 1,
+            checkpoint=msgspec.structs.replace(
+                fixture.brief.checkpoint,
+                reviewed_authorities=(
+                    first,
+                    work_brief_models.ReviewedAuthority("meta-auth", "meta-authority.md", meta_sha, ("fam-a",)),
+                    work_brief_models.ReviewedAuthority(
+                        "removed-auth", "removed-authority.md", removed_sha, ("fam-r",)
+                    ),
+                ),
+                coverage=(
+                    *fixture.brief.checkpoint.coverage,
+                    work_brief_models.CoverageRecord(
+                        "meta-auth",
+                        "fam-a",
+                        "Meta distinction.",
+                        "Consumer.",
+                        work_brief_models.ContractRefCoverageOwner(1),
+                        "Counterexample.",
+                    ),
+                    work_brief_models.CoverageRecord(
+                        "removed-auth",
+                        "fam-r",
+                        "Removed distinction.",
+                        "Consumer.",
+                        work_brief_models.ContractRefCoverageOwner(1),
+                        "Counterexample.",
+                    ),
+                ),
+            ),
+        )
+        rich_pub = call_advertised_tool(server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(rich_brief)})
+        self.assertEqual("committed", rich_pub["status"], rich_pub)
+        rich_ref_id = self.json_object(rich_pub["reference"])["artifact_ref_id"]
+        assert isinstance(rich_ref_id, int)
+
+        # Modify first authority's file on disk so its digest changes.
+        first_path = fixture.project / first.selector.partition("#")[0]
+        first_path.write_text(first_path.read_text(encoding="utf-8") + "\nupdated\n", encoding="utf-8")
+
+        refreshed_plan_path = fixture.work / "refreshed-plan.json"
+        refreshed_plan_receipt = call_advertised_tool(
+            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+            {
+                "request": roots
+                | {
+                    "operation": "plan-to-file",
+                    "manifest": {
+                        "schema": "pinboard-brief-sources/v1",
+                        "sources": [
+                            {
+                                "authority_id": first.authority_id,
+                                "selector": first.selector,
+                                "families": list(first.families),
+                            },
+                            {
+                                "authority_id": "meta-auth",
+                                "selector": "meta-authority.md",
+                                "families": ["fam-a", "fam-b"],
+                            },
+                            {
+                                "authority_id": "added-auth",
+                                "selector": "extra-authority.md",
+                                "families": ["fam-new"],
+                            },
+                        ],
+                    },
+                    "max_batch_bytes": 16_000,
+                    "destination": str(refreshed_plan_path),
+                }
+            },
+        )
+        self.assertTrue(refreshed_plan_receipt["created"], refreshed_plan_receipt)
+        refreshed_dest = fixture.work / "draft-refreshed.json"
+        refreshed = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": rich_ref_id,
+                    "destination": str(refreshed_dest),
+                    "base_revision": new_base,
+                    "source_plan": {
+                        "path": str(refreshed_plan_path),
+                        "sha256": str(refreshed_plan_receipt["plan_sha256"]),
+                    },
+                }
+            },
+        )
+        self.assertEqual("exported", refreshed["status"], refreshed)
+        self.assertEqual(new_base, refreshed["base_revision"])
+        self.assertEqual(rich_brief.artifact_revision + 1, refreshed["draft_artifact_revision"])
+        changes_by_id = {
+            str(self.json_object(row)["authority_id"]): self.json_object(row)
+            for row in self.json_array(refreshed["changed_authorities"])
+        }
+        self.assertEqual(
+            {
+                first.authority_id: "digest-changed",
+                "meta-auth": "metadata-changed",
+                "added-auth": "added",
+                "removed-auth": "removed",
+            },
+            {key: value["change"] for key, value in changes_by_id.items()},
+        )
+        self.assertIsNone(changes_by_id["added-auth"]["previous_sha256"])
+        self.assertIsNotNone(changes_by_id["added-auth"]["current_sha256"])
+        self.assertIsNotNone(changes_by_id["removed-auth"]["previous_sha256"])
+        self.assertIsNone(changes_by_id["removed-auth"]["current_sha256"])
+
+        # Round-trip: edit coverage on the exported draft and publish via pinboard_brief_publish_file.
+        edited = self.json_object(json.loads(refreshed_dest.read_text(encoding="utf-8")))
+        edited_checkpoint = self.json_object(edited["checkpoint"])
+        edited_checkpoint["coverage"] = [
+            *self.json_array(msgspec.json.decode(msgspec.json.encode(fixture.brief.checkpoint.coverage))),
+            {
+                "authority_id": "meta-auth",
+                "family": "fam-a",
+                "distinction": "Meta distinction.",
+                "consumer": "Consumer.",
+                "owner": {"disposition": "contract-ref", "contract": 1},
+                "counterexample": "Counterexample.",
+            },
+            {
+                "authority_id": "meta-auth",
+                "family": "fam-b",
+                "distinction": "Meta b distinction.",
+                "consumer": "Consumer.",
+                "owner": {"disposition": "contract-ref", "contract": 1},
+                "counterexample": "Counterexample.",
+            },
+            {
+                "authority_id": "added-auth",
+                "family": "fam-new",
+                "distinction": "Added distinction.",
+                "consumer": "Consumer.",
+                "owner": {"disposition": "contract-ref", "contract": 1},
+                "counterexample": "Counterexample.",
+            },
+        ]
+        edited_bytes = (json.dumps(edited, indent=2) + "\n").encode()
+        refreshed_dest.write_bytes(edited_bytes)
+        round_tripped = call_advertised_tool(
+            server.BRIEF_PUBLISH_FILE_TOOL,
+            roots
+            | {
+                "brief_path": str(refreshed_dest),
+                "brief_sha256": hashlib.sha256(edited_bytes).hexdigest(),
+            },
+        )
+        self.assertEqual("committed", round_tripped["status"], round_tripped)
+
+        # 3. Local brief export succeeds with source_plan:null and rejects with non-null source_plan.
+        local_brief = msgspec.structs.replace(
+            fixture.brief,
+            artifact_revision=fixture.brief.artifact_revision + 10,
+            checkpoint=work_brief_models.LocalCheckpoint(
+                "local-check",
+                "Local checkpoint",
+                work_brief_models.NoArchitectureImpact("Local only."),
+                "Local change.",
+                work_brief_models.TerminalCheckpointDisposition(),
+                (work_brief_models.AcceptanceCriterion(1, "Done."),),
+                (
+                    work_brief_models.VerificationRecord(
+                        work_brief_models.AcceptedScopeAuthorization(
+                            fixture.brief.item_id, fixture.brief.accepted_scope.revision
+                        ),
+                        "Run tests.",
+                    ),
+                ),
+                (),
+            ),
+            obligation_correspondence=tuple(
+                work_brief_models.ObligationCorrespondence(
+                    row.obligation_id, work_brief_models.CriterionObligationTarget(1)
+                )
+                for row in fixture.brief.obligation_correspondence
+            ),
+        )
+        local_pub = call_advertised_tool(server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(local_brief)})
+        self.assertEqual("committed", local_pub["status"], local_pub)
+        local_ref_id = self.json_object(local_pub["reference"])["artifact_ref_id"]
+        assert isinstance(local_ref_id, int)
+        local_dest = fixture.work / "draft-local.json"
+        local_exported = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": local_ref_id,
+                    "destination": str(local_dest),
+                    "base_revision": None,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("exported", local_exported["status"], local_exported)
+        local_rejected = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": local_ref_id,
+                    "destination": str(fixture.work / "draft-local-bad.json"),
+                    "base_revision": None,
+                    "source_plan": {
+                        "path": str(refreshed_plan_path),
+                        "sha256": str(refreshed_plan_receipt["plan_sha256"]),
+                    },
+                }
+            },
+        )
+        self.assertEqual("rejected", local_rejected["status"], local_rejected)
+        self.assertEqual("WORK_BRIEF_INVALID", local_rejected["code"], local_rejected)
+
+        # 4. Post-link directory sync failure reports committed-effect truthfully.
+        sync_dest = fixture.work / "draft-sync-fail.json"
+        with patch.object(
+            read_operations,
+            "create_immutable",
+            side_effect=ImmutableFilePublishedError(
+                sync_dest, FileIOError(FileIOErrorCode.DIRECTORY_SYNC_FAILED, "Directory sync failed.")
+            ),
+        ):
+            sync_failed = call_advertised_tool(
+                server.BRIEF_DRAFT_EXPORT_TOOL,
+                {
+                    "request": roots
+                    | {
+                        "brief_artifact_ref_id": int(accepted_ref.artifact_ref_id),
+                        "destination": str(sync_dest),
+                        "base_revision": None,
+                        "source_plan": None,
+                    }
+                },
+            )
+        self.assertEqual("committed-effect", sync_failed["status"], sync_failed)
+        self.assertEqual("DIRECTORY_SYNC_FAILED", sync_failed["code"], sync_failed)
+        self.assertTrue(sync_failed["state_changed"])
+        self.assertEqual(["selected-output"], sync_failed["changed_surfaces"])
+
+        # 5. Corrupt accepted brief bytes reject with ARTIFACT_BYTES_INVALID and do-not-retry.
+        (fixture.work / accepted_ref.selector).write_bytes(b"corrupt")
+        corrupt = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": int(accepted_ref.artifact_ref_id),
+                    "destination": str(fixture.work / "draft-corrupt.json"),
+                    "base_revision": None,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("rejected", corrupt["status"], corrupt)
+        self.assertEqual("ARTIFACT_BYTES_INVALID", corrupt["code"], corrupt)
+        self.assertEqual("do-not-retry", corrupt["retry"])

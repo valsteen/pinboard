@@ -37,6 +37,7 @@ _ENVELOPED = {
     mcp_server.TRANSITION_TOOL,
     mcp_server.ITEM_STATUS_TOOL,
     mcp_server.BRIEF_CONTRACT_TOOL,
+    mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
     mcp_server.BRIEF_REVIEW_TOOL,
 }
 
@@ -200,6 +201,30 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", brief_review["status"], brief_review)
                 self.assertEqual("WORK_BRIEF_REVIEW_INVALID", brief_review["code"], brief_review)
+                small_draft_path = roots.work_root / "small-draft.json"
+                small_exported = await call(
+                    mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
+                    {
+                        "brief_artifact_ref_id": reference["artifact_ref_id"],
+                        "destination": str(small_draft_path),
+                        "base_revision": None,
+                        "source_plan": None,
+                    },
+                )
+                self.assertEqual("exported", small_exported["status"], small_exported)
+                self.assertEqual(2, small_exported["draft_artifact_revision"])
+                self.assertEqual([], small_exported["changed_authorities"])
+                small_with_plan = await raw(
+                    mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
+                    {
+                        "brief_artifact_ref_id": reference["artifact_ref_id"],
+                        "destination": str(roots.work_root / "small-draft-plan.json"),
+                        "base_revision": None,
+                        "source_plan": {"path": str(roots.work_root / "unused-plan.json"), "sha256": "a" * 64},
+                    },
+                )
+                self.assertEqual("rejected", small_with_plan["status"], small_with_plan)
+                self.assertEqual("WORK_BRIEF_INVALID", small_with_plan["code"], small_with_plan)
                 status = await call(mcp_server.ITEM_STATUS_TOOL, {"operation": "item", "item_id": "small-1"})
                 current = self.json_object(
                     self.json_object(self.json_array(status["attempts"])[0])["current_checkpoint"]

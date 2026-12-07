@@ -51,6 +51,17 @@ class PostToolUseHookOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=T
 
 
 @dataclass(frozen=True, slots=True)
+class CheckoutStore:
+    """Read-only local checkout identity and Pinboard store handle."""
+
+    source_checkout: Path
+    durable: mcp_common.DurableRoots
+    store: mcp_common.SQLiteWorkStore
+    branch: str
+    head_revision: str
+
+
+@dataclass(frozen=True, slots=True)
 class CheckoutBranchOwners:
     """Read-only local checkout identity, store handle, and Pinboard owners for its current branch."""
 
@@ -62,8 +73,8 @@ class CheckoutBranchOwners:
     owners: query_models.BranchOwners
 
 
-def open_checkout_branch_owners(checkout_dir: Path) -> CheckoutBranchOwners | None:
-    """Resolve one checkout's local .pinboard store and branch owners without network or writes."""
+def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
+    """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
     source_checkout = git_root.resolve_source_checkout_root(checkout_dir)
     shared_root = git_root.resolve_shared_repository_root(source_checkout)
     work_root = shared_root / ".pinboard"
@@ -72,13 +83,28 @@ def open_checkout_branch_owners(checkout_dir: Path) -> CheckoutBranchOwners | No
     source_checkout, durable = mcp_common.resolve_mcp_roots(str(source_checkout), str(work_root))
     branch, head_revision = git_root.observe_checkout_identity(source_checkout)
     store = mcp_common.compose_store(durable)
-    owners = queries.project_branch_owners(store, branch)
+    return CheckoutStore(source_checkout, durable, store, branch, head_revision)
+
+
+def open_checkout_branch_owners(checkout_dir: Path) -> CheckoutBranchOwners | None:
+    """Resolve one checkout's local .pinboard store and branch owners without network or writes."""
+    opened = open_checkout_store(checkout_dir)
+    if opened is None:
+        return None
+    owners = queries.project_branch_owners(opened.store, opened.branch)
     if owners is None:
         return None
-    return CheckoutBranchOwners(source_checkout, durable, store, branch, head_revision, owners)
+    return CheckoutBranchOwners(
+        opened.source_checkout,
+        opened.durable,
+        opened.store,
+        opened.branch,
+        opened.head_revision,
+        owners,
+    )
 
 
-def project_item_status(opened: CheckoutBranchOwners, item_id: str) -> query_models.ItemStatus | None:
+def project_item_status(opened: CheckoutStore | CheckoutBranchOwners, item_id: str) -> query_models.ItemStatus | None:
     """Project one item's current status read-only, returning None on expected lookup or receipt failures."""
     status = queries.project_item_status(
         opened.store,

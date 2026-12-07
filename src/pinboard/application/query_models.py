@@ -1146,15 +1146,31 @@ def unreviewed_merge_readiness(base_revision: str) -> UnreviewedMergeReadiness:
     )
 
 
-def ready_reviewed_merge_readiness(candidate_revision: str, base_revision: str) -> ReadyReviewedMergeReadiness:
-    return ReadyReviewedMergeReadiness(
-        candidate_revision,
-        base_revision,
-        f"Independent ready review covers candidate {candidate_revision} on base {base_revision}. "
-        f"Before marking a PR ready or inviting merge, verify the PR head matches {candidate_revision} "
-        f"and the target branch has not moved past {base_revision}; if the target moved, refresh onto "
-        "current target and obtain a fresh review before merging.",
-    )
+def ready_reviewed_merge_readiness(
+    candidate_revision: str,
+    base_revision: str,
+    disposition: work_brief_models.CheckpointDisposition,
+) -> ReadyReviewedMergeReadiness:
+    match disposition:
+        case work_brief_models.ContinueCheckpointDisposition():
+            guidance = (
+                f"Independent ready review covers continuing checkpoint candidate {candidate_revision} on base "
+                f"{base_revision}. This is an intermediate checkpoint with remaining work; do not invite landing "
+                "or mark a PR ready yet. Advance to the next checkpoint step (accept-checkpoint / "
+                "accept-review-and-continue) or state the next checkpoint step and any pending decision."
+            )
+        case work_brief_models.TerminalCheckpointDisposition() | work_brief_models.FinalHumanStepsDisposition():
+            guidance = (
+                f"Independent ready review covers candidate {candidate_revision} on base {base_revision}. "
+                f"Closeout next step: verify the target branch has not moved past {base_revision} "
+                f"(and any PR head matches {candidate_revision}); if the target moved, refresh onto current "
+                "target and obtain a fresh review before marking a PR ready or inviting merge. Otherwise, report "
+                "what changed, review coverage, and agreed work left (or none), recommend an available draft PR, "
+                "and offer permitted direct merge."
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+    return ReadyReviewedMergeReadiness(candidate_revision, base_revision, guidance)
 
 
 class ItemStatus(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

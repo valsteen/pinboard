@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -24,17 +25,18 @@ def _codex_stop_payload(
     last_assistant_message: str | None,
     *,
     stop_hook_active: bool = False,
+    session_id: str | None = "codex-session-1",
 ) -> bytes:
-    return json.dumps(
-        {
-            "session_id": "codex-session-1",
-            "cwd": str(cwd),
-            "hook_event_name": "Stop",
-            "stop_hook_active": stop_hook_active,
-            "last_assistant_message": last_assistant_message,
-            "extra_host_field": "ignored",
-        }
-    ).encode("utf-8")
+    payload: dict[str, object] = {
+        "cwd": str(cwd),
+        "hook_event_name": "Stop",
+        "stop_hook_active": stop_hook_active,
+        "last_assistant_message": last_assistant_message,
+        "extra_host_field": "ignored",
+    }
+    if session_id is not None:
+        payload["session_id"] = session_id
+    return json.dumps(payload).encode("utf-8")
 
 
 def _run_codex_stop(payload: bytes, argv: list[str] | None = None) -> tuple[int, str, str]:
@@ -136,6 +138,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     checkout,
                     _sample_attempt(state, candidate_revision=head),
                     no_verdict,
+                    True,
                 )
                 if state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
                     self.assertIsNotNone(reason)
@@ -157,6 +160,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     decision_batch=_sample_decision_batch(),
                 ),
                 no_verdict,
+                True,
             )
         )
 
@@ -174,7 +178,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         )
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
-                reason = codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, verdict)
+                reason = codex_hook._attempt_stop_reason(
+                    "work-a", "feature/work-a", head, checkout, attempt, verdict, True
+                )
                 self.assertIsNotNone(reason)
                 assert reason is not None
                 self.assertIn("review", reason)
@@ -182,21 +188,29 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         # ReadyReviewVerdict covering current candidate and HEAD stays silent.
         matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
         self.assertIsNone(
-            codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, matching_ready)
+            codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, matching_ready, True)
         )
 
         # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
         stale_head_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready
+            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, True
         )
         self.assertIsNotNone(stale_head_reason)
 
         # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
         mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
         mismatched_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready
+            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, True
         )
         self.assertIsNotNone(mismatched_reason)
+
+        # Session-id fallback from another checkout fails open silently for working-tree candidates.
+        wt_candidate = "working-tree-state-sha256:" + ("d" * 64)
+        wt_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=wt_candidate)
+        wt_ready = query_models.ReadyReviewVerdict(wt_candidate, _sample_review_artifact())
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason("work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False)
+        )
 
 
 class CodexStopHookTest(CheckpointPackageSupport):
@@ -413,4 +427,129 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual(
             (0, "", ""),
             _run_codex_stop(_codex_stop_payload(blocked_fixture.project, "Blocked work-a-1.")),
+        )
+
+    def _linked_worktree_fixture(self) -> tuple[CheckpointFixture, CheckpointFixture, Path]:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+        worktree_dir = fixture.project.parent / "linked-wt-work-a"
+        subprocess.run(["git", "checkout", "--", "."], cwd=fixture.project, check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "checkout", "-B", "main", fixture.brief.base_revision],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "worktree", "add", str(worktree_dir), fixture.brief.branch],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.addCleanup(
+            subprocess.run,
+            ["git", "worktree", "remove", "--force", str(worktree_dir)],
+            cwd=fixture.project,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return fixture, replace(fixture, project=worktree_dir), worktree_dir
+
+    def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
+        fixture, worktree_fixture, worktree_dir = self._linked_worktree_fixture()
+        owner_session = fixture.brief.owner_task_id
+        attempt_branch = fixture.brief.branch
+
+        # Unreviewed REVIEW attempt in linked worktree blocks when event.cwd is main and session_id matches.
+        code, stdout, stderr = _run_codex_stop(
+            _codex_stop_payload(fixture.project, "Submitted candidate in linked worktree.", session_id=owner_session)
+        )
+        self.assertEqual((0, ""), (code, stderr))
+        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", decoded.decision)
+        self.assertIn("work-a-1", decoded.reason)
+        self.assertIn(attempt_branch, decoded.reason)
+        self.assertIn("review", decoded.reason)
+
+        # Unrelated or missing session_id in main checkout stays silent.
+        for sid in ("unrelated-codex-session", None):
+            self.assertEqual(
+                (0, "", ""),
+                _run_codex_stop(_codex_stop_payload(fixture.project, "Main-repo status update.", session_id=sid)),
+            )
+
+        # ACTIVE attempt in linked worktree blocks when event.cwd is main and session_id matches.
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active for linked-worktree session_id fallback test."},
+        )
+        code, stdout, stderr = _run_codex_stop(
+            _codex_stop_payload(fixture.project, "Returned work-a-1 to active state.", session_id=owner_session)
+        )
+        self.assertEqual((0, ""), (code, stderr))
+        active_decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", active_decoded.decision)
+        self.assertIn("active", active_decoded.reason)
+
+        # Ready commit review matching refs/heads/<attempt.branch> stays silent from main checkout.
+        wt_head = _commit_change(worktree_dir, "tracked.txt", "worktree-ready\n", "Commit worktree candidate")
+        lease = self.native_attempt_acquire(worktree_fixture, "worker-wt-commit")
+        submission = self.native_actions(worktree_fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+        submitted = self.transition_result(worktree_fixture, submission, {"candidate": wt_head})
+        self.assertEqual("committed", submitted["status"], submitted)
+        self.record_commissioned_review(worktree_fixture, wt_head, "independent-reviewer")
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(
+                _codex_stop_payload(
+                    fixture.project,
+                    "Candidate review is ready on the linked worktree branch.",
+                    session_id=owner_session,
+                )
+            ),
+        )
+
+        # Advancing the linked worktree branch past the reviewed commit blocks again from main checkout.
+        _commit_change(worktree_dir, "tracked.txt", "worktree-follow-up\n", "Advance worktree branch")
+        code, stdout, stderr = _run_codex_stop(
+            _codex_stop_payload(fixture.project, "Added follow-up commit in linked worktree.", session_id=owner_session)
+        )
+        self.assertEqual((0, ""), (code, stderr))
+        stale_decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", stale_decoded.decision)
+        self.assertIn("review", stale_decoded.reason)
+
+    def test_session_id_fallback_fails_open_for_working_tree_candidate_from_main_checkout(self) -> None:
+        fixture, worktree_fixture, worktree_dir = self._linked_worktree_fixture()
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Submit working-tree candidate in linked worktree."},
+        )
+        (worktree_dir / "tracked.txt").write_text("worktree-uncommitted-ready\n", encoding="utf-8")
+        observed = fixture.call_advertised_tool(
+            "pinboard_candidate_observe",
+            {"project_root": str(worktree_dir), "work_root": str(fixture.work), "attempt_id": "work-a-1"},
+        )
+        wt_candidate = str(observed["candidate"])
+        lease_wt = self.native_attempt_acquire(worktree_fixture, "worker-wt-uncommitted")
+        submission_wt = self.native_actions(
+            worktree_fixture, "submit-review", "work-a-1", role="worker", lease=lease_wt
+        )
+        submitted_wt = self.transition_result(worktree_fixture, submission_wt, {"candidate": wt_candidate})
+        self.assertEqual("committed", submitted_wt["status"], submitted_wt)
+        self.record_commissioned_review(worktree_fixture, wt_candidate, "independent-reviewer")
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(
+                _codex_stop_payload(
+                    fixture.project,
+                    "Working-tree candidate in linked worktree passed independent review.",
+                    session_id=fixture.brief.owner_task_id,
+                )
+            ),
         )

@@ -1,0 +1,416 @@
+"""Unit and regression tests for the phase-gated Codex Stop hook."""
+
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import msgspec
+
+from pinboard import codex_hook
+from pinboard.application import decision_batches, query_models
+from pinboard.domain import work_models
+from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+
+
+def _codex_stop_payload(
+    cwd: Path,
+    last_assistant_message: str | None,
+    *,
+    stop_hook_active: bool = False,
+) -> bytes:
+    return json.dumps(
+        {
+            "session_id": "codex-session-1",
+            "cwd": str(cwd),
+            "hook_event_name": "Stop",
+            "stop_hook_active": stop_hook_active,
+            "last_assistant_message": last_assistant_message,
+            "extra_host_field": "ignored",
+        }
+    ).encode("utf-8")
+
+
+def _run_codex_stop(payload: bytes, argv: list[str] | None = None) -> tuple[int, str, str]:
+    stdin = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with (
+        patch.object(sys, "argv", argv or ["pinboard-codex-stop"]),
+        patch.object(sys, "stdin", stdin),
+        redirect_stdout(stdout),
+        redirect_stderr(stderr),
+    ):
+        code = codex_hook.stop_main()
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _commit_change(project: Path, filename: str, content: str, message: str) -> str:
+    (project / filename).write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", filename], cwd=project, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Pinboard Tests", "-c", "user.email=pinboard@example.invalid", "commit", "-m", message],
+        cwd=project,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=project, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _link_default_board(fixture: CheckpointFixture) -> None:
+    default_board = fixture.project / ".pinboard"
+    if not default_board.exists() and fixture.work != default_board:
+        default_board.symlink_to(fixture.work)
+
+
+def _sample_attempt(
+    state: work_models.AttemptState,
+    *,
+    candidate_revision: str | None = "a" * 40,
+    decision_batch: decision_batches.DecisionBatchView | None = None,
+) -> query_models.ItemStatusAttempt:
+    return query_models.ItemStatusAttempt(
+        "work-a-1",
+        state,
+        "feature/work-a",
+        candidate_revision,
+        None,
+        decision_batch,
+        query_models.TerminalCurrentCheckpoint("cp-1", "Checkpoint 1"),
+        (),
+    )
+
+
+def _sample_decision_batch() -> decision_batches.DecisionBatchView:
+    return decision_batches.DecisionBatchView(
+        1,
+        datetime(2026, 9, 6, 12, 0, tzinfo=UTC),
+        "task-1",
+        "Mac",
+        "Need decision",
+        (
+            decision_batches.PauseDecision(
+                "d1",
+                "Pick approach?",
+                ("Option A", "Option B"),
+                "Option A",
+                "Proceed",
+                "Blocks delivery",
+            ),
+        ),
+        None,
+    )
+
+
+def _sample_review_artifact() -> query_models.CandidateReviewArtifact:
+    return query_models.CandidateReviewArtifact(
+        10,
+        "artifacts/evidence/review.json",
+        "b" * 64,
+        128,
+        5,
+    )
+
+
+class CodexStopBranchCoverageTest(unittest.TestCase):
+    def test_every_attempt_state_branch_is_exhaustively_handled(self) -> None:
+        head = "a" * 40
+        checkout = Path("/nonexistent/checkout")
+        no_verdict = query_models.NoReviewVerdict()
+
+        for state in work_models.AttemptState:
+            with self.subTest(state=state):
+                reason = codex_hook._attempt_stop_reason(
+                    "work-a",
+                    "feature/work-a",
+                    head,
+                    checkout,
+                    _sample_attempt(state, candidate_revision=head),
+                    no_verdict,
+                )
+                if state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
+                    self.assertIsNotNone(reason)
+                    assert reason is not None
+                    self.assertIn(state.value, reason)
+                else:
+                    self.assertIsNone(reason)
+
+        # ACTIVE with a pending decision_batch stays silent.
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason(
+                "work-a",
+                "feature/work-a",
+                head,
+                checkout,
+                _sample_attempt(
+                    work_models.AttemptState.ACTIVE,
+                    candidate_revision=None,
+                    decision_batch=_sample_decision_batch(),
+                ),
+                no_verdict,
+            )
+        )
+
+    def test_every_review_verdict_branch_is_exhaustively_handled(self) -> None:
+        head = "a" * 40
+        other_head = "c" * 40
+        checkout = Path("/nonexistent/checkout")
+        attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=head)
+
+        non_ready_verdicts: tuple[query_models.ReviewVerdict, ...] = (
+            query_models.NoReviewVerdict(),
+            query_models.ReturnedForCorrectionVerdict(1, "Fix issue", False),
+            query_models.AcceptedAndContinuedVerdict("Continued"),
+            query_models.CheckpointAcceptedVerdict("cp-1"),
+        )
+        for verdict in non_ready_verdicts:
+            with self.subTest(verdict=type(verdict).__name__):
+                reason = codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, verdict)
+                self.assertIsNotNone(reason)
+                assert reason is not None
+                self.assertIn("review", reason)
+
+        # ReadyReviewVerdict covering current candidate and HEAD stays silent.
+        matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, matching_ready)
+        )
+
+        # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
+        stale_head_reason = codex_hook._attempt_stop_reason(
+            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready
+        )
+        self.assertIsNotNone(stale_head_reason)
+
+        # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
+        mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
+        mismatched_reason = codex_hook._attempt_stop_reason(
+            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready
+        )
+        self.assertIsNotNone(mismatched_reason)
+
+
+class CodexStopHookTest(CheckpointPackageSupport):
+    def _ready_commit_fixture(self) -> tuple[CheckpointFixture, str]:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Commit candidate for Stop hook review test."},
+        )
+        head = _commit_change(fixture.project, "tracked.txt", "committed-ready\n", "Commit reviewed candidate")
+        lease = self.native_attempt_acquire(fixture, "worker-commit")
+        submission = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+        submitted = self.transition_result(fixture, submission, {"candidate": head})
+        self.assertEqual("committed", submitted["status"], submitted)
+        self.record_commissioned_review(fixture, head, "independent-reviewer")
+        return fixture, head
+
+    def test_active_and_unreviewed_review_block_once_with_flat_decision_and_reason(self) -> None:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
+
+        # In review state without a ReadyReviewVerdict (checkpoint_fixture starts in unreviewed review):
+        review_payload = _codex_stop_payload(
+            fixture.project,
+            "Checkpoint 1 candidate is submitted. Next step is independent review.",
+        )
+        code, stdout, stderr = _run_codex_stop(review_payload)
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        raw = json.loads(stdout)
+        self.assertEqual({"decision", "reason"}, set(raw))
+        self.assertEqual("block", raw["decision"])
+        self.assertNotIn("hookSpecificOutput", raw)
+        self.assertIn("work-a-1", raw["reason"])
+        self.assertIn("review", raw["reason"])
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+        # Max-once-per-turn guard: stop_hook_active=True always exits 0 silently.
+        second_payload = _codex_stop_payload(
+            fixture.project,
+            "Checkpoint 1 candidate is submitted.",
+            stop_hook_active=True,
+        )
+        self.assertEqual((0, "", ""), _run_codex_stop(second_payload))
+
+        # Return to active state (no decision_batch) and verify active attempt also blocks once on status-only reply.
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active for Stop hook check."},
+        )
+        active_payload = _codex_stop_payload(
+            fixture.project,
+            "Returned work-a-1 to active state.",
+        )
+        code, stdout, stderr = _run_codex_stop(active_payload)
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", decoded.decision)
+        self.assertIn("active", decoded.reason)
+
+    def test_review_with_ready_verdict_stays_silent_on_conversational_handover_summary_and_draft_pr_replies(
+        self,
+    ) -> None:
+        fixture, _head = self._ready_commit_fixture()
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
+
+        for label, message in (
+            ("conversational", "Sounds good, I can walk through any part of the diff."),
+            ("handover", "Candidate review is ready on this branch. Everything is verified for human disposition."),
+            ("summary", "Summary of changes: updated codex_hook.py and hook_reminders.py; all checks passed."),
+            ("draft-pr", "Opened draft PR #142 with the verified candidate commit."),
+        ):
+            with self.subTest(reply_kind=label):
+                self.assertEqual(
+                    (0, "", ""),
+                    _run_codex_stop(_codex_stop_payload(fixture.project, message)),
+                )
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+        # Advancing HEAD past the reviewed commit makes the verdict stale, so bare status reports block again.
+        _commit_change(fixture.project, "tracked.txt", "unreviewed follow-up\n", "Advance HEAD past review")
+        code, stdout, stderr = _run_codex_stop(
+            _codex_stop_payload(fixture.project, "Pushed a follow-up commit to the branch.")
+        )
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", decoded.decision)
+        self.assertIn("review", decoded.reason)
+
+    def test_review_with_ready_working_tree_verdict_stays_silent_until_working_tree_drifts(self) -> None:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+        self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Submit working-tree candidate for Stop hook review test."},
+        )
+        (fixture.project / "tracked.txt").write_text("working-tree-ready\n", encoding="utf-8")
+        observed = fixture.call_advertised_tool(
+            "pinboard_candidate_observe",
+            {"project_root": str(fixture.project), "work_root": str(fixture.work), "attempt_id": "work-a-1"},
+        )
+        candidate = str(observed["candidate"])
+        lease = self.native_attempt_acquire(fixture, "worker-wt")
+        submission = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+        submitted = self.transition_result(fixture, submission, {"candidate": candidate})
+        self.assertEqual("committed", submitted["status"], submitted)
+        self.record_commissioned_review(fixture, candidate, "independent-reviewer")
+
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(
+                _codex_stop_payload(
+                    fixture.project,
+                    "Summary: working-tree candidate passed independent review and is ready for disposition.",
+                )
+            ),
+        )
+
+        # Modifying a tracked file after ready review invalidates working-tree coverage and blocks again.
+        (fixture.project / "tracked.txt").write_text("drifted after review\n", encoding="utf-8")
+        code, stdout, stderr = _run_codex_stop(_codex_stop_payload(fixture.project, "Adjusted tracked.txt locally."))
+        self.assertEqual(0, code)
+        self.assertEqual("", stderr)
+        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+        self.assertEqual("block", decoded.decision)
+        self.assertIn("review", decoded.reason)
+
+    def test_questions_waiting_statements_paused_blocked_and_non_pinboard_exit_zero_silently(self) -> None:
+        fixture = self.checkpoint_fixture()
+        _link_default_board(fixture)
+
+        for message in (
+            None,
+            "   ",
+            "Should I proceed to Checkpoint 2?",
+            "Status updated; waiting for your go-ahead.",
+            "Awaiting your decision on the architecture trade-off.",
+            "Your call on option A or B.",
+            "Let me know how you want to proceed.",
+            "Please confirm before merging.",
+            "I need your approval before I proceed.",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(
+                    (0, "", ""),
+                    _run_codex_stop(_codex_stop_payload(fixture.project, message)),
+                )
+
+        # Malformed JSON, extra argv, and non-Pinboard directories fail open silently.
+        with tempfile.TemporaryDirectory() as directory:
+            non_repo = Path(directory)
+            for payload, argv in (
+                (_codex_stop_payload(non_repo, "Done with step 1."), None),
+                (b"not-json", None),
+                (b'{"cwd":"/tmp"}', None),
+                (_codex_stop_payload(fixture.project, "Done."), ["pinboard-codex-stop", "--extra"]),
+            ):
+                with self.subTest(payload=payload[:32], argv=argv):
+                    self.assertEqual((0, "", ""), _run_codex_stop(payload, argv=argv))
+
+        # Paused with a pending decision batch allows stop silently.
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active before pausing."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, "pause:work-a-1"),
+            {
+                "schema": "pinboard-pause-decisions/v1",
+                "reason": "Need human decision.",
+                "decisions": [
+                    {
+                        "decision_id": "d1",
+                        "question": "Pick approach?",
+                        "options": ["Option A", "Option B"],
+                        "recommendation": "Option A",
+                        "unblocks": "Proceed",
+                        "deferral_cost": "Blocks delivery",
+                    }
+                ],
+            },
+        )
+        self.assertEqual("committed", paused["status"], paused)
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(_codex_stop_payload(fixture.project, "Paused work-a-1.")),
+        )
+
+        # Blocked attempt also allows stop silently (use a fresh fixture in active state).
+        blocked_fixture = self.checkpoint_fixture()
+        _link_default_board(blocked_fixture)
+        returned_for_block = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "return-for-correction:work-a-1"),
+            {"reason": "Return to active before blocking."},
+        )
+        self.assertEqual("committed", returned_for_block["status"], returned_for_block)
+        blocked = self.transition_result(
+            blocked_fixture,
+            self.project_action(blocked_fixture, "block:work-a-1"),
+            {"unblocker": {"kind": "outside-condition", "condition": "External CI outage."}},
+        )
+        self.assertEqual("committed", blocked["status"], blocked)
+        self.assertEqual(
+            (0, "", ""),
+            _run_codex_stop(_codex_stop_payload(blocked_fixture.project, "Blocked work-a-1.")),
+        )

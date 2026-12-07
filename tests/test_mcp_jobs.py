@@ -543,9 +543,18 @@ class McpJobsTest(CheckpointPackageSupport):
             request = roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
             before = store.validated_snapshot()
             status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
+            self.assertEqual("pinboard-mcp-brief-review-result/v2", status["schema"])
             self.assertEqual("no-needs-correction-evidence", status["status"])
-            brief = self.json_object(status["brief"])
+            self.assertNotIn("brief", status)
+            self.assertNotIn("current_definition", status)
+            accepted_ref = self.json_object(status["accepted_brief"])
+            brief_path = work / str(accepted_ref["selector"])
+            brief = self.json_object(json.loads(brief_path.read_text(encoding="utf-8")))
             checkpoint = self.json_object(brief["checkpoint"])
+            self.assertEqual(brief["item_id"], status["item_id"])
+            accepted_scope = self.json_object(brief["accepted_scope"])
+            self.assertEqual(accepted_scope["revision"], status["definition_revision"])
+            self.assertEqual(accepted_scope["digest"], status["definition_digest"])
             bindings = {
                 field: status[field]
                 for field in ("accepted_brief_sha256", "checkpoint_sha256", "reviewed_authority_set_sha256")

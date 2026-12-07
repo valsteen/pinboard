@@ -45,6 +45,7 @@ from pinboard.mcp.tool_names import (
     ATTEMPT_AUTHORITY_TOOL,
     ATTEMPT_INSPECT_TOOL,
     BRIEF_CONTRACT_TOOL,
+    BRIEF_DRAFT_EXPORT_TOOL,
     BRIEF_LOOKUP_TOOL,
     BRIEF_PUBLISH_FILE_TOOL,
     BRIEF_PUBLISH_TOOL,
@@ -188,11 +189,22 @@ BRIEF_PUBLISH_FILE: execution.ToolContract[
     contracts.BriefPublishFileRequest, contracts.BriefPublicationResult, Callable[[], mutation_operations.SelectedBrief]
 ] = execution.ToolContract(
     name=BRIEF_PUBLISH_FILE_TOOL,
-    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path and brief_sha256 (no request wrapper). Verify the bytes once, decode the strict current brief, then use canonical publication. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported.",
+    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path, brief_sha256 and optional source_plan (no request wrapper). Verify the bytes once, optionally bind checkpoint.reviewed_authorities for a cross-boundary v4 brief from verified source_plan {path, sha256} without re-hashing live files, decode the strict current brief, then canonicalize and publish. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported.",
     request=contracts.BriefPublishFileRequest,
     results=contracts.BriefPublicationResult,
     operate=mutation_operations._brief_published_file,
     meta=None,
+)
+
+BRIEF_DRAFT_EXPORT: execution.ToolContract[contracts.BriefDraftExportEnvelope, contracts.BriefDraftExportResult] = (
+    execution.ToolContract(
+        name=BRIEF_DRAFT_EXPORT_TOOL,
+        description="Export one accepted Pinboard brief (revision N) as deterministic 2-space-indented sorted JSON for revision N+1 at an explicit destination without overwriting differing bytes. Put all fields inside request (project_root, work_root, brief_artifact_ref_id, destination, base_revision or null, source_plan or null). Supports v4 cross-boundary, v4 local and small briefs; optional verified source_plan {path, sha256} refreshes cross-boundary reviewed_authorities and reports exact changed_authorities (digest-changed, metadata-changed, added, removed). Never publishes or mutates ledger state; edit the draft and publish via pinboard_brief_publish_file.",
+        request=contracts.BriefDraftExportEnvelope,
+        results=contracts.BriefDraftExportResult,
+        operate=read_operations._brief_draft_export,
+        meta=None,
+    )
 )
 
 PREPARATION_AUTHORITY: execution.ToolContract[
@@ -351,7 +363,7 @@ BRIEF_REVIEW: execution.ToolContract[contracts.BriefReviewEnvelope, contracts.Br
     execution.ToolContract(
         name=BRIEF_REVIEW_TOOL,
         description=(
-            "Publish independent needs-correction evidence, or read the verified accepted brief and latest findings. Put all fields inside request. Status takes request:{operation:'status',project_root,work_root,brief_artifact_ref_id}. Both successful status variants supply accepted_brief_sha256, checkpoint_sha256 and reviewed_authority_set_sha256 from verified accepted bytes; copy these exact initial-review bindings. Supply independent reviewer identity and judgments separately. Local checkpoints do not use brief review. Missing fields or capability stop the affected review: report the exact subject, missing input and known effects to the human/coordinator without inspecting installed implementation. Corrupt accepted bytes return ARTIFACT_BYTES_INVALID and do-not-retry. Status callback effects are unchanged; optional trace preflight/capture can write separately. Neither findings nor their absence grants readiness, lifecycle change or authority. publish-file keeps roots and brief_artifact_ref_id inline and replaces review with exact review_path and raw review_sha256, decoded as the same strict negative review."
+            "Publish independent needs-correction evidence, or read compact verified brief-review status and latest findings (pinboard-mcp-brief-review-result/v2). Put all fields inside request. Status takes request:{operation:'status',project_root,work_root,brief_artifact_ref_id}. Both successful status variants supply accepted_brief, accepted_brief_sha256, checkpoint_sha256, reviewed_authority_set_sha256, item_id, definition_revision and definition_digest from verified accepted bytes without embedding the full brief or current_definition; copy the three digest bindings for initial review. Supply independent reviewer identity and judgments separately. Local checkpoints do not use brief review. Missing fields or capability stop the affected review: report the exact subject, missing input and known effects to the human/coordinator without inspecting installed implementation. Corrupt accepted bytes return ARTIFACT_BYTES_INVALID and do-not-retry. Status callback effects are unchanged; optional trace preflight/capture can write separately. Neither findings nor their absence grants readiness, lifecycle change or authority. publish-file keeps roots and brief_artifact_ref_id inline and replaces review with exact review_path and raw review_sha256, decoded as the same strict negative review."
         ),
         request=contracts.BriefReviewEnvelope,
         results=contracts.BriefReviewResult,
@@ -802,13 +814,18 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=BRIEF_PUBLISH_FILE.description,
     )
     async def brief_publish_file(
-        project_root: str, work_root: str, brief_path: str, brief_sha256: str
+        project_root: str,
+        work_root: str,
+        brief_path: str,
+        brief_sha256: str,
+        source_plan: dict[str, JsonValue] | None = None,
     ) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {
             "project_root": project_root,
             "work_root": work_root,
             "brief_path": brief_path,
             "brief_sha256": brief_sha256,
+            "source_plan": source_plan,
         }
 
         @cache
@@ -835,6 +852,23 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: BRIEF_PUBLISH_FILE.operate(arguments, token, read_brief),
             arguments=arguments,
             capture=selected_capture,
+        )
+
+    @server.tool(
+        name=BRIEF_DRAFT_EXPORT.name,
+        description=BRIEF_DRAFT_EXPORT.description,
+        annotations=LOCAL_AUTHORITY_ANNOTATIONS,
+    )
+    async def brief_draft_export(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return await execution._run_request(
+            executor,
+            diagnostics,
+            next(request_ids),
+            BRIEF_DRAFT_EXPORT.name,
+            str(request.get("project_root", "")),
+            partial(BRIEF_DRAFT_EXPORT.operate, {"request": request}),
+            arguments={"request": request},
+            capture=capture,
         )
 
     @server.tool(
@@ -1354,6 +1388,11 @@ def _install_boundary_contracts(server: MCPServer) -> None:
             BRIEF_PUBLISH_FILE.name,
             _projected_request_schema(BRIEF_PUBLISH_FILE.request, projector),
             _projected_result_schema(BRIEF_PUBLISH_FILE.results, projector),
+        ),
+        (
+            BRIEF_DRAFT_EXPORT.name,
+            _projected_request_schema(BRIEF_DRAFT_EXPORT.request, projector),
+            _projected_result_schema(BRIEF_DRAFT_EXPORT.results, projector),
         ),
         (
             OVERVIEW.name,

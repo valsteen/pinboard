@@ -684,6 +684,21 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
             }
             for changed in (False, True)
         ]
+    draft_export = definitions.get("BriefDraftExportSuccess")
+    if isinstance(draft_export, dict):
+        draft_export["anyOf"] = [
+            {
+                "properties": {
+                    "created": {"const": changed},
+                    "status": {"const": "exported" if changed else "unchanged"},
+                    "state_changed": {"const": changed},
+                    "effect": {"const": "committed" if changed else "unchanged"},
+                    "retry": {"const": "do-not-retry" if changed else "safe-to-repeat"},
+                    "changed_surfaces": {"const": list[JsonSchemaValue](("selected-output",) if changed else ())},
+                }
+            }
+            for changed in (False, True)
+        ]
     preflight = definitions.get("TracePreflightResult")
     if isinstance(preflight, dict):
         properties = preflight.get("properties")

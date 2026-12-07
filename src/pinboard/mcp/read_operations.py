@@ -57,6 +57,7 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.diagnostic_codes import (
+    BriefDraftExportRejectedCode,
     BriefReviewRejectedCode,
     BriefSourcesRejectedCode,
     ItemStatusGitCode,
@@ -1035,10 +1036,11 @@ def _brief_review_correction(
         contracts.CorrectedBriefPublicationTarget(tool_names.BRIEF_PUBLISH_TOOL, project_root, work_root),
         tool_names.BRIEF_REVIEW_TOOL,
         (
-            "Correct the returned accepted brief using verified findings, then add the corrected brief as the "
-            "brief argument to pinboard_brief_publish at the returned roots with a new artifact revision. "
+            "Export the accepted brief as an editable rev N+1 draft via pinboard_brief_draft_export, apply the "
+            "verified findings to that draft, and publish it via pinboard_brief_publish_file (with optional "
+            "verified source_plan) or pinboard_brief_publish at the returned roots. "
             "Independently reassess the corrected accepted brief under the bounded-correction review policy; "
-            "retain the same independent reviewer unless widening requires a fresh reviewer. "
+            "keep the same independent reviewer unless widening requires a fresh reviewer. "
             "Use pinboard_brief_review publish with the new accepted brief reference and an exact bound "
             "needs-correction review only if blocking findings remain. Ready review remains dispatch-only; "
             "absence or publication of negative evidence grants no readiness, lifecycle change or authority."
@@ -1147,7 +1149,7 @@ def _brief_review_status(
     correction: contracts.BriefReviewCorrection,
     store: WorkStore,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v1"
+    schema = "pinboard-mcp-brief-review-result/v2"
     checkpoint = selected.accepted_brief.checkpoint
     item_id = selected.accepted_brief.brief.item_id
     current_definition = queries.select_item_definition(store, WorkItemId(item_id))
@@ -1195,7 +1197,6 @@ def _brief_review_status(
     authority_digest = hashlib.sha256(
         work_briefs.canonical_reviewed_authority_set_bytes(checkpoint.reviewed_authorities)
     ).hexdigest()
-    brief = selected.accepted_brief.brief
     match selected:
         case work_brief_models.NoNeedsCorrectionEvidence():
             status: contracts.BriefReviewNoEvidence | contracts.BriefReviewNeedsCorrection = (
@@ -1205,9 +1206,10 @@ def _brief_review_status(
                     reference.content_sha256,
                     checkpoint_digest,
                     authority_digest,
-                    brief,
+                    current_definition.item_id,
+                    current_definition.definition_revision,
+                    current_definition.definition_digest,
                     correction,
-                    current_definition,
                     False,
                     "unchanged",
                     "safe-to-repeat",
@@ -1222,9 +1224,10 @@ def _brief_review_status(
                 reference.content_sha256,
                 checkpoint_digest,
                 authority_digest,
-                brief,
+                current_definition.item_id,
+                current_definition.definition_revision,
+                current_definition.definition_digest,
                 correction,
-                current_definition,
                 False,
                 "unchanged",
                 "safe-to-repeat",
@@ -1244,7 +1247,7 @@ def _brief_review_publication_result(
     durable: DurableRoots,
     store: WorkStore,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v1"
+    schema = "pinboard-mcp-brief-review-result/v2"
     surfaces: tuple[contracts.JobPublicationSurface, ...] = (
         *(("immutable-artifact",) if publication.artifact_created else ()),
         *(("accepted-artifact-reference", "ledger") if publication.ledger_changed else ()),
@@ -1298,7 +1301,7 @@ def _brief_review_rejected(
     observed, mismatches = common._failure_evidence(details)
     return execution.TypedOperationResult(
         contracts.BriefReviewRejected(
-            "pinboard-mcp-brief-review-result/v1",
+            "pinboard-mcp-brief-review-result/v2",
             "rejected",
             code,
             message,
@@ -1340,7 +1343,7 @@ def _brief_review_decision_failure(
             observed, mismatches = common._failure_evidence(details)
             return execution.TypedOperationResult(
                 contracts.BriefReviewPublishedRejection(
-                    "pinboard-mcp-brief-review-result/v1",
+                    "pinboard-mcp-brief-review-result/v2",
                     "rejected",
                     "ACTION_NOT_AVAILABLE",
                     failure.message,
@@ -1363,7 +1366,7 @@ def _brief_review_decision_failure(
 def _brief_review_publication_failure(
     failure: ArtifactAcceptanceFailure | ArtifactWriteFailure, *, acceptance_recovery: str, publication_recovery: str
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v1"
+    schema = "pinboard-mcp-brief-review-result/v2"
     if isinstance(failure, ArtifactAcceptanceFailure):
         code = "ARTIFACT_ACCEPTANCE_FAILED"
         message = f"The review's accepted reference could not be committed. {failure.cause}"
@@ -1407,6 +1410,153 @@ def _brief_review_publication_failure(
         case _ as unreachable:
             assert_never(unreachable)
     return execution.TypedOperationResult(record, "infrastructure-failure", failure.selector)
+
+
+def _draft_file_error_code(code: FileIOErrorCode) -> BriefDraftExportRejectedCode:
+    match code:
+        case FileIOErrorCode.DIRECTORY_CREATE_FAILED:
+            return "DIRECTORY_CREATE_FAILED"
+        case FileIOErrorCode.DIRECTORY_INVALID:
+            return "DIRECTORY_INVALID"
+        case FileIOErrorCode.DIRECTORY_SYNC_FAILED:
+            return "DIRECTORY_SYNC_FAILED"
+        case FileIOErrorCode.DIRECTORY_VERIFY_FAILED:
+            return "DIRECTORY_VERIFY_FAILED"
+        case FileIOErrorCode.FILE_ALREADY_EXISTS:
+            return "FILE_ALREADY_EXISTS"
+        case FileIOErrorCode.FILE_PUBLISH_FAILED:
+            return "FILE_PUBLISH_FAILED"
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _brief_draft_export_rejected(
+    code: BriefDraftExportRejectedCode,
+    message: str,
+    retry: Literal["correct-input", "do-not-retry"],
+) -> execution.TypedOperationResult[contracts.BriefDraftExportResult]:
+    return execution.TypedOperationResult(
+        contracts.BriefDraftExportRejected(
+            "pinboard-brief-draft-export-result/v1",
+            "rejected",
+            code,
+            message,
+            False,
+            "unchanged",
+            retry,
+            (),
+        ),
+        "rejected",
+        None,
+    )
+
+
+def _brief_draft_export(
+    raw: Mapping[str, JsonValue], token: execution.CancellationToken
+) -> execution.TypedOperationResult[contracts.BriefDraftExportResult]:
+    token.checkpoint()
+    try:
+        request = msgspec.convert(raw, type=contracts.BriefDraftExportEnvelope, strict=True).request
+        durable = common._resolve_durable(request.project_root, request.work_root)
+    except (msgspec.ValidationError, ValueError, OSError) as error:
+        return _brief_draft_export_rejected("BRIEF_DRAFT_EXPORT_REQUEST_INVALID", str(error), "correct-input")
+    token.checkpoint()
+    store = common.compose_store(durable)
+    repository = ArtifactRepository(durable)
+    try:
+        selected = work_briefs.read_accepted_brief(store, repository, ArtifactRefId(request.brief_artifact_ref_id))
+    except ArtifactError as error:
+        return _brief_draft_export_rejected(
+            "ARTIFACT_BYTES_INVALID",
+            f"Cannot verify accepted brief {request.brief_artifact_ref_id} at work_root '{request.work_root}': "
+            f"{error}. Report this exact reference and defect to the human; do not retry unchanged, reconstruct, "
+            "or overwrite accepted bytes.",
+            "do-not-retry",
+        )
+    if isinstance(selected, work_brief_models.WorkBriefFailure):
+        code: BriefDraftExportRejectedCode = (
+            "WORK_BRIEF_NOT_CANONICAL"
+            if selected.code == work_brief_models.WorkBriefErrorCode.BRIEF_NOT_CANONICAL
+            else "WORK_BRIEF_INVALID"
+        )
+        return _brief_draft_export_rejected(
+            code,
+            selected.message
+            + f" Check accepted brief reference {request.brief_artifact_ref_id} at work_root '{request.work_root}'.",
+            "correct-input",
+        )
+    source_plan: brief_source_models.BriefSourcePlan | None = None
+    if request.source_plan is not None:
+        if not (
+            isinstance(selected.brief, work_brief_models.WorkBrief)
+            and isinstance(selected.brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        ):
+            return _brief_draft_export_rejected(
+                "WORK_BRIEF_INVALID",
+                "source_plan refresh applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+                "pass source_plan:null for local or small briefs.",
+                "correct-input",
+            )
+        plan_bytes = file_io.read_verified_input(Path(request.source_plan.path), request.source_plan.sha256)
+        if isinstance(plan_bytes, file_io.SelectedInputFailure):
+            return _brief_draft_export_rejected(plan_bytes.code, plan_bytes.message, "correct-input")
+        decoded_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+        if isinstance(decoded_plan, brief_source_models.BriefSourceFailure):
+            return _brief_draft_export_rejected("BRIEF_SOURCE_PLAN_INVALID", decoded_plan.message, "correct-input")
+        source_plan = decoded_plan
+    exported = work_briefs.export_work_brief_draft(
+        selected.brief, base_revision=request.base_revision, source_plan=source_plan
+    )
+    if isinstance(exported, work_brief_models.WorkBriefFailure):
+        return _brief_draft_export_rejected("WORK_BRIEF_INVALID", exported.message, "correct-input")
+    draft_bytes, next_revision, effective_base, changed_authorities = exported
+    destination = Path(request.destination).absolute()
+    token.checkpoint()
+    try:
+        created = create_immutable(destination, draft_bytes)
+    except ImmutableFilePublishedError as error:
+        return execution.TypedOperationResult(
+            contracts.BriefDraftExportPublishedFailure(
+                "pinboard-brief-draft-export-result/v1",
+                "committed-effect",
+                "DIRECTORY_SYNC_FAILED",
+                f"{error} The draft is visible at '{error.path}'; inspect that exact file and report the "
+                "synchronization failure to the human. Do not replay export or delete the visible output.",
+                str(error.path),
+                True,
+                "committed",
+                "do-not-retry",
+                ("selected-output",),
+            ),
+            "committed-effect",
+            None,
+        )
+    except FileIOError as error:
+        return _brief_draft_export_rejected(
+            _draft_file_error_code(error.code),
+            f"{error} Inspect the selected destination '{destination}' and resolve its named filesystem condition. "
+            "If different draft bytes already occupy it, choose a fresh explicit destination; existing differing files "
+            "are never overwritten.",
+            "correct-input",
+        )
+    result = contracts.BriefDraftExportSuccess(
+        "pinboard-brief-draft-export-result/v1",
+        "exported" if created else "unchanged",
+        str(destination),
+        created,
+        hashlib.sha256(draft_bytes).hexdigest(),
+        len(draft_bytes),
+        request.brief_artifact_ref_id,
+        selected.brief.artifact_revision,
+        next_revision,
+        effective_base,
+        changed_authorities,
+        created,
+        "committed" if created else "unchanged",
+        "do-not-retry" if created else "safe-to-repeat",
+        ("selected-output",) if created else (),
+    )
+    return execution.TypedOperationResult(result, "committed" if created else "unchanged", None)
 
 
 def _read_overview(

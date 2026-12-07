@@ -704,13 +704,14 @@ def describe_work_brief_contract() -> WorkBriefContract:
             "first valid option, not a fixed semantic choice. Preserve all fields outside those explicit replacements."
         ),
         canonicalization_rule=(
-            "Encode the completed typed brief as JSON with lexicographically sorted object keys, no insignificant "
-            "whitespace, and exactly one trailing newline."
+            "Supply any valid JSON matching the work-brief schema (including normal indented JSON with any key order). "
+            "Pinboard canonicalizes the decoded brief on publication to lexicographically sorted object keys, no "
+            "insignificant whitespace, and exactly one trailing newline."
         ),
         fact_validation_boundary=(
-            "Publication validates structure, cross-references, and canonical bytes. It does not resolve branch or "
-            "base_revision against Git or prove semantic scope, authority, consumer, or verification claims; the "
-            "caller and independent review own those facts."
+            "Publication validates structure and cross-references, then stores canonical bytes. It does not resolve "
+            "branch or base_revision against Git or prove semantic scope, authority, consumer, or verification claims; "
+            "the caller and independent review own those facts."
         ),
         payload_schema=msgspec.Raw(
             msgspec.json.encode(msgspec.json.schema(work_brief_models.WorkBrief), order="sorted")

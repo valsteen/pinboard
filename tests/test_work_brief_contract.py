@@ -3,7 +3,11 @@ import unittest
 import msgspec
 
 from pinboard.application import work_brief_models
-from pinboard.application.work_brief_contract import WorkBriefStructuralChoice, describe_work_brief_contract
+from pinboard.application.work_brief_contract import (
+    WorkBriefStructuralChoice,
+    describe_work_brief_contract,
+    describe_work_brief_starter,
+)
 from tests.work_brief_support import example_work_brief, work_c_brief
 
 type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
@@ -291,6 +295,15 @@ class WorkBriefContractTest(unittest.TestCase):
         constraints = describe_work_brief_contract().relational_constraints
         self.assertTrue(constraints)
         self.assertEqual(len(constraints), len({value.constraint_id for value in constraints}))
+
+    def test_canonicalization_rule_permits_indented_input_and_server_canonicalizes(self) -> None:
+        contract = describe_work_brief_contract()
+        self.assertIn("Pinboard canonicalizes", contract.canonicalization_rule)
+        self.assertIn("indented", contract.canonicalization_rule)
+        for boundary in ("local", "cross-boundary", "small"):
+            starter = describe_work_brief_starter(boundary)
+            self.assertEqual(contract.canonicalization_rule, starter.canonicalization_rule)
+            self.assertEqual(contract.fact_validation_boundary, starter.fact_validation_boundary)
 
 
 if __name__ == "__main__":

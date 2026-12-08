@@ -9,8 +9,8 @@
   "documents": {
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "3f22418ad910b5a01dc3d38a2b703597705c8f52041e213598552bf833c19189",
-      "size_bytes": 30133,
+      "sha256": "d10ccf8214bfa6c5fbc7dc035d62c1ea163d6103b0579ca4509942afc0f22de4",
+      "size_bytes": 30799,
       "owners": [
         "role.worker",
         "role.worker.engineering-health",
@@ -54,8 +54,8 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "6e5f8821346f7db11c6c60f4e0fdc50c02599b11062dc5067f37312bb125ee7e",
-      "size_bytes": 34473,
+      "sha256": "78a39874beee1595079f6104633e3a90d2f3fe5e161fb836f700abb1bbbb6ca7",
+      "size_bytes": 35139,
       "owners": [
         "role.worker",
         "role.worker.engineering-health",
@@ -104,8 +104,8 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "359fd080ed36485337d9043802c0a0118d9f251149d8e952ed032725ae67976c",
-      "size_bytes": 33610,
+      "sha256": "fcc0e28a0f84f20954ff73ca2062482c816f18b8c3114c58a5134f16fcb85400",
+      "size_bytes": 34276,
       "owners": [
         "role.worker",
         "role.worker.engineering-health",

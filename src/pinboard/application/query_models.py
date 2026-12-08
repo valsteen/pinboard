@@ -12,6 +12,7 @@ from pinboard.application import (
     decision_batches,
     definition_compatibility,
     released_receipt_compatibility,
+    roadmap,
     stored_state,
     unblockers,
     work_brief_models,
@@ -1533,10 +1534,11 @@ class BoardRecords:
 
 @dataclass(frozen=True, slots=True)
 class LiveBoardRecords:
-    """The live portfolio and its selected board records, read in one SQLite read transaction."""
+    """The live portfolio, selected board records, and roadmap projection read in one SQLite transaction."""
 
     portfolio: LivePortfolioFacts
     records: BoardRecords
+    roadmap: roadmap.Projection
 
 
 @dataclass(frozen=True, slots=True)
@@ -1853,6 +1855,14 @@ class BoardPortfolio:
         """The latest record-change time among the live items shown; none for a board without live items."""
 
         return max((item.updated_at for item in self.items), default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class BoardSnapshot:
+    """Consistent board portfolio and roadmap projection read from one SQLite snapshot."""
+
+    board: BoardPortfolio
+    roadmap: roadmap.Projection
 
 
 class DiscoveryItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

@@ -180,7 +180,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual("after-checkpoint", self.json_object(self.json_array(preview["launchable"])[0])["item_id"])
         self.assertEqual("after-campaign", self.json_object(self.json_array(preview["excluded"])[0])["item_id"])
         layout = fresh.read_roadmap(SQLITE_NOW)
-        self.assertEqual(roadmap.Wave(1), layout.placements[WorkItemId("after-checkpoint")])
+        self.assertEqual(roadmap.CanStartNow(), layout.statuses[WorkItemId("after-checkpoint")])
         self.assertEqual(roadmap.from_state(state, SQLITE_NOW), layout)
         view = (fixture.work / "views/items/after-checkpoint.md").read_text()
         self.assertIn("Dependency eligibility: yes", view)
@@ -228,8 +228,11 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(1, retained["after-campaign"]["unsatisfied_dependency_count"])
         self.assertEqual(1, retained["after-next"]["unsatisfied_dependency_count"])
         after_cancel = fresh.read_roadmap(SQLITE_NOW)
-        self.assertEqual(roadmap.Wave(1), after_cancel.placements[WorkItemId("after-checkpoint")])
-        self.assertIsInstance(after_cancel.placements[WorkItemId("after-campaign")], roadmap.Blocked)
+        self.assertEqual(roadmap.CanStartNow(), after_cancel.statuses[WorkItemId("after-checkpoint")])
+        cancel_status = after_cancel.statuses[WorkItemId("after-campaign")]
+        self.assertIsInstance(cancel_status, roadmap.CannotProceed)
+        assert isinstance(cancel_status, roadmap.CannotProceed)
+        self.assertIsInstance(cancel_status.reason, roadmap.CancelledPrerequisite)
         before = fresh.validated_snapshot()
         invalid = self.create(fixture, "after-cancel-accepted", target)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (invalid["status"], invalid["code"]))
@@ -609,8 +612,8 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(("ready", None), (unstarted_status["state"], unstarted_status["hold"]))
         sentence = self.hold_sentence(fixture, "held-child")
         item_view = (fixture.work / "views/items/held-child.md").read_text()
-        roadmap_view = (fixture.work / "views/roadmap.md").read_text()
-        for text in (sentence, item_view, roadmap_view):
+        board_view = (fixture.work / "views/board.md").read_text()
+        for text in (sentence, item_view, board_view):
             self.assertIn(f"Checkpoint {checkpoint} of ", text)
             self.assertIn("was accepted", text)
             self.assertIn("can continue once someone resumes it", text)

@@ -253,10 +253,14 @@ class InitiativeTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", marked["status"], marked)
         active_roadmap = self.operation(fixture, "roadmap", {})
-        self.assertNotIn(
-            "work-a",
-            {self.json_object(item)["item_id"] for item in self.json_array(active_roadmap["items"])},
-        )
+        self.assertEqual("pinboard-roadmap-result/v2", active_roadmap["schema"])
+        self.assertNotIn("wave", str(active_roadmap).lower())
+        roadmap_items = {
+            self.json_object(item)["item_id"]: self.json_object(item)
+            for item in self.json_array(active_roadmap["items"])
+        }
+        self.assertIn("work-a", roadmap_items)
+        self.assertEqual({"kind": "in-progress", "preparing": False}, roadmap_items["work-a"]["status"])
         self.assertIn("work-a", str(active_roadmap["off_roadmap"]))
         added = self.mutate(
             fixture,
@@ -882,18 +886,24 @@ class InitiativeTest(CheckpointPackageSupport):
         live = fixture.store.read_roadmap(active_now)
         self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), active_now), live)
         self.assertTrue(item_preparing(live))
+        self.assertEqual(roadmap.InProgress(True), live.statuses[item_id])
         markdown, html = roadmap_files.render(live)
-        self.assertIn(b"ready \xc2\xb7 preparing", markdown)
-        self.assertIn(b"ready \xc2\xb7 preparing", html)
+        self.assertNotIn(b"work-c`", markdown)
+        self.assertNotIn(b"wave", markdown.lower())
+        self.assertNotIn(b"wave", html.lower())
 
-        # MCP roadmap operation succeeds and preserves RoadmapItem schema without adding preparing.
+        # MCP roadmap operation succeeds and uses pinboard-roadmap-result/v2 without waves.
         mcp_roadmap = self.operation(fixture, "roadmap", {})
         self.assertEqual("ok", mcp_roadmap["status"])
+        self.assertEqual("pinboard-roadmap-result/v2", mcp_roadmap["schema"])
+        self.assertNotIn("wave", str(mcp_roadmap).lower())
         mcp_items = self.json_array(mcp_roadmap["items"])
         mcp_work_c = next(
             self.json_object(entry) for entry in mcp_items if self.json_object(entry)["item_id"] == "work-c"
         )
         self.assertNotIn("preparing", mcp_work_c)
+        self.assertNotIn("placement", mcp_work_c)
+        self.assertIn("status", mcp_work_c)
 
         # Expired lease (at and after expires_at).
         for expired_now in (expires_at, expires_at + timedelta(seconds=1)):

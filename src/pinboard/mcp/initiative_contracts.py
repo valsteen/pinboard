@@ -175,20 +175,71 @@ class DispositionCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     warning: Warning | None
 
 
-class Wave(msgspec.Struct, tag="wave", frozen=True, forbid_unknown_fields=True):
-    number: Revision
+class InProgressStatus(msgspec.Struct, tag="in-progress", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    preparing: bool
 
 
-class Blocked(msgspec.Struct, tag="blocked", frozen=True, forbid_unknown_fields=True):
+class CanStartNowStatus(msgspec.Struct, tag="can-start-now", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    pass
+
+
+class WaitingOnOtherWorkStatus(
+    msgspec.Struct, tag="waiting-on-other-work", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    prerequisites: tuple[Text, ...]
+
+
+class OnHoldStatus(msgspec.Struct, tag="on-hold", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    pass
+
+
+class CancelledPrerequisiteReason(
+    msgspec.Struct, tag="cancelled-prerequisite", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
     path: tuple[Text, ...]
 
 
-class Unknown(msgspec.Struct, tag="unknown", frozen=True, forbid_unknown_fields=True):
-    condition: Text
+class MissingPrerequisiteReason(
+    msgspec.Struct, tag="missing-prerequisite", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    prerequisite: Text
 
 
-class Terminal(msgspec.Struct, tag="terminal", frozen=True, forbid_unknown_fields=True):
+class DependencyCycleReason(
+    msgspec.Struct, tag="dependency-cycle", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    prerequisites: tuple[Text, ...]
+
+
+class UnresolvedReplacementReason(
+    msgspec.Struct, tag="unresolved-replacement", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    replacement_item: Text
+
+
+type CannotProceedReasonPayload = (
+    CancelledPrerequisiteReason | MissingPrerequisiteReason | DependencyCycleReason | UnresolvedReplacementReason
+)
+
+
+class CannotProceedStatus(
+    msgspec.Struct, tag="cannot-proceed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    reason: CannotProceedReasonPayload
+
+
+class TerminalStatus(msgspec.Struct, tag="terminal", tag_field="kind", frozen=True, forbid_unknown_fields=True):
     pass
+
+
+type RoadmapItemStatus = (
+    InProgressStatus
+    | CanStartNowStatus
+    | WaitingOnOtherWorkStatus
+    | OnHoldStatus
+    | CannotProceedStatus
+    | TerminalStatus
+)
 
 
 class RoadmapItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -197,7 +248,7 @@ class RoadmapItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     state: stored_state.StoredWorkItemState
     dependencies: tuple[DependencyPayload, ...]
     queue_position: int | None
-    placement: Wave | Blocked | Unknown | Terminal
+    status: RoadmapItemStatus
     dependency_conditions: tuple[query_models.DependencyStatus, ...]
 
 
@@ -209,7 +260,7 @@ class Counts(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 class RoadmapResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-roadmap-result/v1"]
+    schema: Literal["pinboard-roadmap-result/v2"]
     status: Literal["ok"]
     snapshot_revision: int
     initiatives: tuple[InitiativeRecord, ...]
@@ -218,9 +269,11 @@ class RoadmapResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     off_roadmap: tuple[OffRoadmapEpisodeRecord, ...]
     external_prerequisites: tuple[Text, ...]
     totals: Counts
-    selection: Literal["Distinct current initiative members, unassigned live items and off-roadmap history"]
+    selection: Literal[
+        "Distinct current initiative members, unassigned live items, live off-roadmap items and off-roadmap history"
+    ]
     continuation: Literal[
-        "Read-only snapshot; reload generated roadmap.html after refresh. Waves grant no execution authority."
+        "Read-only snapshot; reload generated board.html or roadmap.html after refresh. Initiative membership and the status shown grant no lifecycle or execution authority."
     ]
     state_changed: bool
     effect: Literal["unchanged"]

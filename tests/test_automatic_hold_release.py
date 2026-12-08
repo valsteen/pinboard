@@ -1442,9 +1442,13 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
         markdown = (fixture.work / "views" / "board.md").read_text(encoding="utf-8")
         html = (fixture.work / "views" / "board.html").read_text(encoding="utf-8")
         self.assertIn(views_module.NOTICE, markdown)
-        headings = [line.removeprefix("## ") for line in markdown.splitlines() if line.startswith("## ")]
+        headings = [
+            re.sub(r" \(\d+\)$", "", line.removeprefix("## "))
+            for line in markdown.splitlines()
+            if line.startswith("## ") and line != "## Initiatives"
+        ]
         self.assertEqual(
-            ["Paused or in review", "Ready to resume", "In progress", "Ready", "Blocked"],
+            ["In progress", "Can start now", "Waiting on other work", "On hold", "Cannot proceed"],
             headings,
         )
 
@@ -1452,22 +1456,21 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
         assert match is not None
         board_data = self.json_object(json.loads(match.group(1)))
         self.assertEqual(
-            ["Paused or in review", "Ready to resume", "In progress", "Ready", "Blocked"],
+            ["In progress", "Can start now", "Waiting on other work", "On hold", "Cannot proceed"],
             board_data["groups"],
         )
-        self.assertEqual(["paused", "review", "active", "ready", "blocked"], board_data["states"])
         groups_by_item = {
             str(self.json_object(row)["item_id"]): str(self.json_object(row)["group"])
             for row in self.json_array(board_data["items"])
         }
-        self.assertEqual("Paused or in review", groups_by_item["work-a"])
-        self.assertEqual("Paused or in review", groups_by_item["paused-human"])
-        self.assertEqual("Ready to resume", groups_by_item["resumable-blocked"])
-        self.assertEqual("Ready to resume", groups_by_item["resumable-paused"])
+        self.assertEqual("In progress", groups_by_item["work-a"])
+        self.assertEqual("On hold", groups_by_item["paused-human"])
+        self.assertEqual("On hold", groups_by_item["resumable-blocked"])
+        self.assertEqual("On hold", groups_by_item["resumable-paused"])
         self.assertEqual("In progress", groups_by_item["active-item"])
-        self.assertEqual("Ready", groups_by_item["live-dep"])
-        self.assertEqual("Blocked", groups_by_item["blocked-waiting"])
-        self.assertEqual("Blocked", groups_by_item["blocked-outside"])
+        self.assertEqual("Can start now", groups_by_item["live-dep"])
+        self.assertEqual("On hold", groups_by_item["blocked-waiting"])
+        self.assertEqual("On hold", groups_by_item["blocked-outside"])
 
         seen_resume_needed: dict[str, bool] = {}
         continuation: JsonValue = None

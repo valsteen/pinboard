@@ -14,6 +14,7 @@ import unittest
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import assert_never
 from unittest.mock import patch
 
 import msgspec
@@ -37,17 +38,30 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
+from pinboard.application import (
+    initiatives as initiative_app,
+)
 from pinboard.application.artifacts import NewArtifact
 from pinboard.application.service import create_proposal
 from pinboard.cli import work_views
 from pinboard.cli.entrypoint import main
-from pinboard.domain import decision_models, history, initiatives, work_models
+from pinboard.domain import authority_models, decision_models, history, initiatives, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import work_item_definition_digest
-from pinboard.domain.identifiers import AttemptId, HistoryId, HostId, LeaseId, ProposalId, TaskId, WorkItemId
+from pinboard.domain.identifiers import (
+    AttemptId,
+    CheckpointId,
+    HistoryId,
+    HostId,
+    LeaseId,
+    ProposalId,
+    TaskId,
+    WorkItemId,
+)
 from pinboard.domain.proposal_models import CreateProposalOperation, ProposalIntake
 from pinboard.mcp import contracts as mcp_contracts
 from pinboard.mcp import execution as mcp_execution
+from pinboard.mcp import initiative_operations
 from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
@@ -305,12 +319,15 @@ def _page_dependencies(item: views_module._BoardPageItem) -> list[tuple[str, boo
     return [(value.item_id, value.on_board) for value in item.dependencies]
 
 
-def _markdown_groups(markdown: str) -> dict[str, list[tuple[str, str]]]:
-    groups: dict[str, list[tuple[str, str]]] = {}
+def _markdown_groups(markdown: str) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
     for section in markdown.split("\n## ")[1:]:
         heading, _, body = section.partition("\n")
-        groups[heading] = re.findall(
-            r"^- \[.*\]\(items/.*\.md\) `([^`]+)` \((\w+)\), changed \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$",
+        if heading == "Initiatives":
+            continue
+        group_name = re.sub(r" \(\d+\)$", "", heading)
+        groups[group_name] = re.findall(
+            r"^- \[`([^`]+)`\]\(items/[^)]+\.md\) \([^)]*\) · changed \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$",
             body,
             re.MULTILINE,
         )
@@ -349,30 +366,60 @@ class _GatedBoard:
         self.read = read
         self.release = release
 
-    def read_roadmap(self, now: datetime) -> roadmap.Projection:
-        return self.board.read_roadmap(now)
-
-    def read_board(self, now: datetime) -> query_models.BoardPortfolio:
-        facts = self.board.read_board(now)
+    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot:
+        facts = self.board.read_board_snapshot(now)
         self.read.set()
         if not self.release.wait(10):
             raise AssertionError("The held refresh was never released.")
         return facts
 
 
-class _FixedBoard:
-    def read_roadmap(self, now: datetime) -> roadmap.Projection:
-        del now
-        return roadmap.project(roadmap.Facts(0, (), (), frozenset(), ()))
+def _stored_state_for_work_state(state: work_models.WorkState) -> stored_state.StoredWorkItemState:
+    match state:
+        case work_models.WorkState.READY:
+            return stored_state.StoredWorkItemState.READY
+        case work_models.WorkState.ACTIVE:
+            return stored_state.StoredWorkItemState.ACTIVE
+        case work_models.WorkState.PAUSED:
+            return stored_state.StoredWorkItemState.PAUSED
+        case work_models.WorkState.REVIEW:
+            return stored_state.StoredWorkItemState.REVIEW
+        case work_models.WorkState.BLOCKED:
+            return stored_state.StoredWorkItemState.BLOCKED
+        case _ as unreachable:
+            assert_never(unreachable)
 
+
+class _FixedBoard:
     """A board reader returning one already projected board, for presentation tests."""
 
     def __init__(self, board: query_models.BoardPortfolio) -> None:
         self.board = board
 
-    def read_board(self, now: datetime) -> query_models.BoardPortfolio:
-        del now
-        return self.board
+    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot:
+        items = tuple(
+            roadmap.Item(
+                WorkItemId(item.overview.item_id),
+                item.overview.label,
+                _stored_state_for_work_state(item.overview.state),
+                tuple(
+                    work_models.CheckpointDependency(WorkItemId(dep.item), CheckpointId(dep.checkpoint))
+                    if isinstance(dep, history.CheckpointDependencyPayload)
+                    else WorkItemId(dep)
+                    for dep in item.overview.unsatisfied_dependencies
+                ),
+                index,
+                item.attempt is not None,
+                item.overview.state == work_models.WorkState.READY
+                and item.overview.preparation is not None
+                and item.overview.preparation.status == authority_models.PreparationLeaseStatus.ACTIVE
+                and datetime.fromisoformat(item.overview.preparation.expires_at) > now,
+                None,
+                None,
+            )
+            for index, item in enumerate(self.board.items)
+        )
+        return query_models.BoardSnapshot(self.board, roadmap.project(roadmap.Facts(0, (), items, frozenset(), ())))
 
 
 class BoardProjectionTest(unittest.TestCase):
@@ -417,32 +464,24 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertIn(views_module.NOTICE, html)
         self.assertEqual(
             {
-                "Paused or in review": [("review-work", "review"), ("paused-work", "paused")],
-                "Ready to resume": [],
-                "In progress": [("work-a", "active")],
-                "Ready": [
-                    ("intake-work", "ready"),
-                    ("work-c", "ready"),
-                    ("zz-proposal-a", "ready"),
-                    ("needed-first", "ready"),
-                ],
-                "Blocked": [("blocked-work", "blocked"), ("set-aside-work", "blocked")],
+                "In progress": ["work-a", "review-work"],
+                "Can start now": ["intake-work", "work-c", "needed-first"],
+                "Waiting on other work": ["zz-proposal-a"],
+                "On hold": ["paused-work", "blocked-work", "set-aside-work"],
+                "Cannot proceed": [],
             },
             _markdown_groups(markdown),
         )
-        self.assertIn("  - Depends on work-c: Recorded dependency.\n", markdown)
-        self.assertIn("  - Depends on work-c: Follow-up to work-c: It may affect work C.\n", markdown)
-        self.assertIn(
-            "  - Depends on needed-first: Inferred prerequisite needed-first: Blocked work cannot start without it.\n",
-            markdown,
-        )
+        self.assertIn("  - Waits for:\n    - [`work-c`](items/work-c.md) (can start now)\n", markdown)
+        self.assertIn("  - Unlocks 2 items:\n", markdown)
         self.assertIn(
             "  - Work has not started. It waits for [needed-first](items/needed-first.md) to finish.\n", markdown
         )
         self.assertIn("It waits for this outside condition: The vendor publishes its v2 API.", markdown)
         self.assertIn("Work started, but nobody is working on it now because it is on hold.", markdown)
+        self.assertIn('"Can start now" means every prerequisite is finished and nothing holds the item', markdown)
         links = re.findall(r"\]\((items/[^)]+)\)", markdown)
-        self.assertEqual(10, len(links))
+        self.assertGreaterEqual(len(links), 10)
         for link in links:
             self.assertTrue((roots.work_root / "views" / link).is_file(), link)
 
@@ -537,7 +576,7 @@ class BoardProjectionTest(unittest.TestCase):
         self._rebuild(roots, store)
 
         markdown, html = self._board(roots)
-        live = {value for groups in _markdown_groups(markdown).values() for value, _state in groups}
+        live = {value for groups in _markdown_groups(markdown).values() for value in groups}
         self.assertEqual(9, len(live))
         self.assertNotIn("work-b", live)
         latest = max(times[value] for value in live)
@@ -548,7 +587,9 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertNotIn(_utc_label(state.lifecycle.project.updated_at), markdown)
         lines = {
             match.group(1): match.group(2)
-            for match in re.finditer(r"^- \[.*\]\(items/.*\.md\) `([^`]+)` .*, changed (.*)$", markdown, re.MULTILINE)
+            for match in re.finditer(
+                r"^- \[`([^`]+)`\]\(items/[^)]+\.md\) \([^)]*\) · changed (.*)$", markdown, re.MULTILINE
+            )
         }
         self.assertEqual(live, set(lines))
         for item_id in live:
@@ -620,16 +661,8 @@ class BoardProjectionTest(unittest.TestCase):
         self._rebuild(roots, store)
 
         markdown, _html = self._board(roots)
-        entries = {
-            match.group(1): match.group(0)
-            for match in re.finditer(r"^- \[.*\]\(items/.*\.md\) `([^`]+)`.*\n(?:  - .*\n)*", markdown, re.MULTILINE)
-        }
-        self.assertIn("  - Depends on work-c: Recorded dependency.\n", entries["set-aside-work"])
-        self.assertIn("  - Depends on needed-first: ", entries["set-aside-work"])
-        self.assertNotIn("work-b", entries["set-aside-work"])
-        self.assertNotIn("Depends on", entries["review-work"])
         self.assertNotIn("`work-b`", markdown)
-        self.assertNotIn("Depends on work-b", markdown)
+        self.assertIn("Waits for:\n    - [`work-c`](items/work-c.md)", markdown)
 
     def test_page_data_orders_dependencies_that_still_apply_before_solved_ones(self) -> None:
         _project, roots, store = self._ledger(_with_solved_dependencies())
@@ -704,8 +737,12 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertEqual("committed", result.status)
         markdown, html = self._board(roots)
         self.assertEqual(
-            [("work-c", "ready"), ("zz-proposal-a", "ready"), ("intake-work", "ready")],
-            _markdown_groups(markdown)["Ready"],
+            ["work-c", "intake-work"],
+            _markdown_groups(markdown)["Can start now"],
+        )
+        self.assertEqual(
+            ["zz-proposal-a"],
+            _markdown_groups(markdown)["Waiting on other work"],
         )
         self.assertEqual(requested, [value.item_id for value in _page_items(html)])
         self.assertEqual(before, {value.item_id: value.updated_at for value in _page_items(html)})
@@ -791,9 +828,11 @@ class BoardProjectionTest(unittest.TestCase):
 
         markdown, html = self._board(roots)
         data = _page_data(html)
-        self.assertEqual("pinboard-board-page/v2", data.schema)
-        states = data.states
-        self.assertEqual({state.value for state in work_models.WorkState}, set(states))
+        self.assertEqual("pinboard-board-page/v3", data.schema)
+        self.assertEqual(
+            ("In progress", "Can start now", "Waiting on other work", "On hold", "Cannot proceed"),
+            data.groups,
+        )
         items = {value.item_id: value for value in _page_items(html)}
         attempts = {"work-a", "paused-work", "review-work"}
         for item_id, value in items.items():
@@ -830,7 +869,7 @@ class BoardProjectionTest(unittest.TestCase):
 
     def test_page_presents_every_condition_with_its_time_record_and_named_absence(self) -> None:
         _project, roots, store = self._ledger(complete_sqlite_state())
-        board = board_reader(roots.work_root, store).read_board(SQLITE_NOW)
+        board = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW).board
         receipt_at = SQLITE_NOW + timedelta(hours=1)
         ready_at = SQLITE_NOW + timedelta(hours=2)
         kinds = decision_models.ActionKind
@@ -909,7 +948,7 @@ class BoardProjectionTest(unittest.TestCase):
 
     def test_page_names_every_changed_definition_field_and_a_retained_definition_schema(self) -> None:
         _project, roots, store = self._ledger(complete_sqlite_state())
-        board = board_reader(roots.work_root, store).read_board(SQLITE_NOW)
+        board = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW).board
         obligation = work_models.WorkObligation(
             work_models.ObligationId("kept"), "Kept.", work_models.ObligationDeferralPolicy.FORBIDDEN
         )
@@ -1061,10 +1100,9 @@ class BoardProjectionTest(unittest.TestCase):
 
         self.assertIsNone(refreshed.warning)
         markdown, html = self._board(roots)
-        self.assertIn("`required-before-work-c` (ready)", markdown)
+        self.assertIn("[`required-before-work-c`](items/required-before-work-c.md)", markdown)
         self.assertIn(
-            "  - Depends on required-before-work-c: Inferred prerequisite required-before-work-c: "
-            "The dependency must be preserved before activation.\n",
+            "  - Waits for:\n    - [`required-before-work-c`](items/required-before-work-c.md) (can start now)",
             markdown,
         )
         self.assertIn("required-before-work-c", [value.item_id for value in _page_items(html)])
@@ -1211,8 +1249,36 @@ class BoardProjectionTest(unittest.TestCase):
 
         self.assertEqual(0, result, stderr)
         markdown = (project / ".pinboard" / "views" / "board.md").read_text(encoding="utf-8")
-        self.assertIn("## Ready\n\n- None.\n", markdown)
+        self.assertIn("## Can start now (0)\n\n- None.\n", markdown)
         self.assertEqual([], _page_items((project / ".pinboard" / "views" / "board.html").read_text(encoding="utf-8")))
+
+    def test_paused_and_blocked_attempts_omit_being_worked_on_lead_and_keep_hold_sentence(self) -> None:
+        _project, roots, store = self._ledger(_every_state())
+        self._rebuild(roots, store)
+
+        markdown, html = self._board(roots)
+        by_id = {item.item_id: item for item in _page_data(html).items}
+        self.assertEqual(("active", "in-progress"), (by_id["work-a"].state, by_id["work-a"].status_key))
+        self.assertEqual(("review", "in-progress"), (by_id["review-work"].state, by_id["review-work"].status_key))
+        paused = by_id["paused-work"]
+        self.assertEqual(("paused", "on-hold"), (paused.state, paused.status_key))
+        assert isinstance(paused.standing, views_module._BoardPageStanding)
+        self.assertIsNotNone(paused.hold)
+        blocked = by_id["blocked-work"]
+        self.assertEqual(("blocked", "on-hold"), (blocked.state, blocked.status_key))
+        self.assertIsNotNone(blocked.hold)
+        self.assertNotIn('item.state === "review" ? "In review" : "Being worked on"', html)
+        self.assertIn('item.state === "active" ? "Being worked on" : item.state === "review" ? "In review" : ""', html)
+        self.assertNotIn("Being worked on", markdown)
+
+    def test_board_renderers_require_shared_projection_status_without_fallback(self) -> None:
+        _project, roots, store = self._ledger(_every_state())
+        snapshot = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW)
+        empty_projection = roadmap.project(roadmap.Facts(0, (), (), frozenset(), ()))
+        with self.assertRaises(KeyError):
+            views_module._render_board_markdown(snapshot.board, empty_projection)
+        with self.assertRaises(KeyError):
+            views_module._render_board_html(snapshot.board, empty_projection)
 
 
 class BoardPagePathTest(unittest.TestCase):
@@ -1351,7 +1417,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
             return connection
 
         with patch.object(sqlite_store, "open_database", recording_open):
-            board = board_reader(fixture.work, fixture.store).read_board(LATER)
+            board = board_reader(fixture.work, fixture.store).read_board_snapshot(LATER).board
         return board, [value for value in statements if value.lstrip().upper().startswith("SELECT")], tables
 
     def grow_unrelated_history(self, fixture: CheckpointFixture, count: int) -> None:
@@ -1836,17 +1902,16 @@ class BoardHistoryTest(ItemLifecycleSupport):
 
         def assert_not_preparing_at(now: datetime) -> None:
             board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(now)
-            self.assertNotIn(("work-c", "ready"), _markdown_groups(board_md)["In progress"])
-            self.assertIn(("work-c", "ready"), _markdown_groups(board_md)["Ready"])
-            self.assertNotIn("Preparing:", board_md)
+            self.assertNotIn("work-c", _markdown_groups(board_md)["In progress"])
+            self.assertIn("work-c", _markdown_groups(board_md)["Can start now"])
+            self.assertNotIn("being prepared", board_md)
             page = _page_data(board_html)
-            self.assertEqual(("paused", "review", "active", "ready", "blocked"), page.states)
             work_c = next(item for item in page.items if item.item_id == "work-c")
-            self.assertEqual(("ready", "Ready", None), (work_c.state, work_c.group, work_c.preparation))
+            self.assertEqual(("ready", "Can start now", None), (work_c.state, work_c.group, work_c.preparation))
             self.assertNotIn("preparing", roadmap_md)
             self.assertNotIn("preparing", roadmap_html)
 
-        # Absent lease: work-c is under Ready with no preparing indicator.
+        # Absent lease: work-c is under Can start now with no preparing indicator.
         assert_not_preparing_at(acquired_at)
 
         # Active non-expired preparation lease: work-c moves to In progress with explicit preparing status.
@@ -1862,28 +1927,26 @@ class BoardHistoryTest(ItemLifecycleSupport):
             )
         )
         board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(acquired_at + timedelta(minutes=5))
-        self.assertIn(("work-c", "ready"), _markdown_groups(board_md)["In progress"])
-        self.assertNotIn(("work-c", "ready"), _markdown_groups(board_md)["Ready"])
-        self.assertIn(f"  - Preparing: prep-task-1 on prep-host, lease expires {_utc_label(expires_at)}", board_md)
+        self.assertIn("work-c", _markdown_groups(board_md)["In progress"])
+        self.assertNotIn("work-c", _markdown_groups(board_md)["Can start now"])
+        self.assertIn(
+            f"  - being prepared · prep-task-1 on prep-host, lease expires {_utc_label(expires_at)}", board_md
+        )
         page = _page_data(board_html)
-        self.assertEqual(("paused", "review", "active", "ready", "blocked"), page.states)
         work_c = next(item for item in page.items if item.item_id == "work-c")
         self.assertEqual(
             (
                 "ready",
                 "In progress",
+                "being prepared",
                 views_module._BoardPagePreparation("prep-task-1", "prep-host", _utc_instant(expires_at)),
             ),
-            (work_c.state, work_c.group, work_c.preparation),
+            (work_c.state, work_c.group, work_c.status_label, work_c.preparation),
         )
         assert isinstance(work_c.standing, views_module._BoardPageNextStep)
         self.assertIn("Preparation is in progress", work_c.standing.text)
-        self.assertIn('item.preparation ? "preparing" : item.state', board_html)
-        self.assertIn(
-            'item.preparation ? ["preparing", item.preparation.task_id, item.preparation.host_id] : []', board_html
-        )
-        self.assertIn("ready · preparing", roadmap_md)
-        self.assertIn("ready · preparing", roadmap_html)
+        self.assertNotIn("wave", roadmap_md.lower())
+        self.assertNotIn("wave", roadmap_html.lower())
 
         # Expired lease (boundary expires_at == now and after): returns to Ready with no preparing indicator.
         for expired_now in (expires_at, expires_at + timedelta(seconds=1)):
@@ -1925,6 +1988,136 @@ class BoardHistoryTest(ItemLifecycleSupport):
             )
         )
         assert_not_preparing_at(acquired_at + timedelta(minutes=14))
+
+    def test_board_and_roadmap_read_parity_with_multi_initiative_and_off_roadmap_prerequisite(self) -> None:
+        state = with_definition_dependencies(_every_state(), WorkItemId("intake-work"), (WorkItemId("needed-first"),))
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        project = Path(temporary.name).resolve()
+        subprocess.run(("git", "init", "--quiet", str(project)), check=True)
+        roots = resolve_durable_roots(project)
+        initialize_database(roots, SQLITE_NOW)
+        store = SQLiteWorkStore(roots.database_path)
+        initialize_store(store, state)
+        reason = initiatives.HumanReason("Owner", SQLITE_NOW.date(), "Group work")
+        init_a = initiatives.InitiativeId("alpha")
+        init_b = initiatives.InitiativeId("beta")
+        self.assertIsInstance(
+            initiative_app.change(
+                store,
+                init_a,
+                initiatives.Create(
+                    initiatives.Definition(
+                        "Alpha initiative", "Ship alpha", "Because alpha", "Alpha works", ("docs/a.md",)
+                    )
+                ),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        self.assertIsInstance(
+            initiative_app.change(
+                store,
+                init_a,
+                initiatives.AddMember(1, WorkItemId("work-c")),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        self.assertIsInstance(
+            initiative_app.change(
+                store,
+                init_a,
+                initiatives.AddMember(2, WorkItemId("work-b")),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        self.assertIsInstance(
+            initiative_app.change(
+                store,
+                init_b,
+                initiatives.Create(
+                    initiatives.Definition("Beta initiative", "Ship beta", "Because beta", "Beta works", ())
+                ),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        self.assertIsInstance(
+            initiative_app.change(
+                store,
+                init_b,
+                initiatives.AddMember(1, WorkItemId("work-c")),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        self.assertIsInstance(
+            initiative_app.change_disposition(
+                store,
+                initiatives.MarkOffRoadmap(0, WorkItemId("needed-first")),
+                reason,
+                TaskId("test"),
+                HostId("local"),
+                SQLITE_NOW,
+            ),
+            int,
+        )
+        result = rebuild_facts(
+            store.read_all_generated_view_facts(SQLITE_NOW),
+            roots.work_root,
+            {},
+            board_reader(roots.work_root, store),
+            SQLITE_NOW,
+        )
+        self.assertIsNone(result.warning)
+        view_root = roots.work_root / "views"
+        markdown = (view_root / "board.md").read_text(encoding="utf-8")
+        html = (view_root / "board.html").read_text(encoding="utf-8")
+        roadmap_md = (view_root / "roadmap.md").read_text(encoding="utf-8")
+        roadmap_html = (view_root / "roadmap.html").read_text(encoding="utf-8")
+        page = _page_data(html)
+        by_id = {item.item_id: item for item in page.items}
+        self.assertEqual(1, sum(item.item_id == "work-c" for item in page.items))
+        self.assertEqual(
+            [("alpha", "Alpha initiative"), ("beta", "Beta initiative")],
+            [(i.initiative_id, i.title) for i in by_id["work-c"].initiatives],
+        )
+        self.assertTrue(by_id["needed-first"].off_roadmap)
+        self.assertEqual("Can start now", by_id["needed-first"].group)
+        self.assertEqual("Waiting on other work", by_id["intake-work"].group)
+        self.assertEqual(["needed-first"], [ref.item_id for ref in by_id["intake-work"].waits_for])
+        self.assertIn("(Off-roadmap)", markdown)
+        alpha_summary = next(i for i in page.initiatives if i.initiative_id == "alpha")
+        self.assertEqual((0, 1, 2), (alpha_summary.delivered, alpha_summary.superseded, alpha_summary.total))
+        self.assertEqual("roadmap.html#initiative-alpha", alpha_summary.record_anchor)
+        self.assertIn("[`work-b`](items/work-b.md)", roadmap_md)
+        self.assertNotIn("[`work-c`](items/work-c.md)", roadmap_md)
+        self.assertNotIn("wave", roadmap_md.lower())
+        self.assertNotIn("wave", roadmap_html.lower())
+        self.assertNotIn("wave", markdown.lower())
+        self.assertNotIn("wave", html.lower())
+        mcp_res = initiative_operations._roadmap_result(store.read_roadmap(SQLITE_NOW)).record
+        mcp_payload = msgspec.to_builtins(mcp_res)
+        mcp_by_id = {entry["item_id"]: entry["status"] for entry in mcp_payload["items"]}
+        for item in page.items:
+            self.assertEqual(item.status_key, mcp_by_id[item.item_id]["kind"])
 
 
 if __name__ == "__main__":

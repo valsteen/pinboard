@@ -251,7 +251,7 @@ CLOSE: execution.ToolContract[contracts.CloseRequest, contracts.TransitionResult
 
 INITIATIVE: execution.ToolContract[initiative_contracts.Envelope, initiative_contracts.Result] = execution.ToolContract(
     name=INITIATIVE_TOOL,
-    description="Read or revise ledger-owned initiatives, dated membership episodes, human decisions and goal assessments; explicitly mark or clear human-attributed off-roadmap episodes; read the global offline roadmap. Member-add closes active off-roadmap state atomically, while member-remove never invents it. Put all fields inside request. Initiative membership, off-roadmap state and dependency waves grant no execution authority.\n",
+    description="Read or revise ledger-owned initiatives, dated membership episodes, human decisions and goal assessments; explicitly mark or clear human-attributed off-roadmap episodes; read the global offline roadmap. Member-add closes active off-roadmap state atomically, while member-remove never invents it. Put all fields inside request. Initiative membership, off-roadmap state and the status shown grant no lifecycle or execution authority.\n",
     request=initiative_contracts.Envelope,
     results=initiative_contracts.Result,
     operate=initiative_operations.operate,

@@ -1199,7 +1199,9 @@ class SQLiteWorkStore:
                     include_pause_reasons=False,
                 )
                 return query_models.LiveBoardRecords(
-                    _read_live_portfolio_facts(connection, snapshot), _read_board_records(connection, snapshot)
+                    _read_live_portfolio_facts(connection, snapshot),
+                    _read_board_records(connection, snapshot),
+                    roadmap.project(initiative_storage.read_roadmap(connection, now)),
                 )
         finally:
             connection.close()

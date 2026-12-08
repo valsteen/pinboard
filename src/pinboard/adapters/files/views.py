@@ -467,14 +467,59 @@ def board_pages(work_root: Path) -> query_models.BoardPages:
 
 
 class _BoardGroup(Enum):
-    WAITING_ON_HUMAN = "Paused or in review"
-    READY_TO_RESUME = "Ready to resume"
     IN_PROGRESS = "In progress"
-    READY = "Ready"
-    BLOCKED = "Blocked"
+    CAN_START_NOW = "Can start now"
+    WAITING_ON_OTHER_WORK = "Waiting on other work"
+    ON_HOLD = "On hold"
+    CANNOT_PROCEED = "Cannot proceed"
 
 
-_BOARD_FILTER_STATES: tuple[str, ...] = ("paused", "review", "active", "ready", "blocked")
+def _status_group(status: roadmap.LiveStatus) -> _BoardGroup:
+    match status:
+        case roadmap.InProgress():
+            return _BoardGroup.IN_PROGRESS
+        case roadmap.CanStartNow():
+            return _BoardGroup.CAN_START_NOW
+        case roadmap.WaitingOnOtherWork():
+            return _BoardGroup.WAITING_ON_OTHER_WORK
+        case roadmap.OnHold():
+            return _BoardGroup.ON_HOLD
+        case roadmap.CannotProceed():
+            return _BoardGroup.CANNOT_PROCEED
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _status_key(status: roadmap.LiveStatus) -> str:
+    match status:
+        case roadmap.InProgress():
+            return "in-progress"
+        case roadmap.CanStartNow():
+            return "can-start-now"
+        case roadmap.WaitingOnOtherWork():
+            return "waiting-on-other-work"
+        case roadmap.OnHold():
+            return "on-hold"
+        case roadmap.CannotProceed():
+            return "cannot-proceed"
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _status_label(status: roadmap.LiveStatus) -> str:
+    match status:
+        case roadmap.InProgress(preparing=preparing):
+            return "being prepared" if preparing else "in progress"
+        case roadmap.CanStartNow():
+            return "can start now"
+        case roadmap.WaitingOnOtherWork():
+            return "waiting"
+        case roadmap.OnHold():
+            return "on hold"
+        case roadmap.CannotProceed():
+            return "cannot proceed"
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _active_preparation(
@@ -487,32 +532,6 @@ def _active_preparation(
     ):
         return preparation
     return None
-
-
-def _board_group(
-    state: work_models.WorkState,
-    hold: unblockers.HoldDescription | None,
-    preparation: query_models.PreparationStatusView | None,
-) -> _BoardGroup:
-    if (
-        state in {work_models.WorkState.PAUSED, work_models.WorkState.BLOCKED}
-        and hold is not None
-        and hold.resume_needed
-    ):
-        return _BoardGroup.READY_TO_RESUME
-    if _active_preparation(state, preparation) is not None:
-        return _BoardGroup.IN_PROGRESS
-    match state:
-        case work_models.WorkState.PAUSED | work_models.WorkState.REVIEW:
-            return _BoardGroup.WAITING_ON_HUMAN
-        case work_models.WorkState.ACTIVE:
-            return _BoardGroup.IN_PROGRESS
-        case work_models.WorkState.READY:
-            return _BoardGroup.READY
-        case work_models.WorkState.BLOCKED:
-            return _BoardGroup.BLOCKED
-        case _ as unreachable:
-            assert_never(unreachable)
 
 
 def _board_next_step(
@@ -546,20 +565,27 @@ def _board_next_step(
 
 
 def _board_groups(
-    items: tuple[query_models.BoardItem, ...],
+    items: tuple[query_models.BoardItem, ...], projection: roadmap.Projection
 ) -> tuple[tuple[_BoardGroup, tuple[query_models.BoardItem, ...]], ...]:
-    """Partition live items into display groups while keeping saved order within each."""
+    """Partition live items into the five status groups while keeping saved order within each."""
 
     return tuple(
         (
             group,
             tuple(
-                item
-                for item in items
-                if _board_group(item.overview.state, item.overview.hold, item.overview.preparation) is group
+                item for item in items if _status_group(projection.statuses[WorkItemId(item.overview.item_id)]) is group
             ),
         )
         for group in _BoardGroup
+    )
+
+
+def _board_footer() -> str:
+    return (
+        'Read-only snapshot of the ledger; reload after the board changes. "Can start now" means every prerequisite '
+        "is finished and nothing holds the item; starting still takes an agreed brief and your go-ahead. Delivered "
+        "means the item completed, not that it is deployed. Whether an initiative met its goal is a separate, dated "
+        "human assessment."
     )
 
 
@@ -577,14 +603,6 @@ def _markdown_link_text(value: str) -> str:
     return value.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
-def _unsatisfied_dependencies(item: query_models.BoardItem) -> tuple[query_models.DependencyReason, ...]:
-    """Name the live or dropped prerequisites whose obligations still apply."""
-
-    return tuple(
-        value for value in item.overview.dependency_reasons if value.target in item.overview.unsatisfied_dependencies
-    )
-
-
 def markdown_hold_sentence(parts: tuple[unblockers.SentencePart, ...], link_prefix: str) -> str:
     """Render the shared hold sentence as Markdown, linking each waited-for item's generated view."""
 
@@ -594,32 +612,279 @@ def markdown_hold_sentence(parts: tuple[unblockers.SentencePart, ...], link_pref
     return unblockers.render_sentence(parts, unblockers.sentence_text_identity, link)
 
 
-def _render_board_markdown(board: query_models.BoardPortfolio) -> bytes:
-    sections: list[str] = []
-    for group, grouped in _board_groups(board.items):
-        entries = "".join(
-            f"- [{_markdown_link_text(item.overview.label)}](items/{item.overview.item_id}.md) "
-            + f"`{item.overview.item_id}` ({item.overview.state.value}), changed {_utc_label(item.updated_at)}\n"
-            + (
-                ""
-                if (preparation := _active_preparation(item.overview.state, item.overview.preparation)) is None
-                else f"  - Preparing: {preparation.task_id} on {preparation.host_id}, "
-                f"lease expires {_utc_label(datetime.fromisoformat(preparation.expires_at))}\n"
-            )
-            + (
-                ""
-                if item.overview.hold is None
-                else f"  - {markdown_hold_sentence(item.overview.hold.parts, 'items/')}\n"
-            )
-            + "".join(f"  - Depends on {value.item_id}: {value.reason}\n" for value in _unsatisfied_dependencies(item))
-            + (
-                ""
-                if item.attempt is None or item.attempt.decision_batch is None
-                else "  " + history.nest_record_text(_render_decision_batch(item.attempt.decision_batch), "  ") + "\n"
-            )
-            for item in grouped
+def _initiatives_by_item(
+    projection: roadmap.Projection,
+) -> Mapping[WorkItemId, tuple[tuple[str, str], ...]]:
+    mapping: dict[WorkItemId, list[tuple[str, str]]] = {}
+    for initiative in projection.facts.initiatives:
+        title = initiative.revisions[-1].definition.title
+        for member in initiative.memberships:
+            if member.removed is None:
+                mapping.setdefault(member.item_id, []).append((str(initiative.initiative_id), title))
+    return MappingProxyType({item_id: tuple(entries) for item_id, entries in mapping.items()})
+
+
+def _unfinished_prerequisite_refs(
+    item_id: WorkItemId,
+    projection: roadmap.Projection,
+    live_item_ids: frozenset[str],
+    titles: Mapping[WorkItemId, str],
+) -> tuple[_BoardPageReference, ...]:
+    refs: list[_BoardPageReference] = []
+    seen: set[tuple[WorkItemId, str | None]] = set()
+    for condition in projection.dependency_conditions.get(item_id, ()):
+        if condition.fate.satisfied:
+            continue
+        prereq_id = work_models.dependency_item(condition.target)
+        checkpoint_id = (
+            str(condition.target.checkpoint_id)
+            if isinstance(condition.target, work_models.CheckpointDependency)
+            else None
         )
-        sections.append(f"## {group.value}\n\n{entries or '- None.\n'}\n")
+        key = (prereq_id, checkpoint_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        prereq_status = projection.statuses.get(prereq_id)
+        if prereq_status is not None:
+            s_key = _status_key(prereq_status)
+            s_label = _status_label(prereq_status)
+        else:
+            s_key = "cannot-proceed"
+            s_label = "unavailable"
+        refs.append(
+            _BoardPageReference(
+                str(prereq_id),
+                titles.get(prereq_id, str(prereq_id)),
+                s_key,
+                s_label,
+                str(prereq_id) in live_item_ids,
+                checkpoint_id,
+            )
+        )
+    return tuple(refs)
+
+
+def _unlock_refs(
+    item_id: WorkItemId,
+    projection: roadmap.Projection,
+    live_item_ids: frozenset[str],
+    titles: Mapping[WorkItemId, str],
+) -> tuple[_BoardPageReference, ...]:
+    refs: list[_BoardPageReference] = []
+    for dependent_id in projection.direct_dependents.get(item_id, ()):
+        dep_status = projection.statuses.get(dependent_id)
+        if dep_status is None:
+            continue
+        refs.append(
+            _BoardPageReference(
+                str(dependent_id),
+                titles.get(dependent_id, str(dependent_id)),
+                _status_key(dep_status),
+                _status_label(dep_status),
+                str(dependent_id) in live_item_ids,
+                None,
+            )
+        )
+    return tuple(refs)
+
+
+def _page_initiatives(
+    projection: roadmap.Projection,
+    live_item_ids: frozenset[str],
+    titles: Mapping[WorkItemId, str],
+) -> tuple[_BoardPageInitiative, ...]:
+    items_by_id = {item.item_id: item for item in projection.facts.items}
+    result: list[_BoardPageInitiative] = []
+    for initiative in projection.facts.initiatives:
+        revision = initiative.revisions[-1]
+        definition = revision.definition
+        current = tuple(member.item_id for member in initiative.memberships if member.removed is None)
+        judgment = roadmap.latest_assessment_label(initiative)
+        member_counts = roadmap.counts(tuple(items_by_id[item_id] for item_id in current if item_id in items_by_id))
+        total = member_counts.delivered + member_counts.unfinished + member_counts.cancelled + member_counts.superseded
+        remaining_ids = tuple(
+            item.item_id
+            for item in projection.facts.items
+            if item.item_id in current and roadmap.is_unfinished(item.state)
+        )
+        group_counts: dict[_BoardGroup, int] = dict.fromkeys(_BoardGroup, 0)
+        remaining_refs: list[_BoardPageReference] = []
+        for item_id in remaining_ids:
+            status = projection.statuses.get(item_id)
+            if status is None:
+                continue
+            group = _status_group(status)
+            group_counts[group] += 1
+            remaining_refs.append(
+                _BoardPageReference(
+                    str(item_id),
+                    titles.get(item_id, str(item_id)),
+                    _status_key(status),
+                    _status_label(status),
+                    str(item_id) in live_item_ids,
+                    None,
+                )
+            )
+        breakdown = tuple(
+            _BoardPageStatusCount(
+                group.value,
+                group.value.lower().replace(" ", "-"),
+                group.value.lower(),
+                group_counts[group],
+            )
+            for group in _BoardGroup
+            if group_counts[group] > 0
+        )
+        result.append(
+            _BoardPageInitiative(
+                str(initiative.initiative_id),
+                definition.title,
+                definition.goal,
+                definition.rationale,
+                definition.success_signal,
+                judgment,
+                definition.project_references,
+                member_counts.delivered,
+                member_counts.unfinished,
+                member_counts.cancelled,
+                member_counts.superseded,
+                total,
+                breakdown,
+                tuple(remaining_refs),
+                f"roadmap.html#initiative-{initiative.initiative_id}",
+            )
+        )
+    return tuple(result)
+
+
+def _render_markdown_entry(
+    item: query_models.BoardItem,
+    projection: roadmap.Projection,
+    live_item_ids: frozenset[str],
+    titles: Mapping[WorkItemId, str],
+    initiatives_map: Mapping[WorkItemId, tuple[tuple[str, str], ...]],
+    off_roadmap_set: frozenset[WorkItemId],
+) -> str:
+    item_id = WorkItemId(item.overview.item_id)
+    status = projection.statuses[item_id]
+    item_inits = initiatives_map.get(item_id, ())
+    tags = (
+        "Off-roadmap"
+        if item_id in off_roadmap_set
+        else " · ".join(title for _, title in item_inits)
+        if item_inits
+        else "No initiative"
+    )
+    lines = [
+        f"- [`{item.overview.item_id}`](items/{item.overview.item_id}.md) ({tags}) · changed {_utc_label(item.updated_at)}",
+        f"  {item.overview.label}",
+    ]
+    if (preparation := _active_preparation(item.overview.state, item.overview.preparation)) is not None:
+        lines.append(
+            f"  - being prepared · {preparation.task_id} on {preparation.host_id}, "
+            f"lease expires {_utc_label(datetime.fromisoformat(preparation.expires_at))}"
+        )
+    elif item.attempt is not None:
+        condition_view = _condition(item.attempt.condition)
+        cp_title = (
+            item.attempt.checkpoint.title
+            if isinstance(item.attempt.checkpoint, query_models.BoardCheckpoint)
+            else "Current brief unreadable"
+        )
+        lines.append(f"  - {cp_title} · {condition_view.label}")
+    lines.extend(_render_markdown_status_details(item, item_id, status, projection, live_item_ids, titles))
+    unlocks = _unlock_refs(item_id, projection, live_item_ids, titles)
+    if unlocks:
+        noun = "item" if len(unlocks) == 1 else "items"
+        lines.append(f"  - Unlocks {len(unlocks)} {noun}:")
+        for ref in unlocks:
+            lines.append(f"    - [`{ref.item_id}`](items/{ref.item_id}.md) ({ref.status_label})")
+            lines.append(f"      {ref.title}")
+    if item.attempt is not None and item.attempt.decision_batch is not None:
+        lines.append("  " + history.nest_record_text(_render_decision_batch(item.attempt.decision_batch), "  "))
+    return "\n".join(lines) + "\n"
+
+
+def _render_markdown_status_details(
+    item: query_models.BoardItem,
+    item_id: WorkItemId,
+    status: roadmap.LiveStatus,
+    projection: roadmap.Projection,
+    live_item_ids: frozenset[str],
+    titles: Mapping[WorkItemId, str],
+) -> list[str]:
+    lines: list[str] = []
+    match status:
+        case roadmap.WaitingOnOtherWork():
+            waits_for = _unfinished_prerequisite_refs(item_id, projection, live_item_ids, titles)
+            if waits_for:
+                lines.append("  - Waits for:")
+                for ref in waits_for:
+                    cp = f" (checkpoint {ref.checkpoint_id})" if ref.checkpoint_id is not None else ""
+                    lines.append(f"    - [`{ref.item_id}`](items/{ref.item_id}.md){cp} ({ref.status_label})")
+                    lines.append(f"      {ref.title}")
+        case roadmap.OnHold():
+            if item.overview.hold is not None:
+                lines.append(f"  - {markdown_hold_sentence(item.overview.hold.parts, 'items/')}")
+        case roadmap.CannotProceed(reason=reason):
+            lines.append(f"  - {roadmap.cannot_proceed_text(reason)}")
+        case roadmap.InProgress() | roadmap.CanStartNow():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    return lines
+
+
+def _render_markdown_initiatives(
+    projection: roadmap.Projection, live_item_ids: frozenset[str], titles: Mapping[WorkItemId, str]
+) -> str:
+    initiative_lines: list[str] = []
+    for initiative in _page_initiatives(projection, live_item_ids, titles):
+        breakdown = (
+            ", ".join(f"{entry.count} {entry.label}" for entry in initiative.remaining_by_status)
+            if initiative.remaining_by_status
+            else "none remaining"
+        )
+        extra = [
+            *(f"{initiative.cancelled} cancelled" for _ in (1,) if initiative.cancelled),
+            *(f"{initiative.superseded} superseded" for _ in (1,) if initiative.superseded),
+        ]
+        extra_suffix = f" ({', '.join(extra)})" if extra else ""
+        refs = (
+            f"  - Project references: {', '.join(initiative.project_references)}\n"
+            if initiative.project_references
+            else ""
+        )
+        initiative_lines.append(
+            f"- **{initiative.title}** — {initiative.delivered} of {initiative.total} delivered{extra_suffix}; "
+            f"remaining: {breakdown} · [Initiative record](roadmap.md#initiative-{initiative.initiative_id})\n"
+            f"  - Goal: {initiative.goal}\n"
+            f"  - Rationale: {initiative.rationale}\n"
+            f"  - Success signal: {initiative.success_signal}\n"
+            f"  - Goal assessment: {initiative.goal_assessment}\n" + refs
+        )
+    return f"## Initiatives\n\n{''.join(initiative_lines) or '- None.\n'}\n[Open the initiative record](roadmap.md)\n\n"
+
+
+def _render_board_markdown(board: query_models.BoardPortfolio, projection: roadmap.Projection) -> bytes:
+    live_item_ids = frozenset(item.overview.item_id for item in board.items)
+    titles = {item.item_id: item.title for item in projection.facts.items}
+    titles.update({WorkItemId(item.overview.item_id): item.overview.label for item in board.items})
+    initiatives_map = _initiatives_by_item(projection)
+    off_roadmap_set = frozenset(projection.off_roadmap)
+    sections = [
+        f"## {group.value} ({len(grouped)})\n\n"
+        + (
+            "".join(
+                _render_markdown_entry(item, projection, live_item_ids, titles, initiatives_map, off_roadmap_set)
+                for item in grouped
+            )
+            or "- None.\n"
+        )
+        + "\n"
+        for group, grouped in _board_groups(board.items, projection)
+    ]
     updated = (
         "" if board.updated_at is None else f"Updated {_utc_label(board.updated_at)}, when the newest item changed. "
     )
@@ -627,10 +892,10 @@ def _render_board_markdown(board: query_models.BoardPortfolio) -> bytes:
         _render_header("work-board-view")
         + "# Board\n\n"
         + updated
-        + "Each item shows when its record last changed and lists only the dependencies that still apply. "
-        + "Live items in saved order, grouped by what they wait on. "
-        + f"[{BOARD_HTML}]({BOARD_HTML}) adds filtering and item detail.\n\n"
+        + f"[{BOARD_HTML}]({BOARD_HTML}) adds the dependency tree view, filtering, and expandable item detail.\n\n"
         + "".join(sections)
+        + _render_markdown_initiatives(projection, live_item_ids, titles)
+        + f"---\n\n{_board_footer()}\n"
     ).encode()
 
 
@@ -639,6 +904,61 @@ class _BoardPageDependency(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     reason: str
     on_board: bool
     unsatisfied: bool
+
+
+class _BoardPageReference(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: str
+    title: str
+    status_key: str
+    status_label: str
+    on_board: bool
+    checkpoint_id: str | None
+
+
+class _BoardPageItemInitiative(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    initiative_id: str
+    title: str
+
+
+class _BoardPageStatusCount(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    group: str
+    status_key: str
+    label: str
+    count: int
+
+
+class _BoardPageInitiative(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    initiative_id: str
+    title: str
+    goal: str
+    rationale: str
+    success_signal: str
+    goal_assessment: str
+    project_references: tuple[str, ...]
+    delivered: int
+    unfinished: int
+    cancelled: int
+    superseded: int
+    total: int
+    remaining_by_status: tuple[_BoardPageStatusCount, ...]
+    remaining_items: tuple[_BoardPageReference, ...]
+    record_anchor: str
+
+
+class _BoardPageTreePointer(msgspec.Struct, tag="pointer", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    item_id: str
+    shown_under: str
+
+
+class _BoardPageTreeNode(msgspec.Struct, tag="node", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    item_id: str
+    unlock_count: int
+    children: tuple[_BoardPageTreeNode | _BoardPageTreePointer, ...]
+
+
+class _BoardPageTree(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    roots: tuple[_BoardPageTreeNode, ...]
+    independent: tuple[str, ...]
 
 
 class _BoardPageHoldText(msgspec.Struct, tag="text", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -787,9 +1107,16 @@ class _BoardPageItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     title: str
     state: str
     group: str
+    status_key: str
+    status_label: str
     updated_at: str
     effect: str
     unlock: str
+    initiatives: tuple[_BoardPageItemInitiative, ...]
+    off_roadmap: bool
+    waits_for: tuple[_BoardPageReference, ...]
+    unlocks: tuple[_BoardPageReference, ...]
+    cannot_proceed: str | None
     dependencies: tuple[_BoardPageDependency, ...]
     hold: _BoardPageHold | None
     preparation: _BoardPagePreparation | None
@@ -801,12 +1128,16 @@ class _BoardPageItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 class _BoardPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-board-page/v2"]
+    schema: Literal["pinboard-board-page/v3"]
     notice: str
     updated_at: str | None
+    footer: str
     groups: tuple[str, ...]
-    states: tuple[str, ...]
     items: tuple[_BoardPageItem, ...]
+    tree: _BoardPageTree
+    initiatives: tuple[_BoardPageInitiative, ...]
+    has_unassigned: bool
+    has_off_roadmap: bool
 
 
 def _unsatisfied_first(dependencies: tuple[_BoardPageDependency, ...]) -> tuple[_BoardPageDependency, ...]:
@@ -1127,16 +1458,58 @@ def _page_preparation(
     )
 
 
-def _board_page_item(value: query_models.BoardItem, live_item_ids: frozenset[str]) -> _BoardPageItem:
+def _page_tree_node(node: roadmap.TreeNode) -> _BoardPageTreeNode:
+    children: list[_BoardPageTreeNode | _BoardPageTreePointer] = []
+    for child in node.children:
+        match child:
+            case roadmap.TreeNode():
+                children.append(_page_tree_node(child))
+            case roadmap.TreePointer(item_id=item_id, shown_under=shown_under):
+                children.append(_BoardPageTreePointer(str(item_id), str(shown_under)))
+            case _ as unreachable:
+                assert_never(unreachable)
+    return _BoardPageTreeNode(str(node.item_id), node.unlock_count, tuple(children))
+
+
+def _page_tree(tree: roadmap.DependencyTree) -> _BoardPageTree:
+    return _BoardPageTree(
+        tuple(_page_tree_node(root) for root in tree.roots),
+        tuple(str(item_id) for item_id in tree.independent),
+    )
+
+
+def _board_page_item(
+    value: query_models.BoardItem,
+    live_item_ids: frozenset[str],
+    projection: roadmap.Projection,
+    initiatives_map: Mapping[WorkItemId, tuple[tuple[str, str], ...]],
+    off_roadmap_set: frozenset[WorkItemId],
+    titles: Mapping[WorkItemId, str],
+) -> _BoardPageItem:
     item = value.overview
+    item_id = WorkItemId(item.item_id)
+    status = projection.statuses[item_id]
+    waits_for = (
+        _unfinished_prerequisite_refs(item_id, projection, live_item_ids, titles)
+        if isinstance(status, roadmap.WaitingOnOtherWork)
+        else ()
+    )
+    cannot_proceed = roadmap.cannot_proceed_text(status.reason) if isinstance(status, roadmap.CannotProceed) else None
     return _BoardPageItem(
         item.item_id,
         item.label,
         item.state.value,
-        _board_group(item.state, item.hold, item.preparation).value,
+        _status_group(status).value,
+        _status_key(status),
+        _status_label(status),
         _utc_instant(value.updated_at),
         item.effect,
         item.unlock,
+        tuple(_BoardPageItemInitiative(init_id, title) for init_id, title in initiatives_map.get(item_id, ())),
+        item_id in off_roadmap_set,
+        waits_for,
+        _unlock_refs(item_id, projection, live_item_ids, titles),
+        cannot_proceed,
         _unsatisfied_first(
             tuple(
                 _BoardPageDependency(
@@ -1158,17 +1531,29 @@ def _board_page_item(value: query_models.BoardItem, live_item_ids: frozenset[str
     )
 
 
-def _board_page_data(board: query_models.BoardPortfolio) -> bytes:
+def _board_page_data(board: query_models.BoardPortfolio, projection: roadmap.Projection) -> bytes:
     """Encode page data as JSON that cannot close its script element or break a JavaScript string."""
 
     live_item_ids = frozenset(item.overview.item_id for item in board.items)
+    titles = {item.item_id: item.title for item in projection.facts.items}
+    titles.update({WorkItemId(item.overview.item_id): item.overview.label for item in board.items})
+    initiatives_map = _initiatives_by_item(projection)
+    off_roadmap_set = frozenset(projection.off_roadmap)
+    page_items = tuple(
+        _board_page_item(value, live_item_ids, projection, initiatives_map, off_roadmap_set, titles)
+        for value in board.items
+    )
     page = _BoardPage(
-        "pinboard-board-page/v2",
+        "pinboard-board-page/v3",
         NOTICE,
         None if board.updated_at is None else _utc_instant(board.updated_at),
+        _board_footer(),
         tuple(group.value for group in _BoardGroup),
-        _BOARD_FILTER_STATES,
-        tuple(_board_page_item(value, live_item_ids) for value in board.items),
+        page_items,
+        _page_tree(projection.tree),
+        _page_initiatives(projection, live_item_ids, titles),
+        any(not item.initiatives and not item.off_roadmap for item in page_items),
+        any(item.off_roadmap for item in page_items),
     )
     return (
         msgspec.json.encode(page)
@@ -1188,81 +1573,159 @@ _BOARD_PAGE_HEAD = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pinboard board</title>
 <style>
-:root { color-scheme: light dark; --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6a6a64; --line: #deded8; --card: #ffffff;
-  --accent: #2f5fb3; --add: #2e7d32; --remove: #b3261e; --badge-width: 5.5rem; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #171716; --fg: #ececea; --muted: #a2a29b; --line: #3a3a37; --card: #20201f; --accent: #8fb0ea;
-    --add: #7cc47f; --remove: #f28b82; }
-}
+:root { color-scheme: light dark;
+  --bg: light-dark(#fbfbfa, #171716); --fg: light-dark(#1d1d1b, #ececea);
+  --muted: light-dark(#6a6a64, #a2a29b); --line: light-dark(#deded8, #353532);
+  --card: light-dark(#ffffff, #20201f); --accent: light-dark(#2f5fb3, #8fb0ea);
+  --add: light-dark(#2e7d32, #7cc47f); --remove: light-dark(#b3261e, #f28b82);
+  --s-progress: light-dark(#9a6700, #e3b341); --s-start: light-dark(#1a7f37, #56d364);
+  --s-waiting: light-dark(#6a6a64, #a2a29b); --s-hold: light-dark(#6f42c1, #d2a8ff);
+  --s-cannot: light-dark(#b3261e, #f28b82); }
+:root:has(#theme-light:checked) { color-scheme: light; }
+:root:has(#theme-dark:checked) { color-scheme: dark; }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header, .controls, main { max-width: 960px; margin: 0 auto; }
-h1 { font-size: 1.4rem; margin: 0 0 4px; }
-h2 { font-size: 1.05rem; margin: 24px 0 8px; }
-h3 { font-size: 0.95rem; margin: 12px 0 4px; }
-.notice, .count, .empty, .context { color: var(--muted); }
-.notice { margin: 0 0 12px; }
-.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-.controls input, .controls select { font: inherit; padding: 6px 8px; border: 1px solid var(--line);
-  border-radius: 6px; background: var(--card); color: var(--fg); }
-.controls input { flex: 1 1 240px; }
-details.item { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; }
-details.item > summary { cursor: pointer; padding: 8px 12px; display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--badge-width);
-  grid-template-areas: "title state" "meta meta" "hold hold" "standing standing" "deps deps";
-  gap: 2px 10px; align-items: baseline; }
-.title { grid-area: title; font-weight: 600; overflow-wrap: anywhere; }
-.state { grid-area: state; width: var(--badge-width); text-align: center; font-size: 0.8rem; padding: 0 6px;
-  border: 1px solid var(--line); border-radius: 10px; }
-.meta { grid-area: meta; display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
-.id { overflow-wrap: anywhere; }
-.deps { grid-area: deps; overflow-wrap: anywhere; }
-.id, .deps, .when { color: var(--muted); font-size: 0.85rem; }
-.standing { grid-area: standing; font-size: 0.88rem; overflow-wrap: anywhere; display: -webkit-box;
-  -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.hold { grid-area: hold; font-size: 0.9rem; overflow-wrap: anywhere; }
-.checkpoint-title { font-weight: 600; }
-.condition { color: var(--muted); }
-.stamp { cursor: pointer; border-bottom: 1px dotted currentColor; }
-.item-time { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
-.body { padding: 0 12px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.body p { margin: 6px 0; }
-.body ul, .body ol { margin: 4px 0; padding-left: 20px; }
-.unreadable { border-left: 3px solid var(--remove); padding: 2px 8px; }
-.verbatim { white-space: pre-wrap; }
-details.section { margin: 8px 0; }
-details.section > summary { cursor: pointer; font-weight: 600; font-size: 0.92rem; }
-.entry { border-top: 1px solid var(--line); padding: 6px 0; }
-.entry-head { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; font-size: 0.88rem; }
+body { margin: 0; padding: clamp(1rem, 2.5vw, 2rem); background: var(--bg); color: var(--fg);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, .controls, main, footer { max-width: 980px; margin: 0 auto; }
+header { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; align-items: baseline; justify-content: space-between;
+  margin-bottom: 1rem; }
+.header-title { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; align-items: baseline; }
+h1 { font-size: 1.35rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 2rem 0 0.65rem; display: flex; align-items: baseline; gap: 0.5rem; }
+h2 .n { color: var(--muted); font-weight: 400; font-size: 0.92rem; }
+h3 { font-size: 0.95rem; margin: 0.85rem 0 0.3rem; }
+h4 { font-size: 0.9rem; margin: 0.65rem 0 0.25rem; }
+.theme { display: inline-flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; border: none; padding: 0; margin: 0;
+  font-size: 0.86rem; color: var(--muted); }
+.theme legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.theme label { cursor: pointer; white-space: nowrap; }
+.theme input { accent-color: var(--accent); }
+.controls { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; margin-bottom: 0.6rem; }
+.view-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.view-switch button { font: inherit; font-size: 0.88rem; padding: 0.35rem 0.75rem; border: none;
+  background: transparent; color: var(--muted); cursor: pointer; }
+.view-switch button.active { background: var(--card); color: var(--fg); font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--line); }
+.controls input, .controls select { font: inherit; font-size: 0.9rem; padding: 0.38rem 0.65rem;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+.controls input { flex: 1 1 220px; min-width: 160px; }
+.summary-bar { max-width: 980px; margin: 0 auto 0.5rem; display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem;
+  justify-content: flex-end; font-size: 0.86rem; color: var(--muted); }
+.summary-bar strong { color: var(--fg); font-weight: 600; }
+.notice, .count, .empty, .context, .when { color: var(--muted); font-size: 0.86rem; }
+.entry { border-top: 1px solid var(--line); padding: 0.75rem 0; }
+.entry.target-highlight { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 6px;
+  padding-left: 0.5rem; padding-right: 0.5rem; }
+.entry-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; align-items: baseline; justify-content: space-between; }
+.id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88rem; font-weight: 600;
+  overflow-wrap: anywhere; text-decoration: none; color: var(--fg); }
+a.id:hover { color: var(--accent); text-decoration: underline; }
+.side { color: var(--muted); font-size: 0.83rem; display: flex; flex-wrap: wrap; gap: 0.2rem 0.45rem;
+  align-items: baseline; justify-content: flex-end; }
+.tag { color: var(--muted); }
+.tag-off-roadmap { color: var(--s-hold); }
+.entry-title { margin: 0.22rem 0 0 1rem; overflow-wrap: anywhere; }
+.now-line { margin: 0.3rem 0 0 1rem; font-size: 0.88rem; color: var(--muted); overflow-wrap: anywhere; }
+.deps { margin: 0.45rem 0 0 1rem; padding-left: 0.85rem; border-left: 2px solid var(--line); }
+.deps > .label, .deps > summary { font-size: 0.84rem; color: var(--muted); cursor: pointer; }
+.deps > .label { display: block; margin-bottom: 0.25rem; cursor: default; }
+.deps ul { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+.deps li { padding: 0.25rem 0; }
+.deps li p { margin: 0.12rem 0 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.deps .reason-text { margin: 0.15rem 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
+.status-badge { font-size: 0.82rem; font-weight: 500; margin-left: 0.45rem; }
+.s-in-progress { color: var(--s-progress); }
+.s-can-start-now { color: var(--s-start); }
+.s-waiting-on-other-work { color: var(--s-waiting); }
+.s-on-hold { color: var(--s-hold); }
+.s-cannot-proceed { color: var(--s-cannot); }
+.checkpoint-tag { color: var(--muted); font-size: 0.82rem; margin-left: 0.35rem; }
+details.item-detail { margin: 0.35rem 0 0 1rem; }
+details.item-detail > summary { cursor: pointer; font-size: 0.83rem; color: var(--muted); width: fit-content; }
+details.item-detail[open] > summary { margin-bottom: 0.4rem; }
+.body { padding: 0.65rem 0.85rem; background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  overflow-wrap: anywhere; }
+.body p { margin: 0.35rem 0; }
+.body ul, .body ol { margin: 0.25rem 0; padding-left: 1.25rem; }
+.unreadable { border-left: 3px solid var(--remove); padding: 0.15rem 0.5rem; }
+details.section { margin: 0.5rem 0; }
+details.section > summary { cursor: pointer; font-weight: 600; font-size: 0.9rem; }
+.rev-entry { border-top: 1px solid var(--line); padding: 0.4rem 0; }
+.rev-head { display: flex; flex-wrap: wrap; gap: 0 0.6rem; align-items: baseline; font-size: 0.86rem; }
 .entry-kind { font-weight: 600; }
 .added { color: var(--add); }
 .removed { color: var(--remove); }
-.record { margin: 6px 0; }
+.record { margin: 0.35rem 0; }
 .record .lead { font-weight: 600; }
-.record .detail p { margin: 2px 0; }
-.record .detail ul, .record .detail ol { margin: 2px 0 6px; padding-left: 22px; }
-.record .label { color: var(--add); font-weight: 600; margin-right: 4px; }
+.record .detail p { margin: 0.15rem 0; }
+.record .detail ul, .record .detail ol { margin: 0.15rem 0 0.35rem; padding-left: 1.35rem; }
+.record .label { color: var(--add); font-weight: 600; margin-right: 0.25rem; }
 .record .references { color: var(--muted); font-size: 0.8rem; }
-code.inline { font-size: 0.86em; padding: 0 3px; border-radius: 3px;
+code.inline { font-size: 0.86em; padding: 0 0.2rem; border-radius: 3px;
   background: color-mix(in srgb, var(--line) 55%, transparent); }
+.stamp { cursor: pointer; border-bottom: 1px dotted currentColor; }
 a { color: var(--accent); }
+/* Tree view */
+.tree-intro { color: var(--muted); font-size: 0.9rem; margin: 0 0 1rem; }
+.tree-branch { margin: 0.45rem 0; }
+.tree-branch > summary { cursor: pointer; list-style: none; display: block; }
+.tree-branch > summary::-webkit-details-marker { display: none; }
+.tree-children { border-left: 1px solid var(--line); margin: 0.25rem 0 0.25rem 0.45rem; padding-left: 0.95rem; }
+.tree-line { display: flex; flex-wrap: wrap; gap: 0.2rem 0.65rem; align-items: baseline; justify-content: space-between; }
+.tree-left { display: flex; flex-wrap: wrap; gap: 0.2rem 0.5rem; align-items: baseline; }
+.tree-marker { color: var(--muted); font-size: 0.78rem; width: 0.9rem; display: inline-block; text-align: center; }
+.tree-title { margin: 0.15rem 0 0.35rem 1.4rem; overflow-wrap: anywhere; }
+.tree-leaf { margin: 0.35rem 0; }
+.tree-pointer { margin: 0.3rem 0; font-size: 0.88rem; color: var(--muted); }
+.unlock-pill { color: var(--muted); font-size: 0.82rem; }
+.unlock-pill strong { color: var(--fg); }
+.dimmed { opacity: 0.3; }
+/* Initiatives */
+#initiatives { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.initiatives-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+details.initiative-line { border-top: 1px solid var(--line); padding: 0.55rem 0; }
+details.initiative-line > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 0.25rem 0.85rem;
+  align-items: baseline; justify-content: space-between; }
+.init-name { font-weight: 600; }
+.init-stats { color: var(--muted); font-size: 0.86rem; }
+.init-body { margin: 0.5rem 0 0.25rem 1rem; padding-left: 0.85rem; border-left: 2px solid var(--line);
+  font-size: 0.92rem; }
+.init-body p { margin: 0.3rem 0; overflow-wrap: anywhere; }
+.init-items { list-style: none; padding: 0; margin: 0.35rem 0; }
+.init-items li { padding: 0.2rem 0; }
+.init-items li p { margin: 0.1rem 0 0; color: var(--muted); font-size: 0.88rem; }
+footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted);
+  font-size: 0.86rem; }
 </style>
 </head>
 <body>
-<nav><a href="roadmap.html">Open the initiative roadmap</a></nav>
 <header>
-<h1>Pinboard board</h1>
-<p class="notice">Generated projection; SQLite is authoritative. This page is read-only.</p>
-<p id="board-updated" class="when"></p>
+<div class="header-title">
+<h1>Board</h1>
+<span id="board-meta" class="when"></span>
+</div>
+<fieldset class="theme"><legend>Theme</legend>
+<label><input type="radio" name="theme" id="theme-system" value="system" checked> System</label>
+<label><input type="radio" name="theme" id="theme-light" value="light"> Light</label>
+<label><input type="radio" name="theme" id="theme-dark" value="dark"> Dark</label>
+</fieldset>
 </header>
 <div class="controls">
-<input id="filter-text" type="search" placeholder="Filter by text" aria-label="Filter by text">
-<select id="filter-state" aria-label="Filter by state"><option value="">All states</option></select>
-<span id="count" class="count"></span>
+<div class="view-switch" role="tablist" aria-label="Board view">
+<button id="btn-status" type="button" role="tab" aria-selected="true" class="active">By status</button>
+<button id="btn-tree" type="button" role="tab" aria-selected="false">Dependency tree</button>
 </div>
-<main id="board"></main>
-<noscript><p>This page needs JavaScript. Open board.md for the same board as plain text.</p></noscript>
+<input id="filter-text" type="search" placeholder="Filter by id or text" aria-label="Filter by id or text">
+<select id="filter-initiative" aria-label="Filter by initiative"><option value="">All initiatives</option></select>
+</div>
+<div id="summary-bar" class="summary-bar"></div>
+<main>
+<div id="status-view"></div>
+<div id="tree-view" hidden></div>
+<section id="initiatives"></section>
+</main>
+<footer id="board-footer"></footer>
+<noscript><p>This page needs JavaScript. Open <a href="board.md">board.md</a> for the same board as plain text.</p></noscript>
 <script id="board-data" type="application/json">"""
 
 _BOARD_PAGE_TAIL = """</script>
@@ -1270,19 +1733,35 @@ _BOARD_PAGE_TAIL = """</script>
 (function () {
   "use strict";
   var data = JSON.parse(document.getElementById("board-data").textContent);
-  var board = document.getElementById("board");
-  var text = document.getElementById("filter-text");
-  var state = document.getElementById("filter-state");
-  var count = document.getElementById("count");
-  var sections = [];
+  var statusView = document.getElementById("status-view");
+  var treeView = document.getElementById("tree-view");
+  var initiativesSection = document.getElementById("initiatives");
+  var summaryBar = document.getElementById("summary-bar");
+  var textInput = document.getElementById("filter-text");
+  var initSelect = document.getElementById("filter-initiative");
+  var btnStatus = document.getElementById("btn-status");
+  var btnTree = document.getElementById("btn-tree");
+  var itemsById = {};
+  data.items.forEach(function (item) { itemsById[item.item_id] = item; });
+  var statusSections = [];
+  var treeRows = [];
   var stamps = [];
   var absoluteVisible = false;
+  var activeView = "status";
 
   function node(tag, className, content) {
     var element = document.createElement(tag);
     if (className) { element.className = className; }
     if (content !== undefined && content !== null) { element.textContent = content; }
     return element;
+  }
+
+  function safeLink(target, label, className) {
+    var allowed = /^(https?:|file:|[^:]*$)/.test(target);
+    if (!allowed) { return node("span", className || null, label); }
+    var a = node("a", className || null, label);
+    a.href = target;
+    return a;
   }
 
   function relativeAge(instant) {
@@ -1320,7 +1799,6 @@ _BOARD_PAGE_TAIL = """</script>
     renderStamps();
   }
 
-  // Every shown time names the record it comes from in its tooltip.
   function stamp(className, instant, source) {
     var time = node("time", className);
     time.dateTime = instant;
@@ -1341,8 +1819,6 @@ _BOARD_PAGE_TAIL = """</script>
     parent.appendChild(row);
   }
 
-  // Light rendering of stored plain text, inserted only as text nodes: backtick spans become inline code and a
-  // leading capitalized "Label:" is highlighted.
   function inline(parent, value) {
     value.split(/(`[^`]+`)/).forEach(function (part) {
       if (/^`[^`]+`$/.test(part)) { parent.appendChild(node("code", "inline", part.slice(1, -1))); }
@@ -1377,8 +1853,6 @@ _BOARD_PAGE_TAIL = """</script>
     return root;
   }
 
-  // Single-line record text renders as written. Multi-line text leads with its first line in bold, renders "- "
-  // bullets and "1. " numbered items, and shows a trailing "References:" line small and muted.
   function recordText(parent, value) {
     var box = node("div", "record");
     var lines = value.split("\\n");
@@ -1406,32 +1880,38 @@ _BOARD_PAGE_TAIL = """</script>
     }
   }
 
-  function standingLine(summary, item) {
-    var standing = item.standing;
-    if (standing.kind !== "attempt") {
-      if (!item.preparation) { return; }
-      var prep = node("span", "standing");
-      prep.appendChild(node("span", "checkpoint-title", "Preparing"));
-      prep.appendChild(document.createTextNode(" · "));
-      prep.appendChild(node("span", "condition", item.preparation.task_id + " on " + item.preparation.host_id +
-        ", lease expires "));
-      prep.appendChild(stamp("stamp", item.preparation.expires_at, "Preparation lease expires"));
-      summary.appendChild(prep);
-      return;
-    }
-    var line = node("span", "standing");
-    if (standing.checkpoint.kind === "checkpoint") {
-      line.appendChild(node("span", "checkpoint-title", standing.checkpoint.title));
+  function switchView(view) {
+    activeView = view;
+    statusView.hidden = view !== "status";
+    treeView.hidden = view !== "tree";
+    btnStatus.classList.toggle("active", view === "status");
+    btnTree.classList.toggle("active", view === "tree");
+    btnStatus.setAttribute("aria-selected", view === "status" ? "true" : "false");
+    btnTree.setAttribute("aria-selected", view === "tree" ? "true" : "false");
+  }
+
+  function jumpToItem(itemId) {
+    switchView("status");
+    var target = document.getElementById("item-" + itemId);
+    if (!target) { return; }
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.add("target-highlight");
+    window.setTimeout(function () { target.classList.remove("target-highlight"); }, 1800);
+  }
+
+  function inPageLink(itemId, onBoard, className) {
+    var link = node("a", className || "id", itemId);
+    if (onBoard) {
+      link.href = "#item-" + itemId;
+      link.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        jumpToItem(itemId);
+      });
     } else {
-      line.appendChild(node("span", "checkpoint-title", "Current brief unreadable"));
+      link.href = "items/" + encodeURIComponent(itemId) + ".md";
     }
-    line.appendChild(document.createTextNode(" · "));
-    line.appendChild(node("span", "condition", standing.condition.label));
-    conditionTime(line, standing.condition);
-    if (standing.condition.text) {
-      line.appendChild(node("span", "condition", " — " + firstLine(standing.condition.text)));
-    }
-    summary.appendChild(line);
+    return link;
   }
 
   function holdSentence(parent, hold) {
@@ -1440,22 +1920,55 @@ _BOARD_PAGE_TAIL = """</script>
         parent.appendChild(document.createTextNode(part.text));
         return;
       }
-      var link = node("a", null, part.item_id);
-      if (part.on_board) {
-        link.href = "#item-" + part.item_id;
-        link.addEventListener("click", function (event) {
-          event.stopPropagation();
-          document.getElementById(link.hash.slice(1)).open = true;
-        });
-      } else {
-        link.href = "items/" + encodeURIComponent(part.item_id) + ".md";
-      }
-      parent.appendChild(link);
+      parent.appendChild(inPageLink(part.item_id, part.on_board, null));
     });
   }
 
   function holdText(hold) {
     return hold.parts.map(function (part) { return part.kind === "text" ? part.text : part.item_id; }).join("");
+  }
+
+  function itemTags(parent, item) {
+    if (item.off_roadmap) {
+      parent.appendChild(node("span", "tag tag-off-roadmap", "Off-roadmap"));
+    } else if (item.initiatives.length) {
+      item.initiatives.forEach(function (init, idx) {
+        if (idx > 0) { parent.appendChild(document.createTextNode(" \\u00b7 ")); }
+        parent.appendChild(node("span", "tag", init.title));
+      });
+    } else {
+      parent.appendChild(node("span", "tag", "No initiative"));
+    }
+  }
+
+  function itemGroups(item) {
+    if (item.off_roadmap) { return ["__off_roadmap__"]; }
+    if (item.initiatives.length) {
+      return item.initiatives.map(function (init) { return init.initiative_id; });
+    }
+    return ["__unassigned__"];
+  }
+
+  function itemSearchText(item) {
+    var standingText = item.standing.kind === "attempt" ? [item.standing.condition.label].concat(
+      item.standing.checkpoint.kind === "checkpoint" ? [item.standing.checkpoint.title] : []) : [item.standing.text];
+    return [item.item_id, item.title, item.state, item.group, item.status_label, item.effect, item.unlock]
+      .concat(item.initiatives.map(function (i) { return i.title + " " + i.initiative_id; }))
+      .concat(item.off_roadmap ? ["off-roadmap"] : [])
+      .concat(standingText)
+      .concat(item.preparation ? ["being prepared", "preparing", item.preparation.task_id, item.preparation.host_id] : [])
+      .concat(item.hold ? [holdText(item.hold)] : [])
+      .concat(item.cannot_proceed ? [item.cannot_proceed] : [])
+      .concat(item.dependencies.map(function (value) { return value.item_id + " " + value.reason; }))
+      .join(" ").toLowerCase();
+  }
+
+  function entryHead(parent, label, instant, source) {
+    var head = node("div", "rev-head");
+    head.appendChild(node("span", "entry-kind", label));
+    head.appendChild(stamp("stamp", instant, source));
+    parent.appendChild(head);
+    return head;
   }
 
   function whereItStands(body, item) {
@@ -1465,12 +1978,16 @@ _BOARD_PAGE_TAIL = """</script>
       holdSentence(waits, item.hold);
       body.appendChild(waits);
     }
+    if (item.cannot_proceed) {
+      body.appendChild(node("h3", null, "Why it cannot proceed"));
+      body.appendChild(node("p", null, item.cannot_proceed));
+    }
     if (item.preparation) {
       body.appendChild(node("h3", null, "Preparation"));
       var prep = node("p");
-      prep.appendChild(node("strong", null, "Preparing: "));
+      prep.appendChild(node("strong", null, "Being prepared: "));
       prep.appendChild(document.createTextNode(item.preparation.task_id + " on " + item.preparation.host_id +
-        " · lease expires "));
+        " \\u00b7 lease expires "));
       prep.appendChild(stamp("stamp", item.preparation.expires_at, "Preparation lease expires"));
       body.appendChild(prep);
       body.appendChild(node("p", "context", "\\u201c" + item.state +
@@ -1487,7 +2004,7 @@ _BOARD_PAGE_TAIL = """</script>
       var current = node("p");
       current.appendChild(node("strong", null, "Current checkpoint: "));
       current.appendChild(document.createTextNode(checkpoint.title + " "));
-      current.appendChild(node("code", "id", checkpoint.checkpoint_id));
+      current.appendChild(node("code", "inline", checkpoint.checkpoint_id));
       body.appendChild(current);
       var when = node("p", "when");
       when.appendChild(document.createTextNode("Brief revision " + checkpoint.brief_revision + " accepted "));
@@ -1515,7 +2032,7 @@ _BOARD_PAGE_TAIL = """</script>
     var remaining = standing.checkpoint.remaining_work;
     if (remaining.kind === "final-human-steps") {
       body.appendChild(node("h3", null, "Final human steps"));
-      remaining.steps.forEach(function (step) { recordText(body, step.step_id + " — " + step.description); });
+      remaining.steps.forEach(function (step) { recordText(body, step.step_id + " \\u2014 " + step.description); });
       return;
     }
     body.appendChild(node("h3", null, "Recorded remaining work"));
@@ -1558,7 +2075,7 @@ _BOARD_PAGE_TAIL = """</script>
     }
   }
 
-  function section(body, title, build) {
+  function collapsibleSection(body, title, build) {
     var details = node("details", "section");
     details.appendChild(node("summary", null, title));
     var inner = node("div");
@@ -1570,14 +2087,6 @@ _BOARD_PAGE_TAIL = """</script>
     body.appendChild(details);
   }
 
-  function entryHead(parent, label, instant, source) {
-    var head = node("div", "entry-head");
-    head.appendChild(node("span", "entry-kind", label));
-    head.appendChild(stamp("stamp", instant, source));
-    parent.appendChild(head);
-    return head;
-  }
-
   function milestones(inner, standing) {
     inner.appendChild(node("p", "context", "Recorded checkpoint acceptances of the current attempt, newest first. " +
       "Acceptance is not integration: whether a change reached the target branch is not part of this record. " +
@@ -1586,10 +2095,10 @@ _BOARD_PAGE_TAIL = """</script>
       inner.appendChild(node("p", "empty", "No checkpoint acceptance is recorded for the current attempt."));
     }
     standing.milestones.forEach(function (milestone) {
-      var entry = node("div", "entry");
+      var entry = node("div", "rev-entry");
       if (milestone.kind === "accepted") {
         var head = entryHead(entry, "Accepted", milestone.accepted_at, "Checkpoint acceptance receipt committed");
-        head.appendChild(node("code", "id", milestone.checkpoint_id));
+        head.appendChild(node("code", "inline", milestone.checkpoint_id));
         recordText(entry, milestone.evidence);
       } else {
         entryHead(entry, "Unreadable acceptance (history " + milestone.history_id + ")", milestone.committed_at,
@@ -1600,7 +2109,7 @@ _BOARD_PAGE_TAIL = """</script>
     });
   }
 
-  function change(list, className, sign, label, value) {
+  function changeRow(list, className, sign, label, value) {
     var entry = node("li");
     entry.appendChild(node("span", className, sign + " " + label + ": "));
     entry.appendChild(document.createTextNode(value === null ? "(not in this schema)" : value));
@@ -1611,7 +2120,7 @@ _BOARD_PAGE_TAIL = """</script>
     inner.appendChild(node("p", "context", "Each accepted definition revision, newest first, with its recorded " +
       "reason and the fields that changed from the previous revision."));
     item.scope_revisions.slice().reverse().forEach(function (revision) {
-      var entry = node("div", "entry");
+      var entry = node("div", "rev-entry");
       var original = revision.changes.kind === "original";
       entryHead(entry, "Revision " + revision.revision + (original ? " (original scope)" : ""), revision.accepted_at,
         "Definition revision accepted");
@@ -1620,20 +2129,20 @@ _BOARD_PAGE_TAIL = """</script>
         var changes = revision.changes;
         var list = node("ul");
         changes.texts.forEach(function (value) {
-          change(list, "removed", "\\u2212", value.field + " was", value.before);
-          change(list, "added", "+", value.field + " now", value.after);
+          changeRow(list, "removed", "\\u2212", value.field + " was", value.before);
+          changeRow(list, "added", "+", value.field + " now", value.after);
         });
         changes.lists.forEach(function (value) {
-          value.added.forEach(function (entryText) { change(list, "added", "+", value.field, entryText); });
-          value.removed.forEach(function (entryText) { change(list, "removed", "\\u2212", value.field, entryText); });
+          value.added.forEach(function (entryText) { changeRow(list, "added", "+", value.field, entryText); });
+          value.removed.forEach(function (entryText) { changeRow(list, "removed", "\\u2212", value.field, entryText); });
         });
-        changes.obligations_added.forEach(function (value) { change(list, "added", "+", "Obligation", value); });
+        changes.obligations_added.forEach(function (value) { changeRow(list, "added", "+", "Obligation", value); });
         changes.obligations_removed.forEach(function (value) {
-          change(list, "removed", "\\u2212", "Obligation", value);
+          changeRow(list, "removed", "\\u2212", "Obligation", value);
         });
         changes.obligations_changed.forEach(function (value) {
-          change(list, "removed", "\\u2212", "Obligation was", value.before);
-          change(list, "added", "+", "Obligation now", value.after);
+          changeRow(list, "removed", "\\u2212", "Obligation was", value.before);
+          changeRow(list, "added", "+", "Obligation now", value.after);
         });
         if (!list.childNodes.length) { list.appendChild(node("li", "empty", "No field changed.")); }
         entry.appendChild(list);
@@ -1669,30 +2178,7 @@ _BOARD_PAGE_TAIL = """</script>
     } else { field(inner, "Route classification", "required before route-dependent work"); }
   }
 
-  function card(item) {
-    var details = node("details", "item");
-    details.id = "item-" + item.item_id;
-    var summary = node("summary");
-    summary.appendChild(node("span", "title", item.title));
-    summary.appendChild(node("span", "state", item.preparation ? "preparing" : item.state));
-    var meta = node("span", "meta");
-    meta.appendChild(node("code", "id", item.item_id));
-    meta.appendChild(stamp("stamp item-time", item.updated_at, "Item record changed"));
-    summary.appendChild(meta);
-    if (item.hold) {
-      var held = node("span", "hold");
-      holdSentence(held, item.hold);
-      summary.appendChild(held);
-    }
-    standingLine(summary, item);
-    var applying = item.dependencies.filter(function (value) { return value.unsatisfied; });
-    if (applying.length) {
-      summary.appendChild(node("span", "deps", "Depends on " + applying.map(function (value) {
-        return value.item_id;
-      }).join(", ")));
-    }
-    details.appendChild(summary);
-    var body = node("div", "body");
+  function buildDetailBody(body, item) {
     whereItStands(body, item);
     remainingWork(body, item.standing);
     decisionBatch(body, item.standing);
@@ -1702,18 +2188,15 @@ _BOARD_PAGE_TAIL = """</script>
     if (item.dependencies.length) {
       var list = node("ul");
       item.dependencies.forEach(function (value) {
-        var entry = node("li");
+        var li = node("li");
         if (value.on_board) {
-          var link = node("a", null, value.item_id);
-          link.href = "#item-" + value.item_id;
-          link.addEventListener("click", function () { document.getElementById(link.hash.slice(1)).open = true; });
-          entry.appendChild(link);
+          li.appendChild(inPageLink(value.item_id, true, null));
         } else {
-          entry.appendChild(document.createTextNode(value.item_id +
+          li.appendChild(document.createTextNode(value.item_id +
             (value.unsatisfied ? " (unsatisfied; no longer live)" : " (no longer live)")));
         }
-        entry.appendChild(document.createTextNode(": " + value.reason));
-        list.appendChild(entry);
+        li.appendChild(document.createTextNode(": " + value.reason));
+        list.appendChild(li);
       });
       body.appendChild(list);
     } else {
@@ -1726,68 +2209,354 @@ _BOARD_PAGE_TAIL = """</script>
       if (item.intake_notes) { field(body, "Notes at intake", item.intake_notes); }
     }
     if (item.standing.kind === "attempt") {
-      section(body, "Accepted milestones \\u00b7 " + item.standing.milestones.length, function (inner) {
+      collapsibleSection(body, "Accepted milestones \\u00b7 " + item.standing.milestones.length, function (inner) {
         milestones(inner, item.standing);
       });
     }
-    section(body, "Scope changes \\u00b7 " + item.scope_revisions.length + " revision" +
+    collapsibleSection(body, "Scope changes \\u00b7 " + item.scope_revisions.length + " revision" +
       (item.scope_revisions.length === 1 ? "" : "s"), function (inner) { scopeChanges(inner, item); });
-    section(body, "Full accepted scope", function (inner) { fullScope(inner, item); });
-    details.appendChild(body);
-    details.dataset.state = item.state;
-    var standingText = item.standing.kind === "attempt" ? [item.standing.condition.label].concat(
-      item.standing.checkpoint.kind === "checkpoint" ? [item.standing.checkpoint.title] : []) : [item.standing.text];
-    details.dataset.search = [item.item_id, item.title, item.state, item.effect, item.unlock].concat(standingText)
-      .concat(item.preparation ? ["preparing", item.preparation.task_id, item.preparation.host_id] : [])
-      .concat(item.hold ? [holdText(item.hold)] : [])
-      .concat(item.dependencies.map(function (value) { return value.item_id + " " + value.reason; }))
-      .join(" ").toLowerCase();
-    return details;
+    collapsibleSection(body, "Full accepted scope", function (inner) { fullScope(inner, item); });
+    var fileLink = node("p");
+    fileLink.appendChild(safeLink("items/" + encodeURIComponent(item.item_id) + ".md", "Open item Markdown view"));
+    body.appendChild(fileLink);
   }
 
-  var updated = document.getElementById("board-updated");
+  function refListItem(ref) {
+    var li = node("li");
+    li.appendChild(inPageLink(ref.item_id, ref.on_board, "id"));
+    if (ref.checkpoint_id) {
+      li.appendChild(node("span", "checkpoint-tag", "checkpoint " + ref.checkpoint_id));
+    }
+    li.appendChild(node("span", "status-badge s-" + ref.status_key, ref.status_label));
+    li.appendChild(node("p", null, ref.title));
+    return li;
+  }
+
+  function buildStatusEntry(item) {
+    var entry = node("article", "entry");
+    entry.id = "item-" + item.item_id;
+    var head = node("div", "entry-head");
+    head.appendChild(safeLink("items/" + encodeURIComponent(item.item_id) + ".md", item.item_id, "id"));
+    var side = node("span", "side");
+    itemTags(side, item);
+    side.appendChild(document.createTextNode(" \\u00b7 changed "));
+    side.appendChild(stamp("stamp", item.updated_at, "Item record changed"));
+    head.appendChild(side);
+    entry.appendChild(head);
+    entry.appendChild(node("p", "entry-title", item.title));
+
+    if (item.preparation) {
+      var prepLine = node("p", "now-line");
+      prepLine.appendChild(node("strong", "s-in-progress", "being prepared"));
+      prepLine.appendChild(document.createTextNode(" \\u00b7 " + item.preparation.task_id + " on " +
+        item.preparation.host_id + ", lease expires "));
+      prepLine.appendChild(stamp("stamp", item.preparation.expires_at, "Preparation lease expires"));
+      entry.appendChild(prepLine);
+    } else if (item.standing.kind === "attempt") {
+      var nowLine = node("p", "now-line");
+      var lead = item.state === "active" ? "Being worked on" : item.state === "review" ? "In review" : "";
+      nowLine.appendChild(
+        document.createTextNode(lead ? lead + " \\u00b7 " + item.standing.condition.label : item.standing.condition.label)
+      );
+      conditionTime(nowLine, item.standing.condition);
+      if (item.standing.checkpoint.kind === "checkpoint") {
+        nowLine.appendChild(document.createTextNode(" \\u00b7 " + item.standing.checkpoint.title));
+      }
+      if (item.standing.condition.text) {
+        nowLine.appendChild(document.createTextNode(" \\u2014 " + firstLine(item.standing.condition.text)));
+      }
+      entry.appendChild(nowLine);
+    }
+
+    if (item.waits_for.length) {
+      var waitsBox = node("div", "deps");
+      waitsBox.appendChild(node("span", "label", "Waits for"));
+      var waitsList = node("ul");
+      item.waits_for.forEach(function (ref) { waitsList.appendChild(refListItem(ref)); });
+      waitsBox.appendChild(waitsList);
+      entry.appendChild(waitsBox);
+    } else if (item.status_key === "on-hold" && item.hold) {
+      var holdBox = node("div", "deps");
+      var holdP = node("p", "reason-text");
+      holdSentence(holdP, item.hold);
+      holdBox.appendChild(holdP);
+      entry.appendChild(holdBox);
+    } else if (item.cannot_proceed) {
+      var cannotBox = node("div", "deps");
+      cannotBox.appendChild(node("p", "reason-text", item.cannot_proceed));
+      entry.appendChild(cannotBox);
+    }
+
+    if (item.unlocks.length) {
+      var unlocksDetails = node("details", "deps");
+      var noun = item.unlocks.length === 1 ? "item" : "items";
+      unlocksDetails.appendChild(node("summary", null, "Unlocks " + item.unlocks.length + " " + noun));
+      var unlocksList = node("ul");
+      item.unlocks.forEach(function (ref) { unlocksList.appendChild(refListItem(ref)); });
+      unlocksDetails.appendChild(unlocksList);
+      entry.appendChild(unlocksDetails);
+    }
+
+    var detail = node("details", "item-detail");
+    var detailLabel = item.standing.kind === "attempt" && item.standing.decision_batch ?
+      "Details (decision batch)" : "Details";
+    detail.appendChild(node("summary", null, detailLabel));
+    var detailBody = node("div", "body");
+    detail.appendChild(detailBody);
+    var built = false;
+    detail.addEventListener("toggle", function () {
+      if (detail.open && !built) { buildDetailBody(detailBody, item); built = true; renderStamps(); }
+    });
+    entry.appendChild(detail);
+
+    entry.dataset.groups = JSON.stringify(itemGroups(item));
+    entry.dataset.search = itemSearchText(item);
+    return entry;
+  }
+
+  function renderTreeEntry(treeEntry, isRoot) {
+    var item = itemsById[treeEntry.item_id];
+    if (!item) { return node("div"); }
+    if (treeEntry.kind === "pointer") {
+      var ptr = node("div", "tree-pointer");
+      var ptrLine = node("div", "tree-line");
+      var left = node("span", "tree-left");
+      left.appendChild(node("span", "tree-marker", "\\u21b3"));
+      var idLink = node("a", "id", item.item_id);
+      idLink.href = "#tree-" + item.item_id;
+      idLink.addEventListener("click", function (event) {
+        event.preventDefault();
+        var el = document.getElementById("tree-" + item.item_id);
+        if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+      });
+      left.appendChild(idLink);
+      left.appendChild(document.createTextNode("shown under "));
+      var parentLink = node("a", null, treeEntry.shown_under);
+      parentLink.href = "#tree-" + treeEntry.shown_under;
+      left.appendChild(parentLink);
+      ptrLine.appendChild(left);
+      var ptrSide = node("span", "side");
+      itemTags(ptrSide, item);
+      ptrLine.appendChild(ptrSide);
+      ptr.appendChild(ptrLine);
+      treeRows.push({ element: ptr, groups: itemGroups(item), search: itemSearchText(item) });
+      return ptr;
+    }
+
+    var hasChildren = treeEntry.children && treeEntry.children.length > 0;
+    var container = hasChildren ? node("details", "tree-branch") : node("div", "tree-leaf");
+    if (hasChildren) { container.open = true; }
+    var headContainer = hasChildren ? node("summary") : node("div");
+    headContainer.id = "tree-" + item.item_id;
+    var line = node("div", "tree-line");
+    var lineLeft = node("span", "tree-left");
+    lineLeft.appendChild(node("span", "tree-marker", hasChildren ? "\\u25be" : "\\u00b7"));
+    lineLeft.appendChild(inPageLink(item.item_id, true, "id"));
+    if (isRoot || item.status_key !== "waiting-on-other-work") {
+      lineLeft.appendChild(node("span", "status-badge s-" + item.status_key, item.status_label));
+    }
+    if (treeEntry.unlock_count > 0) {
+      var pill = node("span", "unlock-pill");
+      pill.appendChild(document.createTextNode("unlocks "));
+      pill.appendChild(node("strong", null, String(treeEntry.unlock_count)));
+      lineLeft.appendChild(pill);
+    }
+    line.appendChild(lineLeft);
+    var side = node("span", "side");
+    itemTags(side, item);
+    line.appendChild(side);
+    headContainer.appendChild(line);
+    headContainer.appendChild(node("p", "tree-title", item.title));
+    container.appendChild(headContainer);
+    treeRows.push({ element: headContainer, groups: itemGroups(item), search: itemSearchText(item) });
+
+    if (hasChildren) {
+      var childrenBox = node("div", "tree-children");
+      treeEntry.children.forEach(function (child) {
+        childrenBox.appendChild(renderTreeEntry(child, false));
+      });
+      container.appendChild(childrenBox);
+    }
+    return container;
+  }
+
+  function renderTree() {
+    var unlocksSection = node("section");
+    unlocksSection.appendChild(node("h2", null, "What unlocks what"));
+    unlocksSection.appendChild(node("p", "tree-intro",
+      "Each item sits under the work it waits for, so a branch reads top to bottom in the order it can happen. " +
+      "\\u201cUnlocks\\u201d counts everything further down the branch. A dependency already implied by a longer path is not repeated."));
+    if (data.tree.roots.length) {
+      data.tree.roots.forEach(function (root) {
+        unlocksSection.appendChild(renderTreeEntry(root, true));
+      });
+    } else {
+      unlocksSection.appendChild(node("p", "empty", "No live item currently waits on another live item."));
+    }
+    treeView.appendChild(unlocksSection);
+
+    var flatSection = node("section");
+    var flatHeading = node("h2", null, "Nothing waits on these");
+    flatHeading.appendChild(node("span", "n", String(data.tree.independent.length)));
+    flatSection.appendChild(flatHeading);
+    if (data.tree.independent.length) {
+      data.tree.independent.forEach(function (itemId) {
+        var item = itemsById[itemId];
+        if (!item) { return; }
+        var row = node("div", "entry");
+        row.id = "tree-" + item.item_id;
+        var line = node("div", "tree-line");
+        var left = node("span", "tree-left");
+        left.appendChild(node("span", "tree-marker", "\\u00b7"));
+        left.appendChild(inPageLink(item.item_id, true, "id"));
+        left.appendChild(node("span", "status-badge s-" + item.status_key, item.status_label));
+        line.appendChild(left);
+        var side = node("span", "side");
+        itemTags(side, item);
+        line.appendChild(side);
+        row.appendChild(line);
+        row.appendChild(node("p", "tree-title", item.title));
+        flatSection.appendChild(row);
+        treeRows.push({ element: row, groups: itemGroups(item), search: itemSearchText(item) });
+      });
+    } else {
+      flatSection.appendChild(node("p", "empty", "None."));
+    }
+    treeView.appendChild(flatSection);
+  }
+
+  function renderInitiatives() {
+    var head = node("div", "initiatives-head");
+    head.appendChild(node("h2", null, "Initiatives"));
+    head.appendChild(safeLink("roadmap.html", "Open full initiative record"));
+    initiativesSection.appendChild(head);
+    if (!data.initiatives.length) {
+      initiativesSection.appendChild(node("p", "empty", "No initiatives recorded."));
+      return;
+    }
+    data.initiatives.forEach(function (init) {
+      var details = node("details", "initiative-line");
+      var summary = node("summary");
+      summary.appendChild(node("span", "init-name", init.title));
+      var parts = [init.delivered + " of " + init.total + " delivered"];
+      if (init.cancelled) { parts.push(init.cancelled + " cancelled"); }
+      if (init.superseded) { parts.push(init.superseded + " superseded"); }
+      var rem = init.remaining_by_status.length ?
+        init.remaining_by_status.map(function (s) { return s.count + " " + s.label; }).join(" \\u00b7 ") :
+        "none remaining";
+      summary.appendChild(node("span", "init-stats", parts.join(" \\u00b7 ") + " \\u2014 " + rem));
+      details.appendChild(summary);
+      var body = node("div", "init-body");
+      field(body, "Goal", init.goal);
+      field(body, "Rationale", init.rationale);
+      field(body, "Success signal", init.success_signal);
+      field(body, "Goal assessment", init.goal_assessment);
+      if (init.project_references.length) {
+        var refsP = node("p");
+        refsP.appendChild(node("strong", null, "Project references: "));
+        init.project_references.forEach(function (ref, idx) {
+          if (idx > 0) { refsP.appendChild(document.createTextNode(", ")); }
+          refsP.appendChild(safeLink(ref, ref));
+        });
+        body.appendChild(refsP);
+      }
+      if (init.remaining_items.length) {
+        body.appendChild(node("p", null, "Remaining items:"));
+        var ul = node("ul", "init-items");
+        init.remaining_items.forEach(function (ref) { ul.appendChild(refListItem(ref)); });
+        body.appendChild(ul);
+      }
+      var recP = node("p");
+      recP.appendChild(safeLink(init.record_anchor, "Open initiative record (delivered, cancelled, superseded & history)"));
+      body.appendChild(recP);
+      details.appendChild(body);
+      initiativesSection.appendChild(details);
+    });
+  }
+
+  var boardMeta = document.getElementById("board-meta");
   if (data.updated_at) {
-    updated.appendChild(document.createTextNode("Board updated "));
-    updated.appendChild(stamp("stamp", data.updated_at, "Newest live item record changed"));
+    boardMeta.appendChild(document.createTextNode("Board updated "));
+    boardMeta.appendChild(stamp("stamp", data.updated_at, "Newest live item record changed"));
   }
   window.setInterval(renderStamps, 60000);
 
-  data.states.forEach(function (value) {
-    var option = node("option", null, value);
-    option.value = value;
-    state.appendChild(option);
+  data.initiatives.forEach(function (init) {
+    var option = node("option", null, init.title);
+    option.value = init.initiative_id;
+    initSelect.appendChild(option);
   });
-  data.groups.forEach(function (group) {
-    var groupSection = node("section");
-    groupSection.appendChild(node("h2", null, group));
-    var cards = data.items.filter(function (item) { return item.group === group; }).map(card);
-    cards.forEach(function (element) { groupSection.appendChild(element); });
-    var empty = node("p", "empty", "None.");
-    groupSection.appendChild(empty);
-    board.appendChild(groupSection);
-    sections.push({ element: groupSection, cards: cards, empty: empty });
-  });
-
-  function applyFilter() {
-    var query = text.value.trim().toLowerCase();
-    var selected = state.value;
-    var shown = 0;
-    sections.forEach(function (groupSection) {
-      var visible = 0;
-      groupSection.cards.forEach(function (element) {
-        var match = (!selected || element.dataset.state === selected) &&
-          (!query || element.dataset.search.indexOf(query) !== -1);
-        element.hidden = !match;
-        if (match) { visible += 1; }
-      });
-      groupSection.empty.hidden = visible > 0;
-      shown += visible;
-    });
-    count.textContent = shown + " of " + data.items.length + " live items";
+  if (data.has_unassigned) {
+    var unOpt = node("option", null, "No initiative");
+    unOpt.value = "__unassigned__";
+    initSelect.appendChild(unOpt);
+  }
+  if (data.has_off_roadmap) {
+    var offOpt = node("option", null, "Off-roadmap");
+    offOpt.value = "__off_roadmap__";
+    initSelect.appendChild(offOpt);
   }
 
-  text.addEventListener("input", applyFilter);
-  state.addEventListener("change", applyFilter);
+  data.groups.forEach(function (group) {
+    var sec = node("section");
+    var heading = node("h2", null, group);
+    var countSpan = node("span", "n", "0");
+    heading.appendChild(countSpan);
+    sec.appendChild(heading);
+    var entries = data.items.filter(function (item) { return item.group === group; }).map(buildStatusEntry);
+    entries.forEach(function (el) { sec.appendChild(el); });
+    statusView.appendChild(sec);
+    statusSections.push({ group: group, element: sec, entries: entries, countSpan: countSpan });
+  });
+
+  renderTree();
+  renderInitiatives();
+  document.getElementById("board-footer").appendChild(node("p", null, data.footer));
+
+  function applyFilter() {
+    var query = textInput.value.trim().toLowerCase();
+    var selectedInit = initSelect.value;
+    var filtering = Boolean(query || selectedInit);
+    var shown = 0;
+    summaryBar.textContent = "";
+    statusSections.forEach(function (sec) {
+      var visible = 0;
+      sec.entries.forEach(function (el) {
+        var groups = JSON.parse(el.dataset.groups);
+        var match = (!selectedInit || groups.indexOf(selectedInit) !== -1) &&
+          (!query || el.dataset.search.indexOf(query) !== -1);
+        el.hidden = !match;
+        if (match) { visible += 1; }
+      });
+      sec.countSpan.textContent = String(visible);
+      sec.element.hidden = visible === 0;
+      if (visible > 0) {
+        var span = node("span");
+        span.appendChild(node("strong", null, String(visible)));
+        span.appendChild(document.createTextNode(" " + sec.group.toLowerCase()));
+        summaryBar.appendChild(span);
+      }
+      shown += visible;
+    });
+    if (filtering || shown === 0) {
+      var totalSpan = node("span", "count", shown + " of " + data.items.length + " live items");
+      summaryBar.appendChild(totalSpan);
+    }
+    treeRows.forEach(function (row) {
+      if (!filtering) {
+        row.element.classList.remove("dimmed");
+        return;
+      }
+      var match = (!selectedInit || row.groups.indexOf(selectedInit) !== -1) &&
+        (!query || row.search.indexOf(query) !== -1);
+      row.element.classList.toggle("dimmed", !match);
+    });
+  }
+
+  btnStatus.addEventListener("click", function () { switchView("status"); });
+  btnTree.addEventListener("click", function () { switchView("tree"); });
+  textInput.addEventListener("input", applyFilter);
+  initSelect.addEventListener("change", applyFilter);
   applyFilter();
   renderStamps();
 }());
@@ -1797,8 +2566,8 @@ _BOARD_PAGE_TAIL = """</script>
 """
 
 
-def _render_board_html(board: query_models.BoardPortfolio) -> bytes:
-    return _BOARD_PAGE_HEAD.encode() + _board_page_data(board) + _BOARD_PAGE_TAIL.encode()
+def _render_board_html(board: query_models.BoardPortfolio, projection: roadmap.Projection) -> bytes:
+    return _BOARD_PAGE_HEAD.encode() + _board_page_data(board, projection) + _BOARD_PAGE_TAIL.encode()
 
 
 @contextmanager
@@ -1821,15 +2590,15 @@ def _board_lock(view_root: Path) -> Generator[None]:
 
 
 def _write_board(view_root: Path, board_reader: ports.BoardReader, now: datetime) -> None:
-    """Read the composed board and replace both board files under one board lock."""
+    """Read the composed board and initiative record from one snapshot and replace all four files under one lock."""
 
     with _board_lock(view_root):
-        board = board_reader.read_board(now)
-        roadmap_markdown, roadmap_html = roadmap_files.render(board_reader.read_roadmap(now))
+        snapshot = board_reader.read_board_snapshot(now)
+        roadmap_markdown, roadmap_html = roadmap_files.render(snapshot.roadmap)
         atomic_replace(view_root / "roadmap.md", roadmap_markdown)
         atomic_replace(view_root / "roadmap.html", roadmap_html)
-        atomic_replace(view_root / BOARD_MARKDOWN, _render_board_markdown(board))
-        atomic_replace(view_root / BOARD_HTML, _render_board_html(board))
+        atomic_replace(view_root / BOARD_MARKDOWN, _render_board_markdown(snapshot.board, snapshot.roadmap))
+        atomic_replace(view_root / BOARD_HTML, _render_board_html(snapshot.board, snapshot.roadmap))
 
 
 def refresh_facts(
@@ -2047,9 +2816,10 @@ def derive_expected_view_bytes(
         )
         for receipt in state.transition_receipts
     )
-    roadmap_markdown, roadmap_html = roadmap_files.render(roadmap.from_state(state, now))
+    roadmap_projection = roadmap.from_state(state, now)
+    roadmap_markdown, roadmap_html = roadmap_files.render(roadmap_projection)
     expected_views["roadmap.md"] = roadmap_markdown
     expected_views["roadmap.html"] = roadmap_html
-    expected_views[BOARD_MARKDOWN] = _render_board_markdown(view_inputs.board)
-    expected_views[BOARD_HTML] = _render_board_html(view_inputs.board)
+    expected_views[BOARD_MARKDOWN] = _render_board_markdown(view_inputs.board, roadmap_projection)
+    expected_views[BOARD_HTML] = _render_board_html(view_inputs.board, roadmap_projection)
     return ExpectedViews(MappingProxyType(expected_views), tuple(damaged))

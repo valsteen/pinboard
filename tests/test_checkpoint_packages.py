@@ -965,7 +965,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 },
             )
         self.assertEqual("ready", job["status"])
-        self.assertEqual(5, transactions.call_count)  # Selected review plus required post-commit view snapshots.
+        self.assertEqual(4, transactions.call_count)  # Selected review plus single-snapshot post-commit view refresh.
         prompt_reference = job["prompt_reference"]
         assert isinstance(prompt_reference, dict)
         self.assertIn(

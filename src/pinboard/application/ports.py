@@ -317,17 +317,13 @@ class CandidateReviewReferenceReader(Protocol):
 
 
 class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
-    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
-
-    """The SQLite reads a composed board refresh needs: its selected records, then keyed ready-review references."""
+    """The SQLite reads a composed board refresh needs: its selected records + roadmap, then keyed ready-review references."""
 
 
 class BoardReader(Protocol):
-    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
+    """Read the composed board and initiative-record projection from one consistent snapshot; called under the board lock."""
 
-    """Read the composed board for one refresh; called under the board lock."""
-
-    def read_board(self, now: datetime) -> query_models.BoardPortfolio: ...
+    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot: ...
 
 
 class GeneratedViewReader(BoardStore, Protocol):

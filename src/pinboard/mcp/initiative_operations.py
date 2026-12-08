@@ -195,54 +195,70 @@ def _project_references(project_root: Path, references: tuple[str, ...]) -> tupl
     return tuple(resolved)
 
 
+def _cannot_proceed_reason(reason: roadmap.CannotProceedReason) -> contracts.CannotProceedReasonPayload:
+    match reason:
+        case roadmap.CancelledPrerequisite(path=path):
+            return contracts.CancelledPrerequisiteReason(path)
+        case roadmap.MissingPrerequisite(prerequisite=prerequisite):
+            return contracts.MissingPrerequisiteReason(prerequisite)
+        case roadmap.DependencyCycle(prerequisites=prerequisites):
+            return contracts.DependencyCycleReason(prerequisites)
+        case roadmap.UnresolvedReplacement(replacement_item=replacement_item):
+            return contracts.UnresolvedReplacementReason(replacement_item)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _roadmap_item_status(status: roadmap.LiveStatus | None) -> contracts.RoadmapItemStatus:
+    match status:
+        case roadmap.InProgress(preparing=preparing):
+            return contracts.InProgressStatus(preparing)
+        case roadmap.CanStartNow():
+            return contracts.CanStartNowStatus()
+        case roadmap.WaitingOnOtherWork(prerequisites=prerequisites):
+            return contracts.WaitingOnOtherWorkStatus(prerequisites)
+        case roadmap.OnHold():
+            return contracts.OnHoldStatus()
+        case roadmap.CannotProceed(reason=reason):
+            return contracts.CannotProceedStatus(_cannot_proceed_reason(reason))
+        case None:
+            return contracts.TerminalStatus()
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _roadmap_result(value: roadmap.Projection) -> execution.TypedOperationResult[contracts.Result]:
-    items: list[contracts.RoadmapItem] = []
-    active_off_roadmap = {episode.item_id for episode in value.facts.off_roadmap_episodes if episode.closed is None}
-    for item in value.facts.items:
-        if item.item_id in active_off_roadmap:
-            continue
-        placement: contracts.Wave | contracts.Blocked | contracts.Unknown | contracts.Terminal
-        match value.placements.get(item.item_id):
-            case roadmap.Wave(number=number):
-                placement = contracts.Wave(number)
-            case roadmap.Blocked(path=path):
-                placement = contracts.Blocked(path)
-            case roadmap.Unknown(condition=condition):
-                placement = contracts.Unknown(condition)
-            case None:
-                placement = contracts.Terminal()
-            case _ as unreachable:
-                assert_never(unreachable)
-        items.append(
-            contracts.RoadmapItem(
-                item.item_id,
-                item.title,
-                item.state,
-                tuple(history.dependency_payload(target) for target in item.dependencies),
-                item.queue_position,
-                placement,
-                tuple(
-                    query_models.DependencyStatus(
-                        history.dependency_payload(condition.target),
-                        condition.fate.satisfied,
-                        condition.target in value.facts.accepted_checkpoints,
-                    )
-                    for condition in value.dependency_conditions[item.item_id]
-                ),
-            )
+    items = tuple(
+        contracts.RoadmapItem(
+            item.item_id,
+            item.title,
+            item.state,
+            tuple(history.dependency_payload(target) for target in item.dependencies),
+            item.queue_position,
+            _roadmap_item_status(value.statuses.get(item.item_id)),
+            tuple(
+                query_models.DependencyStatus(
+                    history.dependency_payload(condition.target),
+                    condition.fate.satisfied,
+                    condition.target in value.facts.accepted_checkpoints,
+                )
+                for condition in value.dependency_conditions[item.item_id]
+            ),
         )
+        for item in value.facts.items
+    )
     result = contracts.RoadmapResult(
-        "pinboard-roadmap-result/v1",
+        "pinboard-roadmap-result/v2",
         "ok",
         value.facts.project_revision,
         tuple(initiative_records.initiative_record(initiative) for initiative in value.facts.initiatives),
-        tuple(items),
+        items,
         value.unassigned,
         tuple(initiative_records.off_roadmap_episode_record(episode) for episode in value.facts.off_roadmap_episodes),
         value.external_prerequisites,
         msgspec.convert(value.totals, type=contracts.Counts, from_attributes=True),
-        "Distinct current initiative members, unassigned live items and off-roadmap history",
-        "Read-only snapshot; reload generated roadmap.html after refresh. Waves grant no execution authority.",
+        "Distinct current initiative members, unassigned live items, live off-roadmap items and off-roadmap history",
+        "Read-only snapshot; reload generated board.html or roadmap.html after refresh. Initiative membership and the status shown grant no lifecycle or execution authority.",
         False,
         "unchanged",
         "safe-to-repeat",

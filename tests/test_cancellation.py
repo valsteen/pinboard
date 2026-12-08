@@ -356,7 +356,9 @@ class CancellationTest(CheckpointPackageSupport):
         )
         preview = self.preview(fixture, "work-c")
         self.assertEqual("committed", self.confirm(fixture, "work-c", preview)["status"])
-        self.assertIn("Depends on work-c", (fixture.work / "views/board.md").read_text())
+        self.assertIn(
+            "Prerequisite work-c was cancelled and will not finish.", (fixture.work / "views/board.md").read_text()
+        )
         html = (fixture.work / "views/board.html").read_text()
         data = html.split('<script id="board-data" type="application/json">', 1)[1].split("</script>", 1)[0]
         page = self.json_object(msgspec.json.decode(data))

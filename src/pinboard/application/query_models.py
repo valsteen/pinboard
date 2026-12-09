@@ -319,124 +319,85 @@ class AttemptReconciliation(msgspec.Struct, frozen=True, forbid_unknown_fields=T
             )
 
 
-type ContinuationActionTarget = Literal["attempt", "item"]
+# The live-attempt actions each continuation state may select as its next operation.
+type ActiveNextAction = (
+    decision_models.ContinueAction
+    | decision_models.RebindAttemptAction
+    | decision_models.PauseAction
+    | decision_models.CompleteAction
+)
+type ReviewNextAction = decision_models.CompleteAction | decision_models.ReturnForCorrectionAction
+type HeldNextAction = decision_models.ResumeAction | decision_models.CloseAction
 
 
-class ContinuationActionIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """One legal action of an attempt continuation, relative to the continuation's own attempt or item."""
-
-    target: ContinuationActionTarget
-    action_kind: decision_models.ActionKind
-
-    def __post_init__(self) -> None:
-        if decision_models.action_semantics(self.action_kind).subject_kind.value != self.target:
-            raise ValueError("continuation action target must match its action kind")
-
-
-def continuation_action_identity(action: decision_models.LiveAttemptAction) -> ContinuationActionIdentity:
-    """Name one live-attempt action relative to its attempt or item; the action type admits no ledger action."""
-    match action:
-        case (
-            decision_models.AcceptCheckpointAction()
-            | decision_models.AcceptReviewAndContinueAction()
-            | decision_models.BlockAttemptAction()
-            | decision_models.CompleteAction()
-            | decision_models.ContinueAction()
-            | decision_models.DispatchAction()
-            | decision_models.PauseAction()
-            | decision_models.RebindAttemptAction()
-            | decision_models.RefreshBaseAction()
-            | decision_models.RecordAmendmentAction()
-            | decision_models.ReturnForCorrectionAction()
-            | decision_models.ReviewCandidateAction()
-        ):
-            return ContinuationActionIdentity("attempt", action.kind)
-        case (
-            decision_models.CloseAction()
-            | decision_models.RecordReplacementAction()
-            | decision_models.ResumeAction()
-            | decision_models.RetainTemporarilyAction()
-            | decision_models.ReviseWorkItemAction()
-        ):
-            return ContinuationActionIdentity("item", action.kind)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-class ActionContinuation(msgspec.Struct, tag="action", tag_field="kind", frozen=True, forbid_unknown_fields=True):
-    action: ContinuationActionIdentity
+@dataclass(frozen=True, slots=True)
+class ActiveActionContinuation:
+    action: ActiveNextAction
     condition: str
 
 
-class ReviewContinuation(
-    msgspec.Struct, tag="review-subagent", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class ReviewActionContinuation:
+    action: ReviewNextAction
+    condition: str
+
+
+@dataclass(frozen=True, slots=True)
+class HeldActionContinuation:
+    action: HeldNextAction
+    condition: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewContinuation:
     attempt_id: str
     candidate_revision: str
     required_capability: Literal["runtime-subagent"]
 
 
-class DependencyContinuation(
-    msgspec.Struct, tag="wait-for-dependencies", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class DependencyContinuation:
     dependencies: tuple[history.DependencyPayload, ...]
 
 
-class RefreshTargetContinuation(
-    msgspec.Struct, tag="refresh-target", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class RefreshTargetContinuation:
     target_revision: str
 
 
-class PermissionRecoveryContinuation(
-    msgspec.Struct, tag="permission-recovery", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+type RecoverableEffectStatus = Literal[RuntimeEffectStatus.DENIED, RuntimeEffectStatus.UNKNOWN]
+type PendingCandidateRelation = Literal[
+    IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
+    IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
+]
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionRecoveryContinuation:
     target_revision: str
     effect: RuntimeEffect
-    status: RuntimeEffectStatus
-
-    def __post_init__(self) -> None:
-        if self.status not in (RuntimeEffectStatus.DENIED, RuntimeEffectStatus.UNKNOWN):
-            raise ValueError("permission recovery requires a denied or unknown runtime effect")
+    status: RecoverableEffectStatus
 
 
-class RepositoryDispositionContinuation(
-    msgspec.Struct, tag="repository-disposition", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class RepositoryDispositionContinuation:
     target_revision: str
-    relation: IntegrationRelation
-
-    def __post_init__(self) -> None:
-        if self.relation not in (
-            IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
-        ):
-            raise ValueError("repository disposition requires a pending candidate relation")
+    relation: PendingCandidateRelation
 
 
-class CommitThenReinspectContinuation(
-    msgspec.Struct, tag="commit-then-reinspect", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class CommitThenReinspectContinuation:
     target_revision: str
-    relation: IntegrationRelation
-
-    def __post_init__(self) -> None:
-        if self.relation not in (
-            IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
-        ):
-            raise ValueError("commit then reinspect requires a pending candidate relation")
+    relation: PendingCandidateRelation
 
 
-class RepositoryCleanupContinuation(
-    msgspec.Struct, tag="repository-cleanup", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class RepositoryCleanupContinuation:
     target_revision: str
 
 
-class ReconcileRepositoryContinuation(
-    msgspec.Struct, tag="reconcile-repository", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class ReconcileRepositoryContinuation:
     """A favorably reviewed candidate waits for the caller's repository observations."""
 
     candidate_revision: str
@@ -450,13 +411,10 @@ type ReconciliationContinuation = (
     | CommitThenReinspectContinuation
     | RepositoryCleanupContinuation
 )
-type NonterminalContinuationOperation = (
-    ActionContinuation
-    | ReviewContinuation
-    | ReconcileRepositoryContinuation
-    | DependencyContinuation
-    | ReconciliationContinuation
+type ReviewContinuationOperation = (
+    ReviewContinuation | ReconcileRepositoryContinuation | ReconciliationContinuation | ReviewActionContinuation
 )
+type HeldContinuationOperation = DependencyContinuation | HeldActionContinuation
 
 
 type NonterminalAttemptState = Literal[
@@ -466,137 +424,82 @@ type NonterminalAttemptState = Literal[
     work_models.AttemptState.REVIEW,
 ]
 
+type ForbiddenRoutes = tuple[
+    Literal["create-user-task"], Literal["wake-user-task"], Literal["return-ownership-to-parent"]
+]
+FORBIDDEN_ROUTES: ForbiddenRoutes = ("create-user-task", "wake-user-task", "return-ownership-to-parent")
 
-class AttemptContinuationIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+
+@dataclass(frozen=True, slots=True)
+class TerminalAttemptContinuation:
     schema: Literal["pinboard-attempt-continuation/v2"]
     attempt_id: str
     item_id: str
     revision: int
-
-
-# The action kinds an active attempt's next operation may name, and those a review attempt's next action may name;
-# the MCP continuation contract validates its wire records against the same sets.
-ACTIVE_NEXT_ACTION_KINDS = (
-    decision_models.ActionKind.CONTINUE,
-    decision_models.ActionKind.REBIND_ATTEMPT,
-    decision_models.ActionKind.PAUSE,
-    decision_models.ActionKind.COMPLETE,
-)
-REVIEW_NEXT_ACTION_KINDS = (decision_models.ActionKind.COMPLETE, decision_models.ActionKind.RETURN_FOR_CORRECTION)
-
-
-class TerminalAttemptContinuation(
-    AttemptContinuationIdentity,
-    tag="done",
-    tag_field="state",
-    frozen=True,
-    forbid_unknown_fields=True,
-):
     owner_task_id: None
-    terminal: bool
-    user_input_required: bool
+    terminal: Literal[True]
+    user_input_required: Literal[False]
     next_operation: None
     legal_actions: tuple[()]
-    forbidden_routes: tuple[Literal["create-user-task", "wake-user-task", "return-ownership-to-parent"], ...]
+    forbidden_routes: ForbiddenRoutes
 
     @property
     def state(self) -> work_models.AttemptState:
         return work_models.AttemptState.DONE
 
-    def __post_init__(self) -> None:
-        if not self.attempt_id or not self.item_id or not self.terminal or self.user_input_required:
-            raise ValueError("a terminal continuation requires exact terminal flags")
-        if self.forbidden_routes != ("create-user-task", "wake-user-task", "return-ownership-to-parent"):
-            raise ValueError("an attempt continuation requires the exact forbidden routes")
 
-
-class CancelledAttemptContinuation(
-    TerminalAttemptContinuation, tag="dropped", tag_field="state", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class CancelledAttemptContinuation(TerminalAttemptContinuation):
     """Terminal retained attempt whose parent was dropped, without a completion claim."""
 
 
-class SupersededAttemptContinuation(
-    TerminalAttemptContinuation, tag="superseded", tag_field="state", frozen=True, forbid_unknown_fields=True
-):
+@dataclass(frozen=True, slots=True)
+class SupersededAttemptContinuation(TerminalAttemptContinuation):
     """Terminal retained attempt whose work moved to a replacement item."""
 
 
-class NonterminalAttemptContinuationBase(AttemptContinuationIdentity, frozen=True, forbid_unknown_fields=True):
+@dataclass(frozen=True, slots=True)
+class NonterminalAttemptContinuationBase[OperationT, ActionT]:
+    """One live state's continuation: its next operation and legal actions admit only that state's members.
+
+    Its single producer selects the next operation from the legal actions it projects, so the selected action is one
+    of them and the actions are unique.
+    """
+
+    schema: Literal["pinboard-attempt-continuation/v2"]
+    attempt_id: str
+    item_id: str
+    revision: int
     owner_task_id: str
-    terminal: bool
-    user_input_required: bool
-    next_operation: NonterminalContinuationOperation
-    legal_actions: tuple[ContinuationActionIdentity, ...]
-    forbidden_routes: tuple[Literal["create-user-task", "wake-user-task", "return-ownership-to-parent"], ...]
+    terminal: Literal[False]
+    user_input_required: Literal[False]
+    next_operation: OperationT
+    legal_actions: tuple[ActionT, ...]
+    forbidden_routes: ForbiddenRoutes
     decision_batch: decision_batches.DecisionBatchView | None
 
-    def _validate_common(self) -> None:
-        """Check the continuation's identity and relationships among its projected facts."""
-        if (
-            not self.attempt_id
-            or not self.item_id
-            or self.terminal
-            or self.user_input_required
-            or not self.owner_task_id
-            or not self.legal_actions
-        ):
-            raise ValueError("a nonterminal continuation requires at least one legal action")
-        if self.forbidden_routes != ("create-user-task", "wake-user-task", "return-ownership-to-parent"):
-            raise ValueError("an attempt continuation requires the exact forbidden routes")
-        if len(set(self.legal_actions)) != len(self.legal_actions):
-            raise ValueError("continuation legal actions must be unique")
-        operation = self.next_operation
-        if isinstance(operation, ActionContinuation):
-            if operation.action not in self.legal_actions:
-                raise ValueError("continuation action must be one of its legal actions")
-        elif isinstance(operation, ReviewContinuation):
-            if operation.attempt_id != self.attempt_id or not operation.candidate_revision:
-                raise ValueError("review continuation must target its parent attempt and candidate")
-            review_actions = (
-                ContinuationActionIdentity("attempt", decision_models.ActionKind.ACCEPT_CHECKPOINT),
-                ContinuationActionIdentity("attempt", decision_models.ActionKind.COMPLETE),
-            )
-            if not any(action in self.legal_actions for action in review_actions):
-                raise ValueError("review continuation requires a matching checkpoint or completion action")
 
-
+@dataclass(frozen=True, slots=True)
 class ActiveAttemptContinuation(
-    NonterminalAttemptContinuationBase,
-    tag="active",
-    tag_field="state",
-    frozen=True,
-    forbid_unknown_fields=True,
+    NonterminalAttemptContinuationBase[ActiveActionContinuation, decision_models.ActiveAttemptLegalAction]
 ):
     @property
     def state(self) -> work_models.AttemptState:
         return work_models.AttemptState.ACTIVE
 
-    def __post_init__(self) -> None:
-        self._validate_common()
 
-
+@dataclass(frozen=True, slots=True)
 class ReviewAttemptContinuation(
-    NonterminalAttemptContinuationBase,
-    tag="review",
-    tag_field="state",
-    frozen=True,
-    forbid_unknown_fields=True,
+    NonterminalAttemptContinuationBase[ReviewContinuationOperation, decision_models.ReviewAttemptLegalAction]
 ):
     @property
     def state(self) -> work_models.AttemptState:
         return work_models.AttemptState.REVIEW
 
-    def __post_init__(self) -> None:
-        self._validate_common()
 
-
+@dataclass(frozen=True, slots=True)
 class PausedAttemptContinuation(
-    NonterminalAttemptContinuationBase,
-    tag="paused",
-    tag_field="state",
-    frozen=True,
-    forbid_unknown_fields=True,
+    NonterminalAttemptContinuationBase[HeldContinuationOperation, decision_models.PausedAttemptLegalAction]
 ):
     pause_reason: str | None
     """The human reason recorded by the current pause; null for a checkpoint pause or an unrecorded reason."""
@@ -607,16 +510,10 @@ class PausedAttemptContinuation(
     def state(self) -> work_models.AttemptState:
         return work_models.AttemptState.PAUSED
 
-    def __post_init__(self) -> None:
-        self._validate_common()
 
-
+@dataclass(frozen=True, slots=True)
 class BlockedAttemptContinuation(
-    NonterminalAttemptContinuationBase,
-    tag="blocked",
-    tag_field="state",
-    frozen=True,
-    forbid_unknown_fields=True,
+    NonterminalAttemptContinuationBase[HeldContinuationOperation, decision_models.BlockedAttemptLegalAction]
 ):
     unblocker: unblockers.UnblockerPayload
     """What the blocked attempt waits for: named items finishing, a human decision or an outside condition."""
@@ -624,9 +521,6 @@ class BlockedAttemptContinuation(
     @property
     def state(self) -> work_models.AttemptState:
         return work_models.AttemptState.BLOCKED
-
-    def __post_init__(self) -> None:
-        self._validate_common()
 
 
 type NonterminalAttemptContinuation = (

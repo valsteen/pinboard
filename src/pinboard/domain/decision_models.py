@@ -760,25 +760,43 @@ type Action = (
     | ConsolidateAction
     | ReportBlockerAction
 )
-# The actions a live attempt's projection can offer: each targets that attempt or its item, never the ledger.
-type LiveAttemptAction = (
-    AcceptCheckpointAction
-    | AcceptReviewAndContinueAction
+# The actions a live attempt's projection can offer while its item is in each live state. Each targets that attempt
+# or its item, never the ledger, and each union is the one owner of its state's action kinds.
+type ActiveAttemptLegalAction = (
+    ContinueAction
+    | DispatchAction
+    | RecordAmendmentAction
+    | RebindAttemptAction
+    | PauseAction
     | BlockAttemptAction
     | CompleteAction
-    | ContinueAction
-    | DispatchAction
-    | PauseAction
-    | RebindAttemptAction
-    | RefreshBaseAction
-    | RecordAmendmentAction
-    | ReturnForCorrectionAction
-    | ReviewCandidateAction
-    | CloseAction
     | RecordReplacementAction
-    | ResumeAction
     | RetainTemporarilyAction
     | ReviseWorkItemAction
+)
+type ReviewAttemptLegalAction = (
+    ReturnForCorrectionAction
+    | ReviewCandidateAction
+    | RefreshBaseAction
+    | AcceptCheckpointAction
+    | AcceptReviewAndContinueAction
+    | RecordAmendmentAction
+    | CompleteAction
+    | RecordReplacementAction
+    | RetainTemporarilyAction
+    | ReviseWorkItemAction
+)
+type PausedAttemptLegalAction = (
+    CompleteAction
+    | RebindAttemptAction
+    | RecordReplacementAction
+    | CloseAction
+    | RetainTemporarilyAction
+    | ReviseWorkItemAction
+    | ResumeAction
+)
+type BlockedAttemptLegalAction = (
+    RecordReplacementAction | CloseAction | RetainTemporarilyAction | ReviseWorkItemAction | ResumeAction
 )
 
 

@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, assert_never, overload
@@ -244,216 +244,237 @@ def _preparer_actions(snapshot: LedgerSnapshot, factory: ActionCapabilityFactory
 
 
 @dataclass(frozen=True, slots=True)
-class ProjectAttemptActionGroups:
-    attempt_actions: tuple[decision_models.LiveAttemptAction, ...]
-    item_actions: tuple[decision_models.LiveAttemptAction, ...]
+class ActiveAttemptActionGroups:
+    attempt_actions: tuple[decision_models.ActiveAttemptLegalAction, ...]
+    item_actions: tuple[decision_models.ActiveAttemptLegalAction, ...]
 
 
-def project_attempt_action_groups(  # noqa: C901, PLR0912 - one exhaustive live-attempt action projection
+@dataclass(frozen=True, slots=True)
+class ReviewAttemptActionGroups:
+    attempt_actions: tuple[decision_models.ReviewAttemptLegalAction, ...]
+    item_actions: tuple[decision_models.ReviewAttemptLegalAction, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PausedAttemptActionGroups:
+    attempt_actions: tuple[decision_models.PausedAttemptLegalAction, ...]
+    item_actions: tuple[decision_models.PausedAttemptLegalAction, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BlockedAttemptActionGroups:
+    attempt_actions: tuple[decision_models.BlockedAttemptLegalAction, ...]
+    item_actions: tuple[decision_models.BlockedAttemptLegalAction, ...]
+
+
+# Each live item state partitions the actions a live attempt's projection can offer.
+type ProjectAttemptActionGroups = (
+    ActiveAttemptActionGroups | ReviewAttemptActionGroups | PausedAttemptActionGroups | BlockedAttemptActionGroups
+)
+
+
+def _attempt_action[ActionT](
+    constructor: Callable[[decision_models.MutationActionCapability[AttemptId]], ActionT],
+    context: work_models.ProjectAttemptActionContext,
+    factory: ActionCapabilityFactory,
+    label: str,
+) -> ActionT:
+    return constructor(factory.make(context.attempt, label, context.attempt_subject_revision))
+
+
+def _item_action[ActionT](
+    constructor: Callable[[decision_models.MutationActionCapability[WorkItemId]], ActionT],
+    context: work_models.ProjectAttemptActionContext,
+    factory: ActionCapabilityFactory,
+    label: str,
+) -> ActionT:
+    return constructor(factory.make(context.work_item_id, label, context.item_subject_revision))
+
+
+def _completion_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory, *, current: bool
+) -> tuple[decision_models.CompleteAction, ...]:
+    if not current:
+        return ()
+    label = f"Complete {context.work_item_id} with the human's decision and exact review evidence"
+    return (_attempt_action(decision_models.CompleteAction, context, factory, label),)
+
+
+def _replacement_pending(context: work_models.ProjectAttemptActionContext) -> bool:
+    return context.current_replacement_revision is not None and not context.replacement_resolved
+
+
+def _record_replacement_action(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory
+) -> decision_models.RecordReplacementAction:
+    return _item_action(
+        decision_models.RecordReplacementAction,
+        context,
+        factory,
+        f"Record or withdraw a planned replacement for {context.work_item_id}",
+    )
+
+
+def _supersede_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory
+) -> tuple[decision_models.CloseAction, ...]:
+    if not _replacement_pending(context):
+        return ()
+    label = f"Close {context.work_item_id} as superseded"
+    return (_item_action(decision_models.CloseAction, context, factory, label),)
+
+
+def _retain_and_revise_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory
+) -> tuple[decision_models.RetainTemporarilyAction | decision_models.ReviseWorkItemAction, ...]:
+    actions: list[decision_models.RetainTemporarilyAction | decision_models.ReviseWorkItemAction] = []
+    if _replacement_pending(context):
+        label = f"Accept the temporary replacement cost for {context.work_item_id}"
+        actions.append(_item_action(decision_models.RetainTemporarilyAction, context, factory, label))
+    if context.revision_available:
+        label = f"Revise the accepted definition for {context.work_item_id}"
+        actions.append(_item_action(decision_models.ReviseWorkItemAction, context, factory, label))
+    return tuple(actions)
+
+
+def _resume_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory
+) -> tuple[decision_models.ResumeAction, ...]:
+    if not work_models.resume_available(context.unsatisfied_dependencies, context.replacement_resolved):
+        return ()
+    label = f"Return {context.work_item_id} to active"
+    return (_item_action(decision_models.ResumeAction, context, factory, label),)
+
+
+def _active_attempt_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory, *, current: bool
+) -> tuple[decision_models.ActiveAttemptLegalAction, ...]:
+    item = context.work_item_id
+    current_actions: tuple[decision_models.ActiveAttemptLegalAction, ...] = (
+        (
+            _attempt_action(decision_models.ContinueAction, context, factory, f"Continue {item}"),
+            _attempt_action(decision_models.DispatchAction, context, factory, f"Prepare a worker launch for {item}"),
+            _attempt_action(
+                decision_models.RecordAmendmentAction,
+                context,
+                factory,
+                f"Record a human-approved amendment for {item}",
+            ),
+        )
+        if current
+        else ()
+    )
+    return (
+        *current_actions,
+        _attempt_action(
+            decision_models.RebindAttemptAction,
+            context,
+            factory,
+            f"Rebind the accepted scope and Git baseline for {item}",
+        ),
+        _attempt_action(decision_models.PauseAction, context, factory, f"Pause and preserve {item}"),
+        _attempt_action(decision_models.BlockAttemptAction, context, factory, f"Block active attempt for {item}"),
+        *_completion_actions(context, factory, current=current),
+    )
+
+
+def _review_attempt_actions(
+    context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory, *, current: bool
+) -> tuple[decision_models.ReviewAttemptLegalAction, ...]:
+    item = context.work_item_id
+    actions: list[decision_models.ReviewAttemptLegalAction] = [
+        _attempt_action(decision_models.ReturnForCorrectionAction, context, factory, f"Return {item} for correction")
+    ]
+    if current:
+        record = context.attempt_record
+        if record is not None and record.protected_candidate_revision is not None:
+            actions.extend(
+                (
+                    _attempt_action(
+                        decision_models.ReviewCandidateAction,
+                        context,
+                        factory,
+                        f"Read candidate-review instructions for {item}",
+                    ),
+                    _attempt_action(
+                        decision_models.RefreshBaseAction,
+                        context,
+                        factory,
+                        f"Refresh base revision and candidate for {item}",
+                    ),
+                )
+            )
+        actions.append(
+            _attempt_action(decision_models.AcceptCheckpointAction, context, factory, f"Accept a checkpoint for {item}")
+        )
+        if record is not None and record.state == work_models.AttemptState.REVIEW:
+            actions.append(
+                _attempt_action(
+                    decision_models.AcceptReviewAndContinueAction,
+                    context,
+                    factory,
+                    f"Accept the review and continue {item}",
+                )
+            )
+        actions.append(
+            _attempt_action(
+                decision_models.RecordAmendmentAction,
+                context,
+                factory,
+                f"Record a human-approved amendment for {item} and return it to active",
+            )
+        )
+    return (*actions, *_completion_actions(context, factory, current=current))
+
+
+def project_attempt_action_groups(
     context: work_models.ProjectAttemptActionContext,
     factory: ActionCapabilityFactory,
 ) -> ProjectAttemptActionGroups:
-    """Decide the ordered project actions associated with one live attempt."""
+    """Decide the ordered project actions associated with one live attempt, partitioned by its item's state."""
 
-    attempt_actions: list[decision_models.LiveAttemptAction] = []
-    stale = _context_definition_stale(context)
+    current = not _context_definition_stale(context) and context.replacement_resolved
+    record_replacement = _record_replacement_action(context, factory)
     match context.item_state:
         case work_models.WorkState.ACTIVE:
-            if not stale and context.replacement_resolved:
-                attempt_actions.extend(
-                    (
-                        decision_models.ContinueAction(
-                            factory.make(
-                                context.attempt, f"Continue {context.work_item_id}", context.attempt_subject_revision
-                            )
-                        ),
-                        decision_models.DispatchAction(
-                            factory.make(
-                                context.attempt,
-                                f"Prepare a worker launch for {context.work_item_id}",
-                                context.attempt_subject_revision,
-                            )
-                        ),
-                        decision_models.RecordAmendmentAction(
-                            factory.make(
-                                context.attempt,
-                                f"Record a human-approved amendment for {context.work_item_id}",
-                                context.attempt_subject_revision,
-                            )
-                        ),
-                    )
-                )
-            attempt_actions.extend(
-                (
-                    decision_models.RebindAttemptAction(
-                        factory.make(
-                            context.attempt,
-                            f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
-                            context.attempt_subject_revision,
-                        )
-                    ),
-                    decision_models.PauseAction(
-                        factory.make(
-                            context.attempt,
-                            f"Pause and preserve {context.work_item_id}",
-                            context.attempt_subject_revision,
-                        )
-                    ),
-                    decision_models.BlockAttemptAction(
-                        factory.make(
-                            context.attempt,
-                            f"Block active attempt for {context.work_item_id}",
-                            context.attempt_subject_revision,
-                        )
-                    ),
-                )
+            return ActiveAttemptActionGroups(
+                _active_attempt_actions(context, factory, current=current),
+                (record_replacement, *_retain_and_revise_actions(context, factory)),
             )
         case work_models.WorkState.REVIEW:
-            attempt_actions.append(
-                decision_models.ReturnForCorrectionAction(
-                    factory.make(
-                        context.attempt,
-                        f"Return {context.work_item_id} for correction",
-                        context.attempt_subject_revision,
-                    )
-                )
+            return ReviewAttemptActionGroups(
+                _review_attempt_actions(context, factory, current=current),
+                (record_replacement, *_retain_and_revise_actions(context, factory)),
             )
-            if not stale and context.replacement_resolved:
-                if (
-                    context.attempt_record is not None
-                    and context.attempt_record.protected_candidate_revision is not None
-                ):
-                    attempt_actions.extend(
-                        (
-                            decision_models.ReviewCandidateAction(
-                                factory.make(
-                                    context.attempt,
-                                    f"Read candidate-review instructions for {context.work_item_id}",
-                                    context.attempt_subject_revision,
-                                )
-                            ),
-                            decision_models.RefreshBaseAction(
-                                factory.make(
-                                    context.attempt,
-                                    f"Refresh base revision and candidate for {context.work_item_id}",
-                                    context.attempt_subject_revision,
-                                )
-                            ),
-                        )
-                    )
-                attempt_actions.append(
-                    decision_models.AcceptCheckpointAction(
-                        factory.make(
-                            context.attempt,
-                            f"Accept a checkpoint for {context.work_item_id}",
-                            context.attempt_subject_revision,
-                        )
-                    )
-                )
-                if (
-                    context.attempt_record is not None
-                    and context.attempt_record.state == work_models.AttemptState.REVIEW
-                ):
-                    attempt_actions.append(
-                        decision_models.AcceptReviewAndContinueAction(
-                            factory.make(
-                                context.attempt,
-                                f"Accept the review and continue {context.work_item_id}",
-                                context.attempt_subject_revision,
-                            )
-                        )
-                    )
-                attempt_actions.append(
-                    decision_models.RecordAmendmentAction(
-                        factory.make(
-                            context.attempt,
-                            f"Record a human-approved amendment for {context.work_item_id} and return it to active",
-                            context.attempt_subject_revision,
-                        )
-                    )
-                )
-        case work_models.WorkState.PAUSED | work_models.WorkState.BLOCKED:
-            pass
+        case work_models.WorkState.PAUSED:
+            rebind = _attempt_action(
+                decision_models.RebindAttemptAction,
+                context,
+                factory,
+                f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
+            )
+            return PausedAttemptActionGroups(
+                _completion_actions(context, factory, current=current),
+                (
+                    record_replacement,
+                    *_supersede_actions(context, factory),
+                    *_retain_and_revise_actions(context, factory),
+                    rebind,
+                    *_resume_actions(context, factory),
+                ),
+            )
+        case work_models.WorkState.BLOCKED:
+            return BlockedAttemptActionGroups(
+                (),
+                (
+                    record_replacement,
+                    *_supersede_actions(context, factory),
+                    *_retain_and_revise_actions(context, factory),
+                    *_resume_actions(context, factory),
+                ),
+            )
         case _ as unreachable:
             assert_never(unreachable)
-    if (
-        context.item_state in {work_models.WorkState.ACTIVE, work_models.WorkState.PAUSED, work_models.WorkState.REVIEW}
-        and not stale
-        and context.replacement_resolved
-    ):
-        label = f"Complete {context.work_item_id} with the human's decision and exact review evidence"
-        attempt_actions.append(
-            decision_models.CompleteAction(factory.make(context.attempt, label, context.attempt_subject_revision))
-        )
-
-    item_actions: list[decision_models.LiveAttemptAction] = [
-        decision_models.RecordReplacementAction(
-            factory.make(
-                context.work_item_id,
-                f"Record or withdraw a planned replacement for {context.work_item_id}",
-                context.item_subject_revision,
-            )
-        )
-    ]
-    if context.current_replacement_revision is not None and not context.replacement_resolved:
-        if context.item_state in {work_models.WorkState.PAUSED, work_models.WorkState.BLOCKED}:
-            item_actions.append(
-                decision_models.CloseAction(
-                    factory.make(
-                        context.work_item_id,
-                        f"Close {context.work_item_id} as superseded",
-                        context.item_subject_revision,
-                    )
-                )
-            )
-        item_actions.append(
-            decision_models.RetainTemporarilyAction(
-                factory.make(
-                    context.work_item_id,
-                    f"Accept the temporary replacement cost for {context.work_item_id}",
-                    context.item_subject_revision,
-                )
-            )
-        )
-    if context.revision_available:
-        item_actions.append(
-            decision_models.ReviseWorkItemAction(
-                factory.make(
-                    context.work_item_id,
-                    f"Revise the accepted definition for {context.work_item_id}",
-                    context.item_subject_revision,
-                )
-            )
-        )
-    if context.item_state == work_models.WorkState.PAUSED:
-        item_actions.append(
-            decision_models.RebindAttemptAction(
-                factory.make(
-                    context.attempt,
-                    f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
-                    context.attempt_subject_revision,
-                )
-            )
-        )
-        if work_models.resume_available(context.unsatisfied_dependencies, context.replacement_resolved):
-            item_actions.append(
-                decision_models.ResumeAction(
-                    factory.make(
-                        context.work_item_id, f"Return {context.work_item_id} to active", context.item_subject_revision
-                    )
-                )
-            )
-    elif context.item_state == work_models.WorkState.BLOCKED and work_models.resume_available(
-        context.unsatisfied_dependencies, context.replacement_resolved
-    ):
-        item_actions.append(
-            decision_models.ResumeAction(
-                factory.make(
-                    context.work_item_id, f"Return {context.work_item_id} to active", context.item_subject_revision
-                )
-            )
-        )
-    return ProjectAttemptActionGroups(tuple(attempt_actions), tuple(item_actions))
 
 
 def _project_attempt_context(

@@ -71,7 +71,7 @@ known-first-party = ["pinboard", "tests", "evals"]
 
 [tool.pyrefly]
 python-version = "3.15"
-project-includes = ["src", "tests", "docs/how_it_works", "scripts/check_duplication.py", "scripts/check_raising_arms.py", "scripts/verify.py", "evals"]
+project-includes = ["src", "tests", "docs/how_it_works", "scripts/check_duplication.py", "scripts/check_contract_post_init.py", "scripts/check_raising_arms.py", "scripts/verify.py", "evals"]
 search-path = ["."]
 preset = "strict"
 min-severity = "warn"
@@ -109,7 +109,7 @@ python-version = "3.15"
 project = "uv"
 
 [tool.ty.src]
-include = ["src", "tests", "docs/how_it_works", "scripts/check_duplication.py", "scripts/check_raising_arms.py", "scripts/verify.py", "evals"]
+include = ["src", "tests", "docs/how_it_works", "scripts/check_duplication.py", "scripts/check_contract_post_init.py", "scripts/check_raising_arms.py", "scripts/verify.py", "evals"]
 respect-ignore-files = false
 
 [tool.ty.rules]

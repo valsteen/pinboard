@@ -12,10 +12,6 @@ from pinboard.application import action_models, dispatch_models
 from pinboard.domain import decision_models
 from pinboard.domain.errors import DecisionFailureCode
 from pinboard.mcp.contracts import (
-    _ACTIVE_CONTINUATION_ACTION_KINDS,
-    _BLOCKED_CONTINUATION_ACTION_KINDS,
-    _PAUSED_CONTINUATION_ACTION_KINDS,
-    _REVIEW_CONTINUATION_ACTION_KINDS,
     ActionsEnvelope,
     BriefPublishRequest,
     DispatchRequest,
@@ -442,143 +438,6 @@ def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> No
                 required.remove("local_cleanup")
 
 
-def _relative_action(kind: decision_models.ActionKind) -> dict[str, JsonSchemaValue]:
-    target = decision_models.action_semantics(kind).subject_kind.value
-    if target not in {"attempt", "item"}:
-        raise ValueError(f"Action kind '{kind.value}' cannot appear in an attempt continuation.")
-    return {
-        "allOf": [
-            {"$ref": "#/$defs/RelativeActionIdentity"},
-            {
-                "properties": {
-                    "target": {"const": target},
-                    "action_kind": {"const": kind.value},
-                }
-            },
-        ]
-    }
-
-
-def _apply_relative_action_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
-    definition = definitions.get("RelativeActionIdentity")
-    if not isinstance(definition, dict):
-        return
-    definition["oneOf"] = [
-        {
-            "properties": {
-                "target": {"const": semantics.subject_kind.value},
-                "action_kind": {"const": kind.value},
-            }
-        }
-        for kind in decision_models.ActionKind
-        if (semantics := decision_models.action_semantics(kind)).subject_kind
-        in {decision_models.ActionSubjectKind.ATTEMPT, decision_models.ActionSubjectKind.ITEM}
-    ]
-
-
-def _action_continuation(kind: decision_models.ActionKind) -> dict[str, JsonSchemaValue]:
-    return {
-        "allOf": [
-            {"$ref": "#/$defs/ContinuationAction"},
-            {
-                "properties": {
-                    "action": _relative_action(kind),
-                }
-            },
-        ]
-    }
-
-
-def _forbidden_routes_constraint() -> dict[str, JsonSchemaValue]:
-    values = ("create-user-task", "wake-user-task", "return-ownership-to-parent")
-    return {
-        "type": "array",
-        "prefixItems": [{"const": value} for value in values],
-        "minItems": len(values),
-        "maxItems": len(values),
-    }
-
-
-def _apply_attempt_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
-    for name in ("TerminalAttemptContinuation", "CancelledAttemptContinuation", "SupersededAttemptContinuation"):
-        terminal = definitions.get(name)
-        terminal_properties = terminal.get("properties") if isinstance(terminal, dict) else None
-        if isinstance(terminal_properties, dict):
-            terminal_properties["terminal"] = {"type": "boolean", "const": True}
-            terminal_properties["user_input_required"] = {"type": "boolean", "const": False}
-            terminal_properties["forbidden_routes"] = _forbidden_routes_constraint()
-    continuation_constraints: tuple[
-        tuple[
-            str,
-            tuple[dict[str, JsonSchemaValue], ...],
-            tuple[decision_models.ActionKind, ...],
-        ],
-        ...,
-    ] = (
-        (
-            "ActiveAttemptContinuation",
-            (
-                _action_continuation(decision_models.ActionKind.CONTINUE),
-                _action_continuation(decision_models.ActionKind.REBIND_ATTEMPT),
-                _action_continuation(decision_models.ActionKind.PAUSE),
-                _action_continuation(decision_models.ActionKind.COMPLETE),
-            ),
-            _ACTIVE_CONTINUATION_ACTION_KINDS,
-        ),
-        (
-            "ReviewAttemptContinuation",
-            (
-                {"$ref": "#/$defs/ContinuationReview"},
-                {"$ref": "#/$defs/ContinuationReconcileRepository"},
-                {"$ref": "#/$defs/ContinuationRefreshTarget"},
-                {"$ref": "#/$defs/ContinuationPermissionRecovery"},
-                {"$ref": "#/$defs/ContinuationRepositoryDisposition"},
-                {"$ref": "#/$defs/ContinuationCommitThenReinspect"},
-                {"$ref": "#/$defs/ContinuationRepositoryCleanup"},
-                _action_continuation(decision_models.ActionKind.COMPLETE),
-                _action_continuation(decision_models.ActionKind.RETURN_FOR_CORRECTION),
-                _action_continuation(decision_models.ActionKind.REVIEW_CANDIDATE),
-            ),
-            _REVIEW_CONTINUATION_ACTION_KINDS,
-        ),
-        (
-            "PausedAttemptContinuation",
-            (
-                {"$ref": "#/$defs/ContinuationDependencies"},
-                _action_continuation(decision_models.ActionKind.RESUME),
-                _action_continuation(decision_models.ActionKind.CLOSE),
-            ),
-            _PAUSED_CONTINUATION_ACTION_KINDS,
-        ),
-        (
-            "BlockedAttemptContinuation",
-            (
-                {"$ref": "#/$defs/ContinuationDependencies"},
-                _action_continuation(decision_models.ActionKind.RESUME),
-                _action_continuation(decision_models.ActionKind.CLOSE),
-            ),
-            _BLOCKED_CONTINUATION_ACTION_KINDS,
-        ),
-    )
-    for definition_name, next_operations, legal_action_kinds in continuation_constraints:
-        definition = definitions.get(definition_name)
-        if not isinstance(definition, dict):
-            continue
-        properties = definition.get("properties")
-        if isinstance(properties, dict):
-            properties["terminal"] = {"type": "boolean", "const": False}
-            properties["user_input_required"] = {"type": "boolean", "const": False}
-            properties["owner_task_id"] = {"type": "string", "minLength": 1}
-            properties["legal_actions"] = {
-                "type": "array",
-                "minItems": 1,
-                "uniqueItems": True,
-                "items": {"anyOf": [_relative_action(kind) for kind in legal_action_kinds]},
-            }
-            properties["forbidden_routes"] = _forbidden_routes_constraint()
-            properties["next_operation"] = {"anyOf": list(next_operations)}
-
-
 def _apply_job_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
     publication_sets = (
         (),
@@ -668,8 +527,6 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
     _apply_result_state_constraints(definitions, boundary_types)
     _apply_action_constraints(definitions)
     _apply_transition_constraints(definitions)
-    _apply_relative_action_constraints(definitions)
-    _apply_attempt_constraints(definitions)
     _apply_job_constraints(definitions)
     restore = definitions.get("CandidateRestoreReady")
     if isinstance(restore, dict):

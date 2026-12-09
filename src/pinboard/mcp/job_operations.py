@@ -291,9 +291,9 @@ def _job_failure(
                 case PublishedFailureDetails(changed_surfaces=surfaces):
                     return _job_failed_after_publication(evidence, failure.code.value, message, surfaces)
                 case FailureDetails(retry=retry):
-                    return _job_rejected(evidence, failure.code.value, message, retry)
+                    return _job_rejected(evidence, failure.code, message, retry)
                 case None:
-                    return _job_rejected(evidence, failure.code.value, message, RetryDisposition.CORRECT_INPUT)
+                    return _job_rejected(evidence, failure.code, message, RetryDisposition.CORRECT_INPUT)
                 case _ as unreachable:
                     assert_never(unreachable)
         case _ as unreachable:
@@ -392,38 +392,23 @@ def _job_infrastructure_failure(
     )
 
 
-def _job_rejected(evidence: _JobFailureEvidence, code: str, message: str, retry: RetryDisposition) -> _JobResult:
-    if evidence.schema == "pinboard-mcp-dispatch-result/v1":
+def _job_rejected(
+    evidence: _JobFailureEvidence,
+    code: DecisionFailureCode | dispatch_operations.DispatchErrorCode,
+    message: str,
+    retry: RetryDisposition,
+) -> _JobResult:
+    """Reject without effect; only dispatch reports dispatch codes, as the `_job_failure` overloads declare."""
+    aftermath = (message, False, "unchanged", retry, (), evidence.observed, evidence.mismatches)
+    if evidence.schema == "pinboard-mcp-review-job-result/v2" and isinstance(code, DecisionFailureCode):
         return execution.TypedOperationResult(
-            contracts.DispatchRejected(
-                evidence.schema,
-                "rejected",
-                evidence.attempt_id,
-                code,
-                message,
-                False,
-                "unchanged",
-                retry,
-                (),
-                evidence.observed,
-                evidence.mismatches,
-            ),
+            contracts.ReviewJobRejected(evidence.schema, "rejected", evidence.attempt_id, code, *aftermath),
             "rejected",
             None,
         )
     return execution.TypedOperationResult(
-        contracts.ReviewJobRejected(
-            evidence.schema,
-            "rejected",
-            evidence.attempt_id,
-            code,
-            message,
-            False,
-            "unchanged",
-            retry,
-            (),
-            evidence.observed,
-            evidence.mismatches,
+        contracts.DispatchRejected(
+            "pinboard-mcp-dispatch-result/v1", "rejected", evidence.attempt_id, code.value, *aftermath
         ),
         "rejected",
         None,
@@ -499,7 +484,7 @@ def _record_ready_review(
         if surfaces
         else None
     )
-    result = contracts.CandidateReviewRecorded(
+    review = (
         schema,
         "recorded",
         choice.attempt_id,
@@ -514,15 +499,19 @@ def _record_ready_review(
         query_models.ready_reviewed_merge_readiness(
             choice.candidate_revision, recorded.base_revision, recorded.checkpoint_disposition
         ),
-        bool(surfaces),
-        "committed" if surfaces else "unchanged",
-        "do-not-retry" if surfaces else "safe-to-repeat",
+    )
+    if not surfaces:
+        unchanged = contracts.CandidateReviewRecordedUnchanged(*review, False, "unchanged", "safe-to-repeat", (), None)
+        return execution.TypedOperationResult(unchanged, "unchanged", str(reference.accepted_revision))
+    result = contracts.CandidateReviewRecorded(
+        *review,
+        True,
+        "committed",
+        "do-not-retry",
         surfaces,
         None if warning is None else contracts.WarningResult(warning.message, warning.repair),
     )
-    return execution.TypedOperationResult(
-        result, "committed" if surfaces else "unchanged", str(reference.accepted_revision)
-    )
+    return execution.TypedOperationResult(result, "committed", str(reference.accepted_revision))
 
 
 def _review_round_selection(choice: contracts.ReviewLaunchChoice) -> review_operations.ReviewRoundSelection:
@@ -728,8 +717,7 @@ def _dispatch_job(
         ):
             return _dispatch_publication_failure(request.project_root, durable, store, schema, attempt_id, readiness)
         surfaces = _job_publication_surfaces(readiness.changed_surfaces)
-        view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
-        result = contracts.ReplacementReadinessReady(
+        readiness_facts = (
             schema,
             "replacement-ready",
             attempt_id,
@@ -739,15 +727,18 @@ def _dispatch_job(
             common._review_evidence_reference(readiness.ready_review),
             f"Protect current candidate {readiness.candidate} using your own attempt authority, then commission a full candidate review "
             "against the replacement brief, retaining every prior finding. Obtain a new current return before correction dispatch.",
-            bool(surfaces),
-            "committed" if surfaces else "unchanged",
-            "do-not-retry" if surfaces else "safe-to-repeat",
-            surfaces,
-            view_warning,
         )
-        return execution.TypedOperationResult(
-            result, "committed" if surfaces else "unchanged", str(readiness.ready_review.accepted_revision)
+        accepted_revision = str(readiness.ready_review.accepted_revision)
+        if not surfaces:
+            unchanged = contracts.ReplacementReadinessUnchanged(
+                *readiness_facts, False, "unchanged", "safe-to-repeat", (), None
+            )
+            return execution.TypedOperationResult(unchanged, "unchanged", accepted_revision)
+        view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+        result = contracts.ReplacementReadinessReady(
+            *readiness_facts, True, "committed", "do-not-retry", surfaces, view_warning
         )
+        return execution.TypedOperationResult(result, "committed", accepted_revision)
     choice = prepared.request
     publication = dispatch_operations.prepare_dispatch(
         store,
@@ -762,8 +753,7 @@ def _dispatch_job(
     if isinstance(publication, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
         return _dispatch_publication_failure(request.project_root, durable, store, schema, attempt_id, publication)
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
-    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
-    result = contracts.DispatchReady(
+    launch = (
         "ready",
         publication.reference,
         _mcp_launch_envelope(
@@ -777,18 +767,15 @@ def _dispatch_job(
             choice.environment.background,
         ),
         instructions.native_document("recovery-launch"),
-        bool(surfaces),
-        "committed" if surfaces else "unchanged",
-        "do-not-retry" if surfaces else "safe-to-repeat",
-        surfaces,
-        view_warning,
-        schema,
-        attempt_id,
-        choice.checkpoint_id,
     )
-    return execution.TypedOperationResult(
-        result, "committed" if surfaces else "unchanged", str(publication.reference.accepted_revision)
-    )
+    subject = (schema, attempt_id, choice.checkpoint_id)
+    accepted_revision = str(publication.reference.accepted_revision)
+    if not surfaces:
+        unchanged = contracts.DispatchReadyUnchanged(*launch, False, "unchanged", "safe-to-repeat", (), None, *subject)
+        return execution.TypedOperationResult(unchanged, "unchanged", accepted_revision)
+    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+    result = contracts.DispatchReady(*launch, True, "committed", "do-not-retry", surfaces, view_warning, *subject)
+    return execution.TypedOperationResult(result, "committed", accepted_revision)
 
 
 def _landing_review_rejected(
@@ -930,7 +917,6 @@ def _landing_review_job(
                     str(source_checkout), str(durable.work_root), schema, choice.attempt_id, publication, None
                 )
             surfaces = _job_publication_surfaces(publication.changed_surfaces)
-            effect = "committed" if surfaces else "unchanged"
             launch = _mcp_launch_envelope(
                 source_checkout,
                 durable.work_root,
@@ -941,23 +927,35 @@ def _landing_review_job(
                 choice.runtime,
                 choice.background,
             )
+            commission = (
+                schema,
+                "landing-difference-commissioned",
+                subject,
+                observation.target_revision,
+                observation.target_depths,
+                publication.reference,
+                launch,
+            )
+            prompt_revision = str(publication.reference.accepted_revision)
+            if not surfaces:
+                return execution.TypedOperationResult(
+                    contracts.LandingDifferenceCommissionedUnchanged(
+                        *commission, False, "unchanged", "safe-to-repeat", (), None
+                    ),
+                    "unchanged",
+                    prompt_revision,
+                )
             return execution.TypedOperationResult(
                 contracts.LandingDifferenceCommissioned(
-                    schema,
-                    "landing-difference-commissioned",
-                    subject,
-                    observation.target_revision,
-                    observation.target_depths,
-                    publication.reference,
-                    launch,
-                    bool(surfaces),
-                    effect,
-                    "do-not-retry" if surfaces else "safe-to-repeat",
+                    *commission,
+                    True,
+                    "committed",
+                    "do-not-retry",
                     surfaces,
                     _job_publication_warning(durable, store, surfaces, now),
                 ),
-                effect,
-                str(publication.reference.accepted_revision),
+                "committed",
+                prompt_revision,
             )
         case contracts.RecordLandingDifferenceChoice(review=review):
             if (
@@ -998,24 +996,34 @@ def _landing_review_job(
                 )
             surfaces = _job_publication_surfaces(accepted_publication_surfaces(accepted))
             reference = accepted.reference
-            effect = "committed" if surfaces else "unchanged"
+            record = (
+                schema,
+                "landing-difference-recorded",
+                int(reference.artifact_ref_id),
+                reference.selector,
+                reference.content_sha256,
+                subject,
+                observation.target_revision,
+                observation.target_depths,
+            )
+            if not surfaces:
+                return execution.TypedOperationResult(
+                    contracts.LandingDifferenceRecordedUnchanged(
+                        *record, False, "unchanged", "safe-to-repeat", (), None
+                    ),
+                    "unchanged",
+                    str(reference.accepted_revision),
+                )
             return execution.TypedOperationResult(
                 contracts.LandingDifferenceRecorded(
-                    schema,
-                    "landing-difference-recorded",
-                    int(reference.artifact_ref_id),
-                    reference.selector,
-                    reference.content_sha256,
-                    subject,
-                    observation.target_revision,
-                    observation.target_depths,
-                    bool(surfaces),
-                    effect,
-                    "do-not-retry" if surfaces else "safe-to-repeat",
+                    *record,
+                    True,
+                    "committed",
+                    "do-not-retry",
                     surfaces,
                     _job_publication_warning(durable, store, surfaces, now),
                 ),
-                effect,
+                "committed",
                 str(reference.accepted_revision),
             )
         case _ as unreachable:
@@ -1024,7 +1032,7 @@ def _landing_review_job(
 
 def _review_job(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
-) -> execution.TypedOperationResult[contracts.ReviewJobResult] | execution.ResultProjectionFailure:
+) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     token.checkpoint()
     schema = "pinboard-mcp-review-job-result/v2"
     try:
@@ -1090,39 +1098,28 @@ def _review_job(
     reference = prepared.brief_reference
     brief = prepared.brief
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
-    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
-    classification: Literal["committed", "unchanged"] = "committed" if surfaces else "unchanged"
     commit_reference = str(publication.reference.accepted_revision)
-    launch = _mcp_launch_envelope(
-        source_checkout,
-        durable.work_root,
-        "reviewer",
-        choice.attempt_id,
-        publication,
-        None,
-        choice.runtime,
-        choice.background,
-    )
-    launch_recovery = instructions.native_document("recovery-launch")
-    try:
-        owner_task_id = msgspec.convert(brief.owner_task_id, type=contracts.RuntimeIdentity, strict=True)
-    except msgspec.ValidationError as error:
-        return execution.ResultProjectionFailure(error, classification, commit_reference)
-    result = contracts.ReviewJobReady(
+    launch = (
         "ready",
         publication.reference,
-        launch,
-        launch_recovery,
-        bool(surfaces),
-        classification,
-        "do-not-retry" if surfaces else "safe-to-repeat",
-        surfaces,
-        view_warning,
+        _mcp_launch_envelope(
+            source_checkout,
+            durable.work_root,
+            "reviewer",
+            choice.attempt_id,
+            publication,
+            None,
+            choice.runtime,
+            choice.background,
+        ),
+        instructions.native_document("recovery-launch"),
+    )
+    commission = (
         schema,
         choice.attempt_id,
         choice.candidate_revision,
         recovery,
-        owner_task_id,
+        brief.owner_task_id,
         str(durable.work_root / reference.selector),
         reference.content_sha256,
         brief.accepted_scope.revision,
@@ -1154,7 +1151,14 @@ def _review_job(
             ),
         ),
     )
-    return execution.TypedOperationResult(result, classification, commit_reference)
+    if not surfaces:
+        unchanged = contracts.ReviewJobReadyUnchanged(
+            *launch, False, "unchanged", "safe-to-repeat", (), None, *commission
+        )
+        return execution.TypedOperationResult(unchanged, "unchanged", commit_reference)
+    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+    result = contracts.ReviewJobReady(*launch, True, "committed", "do-not-retry", surfaces, view_warning, *commission)
+    return execution.TypedOperationResult(result, "committed", commit_reference)
 
 
 def _observation_rejected(
@@ -1340,18 +1344,12 @@ def _candidate_restore(
             "rejected",
             None,
         )
-    result = contracts.CandidateRestoreReady(
-        schema,
-        "restored",
-        request.attempt_id,
-        restored.candidate,
-        str(source_checkout),
-        restored.changed,
-        "committed" if restored.changed else "unchanged",
-        "do-not-retry" if restored.changed else "safe-to-repeat",
-        ("source-checkout",) if restored.changed else (),
-    )
-    return execution.TypedOperationResult(result, "committed" if restored.changed else "unchanged", None)
+    restoration = (schema, "restored", request.attempt_id, restored.candidate, str(source_checkout))
+    if not restored.changed:
+        unchanged = contracts.CandidateRestoreUnchanged(*restoration, False, "unchanged", "safe-to-repeat", ())
+        return execution.TypedOperationResult(unchanged, "unchanged", None)
+    result = contracts.CandidateRestoreReady(*restoration, True, "committed", "do-not-retry", ("source-checkout",))
+    return execution.TypedOperationResult(result, "committed", None)
 
 
 def _job_publication_warning(

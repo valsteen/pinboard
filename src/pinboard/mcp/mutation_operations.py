@@ -216,7 +216,7 @@ def _brief_decode_failure(
             contracts.BriefContractStarterInvocation(
                 tool_names.BRIEF_CONTRACT_TOOL,
                 contracts.BriefContractStarterEnvelope(
-                    contracts.BriefContractStarterRequest(project_root, work_root, "cross-boundary")
+                    contracts.CrossBoundaryStarterRequest(project_root, work_root, "cross-boundary")
                 ),
             ),
         ),
@@ -1092,25 +1092,43 @@ def _apply_transition(
             local_cleanup=cleanup,
         )
         return execution.TypedOperationResult(result, "committed-warning", str(revision))
-    return execution.TypedOperationResult(
-        contracts.TransitionCommitted(
-            schema=schema,
-            status="committed" if warning is None else "committed-with-warning",
-            action_id=identity,
-            committed_revision=revision,
-            history_id=history_id,
-            state_changed=True,
-            effect="committed",
-            retry="do-not-retry",
-            changed_surfaces=changed_surfaces,
-            continuation=cleanup_continuation + continuation,
-            warning=None if warning is None else contracts.WarningResult(warning.message, warning.repair),
-            item_status=item_status,
-            local_cleanup=cleanup,
-        ),
-        "committed" if warning is None else "committed-warning",
-        str(revision),
+    return _transition_committed(
+        (identity, revision, history_id, True, "committed", "do-not-retry", changed_surfaces),
+        cleanup_continuation + continuation,
+        warning,
+        (item_status, cleanup),
     )
+
+
+def _transition_committed(
+    commit: tuple[
+        contracts.ActionIdentity,
+        int,
+        int,
+        Literal[True],
+        Literal["committed"],
+        Literal["do-not-retry"],
+        contracts.PublicationSurfaces | contracts.ReferenceSurfaces | contracts.LedgerSurface,
+    ],
+    continuation: str,
+    warning: ViewWarning | None,
+    status: tuple[query_models.ItemStatus, contracts.LocalCleanupPlanView | msgspec.UnsetType],
+) -> execution.TypedOperationResult[contracts.TransitionResult]:
+    """Select the committed record whose status names whether its generated views need repair."""
+    schema = "pinboard-mcp-transition-result/v1"
+    revision = str(commit[1])
+    if warning is None:
+        committed = contracts.TransitionCommitted(schema, "committed", *commit, continuation, None, *status)
+        return execution.TypedOperationResult(committed, "committed", revision)
+    warned = contracts.TransitionCommittedWithWarning(
+        schema,
+        "committed-with-warning",
+        *commit,
+        continuation,
+        contracts.WarningResult(warning.message, warning.repair),
+        *status,
+    )
+    return execution.TypedOperationResult(warned, "committed-warning", revision)
 
 
 def _nested_live_attempt_continuation(
@@ -1429,64 +1447,66 @@ def _committed_authority(
         now,
     ).warning
     revision = effect.receipt.project_revision
-    status: Literal["committed", "committed-with-warning"] = (
-        "committed" if warning is None else "committed-with-warning"
-    )
-    receipt: tuple[
-        Literal["committed", "committed-with-warning"],
-        int,
-        int,
-        Literal[True],
-        Literal["committed"],
-        Literal["do-not-retry"],
-        contracts.LedgerSurface,
-        contracts.WarningResult | None,
-    ] = (
-        status,
+    receipt: tuple[int, int, Literal[True], Literal["committed"], Literal["do-not-retry"], contracts.LedgerSurface] = (
         revision,
         int(effect.receipt.history_id),
         True,
         "committed",
         "do-not-retry",
         ("ledger",),
-        None if warning is None else contracts.WarningResult(warning.message, warning.repair),
     )
-    classification = "committed" if warning is None else "committed-warning"
+    warned = None if warning is None else contracts.WarningResult(warning.message, warning.repair)
     match committed:
-        case PreparationAuthorityMutationResult(authority=retained):
-            result = contracts.PreparationAuthorityCommitted(
+        case PreparationAuthorityMutationResult(authority=authority):
+            preparation = (
                 "pinboard-mcp-preparation-authority-result/v1",
-                retained.work_item_id,
-                retained.definition_revision,
-                retained.definition_digest,
-                retained.task_id,
-                retained.host_id,
-                retained.lease_id,
-                retained.generation,
-                retained.expires_at.isoformat(),
-                retained.status,
-                retained.acquired_at.isoformat(),
-                *receipt,
+                authority.work_item_id,
+                authority.definition_revision,
+                authority.definition_digest,
+                authority.task_id,
+                authority.host_id,
+                authority.lease_id,
+                authority.generation,
+                authority.expires_at.isoformat(),
+                authority.status,
+                authority.acquired_at.isoformat(),
             )
+            if warned is None:
+                return execution.TypedOperationResult[contracts.PreparationAuthorityResult](
+                    contracts.PreparationAuthorityCommitted(*preparation, "committed", *receipt, None),
+                    "committed",
+                    str(revision),
+                )
             return execution.TypedOperationResult[contracts.PreparationAuthorityResult](
-                result, classification, str(revision)
+                contracts.PreparationAuthorityCommittedWithWarning(
+                    *preparation, "committed-with-warning", *receipt, warned
+                ),
+                "committed-warning",
+                str(revision),
             )
-        case AttemptAuthorityMutationResult(authority=retained, work_item_id=item_id):
-            result = contracts.AttemptAuthorityCommitted(
+        case AttemptAuthorityMutationResult(authority=authority, work_item_id=item_id):
+            attempt = (
                 "pinboard-mcp-attempt-authority-result/v1",
-                retained.attempt_id,
+                authority.attempt_id,
                 item_id,
-                retained.task_id,
-                retained.host_id,
-                retained.lease_id,
-                retained.generation,
-                retained.expires_at.isoformat(),
-                retained.status,
-                retained.acquired_at.isoformat(),
-                *receipt,
+                authority.task_id,
+                authority.host_id,
+                authority.lease_id,
+                authority.generation,
+                authority.expires_at.isoformat(),
+                authority.status,
+                authority.acquired_at.isoformat(),
             )
+            if warned is None:
+                return execution.TypedOperationResult[contracts.AttemptAuthorityResult](
+                    contracts.AttemptAuthorityCommitted(*attempt, "committed", *receipt, None),
+                    "committed",
+                    str(revision),
+                )
             return execution.TypedOperationResult[contracts.AttemptAuthorityResult](
-                result, classification, str(revision)
+                contracts.AttemptAuthorityCommittedWithWarning(*attempt, "committed-with-warning", *receipt, warned),
+                "committed-warning",
+                str(revision),
             )
         case _ as unreachable:
             assert_never(unreachable)

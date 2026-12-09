@@ -117,62 +117,6 @@
     {
       "identity": {
         "format": "python",
-        "id": "independent-flat-authority-commit-wire-results",
-        "lines": 16,
-        "occurrences": [
-          {
-            "endpoint": {
-              "end": 3037,
-              "endLoc": {
-                "column": 5,
-                "line": 3037,
-                "position": 113818
-              },
-              "name": "mcp/contracts.py",
-              "start": 3022,
-              "startLoc": {
-                "column": 4,
-                "line": 3022,
-                "position": 113357
-              }
-            },
-            "sha256": "f9d5ec60912ac1231696f52b92f8c53b8a9785be926dba86f7a22cada0b01b49"
-          },
-          {
-            "endpoint": {
-              "end": 3104,
-              "endLoc": {
-                "column": 5,
-                "line": 3104,
-                "position": 116209
-              },
-              "name": "mcp/contracts.py",
-              "start": 3089,
-              "startLoc": {
-                "column": 4,
-                "line": 3089,
-                "position": 115748
-              }
-            },
-            "sha256": "f9d5ec60912ac1231696f52b92f8c53b8a9785be926dba86f7a22cada0b01b49"
-          }
-        ],
-        "owners": [
-          "src/pinboard/mcp/contracts.py: PreparationAuthorityCommitted defines the preparation result and its exact wire order",
-          "src/pinboard/mcp/contracts.py: AttemptAuthorityCommitted defines the attempt result and its exact wire order"
-        ],
-        "rationale": "Retain the exact native pair. Preparation receipts have an item, definition revision and digest, and a preparation lease status. Attempt receipts have an attempt, its item, and an attempt lease status. Both negotiated records require their own flat layouts with identity fields before the common receipt fields, and the typed emitter preserves declaration order in the result bytes. A common Struct field base would prepend the shared receipt fields or require a separate order conversion. The commitment and warning invariant is now shared by both constructors and transition results via _require_fixed_state_changed and _require_committed_warning. The remaining constructor hooks only invoke those owners. Reopen if a supported common flat record preserves both schemas and emitted bytes without a second layout projection, or if the two constructors begin independently rebuilding a common invariant.",
-        "tokens": 64
-      },
-      "certification": {
-        "reviewer_task_id": "01a1d653-1f22-7b22-a731-b58a7f98d28f",
-        "reviewed_pair_sha256": "4feb320a999a033e952ce9959b56245fce946ffa1d931fe7901527c95df58f9f",
-        "evidence_sha256": "ffcfb37171408a86a87fe870702b247aa0e5c47723927a539b73b8b66bcd6e95"
-      }
-    },
-    {
-      "identity": {
-        "format": "python",
         "id": "independent-preparation-attempt-revocation-routing",
         "lines": 11,
         "occurrences": [

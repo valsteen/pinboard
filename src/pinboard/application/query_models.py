@@ -28,6 +28,7 @@ from pinboard.domain.identifiers import (
     HostId,
     LeaseId,
     ProposalId,
+    RuntimeIdentity,
     TaskId,
     WorkItemId,
 )
@@ -470,7 +471,7 @@ class NonterminalAttemptContinuationBase[OperationT, ActionT]:
     attempt_id: str
     item_id: str
     revision: int
-    owner_task_id: str
+    owner_task_id: RuntimeIdentity
     terminal: Literal[False]
     user_input_required: Literal[False]
     next_operation: OperationT

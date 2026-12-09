@@ -516,29 +516,25 @@ def _correction_snapshot_verification(
 
 def _correction_context_view(
     context: dispatch_operations.CorrectionContext, project_root: str, work_root: str
-) -> contracts.CorrectionContextReady:
+) -> contracts.CorrectionContextReusable | contracts.CorrectionContextNotReusable:
     evidence = _correction_review_evidence(context, project_root, work_root)
-    return contracts.CorrectionContextReady(
-        schema="pinboard-correction-context/v2",
-        status="ready",
-        attempt_id=evidence.attempt_id,
-        correction_history_id=evidence.correction_history_id,
-        correction_reason=evidence.correction_reason,
-        effective_brief=evidence.effective_brief,
-        effective_brief_sha256=evidence.effective_brief_sha256,
-        checkpoint_sha256=evidence.checkpoint_sha256,
-        reviewed_authority_set_sha256=evidence.reviewed_authority_set_sha256,
-        starting_candidate=evidence.starting_candidate,
-        starting_candidate_reference=evidence.starting_candidate_reference,
-        starting_candidate_verification=evidence.starting_candidate_verification,
-        starting_snapshot_metadata=evidence.starting_snapshot_metadata,
-        reuse_eligible=evidence.reuse_eligible,
-        reuse_blockers=evidence.reuse_blockers,
-        state_changed=False,
-        effect="unchanged",
-        retry="safe-to-repeat",
-        changed_surfaces=(),
+    facts = (
+        evidence.attempt_id,
+        evidence.correction_history_id,
+        evidence.correction_reason,
+        evidence.effective_brief,
+        evidence.effective_brief_sha256,
+        evidence.checkpoint_sha256,
+        evidence.reviewed_authority_set_sha256,
+        evidence.starting_candidate,
+        evidence.starting_candidate_reference,
+        evidence.starting_candidate_verification,
+        evidence.starting_snapshot_metadata,
     )
+    ready = ("pinboard-correction-context/v2", "ready", False, "unchanged", "safe-to-repeat", ())
+    if not evidence.reuse_blockers:
+        return contracts.CorrectionContextReusable(*facts, True, (), *ready)
+    return contracts.CorrectionContextNotReusable(*facts, False, evidence.reuse_blockers, *ready)
 
 
 def _correction_review_evidence(
@@ -839,21 +835,23 @@ def _publish_source_plan(
             "rejected",
             None,
         )
-    receipt = contracts.BriefSourcePlanOutputResult(
-        "pinboard-brief-source-plan-output/v1",
-        str(destination),
-        created,
+    plan = (
         hashlib.sha256(plan_bytes).hexdigest(),
         len(plan_bytes),
         len(source_plan.sources),
         len(source_plan.batches),
         sum(source.selected_byte_count for source in source_plan.sources),
-        created,
-        "committed" if created else "unchanged",
-        "do-not-retry" if created else "safe-to-repeat",
-        ("selected-output",) if created else (),
     )
-    return execution.TypedOperationResult(receipt, "committed" if created else "unchanged", None)
+    schema = "pinboard-brief-source-plan-output/v1"
+    if created:
+        receipt = contracts.BriefSourcePlanOutputResult(
+            schema, str(destination), True, *plan, True, "committed", "do-not-retry", ("selected-output",)
+        )
+        return execution.TypedOperationResult(receipt, "committed", None)
+    unchanged = contracts.BriefSourcePlanOutputUnchanged(
+        schema, str(destination), False, *plan, False, "unchanged", "safe-to-repeat", ()
+    )
+    return execution.TypedOperationResult(unchanged, "unchanged", None)
 
 
 def _brief_sources(
@@ -1258,20 +1256,17 @@ def _brief_review_publication_result(
         else None
     )
     reference = common._review_evidence_reference(publication.reference)
-    warning = None if view_warning is None else contracts.WarningResult(view_warning.message, view_warning.repair)
-    if surfaces:
+    published = (reference, correction, True, "committed", "do-not-retry", surfaces)
+    if surfaces and view_warning is None:
         return execution.TypedOperationResult(
-            contracts.BriefReviewCommitted(
-                schema,
-                "committed" if warning is None else "committed-with-warning",
-                warning,
-                reference,
-                correction,
-                True,
-                "committed",
-                "do-not-retry",
-                surfaces,
-            ),
+            contracts.BriefReviewCommitted(schema, "committed", None, *published),
+            "committed",
+            str(reference.artifact_ref_id),
+        )
+    if surfaces and view_warning is not None:
+        warning = contracts.WarningResult(view_warning.message, view_warning.repair)
+        return execution.TypedOperationResult(
+            contracts.BriefReviewCommittedWithWarning(schema, "committed-with-warning", warning, *published),
             "committed",
             str(reference.artifact_ref_id),
         )
@@ -1539,11 +1534,7 @@ def _brief_draft_export(
             "are never overwritten.",
             "correct-input",
         )
-    result = contracts.BriefDraftExportSuccess(
-        "pinboard-brief-draft-export-result/v1",
-        "exported" if created else "unchanged",
-        str(destination),
-        created,
+    draft = (
         hashlib.sha256(draft_bytes).hexdigest(),
         len(draft_bytes),
         request.brief_artifact_ref_id,
@@ -1551,12 +1542,17 @@ def _brief_draft_export(
         next_revision,
         effective_base,
         changed_authorities,
-        created,
-        "committed" if created else "unchanged",
-        "do-not-retry" if created else "safe-to-repeat",
-        ("selected-output",) if created else (),
     )
-    return execution.TypedOperationResult(result, "committed" if created else "unchanged", None)
+    schema = "pinboard-brief-draft-export-result/v1"
+    if created:
+        result = contracts.BriefDraftExportSuccess(
+            schema, "exported", str(destination), True, *draft, True, "committed", "do-not-retry", ("selected-output",)
+        )
+        return execution.TypedOperationResult(result, "committed", None)
+    unchanged = contracts.BriefDraftExportUnchanged(
+        schema, "unchanged", str(destination), False, *draft, False, "unchanged", "safe-to-repeat", ()
+    )
+    return execution.TypedOperationResult(unchanged, "unchanged", None)
 
 
 def _read_overview(
@@ -1729,22 +1725,18 @@ def _order(
             ),
         )
     )
+    revision = committed.receipt.project_revision
+    receipt = (revision, int(committed.receipt.history_id), True, "committed", "do-not-retry", ("ledger",))
+    schema = "pinboard-mcp-order-result/v1"
+    order = request.order.requested_order
+    if warning is None:
+        return execution.TypedOperationResult(
+            contracts.OrderCommitted(schema, order, "committed", *receipt, None, recovery), "committed", str(revision)
+        )
     return execution.TypedOperationResult(
-        contracts.OrderCommitted(
-            "pinboard-mcp-order-result/v1",
-            request.order.requested_order,
-            "committed" if warning is None else "committed-with-warning",
-            committed.receipt.project_revision,
-            int(committed.receipt.history_id),
-            True,
-            "committed",
-            "do-not-retry",
-            ("ledger",),
-            warning,
-            recovery,
-        ),
-        "committed" if warning is None else "committed-warning",
-        str(committed.receipt.project_revision),
+        contracts.OrderCommittedWithWarning(schema, order, "committed-with-warning", *receipt, warning, recovery),
+        "committed-warning",
+        str(revision),
     )
 
 

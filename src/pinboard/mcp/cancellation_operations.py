@@ -101,24 +101,22 @@ def operate(
                 now,
             )
             warning = refreshed.warning
-            result = contracts.CancellationCommitted(
+            revision = effect.receipt.project_revision
+            aftermath = (request.item_id, "dropped", revision, int(effect.receipt.history_id), True)
+            outcome = ("committed", "do-not-retry", ("ledger",))
+            if warning is None:
+                result = contracts.CancellationCommitted(
+                    "pinboard-cancellation-result/v1", "committed", *aftermath, *outcome, None
+                )
+                return execution.TypedOperationResult(result, "committed", str(revision))
+            warned = contracts.CancellationCommittedWithWarning(
                 "pinboard-cancellation-result/v1",
-                "committed" if warning is None else "committed-with-warning",
-                request.item_id,
-                "dropped",
-                effect.receipt.project_revision,
-                int(effect.receipt.history_id),
-                True,
-                "committed",
-                "do-not-retry",
-                ("ledger",),
-                None if warning is None else contracts.WarningResult(warning.message, warning.repair),
+                "committed-with-warning",
+                *aftermath,
+                *outcome,
+                contracts.WarningResult(warning.message, warning.repair),
             )
-            return execution.TypedOperationResult(
-                result,
-                "committed" if warning is None else "committed-warning",
-                str(effect.receipt.project_revision),
-            )
+            return execution.TypedOperationResult(warned, "committed-warning", str(revision))
         case _ as unreachable:
             assert_never(unreachable)
 

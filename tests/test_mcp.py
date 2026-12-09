@@ -674,7 +674,7 @@ class McpTransportTest(unittest.TestCase):
                 side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "injected view failure"),
             ):
                 warning_view = mcp_reads._order({"request": request}, mcp_execution.CancellationToken()).record
-            assert isinstance(warning_view, contracts.OrderCommitted)
+            assert isinstance(warning_view, contracts.OrderCommittedWithWarning)
             self.assertEqual("committed-with-warning", warning_view.status)
             self.assertEqual("current-state-only-not-caller-commit-proof", warning_view.recovery.meaning)
             self.assertEqual(
@@ -707,7 +707,7 @@ class McpTransportTest(unittest.TestCase):
                     },
                     mcp_execution.CancellationToken(),
                 ).record
-            assert isinstance(view, contracts.OrderCommitted)
+            assert isinstance(view, contracts.OrderCommittedWithWarning)
             self.assertEqual("committed-with-warning", view.status)
             assert view.warning is not None
             store = SQLiteWorkStore(roots.database_path)
@@ -3450,7 +3450,7 @@ class McpTransportTest(unittest.TestCase):
             changed_inspections.append(invalid)
             with (
                 self.subTest(state=state),
-                self.assertRaisesRegex(msgspec.ValidationError, "state_changed must be false"),
+                self.assertRaisesRegex(msgspec.ValidationError, r"Invalid enum value True - at `\$.state_changed`"),
             ):
                 msgspec.convert(invalid, type=contracts.NonterminalAttemptInspectionSuccess, strict=True)
 
@@ -3489,6 +3489,18 @@ class McpTransportTest(unittest.TestCase):
         with self.assertRaises((msgspec.ValidationError, ValueError)):
             msgspec.convert(state_incompatible_legal, type=contracts.NonterminalAttemptInspectionSuccess, strict=True)
 
+        # A review next operation requires its review launch selections.
+        review_without_launch = deepcopy(resumed_review_result)
+        review_continuation = review_without_launch["continuation"]
+        assert isinstance(review_continuation, dict)
+        review_continuation["next_operation"] = {
+            "kind": "review-subagent",
+            "candidate_revision": "b" * 40,
+            "required_capability": "runtime-subagent",
+        }
+        with self.assertRaisesRegex(msgspec.ValidationError, "review continuation requires its explicit launch"):
+            msgspec.convert(review_without_launch, type=contracts.NonterminalAttemptInspectionSuccess, strict=True)
+
         with native_tools() as native:
 
             async def advertised_schema_scenario() -> None:
@@ -3503,6 +3515,7 @@ class McpTransportTest(unittest.TestCase):
                         (mcp_server.ATTEMPT_INSPECT_TOOL, missing_forbidden),
                         (mcp_server.ATTEMPT_INSPECT_TOOL, state_incompatible_legal),
                         *((mcp_server.ATTEMPT_INSPECT_TOOL, invalid) for invalid in changed_inspections),
+                        (mcp_server.ATTEMPT_INSPECT_TOOL, review_without_launch),
                     ):
                         with self.assertRaises(RuntimeError):
                             await client.session.validate_tool_result(
@@ -4968,6 +4981,26 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual([], generic_content["mismatches"])
         self.assertNotIn("recovery", generic_content)
         self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assert_starter_recovery_is_cross_boundary(actionable.structured_content)
+
+    def assert_starter_recovery_is_cross_boundary(self, content: dict[str, Any] | None) -> None:
+        local_recovery = deepcopy(content)
+        assert isinstance(local_recovery, dict)
+        local_recovery["recovery"]["arguments"]["request"]["boundary"] = "local"
+
+        async def advertised_recovery() -> None:
+            async with Client(native.server) as client:
+                await client.session.validate_tool_result(
+                    mcp_server.BRIEF_PUBLISH_TOOL,
+                    CallToolResult(content=[], structured_content=content),
+                )
+                with self.assertRaises(RuntimeError):
+                    await client.session.validate_tool_result(
+                        mcp_server.BRIEF_PUBLISH_TOOL, CallToolResult(content=[], structured_content=local_recovery)
+                    )
+
+        with native_tools() as native:
+            _run_async(advertised_recovery())
 
     def test_invalid_roots_are_rejected_before_durable_state_resolution(self) -> None:
         executor = mcp_execution.BoundedExecutor(worker_count=2, unfinished_limit=4)
@@ -5157,14 +5190,8 @@ class McpTransportTest(unittest.TestCase):
 
     def test_server_rejects_an_internal_result_that_violates_its_advertised_contract(self) -> None:
         executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
-        server = mcp_server.create_server(
-            executor,
-            mcp_execution.Diagnostics(io.StringIO(), event_limit=8, line_limit=256),
-        )
 
-        def candidate_result(
-            *, state_changed: bool
-        ) -> mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]:
+        def candidate_result() -> mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]:
             return mcp_execution.TypedOperationResult(
                 contracts.CandidateObserved(
                     "pinboard-mcp-candidate-observation-result/v2",
@@ -5179,7 +5206,7 @@ class McpTransportTest(unittest.TestCase):
                     0,
                     (),
                     contracts.CandidateSubmittable(),
-                    state_changed,
+                    False,
                     "unchanged",
                     "safe-to-repeat",
                     (),
@@ -5188,17 +5215,11 @@ class McpTransportTest(unittest.TestCase):
                 None,
             )
 
-        def contradictory_result(
-            _arguments: Mapping[str, contracts.JsonValue],
-            _token: mcp_execution.CancellationToken,
-        ) -> mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]:
-            return candidate_result(state_changed=True)
-
         def unadvertised_observed(
             _arguments: Mapping[str, contracts.JsonValue],
             _token: mcp_execution.CancellationToken,
         ) -> mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]:
-            return candidate_result(state_changed=False)
+            return candidate_result()
 
         arguments: dict[str, contracts.JsonValue] = {
             "project_root": "/project",
@@ -5206,15 +5227,6 @@ class McpTransportTest(unittest.TestCase):
             "attempt_id": "attempt-1",
         }
         try:
-            with (
-                patch.object(
-                    mcp_server,
-                    "CANDIDATE_OBSERVE",
-                    replace(mcp_server.CANDIDATE_OBSERVE, operate=contradictory_result),
-                ),
-                self.assertRaises(UnexpectedToolError),
-            ):
-                _run_async(server.call_tool(mcp_server.CANDIDATE_OBSERVE_TOOL, arguments))
             with patch.object(
                 mcp_server,
                 "CANDIDATE_OBSERVE",
@@ -5238,7 +5250,45 @@ class McpTransportTest(unittest.TestCase):
         finally:
             executor.shutdown()
 
-    def test_typed_results_reject_contradictions_at_construction_and_classify_encoding_defects(self) -> None:
+    def test_a_result_projection_failure_reports_its_classified_effect_and_raises(self) -> None:
+        executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
+        self.addCleanup(executor.shutdown)
+        events = io.StringIO()
+        error = msgspec.ValidationError("Expected `str` matching regex - at `$.owner_task_id`")
+
+        def project(
+            _token: mcp_execution.CancellationToken,
+        ) -> mcp_execution.TypedOperationResult[contracts.ReviewJobResult] | mcp_execution.ResultProjectionFailure:
+            return mcp_execution.ResultProjectionFailure(error, "committed", "7")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(msgspec.ValidationError) as raised:
+                _run_async(
+                    mcp_execution._run_request(
+                        executor,
+                        mcp_execution.Diagnostics(events, event_limit=8, line_limit=256),
+                        1,
+                        mcp_server.REVIEW_JOB.name,
+                        "/project",
+                        project,
+                        arguments={"project_root": "/project"},
+                        capture=mcp_execution.SemanticCapture(Path(directory)),
+                    )
+                )
+            self.assertIs(error, raised.exception)
+            [published] = Path(directory).glob("pinboard-mcp-*.json")
+            self.assertEqual(
+                {
+                    "availability": "unavailable",
+                    "reason": "callback-error",
+                    "classification": "committed",
+                    "commit_reference": "7",
+                },
+                json.loads(published.read_bytes())["result"],
+            )
+        self.assertIn("classification=committed commit=7", events.getvalue())
+
+    def test_typed_results_reject_contradictions_when_decoded_and_classify_encoding_defects(self) -> None:
         recovery = contracts.OrderRecovery(
             "pinboard_overview",
             contracts.OverviewRequest("/project", "/work", 25, None),
@@ -5257,24 +5307,34 @@ class McpTransportTest(unittest.TestCase):
             None,
             recovery,
         )
-        with self.assertRaisesRegex(ValueError, "view-repair warning"):
-            msgspec.structs.replace(committed, status="committed-with-warning")
-        with self.assertRaisesRegex(ValueError, "view-repair warning"):
-            msgspec.structs.replace(committed, warning=contracts.WarningResult("Views are stale.", "pinboard views"))
-        with self.assertRaisesRegex(ValueError, "state_changed must be false"):
-            contracts.ExecutorBusyResult(
-                "pinboard-mcp-execution-result/v1",
-                "busy",
-                "EXECUTOR_BUSY",
-                "Busy.",
-                True,
-                "unchanged",
-                "retry-same-input",
-                (),
-                (),
-                (),
+        committed_content = msgspec.to_builtins(committed)
+        with self.assertRaisesRegex(msgspec.ValidationError, "Invalid enum value 'committed-with-warning'"):
+            msgspec.convert(
+                committed_content | {"status": "committed-with-warning"}, type=contracts.OrderCommitted, strict=True
             )
-        with self.assertRaisesRegex(ValueError, "state_changed must be true"):
+        with self.assertRaisesRegex(msgspec.ValidationError, r"Expected `null`, got `object` - at `\$.warning`"):
+            msgspec.convert(
+                committed_content | {"warning": {"message": "Views are stale.", "recovery": "pinboard views"}},
+                type=contracts.OrderCommitted,
+                strict=True,
+            )
+        busy = contracts.ExecutorBusyResult(
+            "pinboard-mcp-execution-result/v1",
+            "busy",
+            "EXECUTOR_BUSY",
+            "Busy.",
+            False,
+            "unchanged",
+            "retry-same-input",
+            (),
+            (),
+            (),
+        )
+        with self.assertRaisesRegex(msgspec.ValidationError, r"Invalid enum value True - at `\$.state_changed`"):
+            msgspec.convert(
+                msgspec.to_builtins(busy) | {"state_changed": True}, type=contracts.ExecutorBusyResult, strict=True
+            )
+        with self.assertRaisesRegex(msgspec.ValidationError, r"Invalid enum value False - at `\$.state_changed`"):
             msgspec.convert(
                 {
                     "schema": "pinboard-mcp-brief-sources-result/v1",
@@ -5515,11 +5575,11 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual(1, reference_schema["properties"]["size_bytes"]["minimum"])
         self.assertIn("pattern", reference_schema["properties"]["sha256"])
         unchanged_schema = brief_output_schema["$defs"]["BriefUnchanged"]
-        self.assertFalse(unchanged_schema["properties"]["state_changed"]["const"])
+        self.assertEqual([False], unchanged_schema["properties"]["state_changed"]["enum"])
         self.assertEqual(["unchanged"], unchanged_schema["properties"]["effect"]["enum"])
         self.assertEqual(0, unchanged_schema["properties"]["changed_surfaces"]["maxItems"])
         committed_schema = brief_output_schema["$defs"]["BriefCommitted"]
-        self.assertTrue(committed_schema["properties"]["state_changed"]["const"])
+        self.assertEqual([True], committed_schema["properties"]["state_changed"]["enum"])
         self.assertEqual(3, committed_schema["properties"]["changed_surfaces"]["minItems"])
         self.assertEqual({"type": "null"}, committed_schema["properties"]["warning"])
         observation_schema = tools_by_name[mcp_server.CANDIDATE_OBSERVE_TOOL].output_schema
@@ -5527,7 +5587,7 @@ class McpTransportTest(unittest.TestCase):
         for name in ("CandidateObserved", "CandidateObservationRejected"):
             with self.subTest(observation_result=name):
                 self.assertEqual(
-                    {"type": "boolean", "const": False},
+                    {"enum": [False]},
                     observation_schema["$defs"][name]["properties"]["state_changed"],
                 )
         self.assertEqual(self._expected_bytes(roots, "work-a"), msgspec.json.encode(result.structured_content))

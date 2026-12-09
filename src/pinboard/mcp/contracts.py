@@ -1,7 +1,7 @@
 """Strict request and correlated result contracts for the MCP transport."""
 
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal, assert_never  # noqa: TID251 - validated against the selected action leaf
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -25,6 +25,7 @@ from pinboard.application.candidate_identity import CommitStep
 from pinboard.domain import authority_models, decision_models, ordering
 from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
 from pinboard.domain.history import DependencyPayload, Identity, RecordText
+from pinboard.domain.identifiers import RuntimeIdentity
 from pinboard.mcp.instruction_models import ActionInstructions
 
 type JsonScalar = bool | int | float | str | None
@@ -40,13 +41,6 @@ type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
 type PathComponent = Annotated[
     str,
     msgspec.Meta(min_length=1, pattern=r"\A(?!\.{1,2}\z)[^/\r\n\x00]+\z"),
-]
-type RuntimeIdentity = Annotated[
-    str,
-    msgspec.Meta(
-        min_length=1,
-        pattern=r"\A(?!\s)(?!\.{1,2}\z)[^/\r\n\x00]*[^\s/\r\n\x00]\z",
-    ),
 ]
 type Empty = tuple[()]
 type LedgerSurface = tuple[Literal["ledger"]]
@@ -229,54 +223,38 @@ class PrReviewRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     changed_surfaces: tuple[()]
 
 
-class _FixedStateChangedResult:
-    @property
-    def state_changed(self) -> bool:
-        raise NotImplementedError
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-
-
-class _ChangedResult(_FixedStateChangedResult):
-    pass
-
-
-class _UnchangedResult(_FixedStateChangedResult):
-    pass
-
-
-class _VariableStateChangedResult:
-    pass
-
-
-def _fixed_state_changed(result_type: type[Any]) -> bool | None:
-    if issubclass(result_type, _ChangedResult):
-        return True
-    if issubclass(result_type, _UnchangedResult):
-        return False
-    return None
-
-
-def _require_fixed_state_changed(result: _FixedStateChangedResult) -> None:
-    expected = _fixed_state_changed(type(result))
-    if expected is None:
-        raise TypeError("A fixed result must declare changed or unchanged classification.")
-    _require_state_changed(result.state_changed, expected)
-
-
-def _require_state_changed(actual: bool, expected: bool) -> None:
-    if actual is not expected:
-        raise ValueError(f"state_changed must be {str(expected).lower()} for this result.")
-
-
-def _require_publication_surfaces(surfaces: tuple[JobPublicationSurface, ...]) -> None:
-    if surfaces not in (
-        ("immutable-artifact",),
-        ("accepted-artifact-reference", "ledger"),
-        ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-    ):
-        raise ValueError("Publication must retain exact terminal publication surfaces.")
+# A committed job publication names one of these exact terminal surface sets.
+_PUBLISHED_SURFACE_SETS: list[JsonSchemaValue] = [
+    ["immutable-artifact"],
+    ["accepted-artifact-reference", "ledger"],
+    ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+]
+type PublishedSurfaces = Annotated[
+    tuple[JobPublicationSurface, ...], msgspec.Meta(min_length=1, extra_json_schema={"enum": _PUBLISHED_SURFACE_SETS})
+]
+# A committed candidate review always accepts a reference, and may also create the review artifact.
+type ReviewRecordSurfaces = Annotated[
+    tuple[JobPublicationSurface, ...],
+    msgspec.Meta(min_length=1, extra_json_schema={"enum": _PUBLISHED_SURFACE_SETS[1:]}),
+]
+_INFRASTRUCTURE_FAILURE_CODES = ("ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED")
+_DISPATCH_FAILURE_CODES: list[JsonSchemaValue] = [
+    *sorted(
+        {*(code.value for code in dispatch_operations.DispatchErrorCode), *(code.value for code in DecisionFailureCode)}
+    )
+]
+# msgspec cannot declare a union of two string enums or of an enum and string literals, so these code sets are
+# declared on a string field instead; SDK-client schema validation of emitted results rejects a value outside them.
+type DispatchRejectedCode = Annotated[str, msgspec.Meta(extra_json_schema={"enum": _DISPATCH_FAILURE_CODES})]
+type DispatchPublishedFailureCode = Annotated[
+    str, msgspec.Meta(extra_json_schema={"enum": [*_INFRASTRUCTURE_FAILURE_CODES, *_DISPATCH_FAILURE_CODES]})
+]
+type ReviewJobPublishedFailureCode = Annotated[
+    str,
+    msgspec.Meta(
+        extra_json_schema={"enum": [*_INFRASTRUCTURE_FAILURE_CODES, *(code.value for code in DecisionFailureCode)]}
+    ),
+]
 
 
 class ItemStatusItemRequest(msgspec.Struct, tag="item", tag_field="operation", frozen=True, forbid_unknown_fields=True):
@@ -418,10 +396,6 @@ class BriefContractEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     request: BriefContractFullRequest | BriefContractStarterRequest
 
 
-class BriefContractStarterEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    request: BriefContractStarterRequest
-
-
 class BriefSourcesPlanRequest(
     msgspec.Struct, tag="plan", tag_field="operation", frozen=True, forbid_unknown_fields=True
 ):
@@ -519,7 +493,7 @@ class EvidenceReadEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     request: EvidenceReadArtifactStart | EvidenceReadFileStart | EvidenceReadContinue
 
 
-class EvidenceReadPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class EvidenceReadPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-evidence-read-page/v1"]
     status: Literal["ok"]
     source: EvidenceReadSource
@@ -529,13 +503,12 @@ class EvidenceReadPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unk
     max_batch_bytes: PositiveInt
     continuation: EvidenceReadContinue | None
     authority: Literal["delivery-only"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
     def __post_init__(self) -> None:
-        super().__post_init__()
         if self.end_character - self.start_character != len(self.text):
             raise ValueError("Character range must identify exactly the returned text.")
         if self.continuation is not None and (
@@ -546,14 +519,14 @@ class EvidenceReadPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unk
             raise ValueError("Continuation must preserve source, budget and next character.")
 
 
-class EvidenceReadRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class EvidenceReadRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-evidence-read-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.EvidenceReadRejectedCode
     resource: NonEmptyText
     message: NonEmptyText
     recovery: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -600,20 +573,20 @@ class FixtureReviewEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     request: FixtureReviewStartRequest | FixtureReviewContinueRequest
 
 
-class FixtureReviewRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class FixtureReviewRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-fixture-review-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.FixtureReviewRejectedCode
     resource: NonEmptyText
     message: NonEmptyText
     recovery: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
 
 
-class FixtureReviewPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class FixtureReviewPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-fixture-review-page/v1"]
     status: Literal["ok"]
     before: FixtureSource
@@ -629,13 +602,12 @@ class FixtureReviewPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_un
     max_batch_bytes: PositiveInt
     continuation: FixtureReviewContinueRequest | None
     authority: Literal["presentation-only"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
     def __post_init__(self) -> None:
-        super().__post_init__()
         if self.end_character != self.start_character + len(self.text):
             raise ValueError("Page character bounds must match the text")
         if self.continuation is not None and (
@@ -649,23 +621,23 @@ class FixtureReviewPage(_UnchangedResult, msgspec.Struct, frozen=True, forbid_un
             raise ValueError("Continuation must retain exact source, recipe and view binding")
 
 
-class BriefContractRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefContractRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-contract-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.BriefContractRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
 
 
-class BriefSourcesRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefSourcesRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-sources-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.BriefSourcesRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -686,31 +658,33 @@ class BriefSourceBatchResult(msgspec.Struct, frozen=True, forbid_unknown_fields=
             raise ValueError("presented_byte_count must equal the JSON result size")
 
 
-class BriefSourcePlanOutputResult(
-    _VariableStateChangedResult, brief_source_models.BriefSourcePlanOutputReceipt, frozen=True
-):
-    state_changed: bool
-    effect: Literal["committed", "unchanged"]
-    retry: Literal["do-not-retry", "safe-to-repeat"]
-    changed_surfaces: tuple[Literal["selected-output"], ...]
+class BriefSourcePlanOutputResult(brief_source_models.BriefSourcePlanOutputReceipt, frozen=True):
+    """The plan was published at its selected output."""
 
-    def __post_init__(self) -> None:
-        expected = (
-            (True, "committed", "do-not-retry", ("selected-output",))
-            if self.created
-            else (False, "unchanged", "safe-to-repeat", ())
-        )
-        if (self.state_changed, self.effect, self.retry, self.changed_surfaces) != expected:
-            raise ValueError("plan output aftermath must agree with created disposition")
+    created: Literal[True]
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: tuple[Literal["selected-output"]]
 
 
-class BriefSourcesPublishedFailure(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefSourcePlanOutputUnchanged(brief_source_models.BriefSourcePlanOutputReceipt, frozen=True):
+    """The selected output already held the identical plan bytes."""
+
+    created: Literal[False]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+
+
+class BriefSourcesPublishedFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-sources-result/v1"]
     status: Literal["committed-effect"]
     code: diagnostic_codes.BriefSourcesPublishedFailureCode
     message: NonEmptyText
     destination: RootPath
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: tuple[Literal["selected-output"]]
@@ -1591,12 +1565,12 @@ class FailureMismatch(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     observed: JsonScalar
 
 
-class _UnchangedReadRejection(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _UnchangedReadRejection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["rejected"]
     code: NonEmptyText
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input", "do-not-retry", "refresh-action", "reacquire-authority"]
     changed_surfaces: Empty
@@ -1973,11 +1947,11 @@ class ActionView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("action invocation must preserve its exact receipt, authority and destination")
 
 
-class ActionsSuccess(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ActionsSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-actions-result/v1"]
     status: Literal["ok"]
     actions: tuple[ActionView, ...]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -2216,7 +2190,7 @@ class NonterminalAttemptContinuationBase[OperationT, ActionT](msgspec.Struct, fr
     attempt_id: PathComponent
     item_id: PathComponent
     revision: PositiveInt
-    owner_task_id: NonEmptyText
+    owner_task_id: RuntimeIdentity
     terminal: Literal[False]
     user_input_required: Literal[False]
     next_operation: OperationT
@@ -2315,7 +2289,7 @@ class CandidateRecoveryPresent(
 type CandidateRecovery = CandidateRecoveryAbsent | CandidateRecoveryPresent
 
 
-class TerminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class TerminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
     status: Literal["ok"]
     continuation: TerminalAttemptContinuation | CancelledAttemptContinuation | SupersededAttemptContinuation
@@ -2324,13 +2298,13 @@ class TerminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, frozen=
     result: EvidenceReference
     review: EvidenceReference
     blocker: EvidenceReference
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
 
-class NonterminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class NonterminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
     status: Literal["ok"]
     continuation: NonterminalAttemptContinuation
@@ -2346,7 +2320,7 @@ class NonterminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, froz
     result: EvidenceReference
     review: EvidenceReference
     blocker: EvidenceReference
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -2360,7 +2334,6 @@ class NonterminalAttemptInspectionSuccess(_UnchangedResult, msgspec.Struct, froz
     turn_continuation: str | None
 
     def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
         operation = self.continuation.next_operation
         if not isinstance(operation, ContinuationReview):
             if self.review_launch is not None:
@@ -2409,11 +2382,13 @@ class CorrectionSnapshotMetadata(msgspec.Struct, frozen=True, forbid_unknown_fie
     diff_size_bytes: NonNegativeInt
     excluded_untracked_paths: tuple[action_models.CanonicalRepoRelativeFile, ...]
 
-    def __post_init__(self) -> None:
-        action_models.require_canonical_excluded_paths(self.excluded_untracked_paths)
+
+type ReuseBlockers = Annotated[tuple[NonEmptyText, ...], msgspec.Meta(min_length=1)]
 
 
-class CorrectionReviewEvidence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _CorrectionReviewEvidence[EligibleT, BlockersT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Correction review facts; reuse is eligible exactly when no blocker is named."""
+
     attempt_id: PathComponent
     correction_history_id: PositiveInt
     correction_reason: NonEmptyText
@@ -2425,25 +2400,47 @@ class CorrectionReviewEvidence(msgspec.Struct, frozen=True, forbid_unknown_field
     starting_candidate_reference: ReviewEvidenceReference
     starting_candidate_verification: ArtifactVerifyRequest
     starting_snapshot_metadata: CorrectionSnapshotMetadata
-    reuse_eligible: bool
-    reuse_blockers: tuple[NonEmptyText, ...]
+    reuse_eligible: EligibleT
+    reuse_blockers: BlockersT
+
+
+class CorrectionReviewEvidence(_CorrectionReviewEvidence[bool, tuple[NonEmptyText, ...]], frozen=True):
+    """Evidence nested in another record, whose field declares the reuse correlation.
+
+    msgspec cannot advertise a field holding either of two untagged records, so this record keeps the wide reuse
+    types and its use declares `REUSE_CORRELATION` instead.
+    """
 
     def __post_init__(self) -> None:
         if self.reuse_eligible == bool(self.reuse_blockers):
             raise ValueError("Correction reuse eligibility and blockers disagree.")
 
 
-class CorrectionContextReady(_UnchangedResult, CorrectionReviewEvidence, frozen=True, forbid_unknown_fields=True):
+REUSE_CORRELATION: dict[str, JsonSchemaValue] = {
+    "anyOf": [
+        {"properties": {"reuse_eligible": {"const": True}, "reuse_blockers": {"maxItems": 0}}},
+        {"properties": {"reuse_eligible": {"const": False}, "reuse_blockers": {"minItems": 1}}},
+    ]
+}
+
+
+class _CorrectionContextReady[EligibleT, BlockersT](
+    _CorrectionReviewEvidence[EligibleT, BlockersT], frozen=True, forbid_unknown_fields=True
+):
     schema: Literal["pinboard-correction-context/v2"]
     status: Literal["ready"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        CorrectionReviewEvidence.__post_init__(self)
+
+class CorrectionContextReusable(_CorrectionContextReady[Literal[True], Empty], frozen=True):
+    """The returned candidate and accepted review may be reused by a reuse-correction dispatch."""
+
+
+class CorrectionContextNotReusable(_CorrectionContextReady[Literal[False], ReuseBlockers], frozen=True):
+    """At least one named blocker requires a fresh correction review."""
 
 
 class CorrectionContextRejected(_UnchangedReadRejection, frozen=True):
@@ -2484,16 +2481,16 @@ class CurrentCandidateReturnContext(
     msgspec.Struct, tag="current-candidate", tag_field="kind", frozen=True, forbid_unknown_fields=True
 ):
     return_receipt: ReturnReceiptEvidence
-    review_context: CorrectionReviewEvidence
+    review_context: Annotated[CorrectionReviewEvidence, msgspec.Meta(extra_json_schema=REUSE_CORRELATION)]
     current_candidate: work_brief_models.CorrectionCandidateBinding
 
 
-class ReturnContextReady(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ReturnContextReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-return-context/v2"]
     status: Literal["ready"]
     attempt_id: PathComponent
     context: HistoricalReturnContext | CurrentCandidateReturnContext
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -2505,23 +2502,18 @@ class ReturnContextRejected(_UnchangedReadRejection, frozen=True):
     retry: Literal["correct-input", "refresh-action", "do-not-retry"]
 
 
-class ArtifactVerified(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ArtifactVerified(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-verified-artifact-reference/v1"]
     artifact_ref_id: PositiveInt
     selector: NonEmptyText
     sha256: Sha256
     size_bytes: PositiveInt
     accepted_revision: PositiveInt
-    verified: bool
-    state_changed: bool
+    verified: Literal[True]
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        if not self.verified:
-            raise ValueError("verified must be true for a verified artifact result.")
 
 
 type MigrationPreviewArguments = tuple[
@@ -2550,7 +2542,7 @@ class TracePreflightEffects(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     trace_directory_creation: Literal["none", "confirmed"]
 
 
-class SchemaUnsupportedResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class SchemaUnsupportedResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Ledger and accepted evidence are unchanged; trace preflight effects are separate."""
 
     schema: Literal["pinboard-mcp-schema-result/v1"]
@@ -2561,13 +2553,10 @@ class SchemaUnsupportedResult(_UnchangedResult, msgspec.Struct, frozen=True, for
     repair: NonEmptyText
     schema_mismatch: SchemaMismatch
     trace_preflight_effects: TracePreflightEffects
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["do-not-retry"]
     changed_surfaces: Empty
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
 
 
 class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -2578,7 +2567,7 @@ class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     resource: NonEmptyText
     repair: NonEmptyText
     schema_mismatch: SchemaMismatch | None
-    target_ran: bool
+    target_ran: Literal[False]
     state_changed: bool | None
     effect: Literal["unchanged", "committed", "unconfirmed"]
     retry: Literal["correct-input", "retry-same-input"]
@@ -2586,12 +2575,10 @@ class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     settings_parent_creation: Literal["none", "unconfirmed"]
     settings_file_creation: Literal["none", "confirmed", "unconfirmed"]
     settings_mode_write: Literal["none", "acknowledged", "unconfirmed"]
-    trace_directory_creation: Literal["none", "confirmed", "unconfirmed"]
+    trace_directory_creation: Literal["none", "confirmed"]
     capture_probe_effect: Literal["none", "unconfirmed"]
 
     def __post_init__(self) -> None:
-        if self.target_ran:
-            raise ValueError("Trace preflight must precede its target callback.")
         confirmed = (
             self.settings_file_creation == "confirmed"
             or self.settings_mode_write == "acknowledged"
@@ -2601,7 +2588,6 @@ class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
             self.settings_parent_creation == "unconfirmed"
             or self.settings_file_creation == "unconfirmed"
             or self.settings_mode_write == "unconfirmed"
-            or self.trace_directory_creation == "unconfirmed"
             or self.capture_probe_effect == "unconfirmed"
         )
         expected = {
@@ -2615,12 +2601,12 @@ class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
             raise ValueError("Trace preflight effect and changed surfaces disagree.")
 
 
-class ExecutorBusyResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ExecutorBusyResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-execution-result/v1"]
     status: Literal["busy"]
     code: diagnostic_codes.ExecutorBusyResultCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input"]
     changed_surfaces: Empty
@@ -2629,7 +2615,7 @@ class ExecutorBusyResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_u
 
 
 type PrReviewResult = PrReviewSuccess | PrReviewRejected
-type CorrectionContextResult = CorrectionContextReady | CorrectionContextRejected
+type CorrectionContextResult = CorrectionContextReusable | CorrectionContextNotReusable | CorrectionContextRejected
 type ReturnContextResult = ReturnContextReady | ReturnContextRejected
 
 
@@ -2644,12 +2630,12 @@ class OrderRecovery(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     meaning: Literal["current-state-only-not-caller-commit-proof"]
 
 
-class OrderRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class OrderRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-order-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.OrderRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -2658,26 +2644,29 @@ class OrderRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknow
     recovery: OrderRecovery | None
 
 
-class OrderCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _OrderCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-order-result/v1"]
     order: tuple[ordering.OrderWorkItemId, ...]
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
-    warning: WarningResult | None
+    warning: WarningT
     recovery: OrderRecovery
 
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        if (self.status == "committed-with-warning") != (self.warning is not None):
-            raise ValueError("Order terminal status must agree with its view-repair warning.")
+
+class OrderCommitted(_OrderCommitted[Literal["committed"], None], frozen=True):
+    pass
 
 
-type OrderResult = OrderCommitted | OrderRejected
+class OrderCommittedWithWarning(_OrderCommitted[Literal["committed-with-warning"], WarningResult], frozen=True):
+    """The order committed and its generated views need the warning's repair."""
+
+
+type OrderResult = OrderCommitted | OrderCommittedWithWarning | OrderRejected
 
 
 class ParallelPreviewRejected(_InvalidReadRequest, frozen=True):
@@ -2685,15 +2674,12 @@ class ParallelPreviewRejected(_InvalidReadRequest, frozen=True):
     code: diagnostic_codes.ParallelPreviewRejectedCode
 
 
-class ParallelPreviewSuccess(_UnchangedResult, query_models.ParallelPreviewView, frozen=True):
+class ParallelPreviewSuccess(query_models.ParallelPreviewView, frozen=True):
     status: Literal["ok"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
 
 
 def _committed_transition_surfaces(kind: decision_models.ActionKind) -> tuple[tuple[str, ...], ...]:
@@ -2771,20 +2757,15 @@ class LocalCleanupPlanView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     disposition: Literal["remove", "retain"]
 
 
-def _require_committed_warning(status: str, warning: WarningResult | None) -> None:
-    if (status == "committed-with-warning") != (warning is not None):
-        raise ValueError("committed-with-warning must carry one warning")
-
-
 class CommittedTransitionResult[StatusT: str, WarningT: WarningResult | None, ItemStatusT](
-    _ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
     schema: Literal["pinboard-mcp-transition-result/v1"]
     status: StatusT
     action_id: ActionIdentity
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: Annotated[
@@ -2797,21 +2778,21 @@ class CommittedTransitionResult[StatusT: str, WarningT: WarningResult | None, It
     local_cleanup: LocalCleanupPlanView | msgspec.UnsetType
 
     def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        _require_committed_warning(self.status, self.warning)
         if self.changed_surfaces not in _committed_transition_surfaces(self.action_id.kind):
             raise ValueError("committed transition must pair a mutating action with its exact supported surfaces")
         if self.local_cleanup is not msgspec.UNSET and self.action_id.kind != decision_models.ActionKind.COMPLETE:
             raise ValueError("local cleanup requires a committed completion")
 
 
-class TransitionCommitted(
-    CommittedTransitionResult[
-        Literal["committed", "committed-with-warning"], WarningResult | None, query_models.ItemStatus
-    ],
+class TransitionCommitted(CommittedTransitionResult[Literal["committed"], None, query_models.ItemStatus], frozen=True):
+    pass
+
+
+class TransitionCommittedWithWarning(
+    CommittedTransitionResult[Literal["committed-with-warning"], WarningResult, query_models.ItemStatus],
     frozen=True,
 ):
-    pass
+    """The transition committed and its generated views need the warning's repair."""
 
 
 class TransitionCommittedStatusUnavailable(
@@ -2821,13 +2802,13 @@ class TransitionCommittedStatusUnavailable(
     pass
 
 
-class TransitionRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class TransitionRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-transition-result/v1"]
     status: Literal["rejected"]
     action_id: ActionIdentity
     code: DecisionFailureCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: RetryDisposition
     changed_surfaces: Empty
@@ -2836,13 +2817,13 @@ class TransitionRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_u
     continuation: NonEmptyText
 
 
-class TransitionFailedAfterPublication(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class TransitionFailedAfterPublication(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-transition-result/v1"]
     status: Literal["failed-after-publication"]
     action_id: ActionIdentity
     code: NonEmptyText
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ArtifactSurface
@@ -2869,7 +2850,7 @@ class AttemptAuthorityConflict(msgspec.Struct, frozen=True, forbid_unknown_field
     authority_status: authority_models.AttemptLeaseStatus
 
 
-class PreparationAuthorityStatusPresent(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class PreparationAuthorityStatusPresent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-preparation-authority-result/v1"]
     item_id: PathComponent
     status: Literal["present"]
@@ -2880,7 +2861,7 @@ class PreparationAuthorityStatusPresent(_UnchangedResult, msgspec.Struct, frozen
     expires_at: NonEmptyText
     authority_status: authority_models.PreparationLeaseStatus
     acquired_at: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -2888,17 +2869,17 @@ class PreparationAuthorityStatusPresent(_UnchangedResult, msgspec.Struct, frozen
     definition_digest: Sha256
 
 
-class PreparationAuthorityStatusAbsent(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class PreparationAuthorityStatusAbsent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-preparation-authority-result/v1"]
     item_id: PathComponent
     status: Literal["absent"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
 
-class PreparationAuthorityCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _PreparationAuthorityCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-preparation-authority-result/v1"]
     item_id: PathComponent
     definition_revision: PositiveInt
@@ -2910,28 +2891,34 @@ class PreparationAuthorityCommitted(_ChangedResult, msgspec.Struct, frozen=True,
     expires_at: NonEmptyText
     authority_status: authority_models.PreparationLeaseStatus
     acquired_at: NonEmptyText
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
-    warning: WarningResult | None
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        _require_committed_warning(self.status, self.warning)
+    warning: WarningT
 
 
-class PreparationAuthorityRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class PreparationAuthorityCommitted(_PreparationAuthorityCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class PreparationAuthorityCommittedWithWarning(
+    _PreparationAuthorityCommitted[Literal["committed-with-warning"], WarningResult], frozen=True
+):
+    """The authority change committed and its generated views need the warning's repair."""
+
+
+class PreparationAuthorityRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-preparation-authority-result/v1"]
     status: Literal["rejected"]
     item_id: PathComponent
     code: DecisionFailureCode
     message: NonEmptyText
     conflict: PreparationAuthorityConflict | None
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: RetryDisposition
     changed_surfaces: Empty
@@ -2939,7 +2926,7 @@ class PreparationAuthorityRejected(_UnchangedResult, msgspec.Struct, frozen=True
     mismatches: tuple[FailureMismatch, ...]
 
 
-class AttemptAuthorityStatusPresent(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class AttemptAuthorityStatusPresent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-authority-result/v1"]
     attempt_id: PathComponent
     status: Literal["present"]
@@ -2950,23 +2937,23 @@ class AttemptAuthorityStatusPresent(_UnchangedResult, msgspec.Struct, frozen=Tru
     expires_at: NonEmptyText
     authority_status: authority_models.AttemptLeaseStatus
     acquired_at: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
 
-class AttemptAuthorityStatusAbsent(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class AttemptAuthorityStatusAbsent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-authority-result/v1"]
     attempt_id: PathComponent
     status: Literal["absent"]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
 
-class AttemptAuthorityCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _AttemptAuthorityCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-authority-result/v1"]
     attempt_id: PathComponent
     item_id: PathComponent
@@ -2977,28 +2964,34 @@ class AttemptAuthorityCommitted(_ChangedResult, msgspec.Struct, frozen=True, for
     expires_at: NonEmptyText
     authority_status: authority_models.AttemptLeaseStatus
     acquired_at: NonEmptyText
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
-    warning: WarningResult | None
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        _require_committed_warning(self.status, self.warning)
+    warning: WarningT
 
 
-class AttemptAuthorityRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class AttemptAuthorityCommitted(_AttemptAuthorityCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class AttemptAuthorityCommittedWithWarning(
+    _AttemptAuthorityCommitted[Literal["committed-with-warning"], WarningResult], frozen=True
+):
+    """The authority change committed and its generated views need the warning's repair."""
+
+
+class AttemptAuthorityRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-attempt-authority-result/v1"]
     status: Literal["rejected"]
     attempt_id: PathComponent
     code: DecisionFailureCode
     message: NonEmptyText
     conflict: AttemptAuthorityConflict | None
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: RetryDisposition
     changed_surfaces: Empty
@@ -3006,7 +2999,7 @@ class AttemptAuthorityRejected(_UnchangedResult, msgspec.Struct, frozen=True, fo
     mismatches: tuple[FailureMismatch, ...]
 
 
-class ProposalCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProposalCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-proposal-result/v2"]
     status: Literal["committed"]
     proposal_id: proposal_models.ProposalIdentity
@@ -3014,7 +3007,7 @@ class ProposalCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unkn
     item_state: Literal["ready"]
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
@@ -3022,7 +3015,7 @@ class ProposalCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unkn
     warning: None
 
 
-class ProposalCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProposalCommittedWithWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-proposal-result/v2"]
     status: Literal["committed-with-warning"]
     proposal_id: proposal_models.ProposalIdentity
@@ -3030,7 +3023,7 @@ class ProposalCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, 
     item_state: Literal["ready"]
     committed_revision: PositiveInt
     history_id: PositiveInt
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
@@ -3038,12 +3031,12 @@ class ProposalCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, 
     warning: WarningResult
 
 
-class ProposalRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProposalRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-proposal-result/v2"]
     status: Literal["rejected"]
     code: diagnostic_codes.ProposalRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -3052,12 +3045,12 @@ class ProposalRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unk
     recovery: None
 
 
-class ProposalDuplicate(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProposalDuplicate(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-proposal-result/v2"]
     status: Literal["rejected"]
     code: diagnostic_codes.ProposalDuplicateCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["do-not-retry"]
     changed_surfaces: Empty
@@ -3077,11 +3070,11 @@ class ArtifactReferenceResult(msgspec.Struct, frozen=True, forbid_unknown_fields
     accepted_revision: PositiveInt
 
 
-class BriefCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: PublicationSurfaces
@@ -3089,11 +3082,11 @@ class BriefCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown
     warning: None
 
 
-class BriefReferenceCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefReferenceCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ReferenceSurfaces
@@ -3101,11 +3094,11 @@ class BriefReferenceCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbi
     warning: None
 
 
-class BriefArtifactCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefArtifactCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ArtifactSurface
@@ -3113,11 +3106,11 @@ class BriefArtifactCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid
     warning: None
 
 
-class BriefCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefCommittedWithWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed-with-warning"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: PublicationSurfaces
@@ -3125,11 +3118,11 @@ class BriefCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, for
     warning: WarningResult
 
 
-class BriefReferenceCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefReferenceCommittedWithWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed-with-warning"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ReferenceSurfaces
@@ -3137,11 +3130,11 @@ class BriefReferenceCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=
     warning: WarningResult
 
 
-class BriefArtifactCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefArtifactCommittedWithWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["committed-with-warning"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ArtifactSurface
@@ -3149,11 +3142,11 @@ class BriefArtifactCommittedWithWarning(_ChangedResult, msgspec.Struct, frozen=T
     warning: WarningResult
 
 
-class BriefUnchanged(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefUnchanged(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["unchanged"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input"]
     changed_surfaces: Empty
@@ -3161,11 +3154,11 @@ class BriefUnchanged(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unkno
     warning: None
 
 
-class BriefUnchangedWithWarning(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefUnchangedWithWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["unchanged-with-warning"]
     reference: ArtifactReferenceResult
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input"]
     changed_surfaces: Empty
@@ -3173,12 +3166,12 @@ class BriefUnchangedWithWarning(_UnchangedResult, msgspec.Struct, frozen=True, f
     warning: WarningResult
 
 
-class BriefRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.BriefRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -3197,21 +3190,31 @@ class BriefArchitectureImpactMismatch(msgspec.Struct, frozen=True, forbid_unknow
     observed: str
 
 
+class CrossBoundaryStarterRequest(
+    msgspec.Struct, tag="starter", tag_field="operation", frozen=True, forbid_unknown_fields=True
+):
+    project_root: RootPath
+    work_root: RootPath
+    boundary: Literal["cross-boundary"]
+
+
+class BriefContractStarterEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    request: CrossBoundaryStarterRequest
+
+
 class BriefContractStarterInvocation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Architecture-impact recovery reads the cross-boundary brief starter."""
+
     tool: Literal["pinboard_brief_contract"]
     arguments: BriefContractStarterEnvelope
 
-    def __post_init__(self) -> None:
-        if self.arguments.request.boundary != "cross-boundary":
-            raise ValueError("architecture-impact recovery requires a cross-boundary starter")
 
-
-class BriefArchitectureImpactRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefArchitectureImpactRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.BriefArchitectureImpactRejectedCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: Empty
@@ -3221,12 +3224,12 @@ class BriefArchitectureImpactRejected(_UnchangedResult, msgspec.Struct, frozen=T
     recovery: BriefContractStarterInvocation
 
 
-class _PublishedBriefRejection(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _PublishedBriefRejection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["rejected"]
     code: diagnostic_codes.ActionUnavailableCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ArtifactSurface
@@ -3238,12 +3241,12 @@ class BriefPublishedRejection(_PublishedBriefRejection, frozen=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
 
 
-class _InfrastructureFailure(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _InfrastructureFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["failed-after-publication"]
     code: diagnostic_codes.PublicationInfrastructureFailureResultCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: ArtifactSurface
@@ -3257,12 +3260,12 @@ class BriefPublicationInfrastructureFailure(_InfrastructureFailure, frozen=True)
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
 
 
-class _InfrastructureUnchangedFailure(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _InfrastructureUnchangedFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["infrastructure-failure"]
     code: diagnostic_codes.PublicationInfrastructureUnchangedFailureResultCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input", "do-not-retry"]
     changed_surfaces: Empty
@@ -3289,7 +3292,9 @@ class BriefReviewCorrection(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     instruction: NonEmptyText
 
 
-class BriefDraftExportSuccess(_VariableStateChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _BriefDraftExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Draft export facts; each member below fixes the outcome its created disposition determines."""
+
     schema: Literal["pinboard-brief-draft-export-result/v1"]
     status: Literal["exported", "unchanged"]
     destination: RootPath
@@ -3306,40 +3311,53 @@ class BriefDraftExportSuccess(_VariableStateChangedResult, msgspec.Struct, froze
     retry: Literal["do-not-retry", "safe-to-repeat"]
     changed_surfaces: tuple[Literal["selected-output"], ...]
 
-    def __post_init__(self) -> None:
-        expected = (
-            ("exported", True, "committed", "do-not-retry", ("selected-output",))
-            if self.created
-            else ("unchanged", False, "unchanged", "safe-to-repeat", ())
-        )
-        if (self.status, self.state_changed, self.effect, self.retry, self.changed_surfaces) != expected:
-            raise ValueError("draft export aftermath must agree with created disposition")
 
+class BriefDraftExportSuccess(_BriefDraftExport, frozen=True):
+    """The draft was written to its selected destination."""
 
-class BriefDraftExportRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-brief-draft-export-result/v1"]
-    status: Literal["rejected"]
-    code: diagnostic_codes.BriefDraftExportRejectedCode
-    message: NonEmptyText
-    state_changed: bool
-    effect: Literal["unchanged"]
-    retry: Literal["correct-input", "do-not-retry"]
-    changed_surfaces: Empty
-
-
-class BriefDraftExportPublishedFailure(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-brief-draft-export-result/v1"]
-    status: Literal["committed-effect"]
-    code: diagnostic_codes.BriefDraftExportPublishedFailureCode
-    message: NonEmptyText
-    destination: RootPath
-    state_changed: bool
+    status: Literal["exported"]
+    created: Literal[True]
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: tuple[Literal["selected-output"]]
 
 
-class BriefReviewStatusResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefDraftExportUnchanged(_BriefDraftExport, frozen=True):
+    """The destination already held the identical draft bytes."""
+
+    status: Literal["unchanged"]
+    created: Literal[False]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+
+
+class BriefDraftExportRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-brief-draft-export-result/v1"]
+    status: Literal["rejected"]
+    code: diagnostic_codes.BriefDraftExportRejectedCode
+    message: NonEmptyText
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["correct-input", "do-not-retry"]
+    changed_surfaces: Empty
+
+
+class BriefDraftExportPublishedFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-brief-draft-export-result/v1"]
+    status: Literal["committed-effect"]
+    code: diagnostic_codes.BriefDraftExportPublishedFailureCode
+    message: NonEmptyText
+    destination: RootPath
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: tuple[Literal["selected-output"]]
+
+
+class BriefReviewStatusResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
     accepted_brief: ArtifactReferenceResult
     accepted_brief_sha256: Sha256
@@ -3349,7 +3367,7 @@ class BriefReviewStatusResult(_UnchangedResult, msgspec.Struct, frozen=True, for
     definition_revision: PositiveInt
     definition_digest: Sha256
     correction: BriefReviewCorrection
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -3365,29 +3383,35 @@ class BriefReviewNeedsCorrection(BriefReviewStatusResult, frozen=True):
     review: work_brief_models.WorkBriefReviewNeedsCorrection
 
 
-class BriefReviewCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _BriefReviewCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
-    status: Literal["committed", "committed-with-warning"]
-    warning: WarningResult | None
+    status: StatusT
+    warning: WarningT
     reference: ReviewEvidenceReference
     correction: BriefReviewCorrection
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
-    changed_surfaces: Annotated[tuple[JobPublicationSurface, ...], msgspec.Meta(min_length=1)]
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        _require_publication_surfaces(self.changed_surfaces)
+    changed_surfaces: PublishedSurfaces
 
 
-class BriefReviewUnchanged(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class BriefReviewCommitted(_BriefReviewCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class BriefReviewCommittedWithWarning(
+    _BriefReviewCommitted[Literal["committed-with-warning"], WarningResult], frozen=True
+):
+    """The review evidence committed and its generated views need the warning's repair."""
+
+
+class BriefReviewUnchanged(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
     status: Literal["unchanged"]
     warning: WarningResult | None
     reference: ReviewEvidenceReference
     correction: BriefReviewCorrection
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input"]
     changed_surfaces: Empty
@@ -3411,28 +3435,9 @@ class BriefReviewInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure,
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
-def _require_job_publication(
-    surfaces: tuple[JobPublicationSurface, ...],
-    state_changed: bool,
-    effect: Literal["unchanged", "committed"],
-    retry: Literal["safe-to-repeat", "do-not-retry"],
-) -> None:
-    if surfaces not in (
-        (),
-        ("immutable-artifact",),
-        ("accepted-artifact-reference", "ledger"),
-        ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-    ):
-        raise ValueError("Job publication must expose an exact immutable/reference/ledger surface set.")
-    changed = bool(surfaces)
-    _require_state_changed(state_changed, changed)
-    if effect != ("committed" if changed else "unchanged") or retry != (
-        "do-not-retry" if changed else "safe-to-repeat"
-    ):
-        raise ValueError("Job publication effect and retry must match its terminal surfaces.")
+class PublishedJobReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """A ready launch recipe; each concrete member fixes the outcome its publication surfaces determine."""
 
-
-class PublishedJobReady(_VariableStateChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     status: Literal["ready"]
     prompt_reference: dispatch_models.PromptReferenceView
     native_launch: dispatch_models.NativeLaunchEnvelope
@@ -3451,7 +3456,6 @@ class PublishedJobReady(_VariableStateChangedResult, msgspec.Struct, frozen=True
 
     def __post_init__(self) -> None:
         surfaces = self.changed_surfaces
-        _require_job_publication(surfaces, self.state_changed, self.effect, self.retry)
         reference = self.prompt_reference
         if reference.artifact_created and "immutable-artifact" not in surfaces:
             raise ValueError("A newly created prompt must expose its immutable artifact effect.")
@@ -3459,13 +3463,32 @@ class PublishedJobReady(_VariableStateChangedResult, msgspec.Struct, frozen=True
             raise ValueError("A newly accepted prompt must expose reference and ledger effects.")
 
 
-class DispatchReady(PublishedJobReady, frozen=True):
+class _DispatchReady(PublishedJobReady, frozen=True):
     schema: Literal["pinboard-mcp-dispatch-result/v1"]
     attempt_id: PathComponent
     checkpoint_id: PathComponent
 
 
-class ReplacementReadinessReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class DispatchReady(_DispatchReady, frozen=True):
+    """Dispatch published or accepted its worker prompt."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: PublishedSurfaces
+
+
+class DispatchReadyUnchanged(_DispatchReady, frozen=True):
+    """The worker prompt was already accepted; dispatch changed nothing."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
+
+
+class _ReplacementReadiness(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-dispatch-result/v1"]
     status: Literal["replacement-ready"]
     attempt_id: PathComponent
@@ -3481,11 +3504,27 @@ class ReplacementReadinessReady(msgspec.Struct, frozen=True, forbid_unknown_fiel
 
     warning: WarningResult | None
 
-    def __post_init__(self) -> None:
-        _require_job_publication(self.changed_surfaces, self.state_changed, self.effect, self.retry)
+
+class ReplacementReadinessReady(_ReplacementReadiness, frozen=True):
+    """Readiness published or accepted its proof."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: PublishedSurfaces
 
 
-class ReviewJobReady(PublishedJobReady, frozen=True):
+class ReplacementReadinessUnchanged(_ReplacementReadiness, frozen=True):
+    """The readiness proof was already accepted; nothing changed."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
+
+
+class _ReviewJobReady(PublishedJobReady, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
@@ -3527,7 +3566,26 @@ class ReviewJobReady(PublishedJobReady, frozen=True):
             raise ValueError("Ready-record starter must retain the commissioned subject bindings.")
 
 
-class CandidateReviewRecorded(_VariableStateChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ReviewJobReady(_ReviewJobReady, frozen=True):
+    """The review job published or accepted its reviewer prompt."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: PublishedSurfaces
+
+
+class ReviewJobReadyUnchanged(_ReviewJobReady, frozen=True):
+    """The reviewer prompt was already accepted; the review job changed nothing."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
+
+
+class _CandidateReviewRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
     status: Literal["recorded"]
     attempt_id: PathComponent
@@ -3541,22 +3599,24 @@ class CandidateReviewRecorded(_VariableStateChangedResult, msgspec.Struct, froze
     warning: WarningResult | None
     """The ordinary view warning when the committed record left generated views needing repair."""
 
-    def __post_init__(self) -> None:
-        surfaces = self.changed_surfaces
-        if surfaces not in (
-            (),
-            ("accepted-artifact-reference", "ledger"),
-            ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-        ):
-            raise ValueError("Candidate review publication must expose exact immutable/reference/ledger surfaces.")
-        changed = bool(surfaces)
-        _require_state_changed(self.state_changed, changed)
-        if self.warning is not None and not changed:
-            raise ValueError("Only a committed candidate review refreshes views and can carry a view warning.")
-        if self.effect != ("committed" if changed else "unchanged") or self.retry != (
-            "do-not-retry" if changed else "safe-to-repeat"
-        ):
-            raise ValueError("Candidate review effect and retry must match its publication surfaces.")
+
+class CandidateReviewRecorded(_CandidateReviewRecorded, frozen=True):
+    """The ready review was accepted, and its artifact published when it was new."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: ReviewRecordSurfaces
+
+
+class CandidateReviewRecordedUnchanged(_CandidateReviewRecorded, frozen=True):
+    """The identical ready review was already recorded; only a committed record refreshes views."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
 
 
 class DispatchInvalid(_InvalidReadRequest, frozen=True):
@@ -3569,13 +3629,13 @@ class ReviewJobInvalid(_InvalidReadRequest, frozen=True):
     code: diagnostic_codes.ReviewJobInvalidCode
 
 
-class JobRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class JobRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["rejected"]
     attempt_id: PathComponent
     code: NonEmptyText
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: RetryDisposition
     changed_surfaces: Empty
@@ -3585,38 +3645,26 @@ class JobRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_
 
 class DispatchRejected(JobRejected, frozen=True):
     schema: Literal["pinboard-mcp-dispatch-result/v1"]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        try:
-            dispatch_operations.DispatchErrorCode(self.code)
-        except ValueError:
-            DecisionFailureCode(self.code)
+    code: DispatchRejectedCode
 
 
 class ReviewJobRejected(JobRejected, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        DecisionFailureCode(self.code)
+    code: DecisionFailureCode
 
 
-class JobInfrastructureFailure(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class JobInfrastructureFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["infrastructure-failure"]
     attempt_id: PathComponent
     code: diagnostic_codes.PublicationInfrastructureUnchangedFailureResultCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["retry-same-input", "do-not-retry"]
     changed_surfaces: Empty
     observed: tuple[FailureObservation, ...]
     mismatches: tuple[FailureMismatch, ...]
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
 
 
 class DispatchInfrastructureFailure(JobInfrastructureFailure, frozen=True):
@@ -3627,53 +3675,35 @@ class ReviewJobInfrastructureFailure(JobInfrastructureFailure, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
 
 
-class JobFailedAfterPublication(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class JobFailedAfterPublication(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["failed-after-publication"]
     attempt_id: PathComponent
     code: NonEmptyText
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
-    changed_surfaces: Annotated[tuple[JobPublicationSurface, ...], msgspec.Meta(min_length=1)]
+    changed_surfaces: PublishedSurfaces
     observed: tuple[FailureObservation, ...]
     mismatches: tuple[FailureMismatch, ...]
-
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-        _require_publication_surfaces(self.changed_surfaces)
 
 
 class DispatchFailedAfterPublication(JobFailedAfterPublication, frozen=True):
     schema: Literal["pinboard-mcp-dispatch-result/v1"]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        if self.code not in {"ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"}:
-            try:
-                dispatch_operations.DispatchErrorCode(self.code)
-            except ValueError:
-                DecisionFailureCode(self.code)
+    code: DispatchPublishedFailureCode
 
 
 class ReviewJobFailedAfterPublication(JobFailedAfterPublication, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        if self.code not in {
-            "ARTIFACT_ACCEPTANCE_FAILED",
-            "ARTIFACT_PUBLICATION_FAILED",
-            "REVIEW_JOB_PREPARATION_FAILED",
-            "REVIEW_PROMPT_PUBLICATION_FAILED",
-        }:
-            DecisionFailureCode(self.code)
+    code: ReviewJobPublishedFailureCode
 
 
 type DispatchResult = (
     DispatchReady
+    | DispatchReadyUnchanged
     | ReplacementReadinessReady
+    | ReplacementReadinessUnchanged
     | DispatchInvalid
     | DispatchRejected
     | DispatchInfrastructureFailure
@@ -3694,7 +3724,7 @@ class LandingDifferenceObserved(msgspec.Struct, frozen=True, forbid_unknown_fiel
     changed_surfaces: tuple[()]
 
 
-class LandingDifferenceCommissioned(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _LandingDifferenceCommissioned(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
     status: Literal["landing-difference-commissioned"]
     subject: work_brief_models.LandingDifferenceSubject
@@ -3709,7 +3739,26 @@ class LandingDifferenceCommissioned(msgspec.Struct, frozen=True, forbid_unknown_
     warning: WarningResult | None
 
 
-class LandingDifferenceRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class LandingDifferenceCommissioned(_LandingDifferenceCommissioned, frozen=True):
+    """The landing reviewer prompt was published or accepted."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: PublishedSurfaces
+
+
+class LandingDifferenceCommissionedUnchanged(_LandingDifferenceCommissioned, frozen=True):
+    """The landing reviewer prompt was already accepted; nothing changed."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
+
+
+class _LandingDifferenceRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
     status: Literal["landing-difference-recorded"]
     artifact_ref_id: PositiveInt
@@ -3725,12 +3774,35 @@ class LandingDifferenceRecorded(msgspec.Struct, frozen=True, forbid_unknown_fiel
     warning: WarningResult | None
 
 
+class LandingDifferenceRecorded(_LandingDifferenceRecorded, frozen=True):
+    """The landing review was published or accepted."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: PublishedSurfaces
+
+
+class LandingDifferenceRecordedUnchanged(_LandingDifferenceRecorded, frozen=True):
+    """The identical landing review was already recorded; nothing changed."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+    warning: None
+
+
 type ReviewJobResult = (
     ReviewJobReady
+    | ReviewJobReadyUnchanged
     | CandidateReviewRecorded
+    | CandidateReviewRecordedUnchanged
     | LandingDifferenceObserved
     | LandingDifferenceCommissioned
+    | LandingDifferenceCommissionedUnchanged
     | LandingDifferenceRecorded
+    | LandingDifferenceRecordedUnchanged
     | ReviewJobInvalid
     | ReviewJobRejected
     | ReviewJobInfrastructureFailure
@@ -3738,7 +3810,7 @@ type ReviewJobResult = (
 )
 
 
-class CandidateRestoreReady(_VariableStateChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _CandidateRestore(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-candidate-restore-result/v1"]
     status: Literal["restored"]
     attempt_id: PathComponent
@@ -3749,13 +3821,23 @@ class CandidateRestoreReady(_VariableStateChangedResult, msgspec.Struct, frozen=
     retry: Literal["safe-to-repeat", "do-not-retry"]
     changed_surfaces: Annotated[tuple[Literal["source-checkout"], ...], msgspec.Meta(max_length=1)]
 
-    def __post_init__(self) -> None:
-        changed = bool(self.changed_surfaces)
-        _require_state_changed(self.state_changed, changed)
-        if self.effect != ("committed" if changed else "unchanged") or self.retry != (
-            "do-not-retry" if changed else "safe-to-repeat"
-        ):
-            raise ValueError("Restoration must retain its exact source effect and retry disposition.")
+
+class CandidateRestoreReady(_CandidateRestore, frozen=True):
+    """Restoration changed the source checkout to the protected candidate."""
+
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: tuple[Literal["source-checkout"]]
+
+
+class CandidateRestoreUnchanged(_CandidateRestore, frozen=True):
+    """The source checkout already held the protected candidate."""
+
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
 
 
 class CandidateRestoreInvalid(_InvalidReadRequest, frozen=True):
@@ -3768,25 +3850,26 @@ class CandidateRestoreRejected(JobRejected, frozen=True):
     code: DecisionFailureCode
 
 
-class CandidateRestoreFailed(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class CandidateRestoreFailed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-candidate-restore-result/v1"]
     status: Literal["failed-after-mutation"]
     attempt_id: PathComponent
     code: DecisionFailureCode
     message: NonEmptyText
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: tuple[Literal["source-checkout"]]
     observed: tuple[FailureObservation, ...]
     mismatches: tuple[FailureMismatch, ...]
 
-    def __post_init__(self) -> None:
-        _require_fixed_state_changed(self)
-
 
 type CandidateRestoreResult = (
-    CandidateRestoreReady | CandidateRestoreInvalid | CandidateRestoreRejected | CandidateRestoreFailed
+    CandidateRestoreReady
+    | CandidateRestoreUnchanged
+    | CandidateRestoreInvalid
+    | CandidateRestoreRejected
+    | CandidateRestoreFailed
 )
 
 
@@ -3809,7 +3892,7 @@ class CandidateCommitRequired(
 type CandidateSubmission = CandidateSubmittable | CandidateCommitRequired
 
 
-class CandidateObserved(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class CandidateObserved(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-candidate-observation-result/v2"]
     status: Literal["observed"]
     attempt_id: PathComponent
@@ -3822,7 +3905,7 @@ class CandidateObserved(_UnchangedResult, msgspec.Struct, frozen=True, forbid_un
     diff_size_bytes: NonNegativeInt
     omitted_untracked_paths: tuple[NonEmptyText, ...]
     submission: CandidateSubmission
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
@@ -3843,6 +3926,7 @@ type BriefReviewResult = (
     BriefReviewNoEvidence
     | BriefReviewNeedsCorrection
     | BriefReviewCommitted
+    | BriefReviewCommittedWithWarning
     | BriefReviewUnchanged
     | BriefReviewRejected
     | BriefReviewPublishedRejection
@@ -3913,15 +3997,24 @@ type PreparationAuthorityResult = (
     PreparationAuthorityStatusPresent
     | PreparationAuthorityStatusAbsent
     | PreparationAuthorityCommitted
+    | PreparationAuthorityCommittedWithWarning
     | PreparationAuthorityRejected
 )
 
 type AttemptAuthorityResult = (
-    AttemptAuthorityStatusPresent | AttemptAuthorityStatusAbsent | AttemptAuthorityCommitted | AttemptAuthorityRejected
+    AttemptAuthorityStatusPresent
+    | AttemptAuthorityStatusAbsent
+    | AttemptAuthorityCommitted
+    | AttemptAuthorityCommittedWithWarning
+    | AttemptAuthorityRejected
 )
 
 type TransitionResult = (
-    TransitionCommitted | TransitionCommittedStatusUnavailable | TransitionRejected | TransitionFailedAfterPublication
+    TransitionCommitted
+    | TransitionCommittedWithWarning
+    | TransitionCommittedStatusUnavailable
+    | TransitionRejected
+    | TransitionFailedAfterPublication
 )
 
 type EvidenceReadResult = EvidenceReadPage | EvidenceReadRejected
@@ -3956,45 +4049,57 @@ class CancellationEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     request: CancellationPreviewRequest | CancellationConfirmRequest
 
 
-class CancellationPreviewResult(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class CancellationPreviewResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-cancellation-preview-result/v1"]
     status: Literal["ok"]
     preview: cancellation_models.CancellationPreview
     binding: cancellation_models.CancellationBinding
     continuation: str
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
 
 
-class CancellationRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class CancellationRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-cancellation-result/v1"]
     status: Literal["rejected"]
     code: Literal["TRANSITION_INPUT_INVALID", "ACTION_NOT_AVAILABLE"]
     message: str
     recovery: str
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input", "refresh-action"]
     changed_surfaces: Empty
 
 
-class CancellationCommitted(_ChangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _CancellationCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-cancellation-result/v1"]
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     item_id: str
     outcome: Literal["dropped"]
     committed_revision: int
     history_id: int
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: LedgerSurface
-    warning: WarningResult | None
+    warning: WarningT
 
 
-type CancellationResult = CancellationPreviewResult | CancellationRejected | CancellationCommitted
+class CancellationCommitted(_CancellationCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class CancellationCommittedWithWarning(
+    _CancellationCommitted[Literal["committed-with-warning"], WarningResult], frozen=True
+):
+    """The cancellation committed and its generated views need the warning's repair."""
+
+
+type CancellationResult = (
+    CancellationPreviewResult | CancellationRejected | CancellationCommitted | CancellationCommittedWithWarning
+)
 
 
 class ObligationCoveragePairRequest(
@@ -4018,22 +4123,22 @@ class ObligationCoverageEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fie
     request: ObligationCoveragePairRequest | ObligationCoveragePlannedRequest
 
 
-class ObligationCoverageSuccess(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ObligationCoverageSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-obligation-coverage-result/v1"]
     status: Literal["ok"]
     coverage: obligation_coverage.CoverageReport
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: tuple[()]
 
 
-class ObligationCoverageRejected(_UnchangedResult, msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ObligationCoverageRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-obligation-coverage-result/v1"]
     status: Literal["rejected"]
     code: DecisionFailureCode
     message: str
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: tuple[()]
@@ -4042,5 +4147,9 @@ class ObligationCoverageRejected(_UnchangedResult, msgspec.Struct, frozen=True, 
 type ObligationCoverageResult = ObligationCoverageSuccess | ObligationCoverageRejected
 type BriefContractResult = WorkBriefContractResult | WorkBriefStarterContractResult | BriefContractRejected
 type BriefSourcesResult = brief_source_models.BriefSourcePlanView | BriefSourceBatchResult | BriefSourcesRejected
-type BriefSourcePlanOutputMcpResult = BriefSourcePlanOutputResult | BriefSourcesRejected | BriefSourcesPublishedFailure
-type BriefDraftExportResult = BriefDraftExportSuccess | BriefDraftExportRejected | BriefDraftExportPublishedFailure
+type BriefSourcePlanOutputMcpResult = (
+    BriefSourcePlanOutputResult | BriefSourcePlanOutputUnchanged | BriefSourcesRejected | BriefSourcesPublishedFailure
+)
+type BriefDraftExportResult = (
+    BriefDraftExportSuccess | BriefDraftExportUnchanged | BriefDraftExportRejected | BriefDraftExportPublishedFailure
+)

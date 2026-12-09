@@ -1,7 +1,6 @@
 import asyncio
 import dataclasses
 import hashlib
-import io
 import json
 import os
 import sqlite3
@@ -56,93 +55,32 @@ from tests.work_brief_support import ready_review, work_a_brief
 
 
 class CorrectionSourceReviewTest(CheckpointPackageSupport):
-    def test_review_job_preserves_prompt_publication_when_owner_cannot_be_projected(self) -> None:
+    def test_brief_entry_refuses_an_owner_no_runtime_can_issue(self) -> None:
         self.fixed_native_time()
         fixture = self.correction_fixture()
-        brief = msgspec.structs.replace(
-            fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, owner_task_id="owner/other"
-        )
         roots = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        published = fixture.call_advertised_tool(
-            server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)}
-        )
-        self.assertEqual("committed", published["status"], published)
-        reference = self.json_object(published["reference"])
-        rebound = self.transition_result(
-            fixture,
-            self.project_action(fixture, "rebind-attempt:work-a-1"),
-            {
-                "branch": brief.branch,
-                "base_revision": brief.base_revision,
-                "brief_artifact_ref_id": reference["artifact_ref_id"],
-            },
-        )
-        self.assertEqual("committed", rebound["status"], rebound)
-        (fixture.project / "tests" / "test_only.py").write_text("assert 1 == 1\n", encoding="utf-8")
-        candidate = root.read_working_tree_candidate(fixture.project).identity
-        lease = self.native_attempt_acquire(fixture, "review-worker")
-        submitted = self.transition_result(
-            fixture,
-            self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease),
-            {"candidate": candidate},
-        )
-        self.assertEqual("committed", submitted["status"], submitted)
         database = fixture.work / "state.sqlite3"
-        before = SQLiteWorkStore(database).validated_snapshot()
+        for owner in ("owner/other", ".."):
+            with self.subTest(owner=owner):
+                brief = msgspec.structs.replace(
+                    fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, owner_task_id=owner
+                )
+                before = SQLiteWorkStore(database).validated_snapshot()
+                files_before = sorted((fixture.work / "artifacts").rglob("*"))
 
-        trace_directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        diagnostics = io.StringIO()
-        executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
-        self.addCleanup(executor.shutdown)
-        transport = server.create_server(
-            executor,
-            mcp_execution.Diagnostics(diagnostics, event_limit=4, line_limit=512),
-            mcp_execution.SemanticCapture(trace_directory),
-        )
-        arguments = roots | {
-            "review": {
-                "kind": "initial",
-                "attempt_id": "work-a-1",
-                "candidate_revision": candidate,
-                "runtime": "codex",
-                "background": False,
-            }
-        }
+                published = fixture.call_advertised_tool(
+                    server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)}
+                )
 
-        async def review() -> CallToolResult:
-            async with Client(transport) as client:
-                return await client.call_tool(server.REVIEW_JOB_TOOL, arguments)
-
-        with self.assertLogs("mcp.server.mcpserver.server", level="ERROR"):
-            reply = asyncio.run(review())
-        self.assertTrue(reply.is_error)
-        self.assertIsNone(reply.structured_content)
-        (message,) = reply.content
-        assert message.type == "text"
-        self.assertEqual("Error executing tool pinboard_review_job", message.text)
-
-        after = SQLiteWorkStore(database).validated_snapshot()
-        (prompt,) = set(after.artifact_references) - set(before.artifact_references)
-        self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
-        self.assertEqual(after.lifecycle.project.revision, prompt.accepted_revision)
-        prompt_bytes = (fixture.work / prompt.selector).read_bytes()
-        self.assertEqual(
-            (prompt.size_bytes, prompt.content_sha256), (len(prompt_bytes), hashlib.sha256(prompt_bytes).hexdigest())
-        )
-        self.assertIn(work_briefs.canonical_work_brief_bytes(brief), prompt_bytes)
-        (trace_path,) = trace_directory.glob("*.json")
-        trace = json.loads(trace_path.read_bytes())
-        self.assertEqual(
-            {
-                "availability": "unavailable",
-                "reason": "callback-error",
-                "classification": "committed",
-                "commit_reference": str(prompt.accepted_revision),
-            },
-            trace["result"],
-        )
-        self.assertIn("event=result request_id=", diagnostics.getvalue())
-        self.assertIn(f"classification=committed commit={prompt.accepted_revision}", diagnostics.getvalue())
+                self.assertEqual("rejected", published["status"], published)
+                self.assertIn("owner_task_id", str(published["message"]))
+                after = SQLiteWorkStore(database).validated_snapshot()
+                self.assertEqual(before.artifact_references, after.artifact_references)
+                self.assertEqual(before.lifecycle.project.revision, after.lifecycle.project.revision)
+                self.assertEqual(files_before, sorted((fixture.work / "artifacts").rglob("*")))
+                decoded = work_briefs.decode_canonical_accepted_brief(work_briefs.canonical_work_brief_bytes(brief))
+                assert isinstance(decoded, work_brief_models.WorkBriefFailure)
+                self.assertIn("owner_task_id", decoded.message)
 
     def test_sdk_correction_dispatch_preserves_historical_diff_evidence_across_abbreviation_changes(self) -> None:
         self.fixed_native_time()
@@ -1842,7 +1780,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         reply = await client.call_tool(tool, arguments)
                         assert isinstance(reply.structured_content, dict)
                         result_type = (
-                            contracts.CorrectionContextReady
+                            (
+                                contracts.CorrectionContextReusable
+                                if reply.structured_content["reuse_eligible"]
+                                else contracts.CorrectionContextNotReusable
+                            )
                             if tool == server.CORRECTION_CONTEXT_TOOL
                             else contracts.ReturnContextReady
                         )

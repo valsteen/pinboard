@@ -29,16 +29,13 @@ from pinboard.domain.errors import (
     DescribedCode,
     FailureDetails,
 )
-from pinboard.domain.identifiers import AttemptId, HostId
+from pinboard.domain.identifiers import RUNTIME_IDENTITY, AttemptId, HostId
 
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\n]+\z")]
 
 type DispatchSchema = Literal["pinboard-dispatch/v2"]
 type NativeRuntime = Literal["codex", "claude-code", "antigravity"]
-type StableHostId = Annotated[
-    HostId,
-    msgspec.Meta(min_length=1, pattern=r"\A(?!\s)(?!\.{1,2}\z)[^/\r\n\x00]*[^\s/\r\n\x00]\z"),
-]
+type StableHostId = Annotated[HostId, RUNTIME_IDENTITY]
 type PositiveInt = Annotated[int, msgspec.Meta(ge=1)]
 
 

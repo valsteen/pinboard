@@ -51,11 +51,11 @@ class ContractPostInitCheckTest(unittest.TestCase):
         exemptions = (
             Exemption("mcp/contracts.py", "Checked", ExemptionReason.EXTERNAL_INPUT),
             Exemption("mcp/contracts.py", "Outer.Inner", ExemptionReason.CROSS_FIELD_INVARIANT),
-            Exemption("mcp/contracts.py", "factory.Local", ExemptionReason.AWAITING_AUDIT),
+            Exemption("mcp/contracts.py", "factory.Local", ExemptionReason.CROSS_FIELD_INVARIANT),
         )
         self.assertEqual((), violations(reported, exemptions))
 
-        stale = Exemption("mcp/contracts.py", "Plain", ExemptionReason.AWAITING_AUDIT)
+        stale = Exemption("mcp/contracts.py", "Plain", ExemptionReason.EXTERNAL_INPUT)
         self.assertEqual(
             (
                 "scripts/check_contract_post_init.py: exemption for src/pinboard/mcp/contracts.py: Plain matches no "

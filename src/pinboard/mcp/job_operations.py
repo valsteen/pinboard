@@ -318,10 +318,12 @@ def _review_job_failure(
             assert_never(unreachable)
 
 
-# The fields after the schema that each job failure outcome writes, whichever job tool reports it.
+# The observations and mismatches that close every job failure record.
 type _FailureEvidenceFields = tuple[tuple[contracts.FailureObservation, ...], tuple[contracts.FailureMismatch, ...]]
 
 
+# The three field helpers below return the fields after the schema that each job failure outcome writes,
+# whichever job tool reports it.
 def _published_failure_fields(
     evidence: _JobFailureEvidence, outcome: _JobFailedAfterPublication
 ) -> tuple[

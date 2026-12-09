@@ -66,8 +66,6 @@ EXEMPTIONS = (
         "ActionView",
         # The restore starter restores the same candidate the recovery names.
         "CandidateRecoveryPresent",
-        # Nested reuse evidence is eligible exactly when it names no blocker; its field cannot hold a split union.
-        "CorrectionReviewEvidence",
         # A review launch is present exactly when the next operation is a review, and binds the inspected subject.
         "NonterminalAttemptInspectionSuccess",
         # The effect, state and surfaces derive from the auxiliary setting, directory and probe effects.

@@ -1805,6 +1805,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                                 await client.session.validate_tool_result(
                                     tool, CallToolResult(content=[], structured_content=invalid)
                                 )
+                            if tool == server.RETURN_CONTEXT_TOOL and "reuse_eligible" in change:
+                                # The nested reuse correlation is declared only on its field's schema.
+                                msgspec.convert(invalid, type=result_type, strict=True)
+                                continue
                             with self.assertRaises(msgspec.ValidationError):
                                 msgspec.convert(invalid, type=result_type, strict=True)
                         predecessor = reply.structured_content | {

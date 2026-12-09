@@ -48,8 +48,6 @@ from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.work_brief_support import CHECKPOINT_ID
 
 WARNING = ViewRefreshResult(12, ViewWarning("Generated views need repair.", "Run 'pinboard views rebuild'."))
-DISPATCH_SCHEMA: Literal["pinboard-mcp-dispatch-result/v1"] = "pinboard-mcp-dispatch-result/v1"
-REVIEW_SCHEMA: Literal["pinboard-mcp-review-job-result/v2"] = "pinboard-mcp-review-job-result/v2"
 ACCEPTANCE_FAULT = StorageError(StorageErrorCode.BUSY, "database unavailable", retryable=True)
 
 # A committed transition omits its unset local cleanup on the wire, and its record declares no default that could
@@ -210,14 +208,14 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         late = PublishedArtifactRejected("The reference lost its compare-and-set write.", published)
 
         def dispatch(value: mcp_jobs.JobFailure, record_type: type[msgspec.Struct]) -> Emitted:
-            failure = mcp_jobs._job_failure("/project", "/work", DISPATCH_SCHEMA, "work-a-1", value, None)
+            failure = mcp_jobs._dispatch_job_failure("/project", "/work", "work-a-1", value, None)
             return mcp_server.DISPATCH_TOOL, record_type, _content(failure)
 
         def review(
             value: DecisionFailure[mcp_jobs.JobDecisionCode] | PublishedArtifactRejected,
             record_type: type[msgspec.Struct],
         ) -> Emitted:
-            failure = mcp_jobs._job_failure("/project", "/work", REVIEW_SCHEMA, "work-a-1", value, None)
+            failure = mcp_jobs._review_job_failure("/project", "/work", "work-a-1", value, None)
             return mcp_server.REVIEW_JOB_TOOL, record_type, _content(failure)
 
         return {

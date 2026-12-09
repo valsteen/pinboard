@@ -22,6 +22,11 @@ excludes values only by these reachability rules:
   unsatisfied dependencies when there are some, otherwise a human decision (paused) or an outside condition (blocked).
 - Route facts follow the brief: a small brief binds only to a small item without checkpoints, a v4 brief to a
   standard item.
+
+The continuation types narrow each state's operations and action kinds, but not the relations among a record's own
+fields. Their single producer holds those relations by construction, and every case proves them here: legal actions
+are present and unique, an action next operation names one of them, and a review-subagent operation targets its own
+attempt and candidate and appears only while accept-checkpoint or complete is legal.
 """
 
 import asyncio
@@ -31,6 +36,8 @@ import unittest
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import ClassVar, override
+from unittest import mock
 
 import msgspec
 from mcp import Client
@@ -39,7 +46,7 @@ from mcp_types import CallToolResult
 
 from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
 from pinboard.application.artifacts import BriefArtifactRef
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import contracts, execution, instructions
@@ -259,6 +266,7 @@ class MatrixRun:
     failures: Counter[tuple[str, str]]
     crashes: list[tuple[Case, str]]
     unexpected_failures: list[tuple[Case, str]]
+    violations: list[tuple[Case, str]]
 
 
 def _context(
@@ -305,13 +313,15 @@ def _context(
     )
 
 
-def _inspection(continuation: query_models.NonterminalAttemptContinuation) -> dict[str, contracts.JsonValue]:
+def _inspection(
+    continuation: query_models.NonterminalAttemptContinuation, wire: contracts.NonterminalAttemptContinuation
+) -> dict[str, contracts.JsonValue]:
     """Build the nonterminal inspection result exactly as pinboard_attempt_inspect does for this continuation."""
     return execution.wire_content(
         contracts.NonterminalAttemptInspectionSuccess(
             "pinboard-mcp-attempt-inspection-result/v2",
             "ok",
-            mcp_reads._mcp_attempt_continuation(continuation),
+            wire,
             contracts.CandidateRecoveryAbsent(),
             contracts.CandidateReviewAbsent(),
             contracts.AcceptedBriefIdentity(
@@ -330,6 +340,48 @@ def _inspection(continuation: query_models.NonterminalAttemptContinuation) -> di
             mcp_reads._attempt_turn_continuation(continuation),
         )
     )
+
+
+REVIEW_ACCEPTANCE_ACTIONS = (
+    b'{"target":"attempt","action_kind":"accept-checkpoint"}',
+    b'{"target":"attempt","action_kind":"complete"}',
+)
+
+
+def relation_violations(continuation: contracts.NonterminalAttemptContinuation) -> list[str]:
+    """Name each relation among a wire continuation's fields that its types cannot express and it breaks."""
+    legal_actions = [msgspec.json.encode(action) for action in continuation.legal_actions]
+    operation = continuation.next_operation
+    violations: list[str] = []
+    if not legal_actions:
+        violations.append("no legal actions")
+    if len(set(legal_actions)) != len(legal_actions):
+        violations.append("duplicate legal actions")
+    if (
+        isinstance(
+            operation,
+            contracts.ActiveContinuationAction | contracts.ReviewContinuationAction | contracts.HeldContinuationAction,
+        )
+        and (selected := msgspec.json.encode(operation.action)) not in legal_actions
+    ):
+        violations.append(f"selected action {selected.decode()} is not a legal action")
+    if isinstance(operation, contracts.ContinuationReview) and not any(
+        action in legal_actions for action in REVIEW_ACCEPTANCE_ACTIONS
+    ):
+        violations.append("review-subagent selected without a legal accept-checkpoint or complete action")
+    return violations
+
+
+def _review_target_violation(
+    context: query_models.NonterminalAttemptContextFacts, continuation: query_models.NonterminalAttemptContinuation
+) -> str | None:
+    """Name a review-subagent operation that targets another attempt or candidate, which the wire record omits."""
+    operation = continuation.next_operation
+    if isinstance(operation, query_models.ReviewContinuation) and (
+        operation.attempt_id != continuation.attempt_id or operation.candidate_revision != context.candidate_revision
+    ):
+        return "review-subagent targets another attempt or candidate"
+    return None
 
 
 def _expected_failure(case: Case, code: DecisionFailureCode) -> bool:
@@ -351,6 +403,7 @@ def run_matrix() -> MatrixRun:
     failures: Counter[tuple[str, str]] = Counter()
     crashes: list[tuple[Case, str]] = []
     unexpected: list[tuple[Case, str]] = []
+    violations: list[tuple[Case, str]] = []
     count = 0
     briefs = _briefs()
     reconciliations = _reconciliations()
@@ -403,12 +456,16 @@ def run_matrix() -> MatrixRun:
                             if not _expected_failure(case, continuation.code):
                                 unexpected.append((case, continuation.message))
                             continue
-                        payload = _inspection(continuation)
+                        wire = mcp_reads._mcp_attempt_continuation(continuation)
+                        payload = _inspection(continuation, wire)
                     except (ValueError, TypeError, msgspec.ValidationError) as error:
                         crashes.append((case, f"{type(error).__name__}: {error}"))
                         continue
+                    if (target_violation := _review_target_violation(context, continuation)) is not None:
+                        violations.append((case, target_violation))
+                    violations.extend((case, violation) for violation in relation_violations(wire))
                     payloads.setdefault(json.dumps(payload, sort_keys=True), []).append(case)
-    return MatrixRun(count, payloads, failures, crashes, unexpected)
+    return MatrixRun(count, payloads, failures, crashes, unexpected, violations)
 
 
 async def _advertised_rejections(server: MCPServer, payloads: dict[str, list[Case]]) -> list[tuple[Case, str]]:
@@ -425,9 +482,24 @@ async def _advertised_rejections(server: MCPServer, payloads: dict[str, list[Cas
     return rejected
 
 
+def _always_review_subagent(
+    attempt_id: str, candidate_revision: str, actions: tuple[decision_models.ReviewAttemptLegalAction, ...]
+) -> query_models.ReviewContinuation:
+    """A deliberately broken selection that reviews a candidate even when accepting its review is not legal."""
+    del actions
+    return query_models.ReviewContinuation(attempt_id, candidate_revision, "runtime-subagent")
+
+
 class AttemptContinuationMatrixTests(unittest.TestCase):
+    matrix: ClassVar[MatrixRun]
+
+    @classmethod
+    @override
+    def setUpClass(cls) -> None:
+        cls.matrix = run_matrix()
+
     def test_every_reachable_continuation_validates_against_the_advertised_inspect_schema(self) -> None:
-        run = run_matrix()
+        run = self.matrix
 
         self.assertEqual([], run.crashes[:5], f"{len(run.crashes)} cases crashed")
         self.assertEqual([], run.unexpected_failures[:5], f"{len(run.unexpected_failures)} unexpected failures")
@@ -437,9 +509,56 @@ class AttemptContinuationMatrixTests(unittest.TestCase):
             rejected = asyncio.run(_advertised_rejections(native.server, run.payloads))
         self.assertEqual([], rejected[:5], f"{len(rejected)} distinct payloads failed the advertised schema")
 
+    def test_every_reachable_continuation_holds_its_field_relations(self) -> None:
+        run = self.matrix
+        kinds = {json.loads(encoded)["continuation"]["next_operation"]["kind"] for encoded in run.payloads}
 
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual([], run.violations[:5], f"{len(run.violations)} relation violations")
+        self.assertLessEqual({"action", "review-subagent"}, kinds)
+
+    def test_a_broken_review_selection_fails_the_relation_check(self) -> None:
+        with mock.patch.object(queries, "_select_unreviewed_review_operation", _always_review_subagent):
+            broken = run_matrix()
+
+        self.assertIn(
+            "review-subagent selected without a legal accept-checkpoint or complete action",
+            {violation for _, violation in broken.violations},
+        )
+        self.assertTrue(all(case.attempt_state == "review" and not case.ready_review for case, _ in broken.violations))
+
+    def test_the_relation_check_rejects_a_missing_or_duplicated_legal_action(self) -> None:
+        brief = example_work_brief()
+        context = _context(
+            work_models.AttemptState.ACTIVE,
+            stored_state.StoredWorkItemState.ACTIVE,
+            brief,
+            stale=False,
+            replacement="none",
+            dependencies=(),
+            candidate=False,
+            pause_reason=False,
+            decision_batch=False,
+        )
+        continuation = queries.project_nonterminal_attempt_continuation(context, brief, None, None, False)
+        if isinstance(continuation, DecisionFailure):
+            self.fail(continuation.message)
+        selected = mcp_reads._mcp_attempt_continuation(continuation)
+        if not isinstance(selected, contracts.ActiveAttemptContinuation):
+            self.fail(f"an active attempt projected {type(selected).__name__}")
+        action = msgspec.json.encode(selected.next_operation.action)
+        legal_actions = selected.legal_actions
+        others = tuple(value for value in legal_actions if msgspec.json.encode(value) != action)
+
+        self.assertEqual([], relation_violations(selected))
+        self.assertEqual(
+            [f"selected action {action.decode()} is not a legal action"],
+            relation_violations(msgspec.structs.replace(selected, legal_actions=others)),
+        )
+        self.assertEqual(
+            ["duplicate legal actions"],
+            relation_violations(msgspec.structs.replace(selected, legal_actions=(*legal_actions, legal_actions[0]))),
+        )
+        self.assertIn("no legal actions", relation_violations(msgspec.structs.replace(selected, legal_actions=())))
 
 
 class PausedTerminalAttemptInspectionTests(CheckpointPackageSupport):
@@ -487,3 +606,7 @@ class PausedTerminalAttemptInspectionTests(CheckpointPackageSupport):
             },
             continuation,
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

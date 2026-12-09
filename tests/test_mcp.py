@@ -3366,6 +3366,8 @@ class McpTransportTest(unittest.TestCase):
         with self.assertRaises((msgspec.ValidationError, ValueError)):
             msgspec.convert(wrong_identity, type=contracts.ActionsSuccess, strict=True)
 
+        attempt_capability = decision_models.MutationActionCapability(AttemptId("attempt-1"), "Attempt action", "1")
+        item_capability = decision_models.MutationActionCapability(WorkItemId("item-1"), "Item action", "1")
         continuation = query_models.ActiveAttemptContinuation(
             "pinboard-attempt-continuation/v2",
             "attempt-1",
@@ -3374,15 +3376,13 @@ class McpTransportTest(unittest.TestCase):
             "owner-task",
             False,
             False,
-            query_models.ActionContinuation(
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE), "Continue."
-            ),
+            query_models.ActiveActionContinuation(decision_models.ContinueAction(attempt_capability), "Continue."),
             (
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE),
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.PAUSE),
-                query_models.ContinuationActionIdentity("item", decision_models.ActionKind.REVISE_ITEM),
+                decision_models.ContinueAction(attempt_capability),
+                decision_models.PauseAction(attempt_capability),
+                decision_models.ReviseWorkItemAction(item_capability),
             ),
-            ("create-user-task", "wake-user-task", "return-ownership-to-parent"),
+            query_models.FORBIDDEN_ROUTES,
             decision_batch=None,
         )
         absent = contracts.EvidenceAbsent("/work/attempts/attempt-1/result.md")
@@ -3430,12 +3430,10 @@ class McpTransportTest(unittest.TestCase):
                         query_models.RuntimeEffectStatus.DENIED,
                     ),
                     (
-                        query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.COMPLETE),
-                        query_models.ContinuationActionIdentity(
-                            "attempt", decision_models.ActionKind.RETURN_FOR_CORRECTION
-                        ),
+                        decision_models.CompleteAction(attempt_capability),
+                        decision_models.ReturnForCorrectionAction(attempt_capability),
                     ),
-                    ("create-user-task", "wake-user-task", "return-ownership-to-parent"),
+                    query_models.FORBIDDEN_ROUTES,
                     decision_batch=None,
                 )
             ),
@@ -3792,17 +3790,18 @@ class McpTransportTest(unittest.TestCase):
             _run_async(scenario())
 
     def test_attempt_projection_preserves_every_closed_continuation_without_parent_duplicates(self) -> None:
-        forbidden = ("create-user-task", "wake-user-task", "return-ownership-to-parent")
+        forbidden = query_models.FORBIDDEN_ROUTES
+        attempt_capability = decision_models.MutationActionCapability(AttemptId("attempt-1"), "Attempt action", "1")
+        item_capability = decision_models.MutationActionCapability(WorkItemId("item-1"), "Item action", "1")
+        resume = decision_models.ResumeAction(item_capability)
         common = ("pinboard-attempt-continuation/v2", "attempt-1", "item-1", 1, "owner-task", False, False)
         continuations: tuple[query_models.AttemptContinuation, ...] = (
             query_models.ActiveAttemptContinuation(
                 *common,
-                query_models.ActionContinuation(
-                    query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE), "Continue."
-                ),
+                query_models.ActiveActionContinuation(decision_models.ContinueAction(attempt_capability), "Continue."),
                 (
-                    query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE),
-                    query_models.ContinuationActionIdentity("item", decision_models.ActionKind.REVISE_ITEM),
+                    decision_models.ContinueAction(attempt_capability),
+                    decision_models.ReviseWorkItemAction(item_capability),
                 ),
                 forbidden,
                 decision_batch=None,
@@ -3811,20 +3810,16 @@ class McpTransportTest(unittest.TestCase):
                 *common,
                 query_models.ReviewContinuation("attempt-1", "candidate-1", "runtime-subagent"),
                 (
-                    query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.ACCEPT_CHECKPOINT),
-                    query_models.ContinuationActionIdentity(
-                        "attempt", decision_models.ActionKind.RETURN_FOR_CORRECTION
-                    ),
+                    decision_models.AcceptCheckpointAction(attempt_capability),
+                    decision_models.ReturnForCorrectionAction(attempt_capability),
                 ),
                 forbidden,
                 decision_batch=None,
             ),
             query_models.PausedAttemptContinuation(
                 *common,
-                query_models.ActionContinuation(
-                    query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME), "Resume."
-                ),
-                (query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME),),
+                query_models.HeldActionContinuation(resume, "Resume."),
+                (resume,),
                 forbidden,
                 None,
                 "Waiting for the maintainer's choice.",
@@ -3833,7 +3828,7 @@ class McpTransportTest(unittest.TestCase):
             query_models.BlockedAttemptContinuation(
                 *common,
                 query_models.DependencyContinuation(("dependency-1",)),
-                (query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME),),
+                (resume,),
                 forbidden,
                 decision_batch=None,
                 unblocker=unblockers.ItemsToFinishPayload(("dependency-1",)),
@@ -3863,21 +3858,10 @@ class McpTransportTest(unittest.TestCase):
                 for action_identity in encoded["legal_actions"]:
                     self.assertEqual({"target", "action_kind"}, set(action_identity))
 
-        with self.assertRaises(ValueError):
-            contracts.ContinuationDependencies(("dependency-1", "dependency-1"))
-        with self.assertRaises(ValueError):
-            contracts.TerminalAttemptContinuation(
-                "pinboard-attempt-continuation/v2",
-                "attempt-1",
-                "item-1",
-                1,
-                None,
-                False,
-                False,
-                None,
-                (),
-                forbidden,
-            )
+        terminal = msgspec.to_builtins(mcp_reads._mcp_attempt_continuation(continuations[-1]))
+        assert isinstance(terminal, dict)
+        with self.assertRaises(msgspec.ValidationError):
+            msgspec.convert({**terminal, "terminal": False}, type=contracts.TerminalAttemptContinuation, strict=True)
 
     def test_sdk_stdio_workflow_discovery_and_verification_are_read_only(self) -> None:
         temporary, project, roots = self._project()

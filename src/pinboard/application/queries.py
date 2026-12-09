@@ -31,6 +31,10 @@ from pinboard.domain import authority_models, decision_models, history, work_mod
 from pinboard.domain.decisions import (
     SUPERSEDED_DEPENDENCY_RECOVERY,
     ActionCapabilityFactory,
+    ActiveAttemptActionGroups,
+    BlockedAttemptActionGroups,
+    PausedAttemptActionGroups,
+    ReviewAttemptActionGroups,
     project_attempt_action_groups,
 )
 from pinboard.domain.errors import (
@@ -240,17 +244,11 @@ def project_terminal_attempt_continuation(
         False,
         None,
         (),
-        ("create-user-task", "wake-user-task", "return-ownership-to-parent"),
+        query_models.FORBIDDEN_ROUTES,
     )
 
 
-def _held_payload(unblocker: work_models.Unblocker | None) -> unblockers.UnblockerPayload:
-    if unblocker is None:
-        raise ValueError("A held continuation requires its recorded unblocker.")
-    return unblockers.unblocker_payload(unblocker)
-
-
-def project_nonterminal_attempt_continuation(
+def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhaustive attempt-state partition
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.AcceptedBrief,
     reconciliation: query_models.AttemptReconciliation | None,
@@ -262,8 +260,9 @@ def project_nonterminal_attempt_continuation(
 ]:
     """Select a live continuation using the attempt's verified accepted brief.
 
-    A lifecycle state does not prove that a human decision is missing. Recorded
-    pause conditions and accepted scope still determine whether the task must ask.
+    The attempt's state partitions the selection: each state selects only among its own operations and legal
+    actions. A lifecycle state does not prove that a human decision is missing. Recorded pause conditions and
+    accepted scope still determine whether the task must ask.
     """
     item = context.work_item
     attempt_record = work_models.AttemptRecord(
@@ -303,11 +302,7 @@ def project_nonterminal_attempt_continuation(
             ),
         ),
     )
-    actions = (*groups.attempt_actions, *groups.item_actions)
-    selected = _next_attempt_operation(context, actions, brief, reconciliation, candidate_lineage, ready_review)
-    if isinstance(selected, DecisionFailure):
-        return selected
-    continuation_arguments = (
+    identity = (
         "pinboard-attempt-continuation/v2",
         context.attempt_id,
         context.work_item_id,
@@ -315,30 +310,88 @@ def project_nonterminal_attempt_continuation(
         TaskId(brief.owner_task_id),
         False,
         False,
-        selected,
-        tuple(query_models.continuation_action_identity(value) for value in actions),
-        ("create-user-task", "wake-user-task", "return-ownership-to-parent"),
-        context.decision_batch,
     )
     match context.state:
         case work_models.AttemptState.ACTIVE:
-            return query_models.ActiveAttemptContinuation(*continuation_arguments)
+            if not isinstance(groups, ActiveAttemptActionGroups):
+                return _attempt_item_state_disagreement(context)
+            active_actions = (*groups.attempt_actions, *groups.item_actions)
+            active = _select_active_operation(context, active_actions, brief)
+            if isinstance(active, DecisionFailure):
+                return active
+            return query_models.ActiveAttemptContinuation(
+                *identity, active, active_actions, query_models.FORBIDDEN_ROUTES, context.decision_batch
+            )
         case work_models.AttemptState.REVIEW:
-            return query_models.ReviewAttemptContinuation(*continuation_arguments)
-        case work_models.AttemptState.PAUSED | work_models.AttemptState.BLOCKED if item.unblocker is None:
-            return DecisionFailure(
-                DecisionFailureCode.ITEM_STATUS_INCONSISTENT,
-                f"Held attempt '{context.attempt_id}' records no unblocker; run validation to diagnose it.",
-                None,
+            if not isinstance(groups, ReviewAttemptActionGroups):
+                return _attempt_item_state_disagreement(context)
+            review_actions = (*groups.attempt_actions, *groups.item_actions)
+            review = _select_review_operation(
+                context, review_actions, brief, reconciliation, candidate_lineage, ready_review
+            )
+            if isinstance(review, DecisionFailure):
+                return review
+            return query_models.ReviewAttemptContinuation(
+                *identity, review, review_actions, query_models.FORBIDDEN_ROUTES, context.decision_batch
             )
         case work_models.AttemptState.PAUSED:
+            if not isinstance(groups, PausedAttemptActionGroups):
+                return _attempt_item_state_disagreement(context)
+            paused_actions = (*groups.attempt_actions, *groups.item_actions)
+            paused = _select_held_operation(context, paused_actions)
+            if isinstance(paused, DecisionFailure):
+                return paused
+            if item.unblocker is None:
+                return _held_attempt_without_unblocker(context)
             return query_models.PausedAttemptContinuation(
-                *continuation_arguments, context.pause_reason, _held_payload(item.unblocker)
+                *identity,
+                paused,
+                paused_actions,
+                query_models.FORBIDDEN_ROUTES,
+                context.decision_batch,
+                context.pause_reason,
+                unblockers.unblocker_payload(item.unblocker),
             )
         case work_models.AttemptState.BLOCKED:
-            return query_models.BlockedAttemptContinuation(*continuation_arguments, _held_payload(item.unblocker))
+            if not isinstance(groups, BlockedAttemptActionGroups):
+                return _attempt_item_state_disagreement(context)
+            blocked_actions = (*groups.attempt_actions, *groups.item_actions)
+            blocked = _select_held_operation(context, blocked_actions)
+            if isinstance(blocked, DecisionFailure):
+                return blocked
+            if item.unblocker is None:
+                return _held_attempt_without_unblocker(context)
+            return query_models.BlockedAttemptContinuation(
+                *identity,
+                blocked,
+                blocked_actions,
+                query_models.FORBIDDEN_ROUTES,
+                context.decision_batch,
+                unblockers.unblocker_payload(item.unblocker),
+            )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _attempt_item_state_disagreement(
+    context: query_models.NonterminalAttemptContextFacts,
+) -> DecisionFailure[Literal[DecisionFailureCode.ITEM_STATUS_INCONSISTENT]]:
+    return DecisionFailure(
+        DecisionFailureCode.ITEM_STATUS_INCONSISTENT,
+        f"Attempt '{context.attempt_id}' is {context.state.value} but its item '{context.work_item_id}' is "
+        f"{context.work_item.state.value}; run validation to diagnose it.",
+        None,
+    )
+
+
+def _held_attempt_without_unblocker(
+    context: query_models.NonterminalAttemptContextFacts,
+) -> DecisionFailure[Literal[DecisionFailureCode.ITEM_STATUS_INCONSISTENT]]:
+    return DecisionFailure(
+        DecisionFailureCode.ITEM_STATUS_INCONSISTENT,
+        f"Held attempt '{context.attempt_id}' records no unblocker; run validation to diagnose it.",
+        None,
+    )
 
 
 def _live_attempt_item_state(state: query_models.NonterminalItemState) -> work_models.LiveAttemptItemState:
@@ -357,24 +410,23 @@ def _live_attempt_item_state(state: query_models.NonterminalItemState) -> work_m
 
 def _select_repository_disposition(
     reconciliation: query_models.AttemptReconciliation,
+    relation: query_models.PendingCandidateRelation,
     candidate_lineage: query_models.CandidateLineage | None,
-    actions: tuple[decision_models.Action, ...],
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
     brief: work_brief_models.AcceptedBrief,
 ) -> DecisionResult[
-    query_models.ActionContinuation
+    query_models.ReviewActionContinuation
     | query_models.RepositoryDispositionContinuation
     | query_models.CommitThenReinspectContinuation,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE],
 ]:
     if candidate_lineage == query_models.CandidateLineage.COMMIT_CURRENT:
-        return query_models.RepositoryDispositionContinuation(reconciliation.target_revision, reconciliation.relation)
+        return query_models.RepositoryDispositionContinuation(reconciliation.target_revision, relation)
     if candidate_lineage == query_models.CandidateLineage.WORKING_TREE_CURRENT:
-        return query_models.CommitThenReinspectContinuation(reconciliation.target_revision, reconciliation.relation)
+        return query_models.CommitThenReinspectContinuation(reconciliation.target_revision, relation)
     for action in actions:
         if isinstance(action, decision_models.ReturnForCorrectionAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action), _lineage_correction_condition(brief)
-            )
+            return query_models.ReviewActionContinuation(action, _lineage_correction_condition(brief))
     return DecisionFailure(
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         "Candidate lineage correction is not currently available.",
@@ -403,6 +455,37 @@ def _lineage_correction_condition(brief: work_brief_models.AcceptedBrief) -> str
             assert_never(unreachable)
 
 
+def _select_unreviewed_review_operation(
+    attempt_id: str,
+    candidate_revision: str,
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
+) -> DecisionResult[
+    query_models.ReviewContinuation | query_models.ReviewActionContinuation,
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE],
+]:
+    """Review a candidate only while accepting its review is legal; otherwise return it for correction.
+
+    Checkpoint acceptance and completion are legal only while the accepted definition is current and no planned
+    replacement withholds the work, so a stale definition or unresolved replacement returns the candidate instead.
+    """
+
+    if any(
+        isinstance(action, decision_models.AcceptCheckpointAction | decision_models.CompleteAction)
+        for action in actions
+    ):
+        return query_models.ReviewContinuation(attempt_id, candidate_revision, "runtime-subagent")
+    for action in actions:
+        if isinstance(action, decision_models.ReturnForCorrectionAction):
+            return query_models.ReviewActionContinuation(
+                action, "Clear the stale protected candidate, then bind the revised accepted brief."
+            )
+    return DecisionFailure(
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        f"Attempt '{attempt_id}' has no supported continuation among its current legal actions.",
+        None,
+    )
+
+
 def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-candidate relations remain explicit
     reconciliation: query_models.AttemptReconciliation,
     *,
@@ -410,25 +493,21 @@ def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-
     candidate_revision: str,
     candidate_lineage: query_models.CandidateLineage | None,
     ready_review: bool,
-    actions: tuple[decision_models.Action, ...],
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
     brief: work_brief_models.AcceptedBrief,
-) -> DecisionResult[
-    query_models.ActionContinuation | query_models.ReviewContinuation | query_models.ReconciliationContinuation,
-    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE],
-]:
+) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     """Select the sole remaining reviewed-candidate operation from caller-observed repository facts."""
 
     if not ready_review:
-        return query_models.ReviewContinuation(attempt_id, candidate_revision, "runtime-subagent")
+        return _select_unreviewed_review_operation(attempt_id, candidate_revision, actions)
     relation = reconciliation.relation
     if relation == query_models.IntegrationRelation.TARGET_STALE:
         return query_models.RefreshTargetContinuation(reconciliation.target_revision)
     if relation in (query_models.IntegrationRelation.CANDIDATE_RESIDUAL, query_models.IntegrationRelation.DIVERGED):
         for action in actions:
             if isinstance(action, decision_models.ReturnForCorrectionAction):
-                return query_models.ActionContinuation(
-                    query_models.continuation_action_identity(action),
-                    "Return the reviewed candidate for correction against the current integration target.",
+                return query_models.ReviewActionContinuation(
+                    action, "Return the reviewed candidate for correction against the current integration target."
                 )
         return DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE,
@@ -436,28 +515,28 @@ def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-
             None,
         )
     for observation in reconciliation.effects:
-        if observation.status in (
-            query_models.RuntimeEffectStatus.DENIED,
-            query_models.RuntimeEffectStatus.UNKNOWN,
-        ):
-            return query_models.PermissionRecoveryContinuation(
-                reconciliation.target_revision,
-                observation.effect,
-                observation.status,
-            )
-    if relation in (
-        query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-        query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
-    ):
-        return _select_repository_disposition(reconciliation, candidate_lineage, actions, brief)
+        match observation.status:
+            case query_models.RuntimeEffectStatus.DENIED | query_models.RuntimeEffectStatus.UNKNOWN as status:
+                return query_models.PermissionRecoveryContinuation(
+                    reconciliation.target_revision, observation.effect, status
+                )
+            case query_models.RuntimeEffectStatus.ALLOWED | query_models.RuntimeEffectStatus.NOT_REQUIRED:
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
     match relation:
+        case (
+            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE
+            | query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE
+        ) as pending:
+            return _select_repository_disposition(reconciliation, pending, candidate_lineage, actions, brief)
         case query_models.IntegrationRelation.CANDIDATE_INTEGRATED:
             if reconciliation.phase == query_models.RepositoryPhase.CLEANUP:
                 return query_models.RepositoryCleanupContinuation(reconciliation.target_revision)
             for action in actions:
                 if isinstance(action, decision_models.CompleteAction):
-                    return query_models.ActionContinuation(
-                        query_models.continuation_action_identity(action),
+                    return query_models.ReviewActionContinuation(
+                        action,
                         "Complete after the integrated candidate and required repository effects are verified.",
                     )
             return DecisionFailure(
@@ -469,63 +548,50 @@ def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-
             assert_never(unreachable)
 
 
-def _next_attempt_operation(  # noqa: C901, PLR0912 - closed lifecycle continuation selection
+def _select_review_operation(
     context: query_models.NonterminalAttemptContextFacts,
-    actions: tuple[decision_models.Action, ...],
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
     brief: work_brief_models.AcceptedBrief,
     reconciliation: query_models.AttemptReconciliation | None,
     candidate_lineage: query_models.CandidateLineage | None,
     ready_review: bool,
-) -> DecisionResult[query_models.NonterminalContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
-    if context.state == work_models.AttemptState.REVIEW:
-        if context.candidate_revision is None:
-            return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
-        if reconciliation is not None:
-            return select_resumed_review_operation(
-                reconciliation,
-                attempt_id=str(context.attempt_id),
-                candidate_revision=context.candidate_revision,
-                candidate_lineage=candidate_lineage,
-                ready_review=ready_review,
-                actions=actions,
-                brief=brief,
-            )
-        if ready_review:
-            return query_models.ReconcileRepositoryContinuation(
-                context.candidate_revision,
-                "The candidate is favorably reviewed and not yet reconciled with the repository. Observe the "
-                "integration target, the candidate's relation to it, the repository phase, and the runtime effects "
-                "that phase needs; then inspect again with those reconciliation facts to select disposition, "
-                "refresh, correction, cleanup, or completion.",
-            )
+) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    if context.candidate_revision is None:
+        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
+    if reconciliation is not None:
+        return select_resumed_review_operation(
+            reconciliation,
+            attempt_id=str(context.attempt_id),
+            candidate_revision=context.candidate_revision,
+            candidate_lineage=candidate_lineage,
+            ready_review=ready_review,
+            actions=actions,
+            brief=brief,
+        )
+    if ready_review:
+        return query_models.ReconcileRepositoryContinuation(
+            context.candidate_revision,
+            "The candidate is favorably reviewed and not yet reconciled with the repository. Observe the "
+            "integration target, the candidate's relation to it, the repository phase, and the runtime effects "
+            "that phase needs; then inspect again with those reconciliation facts to select disposition, "
+            "refresh, correction, cleanup, or completion.",
+        )
+    return _select_unreviewed_review_operation(context.attempt_id, context.candidate_revision, actions)
+
+
+def _select_active_operation(
+    context: query_models.NonterminalAttemptContextFacts,
+    actions: tuple[decision_models.ActiveAttemptLegalAction, ...],
+    brief: work_brief_models.AcceptedBrief,
+) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if not isinstance(work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition):
         for action in actions:
             if isinstance(action, decision_models.CompleteAction):
-                if context.state == work_models.AttemptState.REVIEW:
-                    if context.candidate_revision is None:
-                        return DecisionFailure(
-                            DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None
-                        )
-                    return query_models.ReviewContinuation(
-                        context.attempt_id,
-                        context.candidate_revision,
-                        "runtime-subagent",
-                    )
-                return query_models.ActionContinuation(
-                    query_models.continuation_action_identity(action),
+                return query_models.ActiveActionContinuation(
+                    action,
                     "Completion lacks a protected current candidate. Inspect the accepted work and evidence before deciding what remains.",
                 )
     for action in actions:
-        if isinstance(action, decision_models.AcceptCheckpointAction):
-            if context.candidate_revision is None:
-                return DecisionFailure(
-                    DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None
-                )
-            return query_models.ReviewContinuation(
-                context.attempt_id,
-                context.candidate_revision,
-                "runtime-subagent",
-            )
         if isinstance(action, decision_models.ContinueAction):
             current = context.amendments.current
             condition = (
@@ -534,41 +600,52 @@ def _next_attempt_operation(  # noqa: C901, PLR0912 - closed lifecycle continuat
                 else f"Follow the accepted brief and its {len(current)} current amendment"
                 f"{'' if len(current) == 1 else 's'}, read from attempt inspection before submitting."
             )
-            return query_models.ActionContinuation(query_models.continuation_action_identity(action), condition)
+            return query_models.ActiveActionContinuation(action, condition)
     for action in actions:
-        if isinstance(action, decision_models.CloseAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action),
-                f"{SUPERSEDED_DEPENDENCY_RECOVERY} Once no live dependents name the absorbed item, "
-                "use the human's explicit decision to close it as superseded.",
-            )
-        if context.state == work_models.AttemptState.ACTIVE and isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action),
+        if isinstance(action, decision_models.RebindAttemptAction):
+            return query_models.ActiveActionContinuation(
+                action,
                 "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
                 "its owning coordinator delivers it inline."
                 if work_briefs.takes_small_brief(context.work_item.route_facts)
                 else "Bind a current accepted pinboard-work-brief/v4 brief that matches the current definition.",
             )
-        if isinstance(action, decision_models.ReturnForCorrectionAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action),
-                "Clear the stale protected candidate, then bind the revised accepted brief.",
-            )
         if isinstance(action, decision_models.PauseAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action),
-                "Preserve the attempt before binding a revised accepted brief.",
+            return query_models.ActiveActionContinuation(
+                action, "Preserve the attempt before binding a revised accepted brief."
+            )
+    return _no_supported_continuation(context)
+
+
+def _select_held_operation(
+    context: query_models.NonterminalAttemptContextFacts,
+    actions: tuple[decision_models.PausedAttemptLegalAction, ...]
+    | tuple[decision_models.BlockedAttemptLegalAction, ...],
+) -> DecisionResult[query_models.HeldContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    """Recover a superseded dependency, resume, or wait for dependencies; a held attempt never completes."""
+
+    for action in actions:
+        if isinstance(action, decision_models.CloseAction):
+            return query_models.HeldActionContinuation(
+                action,
+                f"{SUPERSEDED_DEPENDENCY_RECOVERY} Once no live dependents name the absorbed item, "
+                "use the human's explicit decision to close it as superseded.",
             )
         if isinstance(action, decision_models.ResumeAction):
-            return query_models.ActionContinuation(
-                query_models.continuation_action_identity(action),
+            return query_models.HeldActionContinuation(
+                action,
                 "Resolve the recorded pause or dependency condition and provide the matching current accepted brief.",
             )
     if context.work_item.unsatisfied_dependencies:
         return query_models.DependencyContinuation(
             tuple(history.dependency_payload(value) for value in context.work_item.unsatisfied_dependencies)
         )
+    return _no_supported_continuation(context)
+
+
+def _no_supported_continuation(
+    context: query_models.NonterminalAttemptContextFacts,
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     return DecisionFailure(
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         f"Attempt '{context.attempt_id}' has no supported continuation among its current legal actions.",

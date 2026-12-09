@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TextIO, assert_never
 
 from markdown_it import MarkdownIt
+from scripts import check_contract_post_init
 from scripts.check_raising_arms import check_production_tree
 
 GUIDE_PARAGRAPH_WORD_LIMIT = 300
@@ -100,8 +101,7 @@ def check_guide_paragraphs(root: Path, log: TextIO, stream: bool) -> int:
     return int(failed)
 
 
-def check_raising_arms(root: Path, log: TextIO, stream: bool) -> int:
-    messages = check_production_tree(root)
+def report_static_check(messages: tuple[str, ...], log: TextIO, stream: bool) -> int:
     for message in messages:
         log.write(f"{message}\n")
         if stream:
@@ -120,7 +120,8 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
     match group:
         case Group.REPO:
             paragraph_status = check_guide_paragraphs(root, log, stream)
-            arm_status = check_raising_arms(root, log, stream)
+            arm_status = report_static_check(check_production_tree(root), log, stream)
+            post_init_status = report_static_check(check_contract_post_init.check_production_tree(root), log, stream)
             status = run_commands(
                 (
                     ("uv", "run", "--locked", "python", "-m", "docs.how_it_works.render", "--check"),
@@ -143,7 +144,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 log,
                 stream,
             )
-            return status or paragraph_status or arm_status
+            return status or paragraph_status or arm_status or post_init_status
         case Group.TYPES:
             return run_command(("scripts/check-types",), root, log, stream)
         case Group.TESTS:

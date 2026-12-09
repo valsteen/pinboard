@@ -14,7 +14,6 @@ from pinboard.application import (
     query_models,
     released_receipt_compatibility,
     stored_state,
-    unblockers,
     work_brief_models,
 )
 from pinboard.application.actions import discover_current_actions
@@ -602,121 +601,10 @@ class SQLiteQueriesTest(unittest.TestCase):
         assert isinstance(invalid_selection, query_models.ParallelSelectionInvalid)
         self.assertEqual("Selected item identities must be current items.", invalid_selection.message)
 
-    def test_attempt_continuation_round_trips_exact_states_and_rejects_cross_identity(self) -> None:
-        forbidden = ("create-user-task", "wake-user-task", "return-ownership-to-parent")
-        active = query_models.ActiveAttemptContinuation(
-            "pinboard-attempt-continuation/v2",
-            "attempt-1",
-            "item-1",
-            1,
-            "owner-task",
-            False,
-            False,
-            query_models.ActionContinuation(
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE), "Continue."
-            ),
-            (
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.CONTINUE),
-                query_models.ContinuationActionIdentity("item", decision_models.ActionKind.REVISE_ITEM),
-            ),
-            forbidden,
-            decision_batch=None,
-        )
-        review = query_models.ReviewAttemptContinuation(
-            "pinboard-attempt-continuation/v2",
-            "attempt-1",
-            "item-1",
-            1,
-            "owner-task",
-            False,
-            False,
-            query_models.ReviewContinuation("attempt-1", "candidate-1", "runtime-subagent"),
-            (
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.ACCEPT_CHECKPOINT),
-                query_models.ContinuationActionIdentity("attempt", decision_models.ActionKind.RETURN_FOR_CORRECTION),
-            ),
-            forbidden,
-            decision_batch=None,
-        )
-        paused = query_models.PausedAttemptContinuation(
-            "pinboard-attempt-continuation/v2",
-            "attempt-1",
-            "item-1",
-            1,
-            "owner-task",
-            False,
-            False,
-            query_models.ActionContinuation(
-                query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME), "Resume."
-            ),
-            (query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME),),
-            forbidden,
-            None,
-            None,
-            unblockers.HumanDecisionPayload("Which option does the maintainer choose?"),
-        )
-        blocked = query_models.BlockedAttemptContinuation(
-            "pinboard-attempt-continuation/v2",
-            "attempt-1",
-            "item-1",
-            1,
-            "owner-task",
-            False,
-            False,
-            query_models.DependencyContinuation(("dependency-1",)),
-            (query_models.ContinuationActionIdentity("item", decision_models.ActionKind.RESUME),),
-            forbidden,
-            decision_batch=None,
-            unblocker=unblockers.ItemsToFinishPayload(("dependency-1",)),
-        )
-        terminal = query_models.TerminalAttemptContinuation(
-            "pinboard-attempt-continuation/v2",
-            "attempt-1",
-            "item-1",
-            1,
-            None,
-            True,
-            False,
-            None,
-            (),
-            forbidden,
-        )
-
-        for continuation in (active, review, paused, blocked, terminal):
-            with self.subTest(state=continuation.state):
-                self.assertEqual(
-                    continuation,
-                    msgspec.json.decode(msgspec.json.encode(continuation), type=query_models.AttemptContinuation),
-                )
-
-        invalid_active = msgspec.to_builtins(active)
-        assert isinstance(invalid_active, dict)
-        invalid_active["next_operation"] = {
-            "kind": "action",
-            "action": {"target": "attempt", "action_kind": "pause"},
-            "condition": "Continue.",
-        }
-        invalid_legal = msgspec.to_builtins(active)
-        assert isinstance(invalid_legal, dict)
-        invalid_legal["legal_actions"] = [
-            {"target": "attempt", "action_kind": "continue"},
-            {"target": "item", "action_kind": "continue"},
-        ]
-        invalid_review = msgspec.to_builtins(review)
-        assert isinstance(invalid_review, dict)
-        review_operation = invalid_review["next_operation"]
-        assert isinstance(review_operation, dict)
-        review_operation["attempt_id"] = "attempt-2"
-        invalid_forbidden = msgspec.to_builtins(active)
-        assert isinstance(invalid_forbidden, dict)
-        invalid_forbidden["forbidden_routes"] = list[str]()
-        for invalid in (invalid_active, invalid_legal, invalid_review, invalid_forbidden):
-            with self.assertRaises((msgspec.ValidationError, ValueError)):
-                msgspec.convert(invalid, type=query_models.AttemptContinuation, strict=True)
-
     def test_lineage_correction_of_a_small_attempt_stays_inline(self) -> None:
         capability = decision_models.MutationActionCapability(AttemptId("attempt-1"), "Review action", "1")
-        actions: tuple[decision_models.Action, ...] = (decision_models.ReturnForCorrectionAction(capability),)
+        correction = decision_models.ReturnForCorrectionAction(capability)
+        actions: tuple[decision_models.ReviewAttemptLegalAction, ...] = (correction,)
         allowed = query_models.RuntimeEffectStatus.ALLOWED
         pending = query_models.AttemptReconciliation(
             "target-revision",
@@ -741,11 +629,8 @@ class SQLiteQueriesTest(unittest.TestCase):
             for name, brief in (("v4", example_work_brief()), ("small", small_work_a_brief(SQLITE_DIGEST)))
         }
         v4, small = selected["v4"], selected["small"]
-        assert isinstance(v4, query_models.ActionContinuation)
-        assert isinstance(small, query_models.ActionContinuation)
-        correction = query_models.ContinuationActionIdentity(
-            "attempt", decision_models.ActionKind.RETURN_FOR_CORRECTION
-        )
+        assert isinstance(v4, query_models.ReviewActionContinuation)
+        assert isinstance(small, query_models.ReviewActionContinuation)
         self.assertEqual((correction, correction), (v4.action, small.action))
         # The brief shape alone selects a distinct correction route for the same action.
         self.assertNotEqual(v4.condition, small.condition)
@@ -753,7 +638,7 @@ class SQLiteQueriesTest(unittest.TestCase):
     def test_resume_reconciliation_exhausts_relations_phases_and_effect_statuses(self) -> None:
         brief = example_work_brief()
         capability = decision_models.MutationActionCapability(AttemptId("attempt-1"), "Review action", "1")
-        actions: tuple[decision_models.Action, ...] = (
+        actions: tuple[decision_models.ReviewAttemptLegalAction, ...] = (
             decision_models.CompleteAction(capability),
             decision_models.ReturnForCorrectionAction(capability),
         )
@@ -809,17 +694,17 @@ class SQLiteQueriesTest(unittest.TestCase):
             (
                 query_models.IntegrationRelation.CANDIDATE_INTEGRATED,
                 query_models.RepositoryPhase.TERMINAL,
-                query_models.ActionContinuation,
+                query_models.ReviewActionContinuation,
             ),
             (
                 query_models.IntegrationRelation.CANDIDATE_RESIDUAL,
                 query_models.RepositoryPhase.CORRECTION,
-                query_models.ActionContinuation,
+                query_models.ReviewActionContinuation,
             ),
             (
                 query_models.IntegrationRelation.DIVERGED,
                 query_models.RepositoryPhase.CORRECTION,
-                query_models.ActionContinuation,
+                query_models.ReviewActionContinuation,
             ),
             (
                 query_models.IntegrationRelation.TARGET_STALE,
@@ -868,8 +753,8 @@ class SQLiteQueriesTest(unittest.TestCase):
             actions=actions,
             brief=brief,
         )
-        self.assertIsInstance(drifted, query_models.ActionContinuation)
-        assert isinstance(drifted, query_models.ActionContinuation)
+        self.assertIsInstance(drifted, query_models.ReviewActionContinuation)
+        assert isinstance(drifted, query_models.ReviewActionContinuation)
         self.assertIn("no longer matches the checkout", drifted.condition)
         self.assertIn("same attempt", drifted.condition)
         self.assertIn("history_id", drifted.condition)

@@ -2411,10 +2411,6 @@ class CorrectionReviewEvidence(_CorrectionReviewEvidence[bool, tuple[NonEmptyTex
     types and its use declares `REUSE_CORRELATION` instead.
     """
 
-    def __post_init__(self) -> None:
-        if self.reuse_eligible == bool(self.reuse_blockers):
-            raise ValueError("Correction reuse eligibility and blockers disagree.")
-
 
 REUSE_CORRELATION: dict[str, JsonSchemaValue] = {
     "anyOf": [

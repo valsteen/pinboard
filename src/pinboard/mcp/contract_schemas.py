@@ -406,13 +406,13 @@ def _prompt_flags(surfaces: tuple[str, ...]) -> dict[str, JsonSchemaValue]:
 
 
 def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
-    """Advertise the ready job's cross-field invariant: prompt flags only report effects its surfaces name."""
+    """Advertise that a published prompt's flags only report effects its result surfaces name."""
     published_sets = (
         ("immutable-artifact",),
         ("accepted-artifact-reference", "ledger"),
         ("immutable-artifact", "accepted-artifact-reference", "ledger"),
     )
-    for name in ("DispatchReady", "ReviewJobReady"):
+    for name in ("DispatchReady", "ReviewJobReady", "LandingDifferenceCommissioned"):
         definition = definitions.get(name)
         if isinstance(definition, dict):
             definition["oneOf"] = [
@@ -422,7 +422,7 @@ def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> N
                 }
                 for surfaces in published_sets
             ]
-    for name in ("DispatchReadyUnchanged", "ReviewJobReadyUnchanged"):
+    for name in ("DispatchReadyUnchanged", "ReviewJobReadyUnchanged", "LandingDifferenceCommissionedUnchanged"):
         definition = definitions.get(name)
         if isinstance(definition, dict):
             definition["allOf"] = [_prompt_flags(())]

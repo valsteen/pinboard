@@ -19,8 +19,10 @@ from types import SimpleNamespace
 from typing import Never
 from unittest.mock import patch
 
+from mcp import Client
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp_types import CallToolResult
 
 from pinboard.adapters.files import contributor_traces, git_config, setting_resolution
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, ImmutableFilePublishedError
@@ -31,6 +33,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.cli import entrypoint
 from pinboard.mcp import common, contracts, execution, server
 from pinboard.mcp.contracts import JsonValue
+from tests.native_support import native_tools
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1344,6 +1347,23 @@ class ContributorTraceTest(unittest.TestCase):
             rejected = capture.resolve(str(worktree), {"work_root": str(work_root), "item_id": "work-a"})
             assert isinstance(rejected, contracts.TracePreflightResult)
             self.assertEqual("TRACE_PREFLIGHT_FAILED", rejected.code)
+            emitted = execution.wire_content(rejected)
+            # No producer reports an unconfirmed trace directory, so the advertised schema no longer admits one.
+            unconfirmed_directory = emitted | {"trace_directory_creation": "unconfirmed"}
+
+            async def advertised_preflight() -> None:
+                async with Client(native.server) as client:
+                    await client.session.validate_tool_result(
+                        server.ITEM_STATUS_TOOL, CallToolResult(content=[], structured_content=emitted)
+                    )
+                    with self.assertRaises(RuntimeError):
+                        await client.session.validate_tool_result(
+                            server.ITEM_STATUS_TOOL,
+                            CallToolResult(content=[], structured_content=unconfirmed_directory),
+                        )
+
+            with native_tools() as native:
+                asyncio.run(advertised_preflight())
 
     def test_mcp_startup_uses_automatic_mode_unless_manual_capture_was_declared(self) -> None:
         async def no_transport() -> None:

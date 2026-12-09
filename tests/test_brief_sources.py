@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import msgspec
 from mcp import Client
+from mcp_types import CallToolResult
 
 from pinboard.adapters.files.brief_sources import select_checkout_brief_source
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
@@ -34,7 +35,7 @@ from pinboard.application.brief_sources import (
 )
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server
-from tests.native_support import call_native_tool
+from tests.native_support import call_native_tool, native_tools
 from tests.support import JsonObject, JsonValue
 
 
@@ -437,6 +438,38 @@ class BriefSourcesTest(unittest.TestCase):
             changed = self.sources(project, "emit-file", plan_path=str(plan_path), batch_index=0)
             self.assertEqual(BriefSourceErrorCode.SOURCE_CHANGED.value, changed["code"])
             self.assertFalse((project / "absent-state").exists())
+
+    def test_plan_output_aftermath_follows_its_created_disposition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            self.run_git(project, "init", "--quiet")
+            (project / "source.md").write_bytes(b"source\n")
+            manifest = self.manifest_value(BriefSourceRequest("source", "source.md", ("contract",)))
+            destination = str(project / "plan.json")
+            created = self.sources(
+                project, "plan-to-file", manifest=manifest, max_batch_bytes=24_000, destination=destination
+            )
+            repeated = self.sources(
+                project, "plan-to-file", manifest=manifest, max_batch_bytes=24_000, destination=destination
+            )
+            self.assertEqual((True, "committed"), (created["created"], created["effect"]))
+            self.assertEqual((False, "unchanged"), (repeated["created"], repeated["effect"]))
+
+            async def advertised_plan_output() -> None:
+                async with Client(native.server) as client:
+                    for emitted in (created, repeated):
+                        await client.session.validate_tool_result(
+                            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL, CallToolResult(content=[], structured_content=emitted)
+                        )
+                    for drift in (created | {"created": False}, repeated | {"created": True}):
+                        with self.subTest(drift=drift), self.assertRaises(RuntimeError):
+                            await client.session.validate_tool_result(
+                                server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+                                CallToolResult(content=[], structured_content=drift),
+                            )
+
+            with native_tools() as native:
+                asyncio.run(advertised_plan_output())
 
     def test_native_selected_output_collision_and_post_visibility_sync_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

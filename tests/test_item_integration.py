@@ -1,5 +1,6 @@
 """Reviewed candidates record their diff from the accepted base, and integration finds that diff at a named target."""
 
+import asyncio
 import contextlib
 import dataclasses
 import hashlib
@@ -16,6 +17,8 @@ from typing import override
 from unittest.mock import patch
 
 import msgspec
+from mcp import Client
+from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import contributor_traces, root
@@ -414,6 +417,23 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             },
         )
         self.assertEqual("landing-difference-recorded", accepted["status"], accepted)
+        # Each landing record now ties its effect to its publication surfaces.
+        drifts = (
+            job | {"changed_surfaces": ["ledger"]},
+            job | {"state_changed": False, "effect": "unchanged", "retry": "safe-to-repeat"},
+            accepted | {"state_changed": False},
+        )
+
+        async def advertised_landing() -> None:
+            async with Client(native.server) as client:
+                for drift in drifts:
+                    with self.assertRaises(RuntimeError):
+                        await client.session.validate_tool_result(
+                            mcp_server.REVIEW_JOB_TOOL, CallToolResult(content=[], structured_content=drift)
+                        )
+
+        with native_tools() as native:
+            asyncio.run(advertised_landing())
         return accepted
 
     def test_protected_working_tree_candidate_is_found_after_squash_merge(self) -> None:

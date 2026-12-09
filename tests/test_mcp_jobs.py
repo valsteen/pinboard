@@ -486,25 +486,27 @@ class McpJobsTest(CheckpointPackageSupport):
                     token,
                 )
             restore.assert_not_called()
-        valid = contracts.CandidateRestoreReady(
-            "pinboard-mcp-candidate-restore-result/v1",
-            "restored",
-            "work-a-1",
-            fixture.candidate_revision,
-            str(fixture.project),
-            False,
-            "unchanged",
-            "safe-to-repeat",
-            (),
+        valid = msgspec.to_builtins(
+            contracts.CandidateRestoreUnchanged(
+                "pinboard-mcp-candidate-restore-result/v1",
+                "restored",
+                "work-a-1",
+                fixture.candidate_revision,
+                str(fixture.project),
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+            )
         )
-        with self.assertRaisesRegex(ValueError, "state_changed must be false"):
-            msgspec.structs.replace(valid, state_changed=True)
-        with self.assertRaisesRegex(ValueError, "exact source effect and retry"):
-            msgspec.structs.replace(valid, effect="committed")
-        with self.assertRaisesRegex(ValueError, "exact source effect and retry"):
-            msgspec.structs.replace(valid, retry="do-not-retry")
-        with self.assertRaisesRegex(ValueError, "state_changed must be true"):
-            msgspec.structs.replace(valid, changed_surfaces=("source-checkout",))
+        for change in (
+            {"state_changed": True},
+            {"effect": "committed"},
+            {"retry": "do-not-retry"},
+            {"changed_surfaces": ["source-checkout"]},
+        ):
+            with self.subTest(change=change), self.assertRaises(msgspec.ValidationError):
+                msgspec.convert(valid | change, type=contracts.CandidateRestoreUnchanged, strict=True)
 
     def dispatch_fixture(self) -> tuple[Path, Path, dict[str, contracts.JsonValue]]:
         temporary = tempfile.TemporaryDirectory()
@@ -743,14 +745,16 @@ class McpJobsTest(CheckpointPackageSupport):
         ready = first.record
         self.assertIsInstance(ready, contracts.DispatchReady)
         assert isinstance(ready, contracts.DispatchReady)
-        with self.assertRaisesRegex(ValueError, "state_changed must be true"):
-            msgspec.structs.replace(ready, state_changed=False)
-        with self.assertRaisesRegex(ValueError, "effect and retry must match"):
-            msgspec.structs.replace(ready, effect="unchanged")
-        with self.assertRaisesRegex(ValueError, "effect and retry must match"):
-            msgspec.structs.replace(ready, retry="safe-to-repeat")
-        with self.assertRaisesRegex(ValueError, "exact immutable/reference/ledger surface set"):
-            msgspec.structs.replace(ready, changed_surfaces=("ledger",))
+        ready_content = mcp_execution.wire_content(ready)
+        changes: tuple[dict[str, contracts.JsonValue], ...] = (
+            {"state_changed": False},
+            {"effect": "unchanged"},
+            {"retry": "safe-to-repeat"},
+            {"changed_surfaces": []},
+        )
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(msgspec.ValidationError):
+                msgspec.convert(ready_content | change, type=contracts.DispatchReady, strict=True)
         after = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
         self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
         self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)

@@ -12,6 +12,7 @@ from pinboard.application.brief_source_models import BriefSourceFailure, parse_a
 from pinboard.domain import history, work_models
 from pinboard.domain.errors import DescribedCode
 from pinboard.domain.history import RecordText
+from pinboard.domain.identifiers import RuntimeIdentity
 
 
 class WorkBriefErrorCode(DescribedCode):
@@ -698,7 +699,7 @@ class WorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: KebabId
     branch: NonEmptyLine
     base_revision: NonEmptyLine
-    owner_task_id: NonEmptyLine
+    owner_task_id: RuntimeIdentity
     accepted_scope: AcceptedScope
     title: NonEmptyLine
     outcome: NonEmptyText
@@ -744,7 +745,7 @@ class SmallWorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: KebabId
     branch: NonEmptyLine
     base_revision: NonEmptyLine
-    owner_task_id: NonEmptyLine
+    owner_task_id: RuntimeIdentity
     accepted_scope: AcceptedScope
     checkout_selection: work_models.CheckoutSelection
     title: NonEmptyLine
@@ -825,7 +826,7 @@ class ReadableWorkBrief(Protocol):
     def base_revision(self) -> str: ...
 
     @property
-    def owner_task_id(self) -> str: ...
+    def owner_task_id(self) -> RuntimeIdentity: ...
 
     @property
     def accepted_scope(self) -> AcceptedScope: ...

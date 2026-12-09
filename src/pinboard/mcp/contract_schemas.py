@@ -7,10 +7,9 @@ from typing import TypeAliasType, TypeForm, assert_never, get_args
 
 import msgspec
 
-from pinboard.adapters import dispatch_operations
 from pinboard.application import action_models, dispatch_models
 from pinboard.domain import decision_models
-from pinboard.domain.errors import DecisionFailureCode
+from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN
 from pinboard.mcp.contracts import (
     ActionsEnvelope,
     BriefPublishRequest,
@@ -22,7 +21,6 @@ from pinboard.mcp.contracts import (
     TracePreflightResult,
     TransitionRequest,
     _committed_transition_surfaces,
-    _fixed_state_changed,
     action_invocation_tool,
 )
 
@@ -38,7 +36,7 @@ def _portable_pattern(pattern: str) -> tuple[str, str | None]:
     )
     special = {
         r"\A(?!\.{1,2}\z)[^/\r\n\x00]+\z": f"^{component}$",
-        r"\A(?!\s)(?!\.{1,2}\z)[^/\r\n\x00]*[^\s/\r\n\x00]\z": f"^{trimmed_component}$",
+        RUNTIME_IDENTITY_PATTERN: f"^{trimmed_component}$",
     }
     # Advertised patterns carry these code points as literal characters, never as \u escapes, which RE2 rejects.
     python_space = "\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
@@ -189,46 +187,6 @@ def transition_request_schema() -> dict[str, JsonSchemaValue]:
     """Advertise exactly the leaves of the union that the transition decoder returns."""
 
     return deepcopy(_cached_transition_request_schema())
-
-
-def _apply_result_state_constraints(
-    definitions: dict[str, JsonSchemaValue], boundary_types: tuple[type[msgspec.Struct], ...]
-) -> None:
-    for boundary_type in boundary_types:
-        state_changed = _fixed_state_changed(boundary_type)
-        if state_changed is None:
-            continue
-        name = boundary_type.__name__
-        definition = definitions.get(name)
-        if not isinstance(definition, dict):
-            raise TypeError(f"MCP result definition '{name}' must be an object.")
-        properties = definition.get("properties")
-        if not isinstance(properties, dict):
-            raise TypeError(f"MCP result definition '{name}' must declare properties.")
-        properties["state_changed"] = {"type": "boolean", "const": state_changed}
-    review = definitions.get("BriefReviewCommitted")
-    if isinstance(review, dict) and isinstance(properties := review.get("properties"), dict):
-        properties["changed_surfaces"] = {
-            "enum": [
-                ["immutable-artifact"],
-                ["accepted-artifact-reference", "ledger"],
-                ["immutable-artifact", "accepted-artifact-reference", "ledger"],
-            ],
-        }
-    artifact = definitions.get("ArtifactVerified")
-    if isinstance(artifact, dict) and isinstance(properties := artifact.get("properties"), dict):
-        properties["verified"] = {"type": "boolean", "const": True}
-    order = definitions.get("OrderCommitted")
-    if isinstance(order, dict):
-        order["oneOf"] = [
-            {"properties": {"status": {"const": "committed"}, "warning": {"type": "null"}}},
-            {
-                "properties": {
-                    "status": {"const": "committed-with-warning"},
-                    "warning": {"$ref": "#/$defs/WarningResult"},
-                }
-            },
-        ]
 
 
 def _action_semantics_constraint(kind: decision_models.ActionKind) -> dict[str, JsonSchemaValue]:
@@ -429,7 +387,7 @@ def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> No
         for kind in decision_models.ActionKind
         for surfaces in _committed_transition_surfaces(kind)
     ]
-    for name in ("TransitionCommitted", "TransitionCommittedStatusUnavailable"):
+    for name in ("TransitionCommitted", "TransitionCommittedWithWarning", "TransitionCommittedStatusUnavailable"):
         definition = definitions.get(name)
         if isinstance(definition, dict):
             definition["oneOf"] = alternatives
@@ -438,83 +396,36 @@ def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> No
                 required.remove("local_cleanup")
 
 
-def _apply_job_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
-    publication_sets = (
-        (),
+def _prompt_flags(surfaces: tuple[str, ...]) -> dict[str, JsonSchemaValue]:
+    flags: dict[str, JsonSchemaValue] = {}
+    if "immutable-artifact" not in surfaces:
+        flags["artifact_created"] = {"const": False}
+    if "ledger" not in surfaces:
+        flags["ledger_changed"] = {"const": False}
+    return {"properties": {"prompt_reference": {"properties": flags}}}
+
+
+def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
+    """Advertise the ready job's cross-field invariant: prompt flags only report effects its surfaces name."""
+    published_sets = (
         ("immutable-artifact",),
         ("accepted-artifact-reference", "ledger"),
         ("immutable-artifact", "accepted-artifact-reference", "ledger"),
     )
-    review_failure = definitions.get("ReviewJobFailedAfterPublication")
-    if isinstance(review_failure, dict) and isinstance(review_properties := review_failure.get("properties"), dict):
-        review_properties["code"] = {
-            "type": "string",
-            "enum": [
-                "ARTIFACT_ACCEPTANCE_FAILED",
-                "ARTIFACT_PUBLICATION_FAILED",
-                "REVIEW_JOB_PREPARATION_FAILED",
-                "REVIEW_PROMPT_PUBLICATION_FAILED",
-                *(code.value for code in DecisionFailureCode),
-            ],
-        }
-    for name in (
-        "DispatchReady",
-        "ReplacementReadinessReady",
-        "ReviewJobReady",
-        "CandidateReviewRecorded",
-        "DispatchFailedAfterPublication",
-        "ReviewJobFailedAfterPublication",
-    ):
+    for name in ("DispatchReady", "ReviewJobReady"):
         definition = definitions.get(name)
-        if not isinstance(definition, dict):
-            continue
-        failed = name.endswith("FailedAfterPublication")
-        supported_publications = (
-            ((), ("accepted-artifact-reference", "ledger"), publication_sets[-1])
-            if name == "CandidateReviewRecorded"
-            else publication_sets
-        )
-        alternatives: list[JsonSchemaValue] = []
-        for surfaces in supported_publications:
-            if failed and not surfaces:
-                continue
-            surface_constraint: dict[str, JsonSchemaValue] = {
-                "type": "array",
-                "minItems": len(surfaces),
-                "maxItems": len(surfaces),
-            }
-            if surfaces:
-                surface_constraint["prefixItems"] = [{"const": surface} for surface in surfaces]
-            properties: dict[str, JsonSchemaValue] = {
-                "changed_surfaces": surface_constraint,
-                "state_changed": {"const": bool(surfaces)},
-                "effect": {"const": "committed" if surfaces else "unchanged"},
-                "retry": {"const": "do-not-retry" if surfaces else "safe-to-repeat"},
-            }
-            if not failed and name not in ("CandidateReviewRecorded", "ReplacementReadinessReady"):
-                reference_properties: dict[str, JsonSchemaValue] = {}
-                if "immutable-artifact" not in surfaces:
-                    reference_properties["artifact_created"] = {"const": False}
-                if "ledger" not in surfaces:
-                    reference_properties["ledger_changed"] = {"const": False}
-                properties["prompt_reference"] = {"properties": reference_properties}
-            alternatives.append({"properties": properties})
-        definition["oneOf"] = alternatives
-    rejected = definitions.get("DispatchRejected")
-    if isinstance(rejected, dict):
-        rejected_properties = rejected.get("properties")
-        if isinstance(rejected_properties, dict):
-            rejected_properties["code"] = {
-                "type": "string",
-                "enum": list[JsonSchemaValue](
-                    sorted(
-                        {
-                            *(code.value for code in dispatch_operations.DispatchErrorCode),
-                            *(code.value for code in DecisionFailureCode),
-                        }
-                    )
-                ),
-            }
+        if isinstance(definition, dict):
+            definition["oneOf"] = [
+                {
+                    "properties": {"changed_surfaces": {"const": list[JsonSchemaValue](surfaces)}},
+                    "allOf": [_prompt_flags(surfaces)],
+                }
+                for surfaces in published_sets
+            ]
+    for name in ("DispatchReadyUnchanged", "ReviewJobReadyUnchanged"):
+        definition = definitions.get(name)
+        if isinstance(definition, dict):
+            definition["allOf"] = [_prompt_flags(())]
 
 
 @cache
@@ -524,43 +435,26 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
     components = msgspec.json.schema_components(boundary_types)
     schemas: tuple[dict[str, JsonSchemaValue], ...] = components[0]
     definitions: dict[str, JsonSchemaValue] = components[1]
-    _apply_result_state_constraints(definitions, boundary_types)
     _apply_action_constraints(definitions)
     _apply_transition_constraints(definitions)
-    _apply_job_constraints(definitions)
-    restore = definitions.get("CandidateRestoreReady")
-    if isinstance(restore, dict):
-        restore["anyOf"] = [
-            {
-                "properties": {
-                    "state_changed": {"const": changed},
-                    "effect": {"const": "committed" if changed else "unchanged"},
-                    "retry": {"const": "do-not-retry" if changed else "safe-to-repeat"},
-                    "changed_surfaces": {"const": list[JsonSchemaValue](("source-checkout",) if changed else ())},
+    _apply_prompt_flag_constraints(definitions)
+    inspection = definitions.get("NonterminalAttemptInspectionSuccess")
+    if isinstance(inspection, dict):
+        # A review launch accompanies exactly the review next operation.
+        inspection["if"] = {
+            "properties": {
+                "continuation": {
+                    "properties": {
+                        "next_operation": {"type": "object", "properties": {"kind": {"const": "review-subagent"}}}
+                    }
                 }
             }
-            for changed in (False, True)
-        ]
-    draft_export = definitions.get("BriefDraftExportSuccess")
-    if isinstance(draft_export, dict):
-        draft_export["anyOf"] = [
-            {
-                "properties": {
-                    "created": {"const": changed},
-                    "status": {"const": "exported" if changed else "unchanged"},
-                    "state_changed": {"const": changed},
-                    "effect": {"const": "committed" if changed else "unchanged"},
-                    "retry": {"const": "do-not-retry" if changed else "safe-to-repeat"},
-                    "changed_surfaces": {"const": list[JsonSchemaValue](("selected-output",) if changed else ())},
-                }
-            }
-            for changed in (False, True)
-        ]
+        }
+        inspection["then"] = {"properties": {"review_launch": {"type": "object"}}}
+        inspection["else"] = {"properties": {"review_launch": {"type": "null"}}}
     preflight = definitions.get("TracePreflightResult")
     if isinstance(preflight, dict):
-        properties = preflight.get("properties")
-        if isinstance(properties, dict):
-            properties["target_ran"] = {"type": "boolean", "const": False}
+        # Execution owns this record's construction, so it stays one record whose effect derives from its parts.
         preflight["anyOf"] = [
             {
                 "properties": {
@@ -576,13 +470,6 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
                 (None, "unconfirmed", ("work-root",)),
             )
         ]
-    for name in ("CorrectionContextReady", "CorrectionReviewEvidence"):
-        correction = definitions.get(name)
-        if isinstance(correction, dict):
-            correction["anyOf"] = [
-                {"properties": {"reuse_eligible": {"const": True}, "reuse_blockers": {"maxItems": 0}}},
-                {"properties": {"reuse_eligible": {"const": False}, "reuse_blockers": {"minItems": 1}}},
-            ]
     return {"type": "object", "anyOf": list[JsonSchemaValue](schemas), "$defs": definitions}
 
 

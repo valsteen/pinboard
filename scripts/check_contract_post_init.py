@@ -4,7 +4,7 @@ A result Pinboard constructs and sends narrows statically: its declared field ty
 producer can create, so a construction-time check either never fires or turns a producer defect into a crash after
 the work succeeded. The check reports every class that defines `__post_init__` in an MCP contract module (each
 `src/pinboard/mcp/*contracts.py`, including modules added later) and in `src/pinboard/application/query_models.py`.
-A class keeps its `__post_init__` only through an entry in `EXEMPTIONS` naming one of the three reasons in
+A class keeps its `__post_init__` only through an entry in `EXEMPTIONS` naming one of the two reasons in
 `ExemptionReason`, and an exemption that matches no reported class fails the check so the list cannot go stale. This
 module is outside the installed application and runs in process from the `verify-repo` group of `scripts/verify.py`.
 """
@@ -18,13 +18,11 @@ from pathlib import Path
 PRODUCTION_ROOT = Path("src/pinboard")
 CONTRACT_MODULES = "mcp/*contracts.py"
 PROJECTION_MODULES = ("application/query_models.py",)
-AUDIT_CHECKPOINT = "audit-outgoing-mcp-contracts"
 
 
 class ExemptionReason(Enum):
     EXTERNAL_INPUT = "External-input validation at a decoding boundary."
     CROSS_FIELD_INVARIANT = "A cross-field invariant that no declared type can express."
-    AWAITING_AUDIT = f"An outgoing record awaiting audit in checkpoint {AUDIT_CHECKPOINT}."
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,51 +53,31 @@ EXEMPTIONS = (
         "FixtureRepeatRecipe",
         "CancellationConfirmRequest",
     ),
+    # Each record relates values that no field type can tie together; the comment names the relation.
     *_exempt(
         "mcp/contracts.py",
-        ExemptionReason.AWAITING_AUDIT,
-        "_FixedStateChangedResult",
+        ExemptionReason.CROSS_FIELD_INVARIANT,
+        # The character range spans exactly the returned text.
         "EvidenceReadPage",
         "FixtureReviewPage",
+        # Byte totals equal the sum of their parts and stay within the requested budget.
         "BriefSourceBatchResult",
-        "BriefSourcePlanOutputResult",
+        # The invocation is derived from the action identity, its authority and the selected roots.
         "ActionView",
+        # The restore starter restores the same candidate the recovery names.
         "CandidateRecoveryPresent",
-        "NonterminalAttemptInspectionSuccess",
-        "CorrectionSnapshotMetadata",
+        # Nested reuse evidence is eligible exactly when it names no blocker; its field cannot hold a split union.
         "CorrectionReviewEvidence",
-        "CorrectionContextReady",
-        "ArtifactVerified",
-        "SchemaUnsupportedResult",
+        # A review launch is present exactly when the next operation is a review, and binds the inspected subject.
+        "NonterminalAttemptInspectionSuccess",
+        # The effect, state and surfaces derive from the auxiliary setting, directory and probe effects.
         "TracePreflightResult",
-        "OrderCommitted",
-        "ParallelPreviewSuccess",
+        # The changed surfaces belong to the committed action kind, and only completion carries local cleanup.
         "CommittedTransitionResult",
-        "PreparationAuthorityCommitted",
-        "AttemptAuthorityCommitted",
-        "BriefContractStarterInvocation",
-        "BriefDraftExportSuccess",
-        "BriefReviewCommitted",
+        # Prompt reference flags report only effects that the changed surfaces name.
         "PublishedJobReady",
-        "ReplacementReadinessReady",
-        "ReviewJobReady",
-        "CandidateReviewRecorded",
-        "DispatchRejected",
-        "ReviewJobRejected",
-        "JobInfrastructureFailure",
-        "JobFailedAfterPublication",
-        "DispatchFailedAfterPublication",
-        "ReviewJobFailedAfterPublication",
-        "CandidateRestoreReady",
-        "CandidateRestoreFailed",
-    ),
-    *_exempt(
-        "mcp/initiative_contracts.py",
-        ExemptionReason.AWAITING_AUDIT,
-        "Rejected",
-        "ReadResult",
-        "Committed",
-        "RoadmapResult",
+        # The ready-record starter and protected snapshot bind the commissioned review subject.
+        "_ReviewJobReady",
     ),
 )
 

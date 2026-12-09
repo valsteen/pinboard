@@ -91,20 +91,11 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
         result = initiatives.change_disposition(store, disposition, reason, actor_task_id, actor_host_id, now)
         if isinstance(outcome := _mutation_outcome(durable, store, result, now), models.Rejected):
             return rejected(outcome.code, outcome.message)
-        result, warning, result_status, execution_status = outcome
-        value = contracts.DispositionCommitted(
-            "pinboard-initiative-result/v1",
-            result_status,
+        return _disposition_committed(
             request.item_id,
             "mark-off-roadmap" if isinstance(request, contracts.MarkOffRoadmap) else "clear-off-roadmap",
-            result,
-            True,
-            "committed",
-            "do-not-retry",
-            ("ledger",),
-            None if warning is None else contracts.Warning(warning.message, warning.repair),
+            outcome,
         )
-        return execution.TypedOperationResult(value, execution_status, str(result))
     initiative_id = models.InitiativeId(request.initiative_id)
     change: models.Change
     match request:
@@ -144,27 +135,48 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
     result = initiatives.change(store, initiative_id, change, reason, actor_task_id, actor_host_id, now)
     if isinstance(outcome := _mutation_outcome(durable, store, result, now), models.Rejected):
         return rejected(outcome.code, outcome.message)
-    result, warning, result_status, execution_status = outcome
-    value = contracts.Committed(
+    return _initiative_committed(initiative_id, outcome)
+
+
+def _disposition_committed(
+    item_id: str, operation: Literal["mark-off-roadmap", "clear-off-roadmap"], outcome: MutationOutcome
+) -> execution.TypedOperationResult[contracts.Result]:
+    result, warning = outcome
+    aftermath = (result, True, "committed", "do-not-retry", ("ledger",))
+    if warning is None:
+        value = contracts.DispositionCommitted(
+            "pinboard-initiative-result/v1", "committed", item_id, operation, *aftermath, None
+        )
+        return execution.TypedOperationResult(value, "committed", str(result))
+    warned = contracts.DispositionCommittedWithWarning(
         "pinboard-initiative-result/v1",
-        result_status,
-        initiative_id,
-        result,
-        True,
-        "committed",
-        "do-not-retry",
-        ("ledger",),
-        None if warning is None else contracts.Warning(warning.message, warning.repair),
+        "committed-with-warning",
+        item_id,
+        operation,
+        *aftermath,
+        contracts.Warning(warning.message, warning.repair),
     )
-    return execution.TypedOperationResult(value, execution_status, str(result))
+    return execution.TypedOperationResult(warned, "committed-warning", str(result))
 
 
-type MutationOutcome = tuple[
-    int,
-    ViewWarning | None,
-    Literal["committed", "committed-with-warning"],
-    Literal["committed", "committed-warning"],
-]
+def _initiative_committed(
+    initiative_id: models.InitiativeId, outcome: MutationOutcome
+) -> execution.TypedOperationResult[contracts.Result]:
+    result, warning = outcome
+    aftermath = (initiative_id, result, True, "committed", "do-not-retry", ("ledger",))
+    if warning is None:
+        committed = contracts.Committed("pinboard-initiative-result/v1", "committed", *aftermath, None)
+        return execution.TypedOperationResult(committed, "committed", str(result))
+    warned = contracts.CommittedWithWarning(
+        "pinboard-initiative-result/v1",
+        "committed-with-warning",
+        *aftermath,
+        contracts.Warning(warning.message, warning.repair),
+    )
+    return execution.TypedOperationResult(warned, "committed-warning", str(result))
+
+
+type MutationOutcome = tuple[int, ViewWarning | None]
 
 
 def _mutation_outcome(
@@ -175,10 +187,7 @@ def _mutation_outcome(
 ) -> MutationOutcome | models.Rejected:
     if isinstance(result, models.Rejected):
         return result
-    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), ()), now).warning
-    if warning is None:
-        return result, None, "committed", "committed"
-    return result, warning, "committed-with-warning", "committed-warning"
+    return result, common._refresh_affected_views(durable, store, AffectedViews((), (), ()), now).warning
 
 
 def _project_references(project_root: Path, references: tuple[str, ...]) -> tuple[str, ...]:

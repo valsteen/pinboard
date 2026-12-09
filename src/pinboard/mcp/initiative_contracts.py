@@ -117,14 +117,10 @@ class Rejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     code: RejectionCode
     message: Text
     recovery: Text
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["correct-input"]
     changed_surfaces: tuple[()]
-
-    def __post_init__(self) -> None:
-        if self.state_changed:
-            raise ValueError("An initiative rejection has no committed effect.")
 
 
 class Warning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -136,43 +132,51 @@ class ReadResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-initiative-result/v1"]
     status: Literal["ok"]
     initiative: InitiativeRecord
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: tuple[()]
 
-    def __post_init__(self) -> None:
-        if self.state_changed:
-            raise ValueError("An initiative read has no committed effect.")
 
-
-class Committed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _Committed[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-initiative-result/v1"]
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     initiative_id: Text
     committed_revision: Revision
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: tuple[Literal["ledger"]]
-    warning: Warning | None
-
-    def __post_init__(self) -> None:
-        if not self.state_changed or ((self.status == "committed") != (self.warning is None)):
-            raise ValueError("Initiative commitment and warning status must match the reported effect.")
+    warning: WarningT
 
 
-class DispositionCommitted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class Committed(_Committed[Literal["committed"], None], frozen=True):
+    pass
+
+
+class CommittedWithWarning(_Committed[Literal["committed-with-warning"], Warning], frozen=True):
+    """The initiative change committed and its generated views need the warning's repair."""
+
+
+class _DispositionCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-initiative-result/v1"]
-    status: Literal["committed", "committed-with-warning"]
+    status: StatusT
     item_id: Text
     operation: Literal["mark-off-roadmap", "clear-off-roadmap"]
     committed_revision: Revision
-    state_changed: bool
+    state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
     changed_surfaces: tuple[Literal["ledger"]]
-    warning: Warning | None
+    warning: WarningT
+
+
+class DispositionCommitted(_DispositionCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class DispositionCommittedWithWarning(_DispositionCommitted[Literal["committed-with-warning"], Warning], frozen=True):
+    """The roadmap disposition committed and its generated views need the warning's repair."""
 
 
 class InProgressStatus(msgspec.Struct, tag="in-progress", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -275,14 +279,18 @@ class RoadmapResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     continuation: Literal[
         "Read-only snapshot; reload generated board.html or roadmap.html after refresh. Initiative membership and the status shown grant no lifecycle or execution authority."
     ]
-    state_changed: bool
+    state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: tuple[()]
 
-    def __post_init__(self) -> None:
-        if self.state_changed:
-            raise ValueError("A roadmap read has no committed effect.")
 
-
-type Result = ReadResult | RoadmapResult | Committed | DispositionCommitted | Rejected
+type Result = (
+    ReadResult
+    | RoadmapResult
+    | Committed
+    | CommittedWithWarning
+    | DispositionCommitted
+    | DispositionCommittedWithWarning
+    | Rejected
+)

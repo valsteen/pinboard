@@ -1029,7 +1029,7 @@ class BoardProjectionTest(unittest.TestCase):
                 mcp_execution.CancellationToken(),
             ).record
 
-        assert isinstance(result, mcp_contracts.OrderCommitted)
+        assert isinstance(result, mcp_contracts.OrderCommittedWithWarning)
         self.assertEqual("committed-with-warning", result.status)
         assert result.warning is not None
         self.assertIn("generated views need repair", result.warning.message)

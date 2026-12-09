@@ -5,16 +5,12 @@ from typing import Annotated, ClassVar, Literal
 import msgspec
 
 from pinboard.domain import work_models
-from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
+from pinboard.domain.identifiers import RUNTIME_IDENTITY, HostId, TaskId, WorkItemId
 
 _PATH_COMPONENT_ID = msgspec.Meta(min_length=1, pattern=r"\A(?!\.{1,2}\z)[^/\r\n\x00]+\z")
-_RUNTIME_ID = msgspec.Meta(
-    min_length=1,
-    pattern=r"\A(?!\s)(?!\.{1,2}\z)[^/\r\n\x00]*[^\s/\r\n\x00]\z",
-)
-type StableHostId = Annotated[HostId, _RUNTIME_ID]
+type StableHostId = Annotated[HostId, RUNTIME_IDENTITY]
 type StableWorkItemId = Annotated[WorkItemId, _PATH_COMPONENT_ID]
-type StableTaskId = Annotated[TaskId, _RUNTIME_ID]
+type StableTaskId = Annotated[TaskId, RUNTIME_IDENTITY]
 
 
 class RootSelection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

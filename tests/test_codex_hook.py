@@ -17,6 +17,7 @@ import msgspec
 from pinboard import codex_hook
 from pinboard.application import decision_batches, query_models
 from pinboard.domain import work_models
+from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 
 
@@ -231,6 +232,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
     def test_checkpoint_reminder_respects_explicit_pauses_and_known_checkpoint_identity(self) -> None:
         attempt = _sample_attempt(work_models.AttemptState.PAUSED)
         accepted = query_models.CheckpointAcceptedVerdict("cp-1")
+        unreadable = msgspec.structs.replace(
+            attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
+        )
         for label, status, verdict, blocks in (
             ("matching", attempt, accepted, True),
             (
@@ -249,13 +253,12 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 False,
             ),
             ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True),
+            ("unreadable current checkpoint", unreadable, accepted, False),
             (
-                "missing current identity",
-                msgspec.structs.replace(
-                    attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
-                ),
-                accepted,
-                True,
+                "unreadable current checkpoint and missing accepted identity",
+                unreadable,
+                query_models.CheckpointAcceptedVerdict(None),
+                False,
             ),
         ):
             with self.subTest(case=label):
@@ -557,6 +560,51 @@ class CodexStopHookTest(CheckpointPackageSupport):
             payload = _codex_stop_payload(fixture.project, status_message, session_id=owner_session)
             self.assertEqual((0, "", ""), _run_codex_stop(payload))
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+    def test_rebound_checkpoint_with_unreadable_brief_stays_silent_from_linked_worktree(self) -> None:
+        fixture = self.accepted_package_fixture(checkpoint_id="checkpoint-1", candidate_form="current-head")
+        worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
+        payload = _codex_stop_payload(worktree_dir, "Checkpoint 1 is accepted. Checkpoint 2 is next.", session_id=None)
+        code, stdout, stderr = _run_codex_stop(payload)
+        self.assertEqual((0, ""), (code, stderr))
+        self.assertEqual("block", msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput).decision)
+
+        rebound_brief = msgspec.structs.replace(
+            fixture.brief,
+            artifact_revision=2,
+            checkpoint=msgspec.structs.replace(fixture.brief.checkpoint, checkpoint_id="checkpoint-2"),
+            checkout_selection=work_models.CheckoutSelection.ISOLATED,
+        )
+        roots = {"project_root": str(worktree_dir), "work_root": str(fixture.work)}
+        published = worktree_fixture.call_native_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {**roots, "brief": self.json_object(msgspec.json.decode(msgspec.json.encode(rebound_brief)))},
+        )
+        self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])
+        rebound = self.transition_result(
+            worktree_fixture,
+            self.project_action(worktree_fixture, "rebind-attempt:work-a-1"),
+            {
+                "branch": rebound_brief.branch,
+                "base_revision": rebound_brief.base_revision,
+                "brief_artifact_ref_id": reference["artifact_ref_id"],
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertEqual((0, "", ""), _run_codex_stop(payload))
+
+        brief_path = fixture.work / str(reference["selector"])
+        brief_path.rename(brief_path.with_suffix(".missing"))
+        item = worktree_fixture.call_native_tool(
+            mcp_server.ITEM_STATUS_TOOL, {"request": {**roots, "operation": "item", "item_id": "work-a"}}
+        )
+        self.assertEqual({"kind": "checkpoint-accepted", "checkpoint": "checkpoint-1"}, item["review_verdict"])
+        (attempt,) = self.json_array(item["attempts"])
+        status = self.json_object(attempt)
+        self.assertEqual("paused", status["state"])
+        self.assertEqual("unreadable", self.json_object(status["current_checkpoint"])["kind"])
+        self.assertEqual((0, "", ""), _run_codex_stop(payload))
 
     def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
         fixture = self.checkpoint_fixture()

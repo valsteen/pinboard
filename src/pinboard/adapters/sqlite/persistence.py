@@ -1513,11 +1513,24 @@ class SQLiteWorkTransaction:
             and isinstance(mutation.decision.change, decision_models.ActivationChange)
         ):
             continuation_attempt_id = mutation.decision.change.attempt
-        scope = (
-            mutation.aggregate_scope
-            if isinstance(mutation, (AttemptAuthorityMutation, PreparationAuthorityMutation))
-            else hotspot_map.aggregate_scope_for_action(mutation.receipt.action_kind)
-        )
+        match mutation:
+            case AttemptAuthorityMutation(aggregate_scope=scope) | PreparationAuthorityMutation(aggregate_scope=scope):
+                pass
+            case ProposalCreationMutation():
+                scope = hotspot_map.AggregateViewScope.BOARD_AND_MAP
+            case (
+                CancellationMutation()
+                | CheckpointAcceptanceMutation()
+                | CompletionAcceptanceMutation()
+                | ConsolidationMutation()
+                | OrderMutation()
+                | RefreshBaseMutation()
+                | ReviewSubmissionMutation()
+                | TransitionMutation()
+            ):
+                scope = hotspot_map.aggregate_scope_for_action(mutation.receipt.action_kind)
+            case _ as unreachable:
+                assert_never(unreachable)
         return self._select(CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope))
 
 

@@ -90,6 +90,7 @@ from tests.support import (
     work_root_durable,
 )
 from tests.test_item_status_facts import ItemLifecycleSupport
+from tests.test_proposals import proposal as proposal_input
 
 HOSTILE_TITLE = "</script><img src=x onerror=alert(1)> & <!-- -->"
 HOSTILE_INTAKE = "</SCRIPT>\u2028<b>next</b>\u2029&amp;"
@@ -1382,6 +1383,41 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertEqual(original[0], map_path.read_bytes())
         self.assertFalse((views / "roadmap.html").exists())
         self.assertFalse((views / "roadmap.md").exists())
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
+
+    def test_installed_proposal_intake_refreshes_existing_map_and_keeps_its_receipt(self) -> None:
+        project, roots, store = self._ledger(_validatable_state())
+        self._rebuild(roots, store)
+        common = ("--project-root", str(project), "--work-root", str(roots.work_root))
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
+        map_path = roots.work_root / "views" / "map.html"
+        item_id = "new-map-proposal"
+        self.assertNotIn(item_id, [item.item_id for item in _map_data(map_path.read_text(encoding="utf-8")).items])
+
+        created = call_advertised_tool(
+            mcp_server.PROPOSAL_CREATE_TOOL,
+            {
+                "project_root": str(project),
+                "work_root": str(roots.work_root),
+                "proposal": {**proposal_input(), "proposal_id": item_id},
+                "actor_task_id": "proposal-author",
+                "actor_host_id": "local",
+            },
+        )
+
+        self.assertEqual("committed", created["status"], created)
+        self.assertEqual("ready", created["item_state"])
+        self.assertEqual("committed", created["effect"])
+        self.assertEqual("do-not-retry", created["retry"])
+        self.assertEqual(["ledger"], created["changed_surfaces"])
+        receipts = SQLiteWorkStore(roots.database_path).validated_snapshot().transition_receipts
+        receipt = next(receipt for receipt in receipts if receipt.history_id == created["history_id"])
+        self.assertEqual(decision_models.ActionKind.INSPECT, receipt.action_kind)
+        self.assertEqual(f"inspect:proposal:{item_id}", receipt.action_id)
+        self.assertEqual("proposal-intake/v1", receipt.input_schema)
+        self.assertEqual(b"{}", receipt.input_payload)
+        map_items = [item.item_id for item in _map_data(map_path.read_text(encoding="utf-8")).items]
+        self.assertIn(item_id, map_items)
         self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
 
     def test_board_write_failure_is_a_view_warning_with_the_commit_intact(self) -> None:

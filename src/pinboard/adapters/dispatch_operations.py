@@ -67,6 +67,7 @@ from pinboard.application.dispatch_models import (
     publish_agent_prompt,
 )
 from pinboard.application.dispatch_models import DispatchFailure as ApplicationDispatchFailure
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore, WorkStoreError
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
@@ -345,6 +346,7 @@ class ReplacementReadiness:
     proof: stored_state.EvidenceArtifactReference
     ready_review: stored_state.EvidenceArtifactReference
     changed_surfaces: tuple[PublicationSurface, ...]
+    aggregate_scope: AggregateViewScope
 
 
 class ReplacementReadinessProof(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -392,10 +394,25 @@ def _published_surfaces(
             assert_never(unreachable)
 
 
+def _publication_scope(scope: AggregateViewScope, later: AggregateViewScope) -> AggregateViewScope:
+    return (
+        AggregateViewScope.BOARD_AND_MAP
+        if AggregateViewScope.BOARD_AND_MAP in (scope, later)
+        else AggregateViewScope.BOARD_ONLY
+    )
+
+
+def _failed_publication_scope(
+    details: PublishedFailureDetails | UnpublishedFailureDetails | FailureDetails | None,
+) -> AggregateViewScope:
+    return details.aggregate_scope if isinstance(details, PublishedFailureDetails) else AggregateViewScope.BOARD_ONLY
+
+
 def _after_publication_failure(
     code: DispatchFailureCode,
     message: str,
     changed_surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
     details: FailureDetails | PublishedFailureDetails | None,
     published_selectors: tuple[FailureFact, ...],
 ) -> DispatchFailure:
@@ -410,6 +427,7 @@ def _after_publication_failure(
             () if prior is None else prior.mismatches,
             changed_surfaces,
             () if prior is None else prior.alternatives,
+            _publication_scope(scope, _failed_publication_scope(prior)),
         ),
     )
 
@@ -417,6 +435,7 @@ def _after_publication_failure(
 def _artifact_failure_after_publication(
     failure: ArtifactAcceptanceFailure | ArtifactWriteFailure,
     changed_surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
     published_selectors: tuple[FailureFact, ...],
 ) -> ArtifactAcceptanceFailure | ArtifactWriteFailure:
     """Report an artifact failure that followed this operation's earlier publications as published."""
@@ -426,6 +445,7 @@ def _artifact_failure_after_publication(
         prior.mismatches,
         _merge_changed_surfaces(changed_surfaces, _published_surfaces(prior)),
         prior.alternatives if isinstance(prior, PublishedFailureDetails) else (),
+        _publication_scope(scope, _failed_publication_scope(prior)),
     )
     match failure:
         case ArtifactAcceptanceFailure():
@@ -440,9 +460,12 @@ def _after_infrastructure_failure(
     code: DispatchErrorCode,
     error: ArtifactError | WorkStoreError,
     changed_surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
     published_selectors: tuple[FailureFact, ...],
 ) -> DispatchFailure:
-    return DispatchFailure(code, str(error), PublishedFailureDetails(published_selectors, (), changed_surfaces, ()))
+    return DispatchFailure(
+        code, str(error), PublishedFailureDetails(published_selectors, (), changed_surfaces, (), scope)
+    )
 
 
 def _fresh_review_details(
@@ -1044,6 +1067,7 @@ def prepare_replacement_readiness(
         + b"\n"
     )
     surfaces: tuple[PublicationSurface, ...] = ()
+    scope = AggregateViewScope.BOARD_ONLY
     selectors: tuple[FailureFact, ...] = ()
     publications: list[stored_state.EvidenceArtifactReference] = []
     try:
@@ -1060,14 +1084,16 @@ def prepare_replacement_readiness(
                     failure.code,
                     failure.message,
                     _merge_changed_surfaces(surfaces, _published_surfaces(failure.details)),
+                    scope,
                     failure.details,
                     selectors,
                 )
             if isinstance(publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
                 if not surfaces:
                     return publication
-                return _artifact_failure_after_publication(publication, surfaces, selectors)
+                return _artifact_failure_after_publication(publication, surfaces, scope, selectors)
             surfaces = _merge_changed_surfaces(surfaces, publication.changed_surfaces)
+            scope = _publication_scope(scope, publication.aggregate_scope)
             selectors = (*selectors, FailureFact("published_readiness_selector", publication.reference.selector))
             publications.append(publication.reference)
             if artifacts.read(publication.reference) != content:
@@ -1077,7 +1103,7 @@ def prepare_replacement_readiness(
             )
             if isinstance(rechecked, DispatchFailure):
                 return _after_publication_failure(
-                    rechecked.code, rechecked.message, surfaces, rechecked.details, selectors
+                    rechecked.code, rechecked.message, surfaces, scope, rechecked.details, selectors
                 )
     except (ArtifactError, WorkStoreError) as error:
         if (
@@ -1086,8 +1112,10 @@ def prepare_replacement_readiness(
             or (isinstance(error, WorkStoreError) and error.invariant_violation)
         ):
             raise
-        return _after_infrastructure_failure(DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, selectors)
-    return ReplacementReadiness(current_candidate, publications[0], publications[1], surfaces)
+        return _after_infrastructure_failure(
+            DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, scope, selectors
+        )
+    return ReplacementReadiness(current_candidate, publications[0], publications[1], surfaces, scope)
 
 
 def _validate_correction_history(
@@ -2178,7 +2206,8 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         review_choice = supplied
     accepted_review_bytes: bytes | None = None
     review_publication_selector: str | None = None
-    review_publication_surfaces = ()
+    review_publication_surfaces: tuple[PublicationSurface, ...] = ()
+    review_scope = AggregateViewScope.BOARD_ONLY
     match review_choice:
         case None:
             pass
@@ -2208,6 +2237,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             accepted_review_reference = accepted_review.reference
             review_publication_selector = accepted_review_reference.selector
             review_publication_surfaces = accepted_review.changed_surfaces
+            review_scope = accepted_review.aggregate_scope
             try:
                 accepted_review_bytes = artifacts.read(accepted_review_reference)
             except ArtifactError as error:
@@ -2217,6 +2247,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
                     error,
                     review_publication_surfaces,
+                    review_scope,
                     (FailureFact("published_review_selector", accepted_review_reference.selector),),
                 )
         case _ as unreachable:
@@ -2236,6 +2267,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 history_failure.code,
                 history_failure.message,
                 review_publication_surfaces,
+                review_scope,
                 history_failure.details,
                 review_selector_facts,
             )
@@ -2245,6 +2277,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 checked_start.code,
                 checked_start.message,
                 review_publication_surfaces,
+                review_scope,
                 checked_start.details,
                 review_selector_facts,
             )
@@ -2260,6 +2293,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     mapped.code,
                     mapped.message,
                     review_publication_surfaces,
+                    review_scope,
                     mapped.details,
                     review_selector_facts,
                 )
@@ -2279,6 +2313,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     failure.code,
                     failure.message,
                     review_publication_surfaces,
+                    review_scope,
                     failure.details,
                     review_selector_facts,
                 )
@@ -2300,6 +2335,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             rendered_prompt.code,
             rendered_prompt.message,
             review_publication_surfaces,
+            review_scope,
             rendered_prompt.details,
             review_selector_facts,
         )
@@ -2323,6 +2359,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             DispatchErrorCode.DISPATCH_PROMPT_PUBLICATION_FAILED,
             error,
             review_publication_surfaces,
+            review_scope,
             review_selector_facts,
         )
     if isinstance(published_prompt, (DecisionFailure, PublishedArtifactRejected)):
@@ -2330,14 +2367,18 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             DispatchErrorCode.STALE_ACTION,
             published_prompt.message,
             _merge_changed_surfaces(review_publication_surfaces, _published_surfaces(published_prompt.details)),
+            review_scope,
             published_prompt.details,
             review_selector_facts,
         )
     if isinstance(published_prompt, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
         if not review_publication_surfaces:
             return published_prompt
-        return _artifact_failure_after_publication(published_prompt, review_publication_surfaces, review_selector_facts)
+        return _artifact_failure_after_publication(
+            published_prompt, review_publication_surfaces, review_scope, review_selector_facts
+        )
     invocation_surfaces = _merge_changed_surfaces(review_publication_surfaces, published_prompt.changed_surfaces)
+    invocation_scope = _publication_scope(review_scope, published_prompt.aggregate_scope)
     invocation_selector_facts = (
         *review_selector_facts,
         *(
@@ -2351,6 +2392,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             store,
             selected_dispatch.action,
             invocation_surfaces,
+            invocation_scope,
             datetime.now(UTC),
         )
     except WorkStoreError as error:
@@ -2362,6 +2404,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             DispatchErrorCode.DISPATCH_AUTHORITY_RECHECK_FAILED,
             error,
             invocation_surfaces,
+            invocation_scope,
             invocation_selector_facts,
         )
     if failure is not None:
@@ -2370,6 +2413,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             selected_failure.code,
             selected_failure.message,
             invocation_surfaces,
+            invocation_scope,
             selected_failure.details,
             invocation_selector_facts,
         )
@@ -2383,6 +2427,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 history_failure.code,
                 history_failure.message,
                 invocation_surfaces,
+                invocation_scope,
                 history_failure.details,
                 invocation_selector_facts,
             )
@@ -2393,6 +2438,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
                 str(error),
                 invocation_surfaces,
+                invocation_scope,
                 _fresh_review_details((), ()),
                 invocation_selector_facts,
             )
@@ -2401,6 +2447,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 DispatchErrorCode.DISPATCH_AUTHORITY_STALE,
                 "Correction brief changed during prompt publication. Inspect the committed evidence before continuing.",
                 invocation_surfaces,
+                invocation_scope,
                 _fresh_review_details((), ()),
                 invocation_selector_facts,
             )
@@ -2412,6 +2459,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 failure.code,
                 failure.message,
                 invocation_surfaces,
+                invocation_scope,
                 failure.details,
                 invocation_selector_facts,
             )
@@ -2421,7 +2469,10 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 checked_start.code,
                 checked_start.message,
                 invocation_surfaces,
+                invocation_scope,
                 checked_start.details,
                 invocation_selector_facts,
             )
-    return PublishedAgentPrompt(str(published_prompt), published_prompt.reference, invocation_surfaces)
+    return PublishedAgentPrompt(
+        str(published_prompt), published_prompt.reference, invocation_surfaces, invocation_scope
+    )

@@ -23,6 +23,7 @@ from pinboard.adapters.files.errors import ArtifactError, FileIOError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
 from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import (
     action_models,
     authority_operations,
@@ -255,7 +256,7 @@ def _proposal_created(
     view_result = common._refresh_affected_views(
         durable,
         store,
-        AffectedViews(effect.work_item_ids, effect.attempt_ids, (effect.receipt.history_id,)),
+        affected_views_for_effect(effect),
         now,
     )
     warning = view_result.warning
@@ -464,8 +465,13 @@ def _publish_brief(
         return _brief_publication_rejected(publication)
     if isinstance(publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
         return _brief_publication_failed(publication)
-    view_result = common._refresh_affected_views(durable, store, AffectedViews((), (), ()), now)
-    warning = view_result.warning
+    warning = (
+        common._refresh_affected_views(
+            durable, store, AffectedViews((), (), (), publication.aggregate_scope), now
+        ).warning
+        if publication.ledger_changed
+        else None
+    )
     return _brief_publication_success(publication, warning)
 
 
@@ -1050,11 +1056,7 @@ def _apply_transition(
     refreshed = common._refresh_affected_views(
         durable,
         store,
-        AffectedViews(
-            committed_effect.work_item_ids,
-            committed_effect.attempt_ids,
-            (committed_effect.receipt.history_id,),
-        ),
+        affected_views_for_effect(committed_effect),
         datetime.now(UTC),
     )
     warning = refreshed.warning
@@ -1443,7 +1445,7 @@ def _committed_authority(
     warning = common._refresh_affected_views(
         durable,
         store,
-        AffectedViews(effect.work_item_ids, effect.attempt_ids, (effect.receipt.history_id,)),
+        affected_views_for_effect(effect),
         now,
     ).warning
     revision = effect.receipt.project_revision

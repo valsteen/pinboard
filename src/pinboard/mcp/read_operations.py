@@ -30,6 +30,7 @@ from pinboard.adapters.files.errors import (
 from pinboard.adapters.files.file_io import DurableRoots, create_immutable
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.files.root import resolve_source_checkout_root
+from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import (
     actions,
     brief_source_codec,
@@ -1251,7 +1252,9 @@ def _brief_review_publication_result(
         *(("accepted-artifact-reference", "ledger") if publication.ledger_changed else ()),
     )
     view_warning = (
-        common._refresh_affected_views(durable, store, AffectedViews((), (), ()), datetime.now(UTC)).warning
+        common._refresh_affected_views(
+            durable, store, AffectedViews((), (), (), publication.aggregate_scope), datetime.now(UTC)
+        ).warning
         if publication.ledger_changed
         else None
     )
@@ -1704,7 +1707,7 @@ def _order(
     refreshed = common._refresh_affected_views(
         durable,
         store,
-        AffectedViews(committed.work_item_ids, committed.attempt_ids, (committed.receipt.history_id,)),
+        affected_views_for_effect(committed),
         now,
     )
     warning = (

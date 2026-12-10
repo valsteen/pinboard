@@ -313,3 +313,16 @@ def atomic_replace(path: Path, content: bytes) -> None:
         ) from error
     finally:
         _cleanup_staging(staging, parent)
+
+
+def remove_replaceable_file(path: Path) -> None:
+    """Remove a computed replaceable output if it exists and sync its parent after removal."""
+
+    parent = _verified_directory(path.parent, label="Replaceable-file parent")
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, f"Retired view could not be removed: {path}") from error
+    _sync_directory(parent)

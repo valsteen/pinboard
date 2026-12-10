@@ -15,6 +15,7 @@ from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.adapters.transition_input import parse_transition_input
 from pinboard.application import stored_state
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.mutation_models import (
     AttemptAuthorityMutation,
     MutationReceipt,
@@ -478,6 +479,7 @@ class MutationPersistenceTest(unittest.TestCase):
         stale_mutation = AttemptAuthorityMutation(
             self._mutation_receipt(stale_receipt, stale_after),
             self._attempt_renewal_decision(before),
+            AggregateViewScope.BOARD_ONLY,
         )
         with second.write() as transaction:
             rejected = transaction.commit(stale_mutation)

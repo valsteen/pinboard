@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from pinboard.application import cancellation_models, consolidation_models, query_models, stored_state
+from pinboard.application import cancellation_models, consolidation_models, hotspot_map, query_models, stored_state
 from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
 from pinboard.domain import authority_models, consolidation, decision_models, work_models
 from pinboard.domain.identifiers import (
@@ -58,6 +58,7 @@ class CommittedEffect:
     work_item_ids: tuple[WorkItemId, ...]
     attempt_ids: tuple[AttemptId, ...]
     continuation_attempt_id: AttemptId | None
+    aggregate_scope: hotspot_map.AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +177,7 @@ class AttemptAuthorityMutation:
 
     receipt: MutationReceipt
     decision: authority_models.AttemptAuthorityDecision
+    aggregate_scope: hotspot_map.AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +186,7 @@ class PreparationAuthorityMutation:
 
     receipt: MutationReceipt
     decision: authority_models.PreparationAuthorityDecision
+    aggregate_scope: hotspot_map.AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)

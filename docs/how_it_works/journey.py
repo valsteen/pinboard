@@ -1,9 +1,9 @@
+from pinboard.adapters import generated_views
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import service
 from pinboard.application.mutation_models import PreparationAuthorityMutation
 from pinboard.domain import authority_models
 from pinboard.domain.authority_decisions import decide_preparation_authority
-from pinboard.mcp import common as mcp_common
 from pinboard.mcp import contracts
 from pinboard.mcp import mutation_operations as mcp_mutations
 
@@ -18,7 +18,7 @@ SOURCE_SYMBOL_NAMES: dict[str, str] = {
     "PreparationAuthorityMutation": PreparationAuthorityMutation.__name__,
     "SQLiteWorkStore": SQLiteWorkStore.__name__,
     "write": SQLiteWorkStore.write.__name__,
-    "_refresh_affected_views": mcp_common._refresh_affected_views.__name__,
+    "refresh": generated_views.refresh.__name__,
 }
 
 

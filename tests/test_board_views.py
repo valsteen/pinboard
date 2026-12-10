@@ -20,18 +20,23 @@ from unittest.mock import patch
 import msgspec
 from msgspec.structs import replace as replace_struct
 
+from pinboard.adapters import generated_views
+from pinboard.adapters.files import map_page
 from pinboard.adapters.files import views as views_module
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.files.views import derive_expected_view_bytes, rebuild_facts, refresh_facts
+from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
+    artifact_identity,
     authority_operations,
     definition_compatibility,
+    hotspot_map,
     ports,
     query_models,
     roadmap,
@@ -43,15 +48,17 @@ from pinboard.application import (
 )
 from pinboard.application.artifacts import NewArtifact
 from pinboard.application.service import create_proposal
-from pinboard.cli import work_views
+from pinboard.cli import transitions, work_views
 from pinboard.cli.entrypoint import main
 from pinboard.domain import authority_models, decision_models, history, initiatives, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import work_item_definition_digest
 from pinboard.domain.identifiers import (
+    ActionId,
     AttemptId,
     CheckpointId,
     HistoryId,
+    HistorySubjectId,
     HostId,
     LeaseId,
     ProposalId,
@@ -73,6 +80,7 @@ from tests.support import (
     SQLITE_NOW,
     TEST_ROUTE_FACTS,
     JsonObject,
+    JsonValue,
     board_reader,
     complete_sqlite_state,
     initialize_store,
@@ -86,6 +94,7 @@ from tests.test_item_status_facts import ItemLifecycleSupport
 HOSTILE_TITLE = "</script><img src=x onerror=alert(1)> & <!-- -->"
 HOSTILE_INTAKE = "</SCRIPT>\u2028<b>next</b>\u2029&amp;"
 BOARD_FILES = ("board.md", "board.html")
+AGGREGATE_FILES = (*BOARD_FILES, "map.html")
 LATER = SQLITE_NOW + timedelta(days=3)
 
 
@@ -305,6 +314,11 @@ def _with_solved_dependencies() -> stored_state.StoredWorkState:
     return with_definition_dependencies(state, WorkItemId("review-work"), (WorkItemId("work-b"),))
 
 
+def _map_data(html: str) -> map_page._Page:
+    payload = html.split('<script type="application/json" id="map-data">', 1)[1].split("</script>", 1)[0]
+    return msgspec.json.decode(payload, type=map_page._Page)
+
+
 def _page_data(html: str) -> views_module._BoardPage:
     match = re.search(r'<script id="board-data" type="application/json">(.*?)</script>', html, re.DOTALL)
     assert match is not None
@@ -366,8 +380,10 @@ class _GatedBoard:
         self.read = read
         self.release = release
 
-    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot:
-        facts = self.board.read_board_snapshot(now)
+    def read_aggregate_snapshot(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> query_models.AggregateViewSnapshot:
+        facts = self.board.read_aggregate_snapshot(scope, now)
         self.read.set()
         if not self.release.wait(10):
             raise AssertionError("The held refresh was never released.")
@@ -396,7 +412,9 @@ class _FixedBoard:
     def __init__(self, board: query_models.BoardPortfolio) -> None:
         self.board = board
 
-    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot:
+    def read_aggregate_snapshot(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> query_models.AggregateViewSnapshot:
         items = tuple(
             roadmap.Item(
                 WorkItemId(item.overview.item_id),
@@ -419,7 +437,10 @@ class _FixedBoard:
             )
             for index, item in enumerate(self.board.items)
         )
-        return query_models.BoardSnapshot(self.board, roadmap.project(roadmap.Facts(0, (), items, frozenset(), ())))
+        projection = roadmap.project(roadmap.Facts(0, (), items, frozenset(), ()))
+        if scope is hotspot_map.AggregateViewScope.BOARD_ONLY:
+            return query_models.BoardOnlySnapshot(self.board, projection)
+        return query_models.BoardAndMapSnapshot(self.board, projection, hotspot_map.Facts((), ()))
 
 
 class BoardProjectionTest(unittest.TestCase):
@@ -627,30 +648,28 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertIsNone(_page_data(html).updated_at)
         self.assertEqual([], _page_items(html))
 
-    def test_artifact_only_commit_preserves_board_and_requires_revision_labelled_roadmap_refresh(self) -> None:
+    def test_unrelated_artifact_acceptance_leaves_aggregate_views_current(self) -> None:
         project, roots, store = self._ledger(_validatable_state())
         common = ("--project-root", str(project), "--work-root", str(roots.work_root))
         self._rebuild(roots, store)
         view_root = roots.work_root / "views"
-        before = {name: (view_root / name).read_bytes() for name in BOARD_FILES}
+        before = {name: _file_identity(view_root / name) for name in AGGREGATE_FILES}
         published = write_revision(
             roots, NewArtifact(work_models.ArtifactKind.EVIDENCE, "later-evidence", 1, ".md", b"later\n")
         )
 
-        expect_success(store.accept_artifact_reference(roots.work_root, published, LATER, ownership=None))
+        accepted = expect_success(store.accept_artifact_reference(roots.work_root, published, LATER, ownership=None))
+        self.assertIs(hotspot_map.AggregateViewScope.BOARD_ONLY, accepted.aggregate_scope)
 
         reloaded = store.validated_snapshot()
         self.assertEqual(LATER, reloaded.lifecycle.project.updated_at)
         expected = derive_expected_view_bytes(
             reloaded, {}, loaded_board_history(roots.work_root, reloaded), now=LATER
         ).views
-        self.assertEqual(before, {name: expected[name] for name in BOARD_FILES})
-        self.assertEqual(before, {name: (view_root / name).read_bytes() for name in BOARD_FILES})
-        result, stdout, stderr = self._run_cli(*common, "validate")
-        self.assertEqual(0, result, stderr)
-        self.assertIn("VIEW_REFRESH_REQUIRED", stdout)
-        self.assertIn("roadmap.html", stdout)
-        self._rebuild(roots, store)
+        self.assertEqual(
+            {name: identity[0] for name, identity in before.items()}, {name: expected[name] for name in before}
+        )
+        self.assertEqual(before, {name: _file_identity(view_root / name) for name in before})
         result, stdout, stderr = self._run_cli(*common, "validate")
         self.assertEqual(0, result, stderr)
         self.assertNotIn("VIEW_REFRESH_REQUIRED", stdout)
@@ -748,36 +767,43 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertEqual(before, {value.item_id: value.updated_at for value in _page_items(html)})
         self.assertEqual(before_board, _page_data(html).updated_at)
 
-    def test_refresh_rebuild_and_validate_derive_identical_board_bytes(self) -> None:
+    def test_refresh_rebuild_and_validate_derive_identical_aggregate_bytes(self) -> None:
         _project, roots, store = self._ledger(_every_state())
         view_root = roots.work_root / "views"
         self._rebuild(roots, store)
-        rebuilt = {name: (view_root / name).read_bytes() for name in BOARD_FILES}
-        for name in BOARD_FILES:
+        rebuilt = {name: (view_root / name).read_bytes() for name in AGGREGATE_FILES}
+        for name in AGGREGATE_FILES:
             (view_root / name).unlink()
+
+        for selector in ("roadmap.html", "roadmap.md", "unrelated.md"):
+            (view_root / selector).write_text(selector)
 
         refreshed = refresh_facts(
             store.read_generated_view_facts((), (), (), SQLITE_NOW),
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
+            hotspot_map.AggregateViewScope.BOARD_ONLY,
             SQLITE_NOW,
         )
 
         self.assertIsNone(refreshed.warning)
-        self.assertEqual(rebuilt, {name: (view_root / name).read_bytes() for name in BOARD_FILES})
+        self.assertEqual(rebuilt, {name: (view_root / name).read_bytes() for name in AGGREGATE_FILES})
         expected = derive_expected_view_bytes(
             store.validated_snapshot(),
             {},
             loaded_board_history(roots.work_root, store.validated_snapshot()),
             now=SQLITE_NOW,
         ).views
-        self.assertEqual(rebuilt, {name: expected[name] for name in BOARD_FILES})
+        self.assertEqual(rebuilt, {name: expected[name] for name in AGGREGATE_FILES})
+        self.assertEqual("unrelated.md", (view_root / "unrelated.md").read_text())
+        self.assertFalse((view_root / "roadmap.html").exists())
+        self.assertFalse((view_root / "roadmap.md").exists())
 
-    def test_unchanged_refresh_preserves_board_bytes_inode_and_modification_time(self) -> None:
+    def test_unchanged_refresh_preserves_aggregate_bytes_inode_and_modification_time(self) -> None:
         _project, roots, store = self._ledger(complete_sqlite_state())
         self._rebuild(roots, store)
-        paths = tuple(roots.work_root / "views" / name for name in BOARD_FILES)
+        paths = tuple(roots.work_root / "views" / name for name in AGGREGATE_FILES)
         before = {path: _file_identity(path) for path in paths}
 
         refreshed = refresh_facts(
@@ -785,11 +811,316 @@ class BoardProjectionTest(unittest.TestCase):
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
+            hotspot_map.AggregateViewScope.BOARD_ONLY,
             LATER,
         )
 
         self.assertIsNone(refreshed.warning)
         self.assertEqual(before, {path: _file_identity(path) for path in paths})
+
+    def test_map_graph_keeps_delivered_edges_and_live_status_while_reducing_redundant_edges(self) -> None:
+        state = _validatable_state()
+        base = WorkItemId("work-b")
+        middle = WorkItemId("work-c")
+        top = WorkItemId("work-a")
+        state = with_definition_dependencies(state, middle, (base,))
+        state = with_definition_dependencies(state, top, (base, middle))
+        state = replace(
+            state,
+            lifecycle=replace(
+                state.lifecycle,
+                work_items=tuple(
+                    replace(item, state=stored_state.StoredWorkItemState.DONE) if item.item_id == base else item
+                    for item in state.lifecycle.work_items
+                ),
+            ),
+        )
+        _project, roots, store = self._ledger(state)
+        self._rebuild(roots, store)
+        view_root = roots.work_root / "views"
+        html = (view_root / "map.html").read_text()
+        data = _map_data(html)
+        values = {item.item_id: item for item in data.items}
+        self.assertEqual("delivered", values[base].status)
+        self.assertEqual("waiting", values[top].status)
+        self.assertEqual("items/work-b.md", values[base].target)
+        self.assertEqual("board.html#item-work-a", values[top].target)
+        self.assertTrue((view_root / values[base].target).is_file())
+        self.assertIn((top, middle), data.dependencies)
+        self.assertIn((middle, base), data.dependencies)
+        self.assertNotIn((top, base), data.dependencies)
+        self.assertLess(values[base].column, data.delivered_columns)
+        self.assertEqual(data.delivered_columns, values[middle].column)
+        self.assertEqual(values[middle].column + 1, values[top].column)
+        self.assertIsNone(values[base].delivered_at)
+        self.assertEqual((hotspot_map.DeliveryPeriod(None, 0),), data.delivery_periods)
+        self.assertTrue(values[base].without_attempts)
+        self.assertFalse(values[middle].without_attempts)
+        self.assertIn('href="board.html"', html)
+        self.assertIn('href="map.html"', (view_root / "board.html").read_text())
+
+    def test_map_inspection_keeps_the_boards_hold_sentence_and_link_parts(self) -> None:
+        _project, roots, store = self._ledger(_every_state())
+        self._rebuild(roots, store)
+        _markdown, board = self._board(roots)
+        map_html = (roots.work_root / "views" / "map.html").read_text(encoding="utf-8")
+        board_items = {item.item_id: item for item in _page_items(board)}
+        map_items = {item.item_id: item for item in _map_data(map_html).items}
+        for item_id in ("paused-work", "blocked-work", "set-aside-work"):
+            with self.subTest(item_id=item_id):
+                board_hold = board_items[item_id].hold
+                assert board_hold is not None
+                self.assertEqual("on hold", map_items[item_id].status)
+                self.assertTrue(map_items[item_id].hold)
+                self.assertEqual(board_hold.parts, map_items[item_id].hold)
+        self.assertEqual((), map_items["work-c"].hold)
+
+    def test_map_counts_each_owned_document_once_without_artifact_reads_or_unrelated_rows(self) -> None:
+        state = complete_sqlite_state()
+        brief, requirements, evidence = state.artifact_references
+        attempt_id = AttemptId("work-a-1")
+        evidence = replace(
+            evidence,
+            owners=(
+                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+                artifact_identity.CheckpointAddress(
+                    attempt_id, CheckpointId("first"), artifact_identity.CheckpointRole.CANDIDATE, 1
+                ),
+            ),
+        )
+        _project, roots, store = self._ledger(replace(state, artifact_references=(brief, requirements, evidence)))
+        connection = sqlite_store.open_database(roots.database_path, OpenMode.READ_ONLY)
+        self.addCleanup(connection.close)
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Map metadata opened a file")):
+            first = sqlite_map.read(connection)
+        self.assertEqual(2, len(statements))
+        work = next(item for item in first.items if item.item_id == "work-a")
+        self.assertEqual(
+            (2, brief.size_bytes + evidence.size_bytes), (work.recorded.artifacts, work.recorded.artifact_bytes)
+        )
+        self.assertNotIn(WorkItemId("work-b"), {item.item_id for item in first.items})
+
+        with store.write() as transaction:
+            transaction.connection.executemany(
+                "INSERT INTO work_items VALUES (?, 'dropped', NULL, NULL, 'unrelated', NULL, NULL, 0, ?, ?, NULL)",
+                ((f"unrelated-{n}", SQLITE_NOW.isoformat(), SQLITE_NOW.isoformat()) for n in range(500)),
+            )
+        statements.clear()
+        self.assertEqual(first, sqlite_map.read(connection))
+        self.assertEqual(2, len(statements))
+
+    def test_map_area_and_landmarks_follow_delivered_recorded_shares(self) -> None:
+        little = hotspot_map.Item(
+            WorkItemId("little"), "Little", hotspot_map.Delivery(None), 1, hotspot_map.RecordedEffort(1, 1, 0, 1, 1)
+        )
+        large = replace(
+            little,
+            item_id=WorkItemId("large"),
+            recorded=hotspot_map.RecordedEffort(2, 99, 1, 99, 999),
+        )
+        documents_only = replace(
+            little,
+            item_id=WorkItemId("documents-only"),
+            recorded=hotspot_map.RecordedEffort(1, 0, 0, 0, 1000),
+        )
+        live = replace(large, item_id=WorkItemId("live"), delivery=None)
+        no_attempts = replace(
+            little, item_id=WorkItemId("no-attempts"), recorded=hotspot_map.RecordedEffort(0, 0, 0, 0, 0)
+        )
+
+        sizes = hotspot_map.recorded_sizes((little, large, documents_only, live, no_attempts))
+        self.assertAlmostEqual((0.99 + 0.4995 + 0.99) / 3, sizes[large.item_id].effort.share)
+        self.assertAlmostEqual((0.99 + 0.4995) / 2, sizes[large.item_id].documents.share)
+        self.assertEqual(0.99, sizes[large.item_id].iterations.share)
+        self.assertEqual(0, sizes[documents_only.item_id].iterations.share)
+        self.assertEqual(64, sizes[large.item_id].effort.area)
+        self.assertEqual(1, sizes[little.item_id].effort.area)
+        self.assertTrue(sizes[large.item_id].effort.landmark)
+        self.assertFalse(sizes[documents_only.item_id].effort.landmark)
+        for key in (live.item_id, no_attempts.item_id):
+            self.assertEqual(hotspot_map.LensSize(0, 1, False), sizes[key].effort)
+        for size in sizes.values():
+            self.assertEqual(hotspot_map.LensSize(0, 1, False), size.uniform)
+
+    def test_map_equal_effort_breaks_landmark_ties_by_id_and_empty_lenses_have_no_landmarks(self) -> None:
+        sample = hotspot_map.Item(
+            WorkItemId("alpha"), "Sample", hotspot_map.Delivery(None), 1, hotspot_map.RecordedEffort(1, 0, 0, 2, 9)
+        )
+        items = (replace(sample, item_id=WorkItemId("kilo")), sample, replace(sample, item_id=WorkItemId("bravo")))
+        sizing = hotspot_map.recorded_sizes(items)
+        self.assertEqual({"alpha", "bravo"}, {key for key, size in sizing.items() if size.effort.landmark})
+        self.assertEqual({1 / 3}, {size.effort.share for size in sizing.values()})
+        self.assertEqual({64}, {size.effort.area for size in sizing.values()})
+        self.assertEqual({hotspot_map.LensSize(0, 1, False)}, {size.iterations for size in sizing.values()})
+
+    def test_latest_successful_receipt_sets_the_period_while_undated_items_lead(self) -> None:
+        work_a = WorkItemId("work-a")
+        work_c = WorkItemId("work-c")
+        state = with_definition_dependencies(_validatable_state(), work_a, ())
+        state = with_definition_dependencies(state, work_c, (work_a,))
+        later_timestamp = datetime(2026, 11, 1, tzinfo=UTC)
+        latest_delivery = datetime(2026, 9, 15, tzinfo=UTC)
+        other_delivery = datetime(2026, 10, 15, tzinfo=UTC)
+
+        def close(
+            revision: int, item_id: WorkItemId, outcome: str, at: datetime
+        ) -> stored_state.StoredTransitionReceipt:
+            return stored_state.StoredTransitionReceipt(
+                HistoryId(revision),
+                revision,
+                ActionId(f"close:{item_id}"),
+                decision_models.ActionKind.CLOSE,
+                HistorySubjectId(item_id),
+                None,
+                decision_models.AuthorizationKind.PROJECT,
+                None,
+                None,
+                "decision/v1",
+                work_models.CanonicalJson(b"{}"),
+                "transition-receipt/v1",
+                work_models.CanonicalJson(
+                    history.encode_transition_receipt_outcome(evidence="Closed.", outcome=outcome)
+                ),
+                at,
+            )
+
+        receipts = (
+            close(13, work_c, "done", later_timestamp),
+            close(14, work_a, "done", other_delivery),
+            close(15, work_c, "done", latest_delivery),
+            close(16, work_c, "superseded", later_timestamp),
+        )
+        state = replace(
+            state,
+            lifecycle=replace(
+                state.lifecycle,
+                project=replace(state.lifecycle.project, revision=16),
+                work_items=tuple(
+                    replace(
+                        item,
+                        state=stored_state.StoredWorkItemState.DONE,
+                        outcome_evidence="Delivered.",
+                        queue_position=None,
+                        updated_at=later_timestamp,
+                    )
+                    if item.item_id != "zz-proposal-a"
+                    else replace(item, queue_position=1)
+                    for item in state.lifecycle.work_items
+                ),
+            ),
+            transition_receipts=receipts,
+        )
+        project, roots, store = self._ledger(state)
+        fresh = SQLiteWorkStore(roots.database_path)
+        with contextlib.closing(sqlite_store.open_database(roots.database_path, OpenMode.READ_ONLY)) as connection:
+            self.assertEqual(hotspot_map.from_state(fresh.validated_snapshot()), sqlite_map.read(connection))
+        self._rebuild(roots, store)
+        path = roots.work_root / "views" / "map.html"
+        rendered = path.read_bytes()
+        page = _map_data(rendered.decode())
+        values = {item.item_id: item for item in page.items}
+
+        self.assertEqual(latest_delivery, values[work_c].delivered_at)
+        self.assertEqual(other_delivery, values[work_a].delivered_at)
+        self.assertEqual((None, "2026-09", "2026-10"), tuple(period.month for period in page.delivery_periods))
+        self.assertLess(values["intake-work"].column, values["work-b"].column)
+        self.assertLess(values["work-b"].column, values[work_c].column)
+        self.assertLess(values[work_c].column, values[work_a].column)
+        self.assertIn((work_c, work_a), page.dependencies)
+        for item_id in ("intake-work", "work-b"):
+            self.assertIsNone(values[item_id].delivered_at)
+            self.assertEqual("No initiative", page.lanes[values[item_id].lanes[0]].label)
+        common = ("--project-root", str(project), "--work-root", str(roots.work_root))
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
+        self.assertEqual(0, self._run_cli(*common, "views", "rebuild")[0])
+        self.assertEqual(rendered, path.read_bytes())
+
+    def test_later_planned_replacement_does_not_redate_a_direct_delivery(self) -> None:
+        state = _validatable_state()
+        state = replace(
+            state,
+            lifecycle=replace(
+                state.lifecycle,
+                work_items=tuple(
+                    replace(item, state=stored_state.StoredWorkItemState.DONE) if item.item_id == "work-b" else item
+                    for item in state.lifecycle.work_items
+                ),
+            ),
+        )
+        project, roots, store = self._ledger(state)
+        item_id = WorkItemId("intake-work")
+        delivered_at = datetime(2026, 9, 15, tzinfo=UTC)
+        plan_at = datetime(2026, 10, 15, tzinfo=UTC)
+
+        common = ("--project-root", str(project), "--work-root", str(roots.work_root))
+        with patch.object(transitions, "datetime") as clock:
+            clock.now.return_value = delivered_at
+            result, _stdout, stderr = self._run_cli(
+                *common,
+                "close",
+                item_id,
+                "--outcome",
+                "done",
+                "--reason",
+                "Delivered.",
+                "--task-id",
+                "project-task",
+                "--host-id",
+                "studio",
+                "--json",
+            )
+        self.assertEqual(0, result, stderr)
+        path = roots.work_root / "views" / "map.html"
+        initial = _map_data(path.read_text())
+        self.assertEqual(delivered_at, next(item.delivered_at for item in initial.items if item.item_id == item_id))
+
+        initiative_started = datetime(2026, 10, 1, tzinfo=UTC)
+        initiative = initiative_app.change(
+            store,
+            initiatives.InitiativeId("current"),
+            initiatives.Create(
+                initiatives.Definition("Current initiative", "Ship the work", "Group new work", "Work delivered", ())
+            ),
+            initiatives.HumanReason("Owner", initiative_started.date(), "Group future work."),
+            TaskId("project-task"),
+            HostId("studio"),
+            initiative_started,
+        )
+        self.assertIsInstance(initiative, int)
+        intake = replace(
+            _prerequisite_intake(),
+            proposal_id=ProposalId("planned-alternative"),
+            created_at=plan_at,
+            relation=work_models.PlannedReplacementProposalRelation(item_id, "Compare future options."),
+            membership_intent=initiatives.OffRoadmapIntent(
+                initiatives.HumanReason("Owner", plan_at.date(), "Compare an independent alternative.")
+            ),
+            related_disposition=initiatives.ExpectedRelatedDisposition(item_id, (), False),
+        )
+        expect_success(
+            create_proposal(
+                store,
+                CreateProposalOperation(intake),
+                plan_at,
+                actor_task_id=TaskId("project-task"),
+                actor_host_id=HostId("studio"),
+            )
+        )
+        fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        delivered = next(item for item in fresh.lifecycle.work_items if item.item_id == item_id)
+        self.assertIs(stored_state.StoredWorkItemState.DONE, delivered.state)
+        self.assertEqual(plan_at, delivered.updated_at)
+        self.assertEqual(0, self._run_cli(*common, "views", "rebuild")[0])
+        rebuilt = _map_data(path.read_text())
+        self.assertEqual(initial.delivery_periods, rebuilt.delivery_periods)
+        nodes = {item.item_id: item for item in rebuilt.items}
+        self.assertEqual(delivered_at, nodes[item_id].delivered_at)
+        self.assertEqual("Before initiatives", rebuilt.lanes[nodes[item_id].lanes[0]].label)
+        self.assertIsNone(nodes["work-b"].delivered_at)
+        self.assertEqual("No initiative", rebuilt.lanes[nodes["work-b"].lanes[0]].label)
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
 
     def test_hostile_item_text_stays_inert_and_round_trips(self) -> None:
         state = _with_hostile_text(complete_sqlite_state(), WorkItemId("work-c"))
@@ -828,7 +1159,7 @@ class BoardProjectionTest(unittest.TestCase):
 
         markdown, html = self._board(roots)
         data = _page_data(html)
-        self.assertEqual("pinboard-board-page/v3", data.schema)
+        self.assertEqual("pinboard-board-page/v4", data.schema)
         self.assertEqual(
             ("In progress", "Can start now", "Waiting on other work", "On hold", "Cannot proceed"),
             data.groups,
@@ -869,7 +1200,11 @@ class BoardProjectionTest(unittest.TestCase):
 
     def test_page_presents_every_condition_with_its_time_record_and_named_absence(self) -> None:
         _project, roots, store = self._ledger(complete_sqlite_state())
-        board = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW).board
+        board = (
+            board_reader(roots.work_root, store)
+            .read_aggregate_snapshot(hotspot_map.AggregateViewScope.BOARD_ONLY, SQLITE_NOW)
+            .board
+        )
         receipt_at = SQLITE_NOW + timedelta(hours=1)
         ready_at = SQLITE_NOW + timedelta(hours=2)
         kinds = decision_models.ActionKind
@@ -948,7 +1283,11 @@ class BoardProjectionTest(unittest.TestCase):
 
     def test_page_names_every_changed_definition_field_and_a_retained_definition_schema(self) -> None:
         _project, roots, store = self._ledger(complete_sqlite_state())
-        board = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW).board
+        board = (
+            board_reader(roots.work_root, store)
+            .read_aggregate_snapshot(hotspot_map.AggregateViewScope.BOARD_ONLY, SQLITE_NOW)
+            .board
+        )
         obligation = work_models.WorkObligation(
             work_models.ObligationId("kept"), "Kept.", work_models.ObligationDeferralPolicy.FORBIDDEN
         )
@@ -1000,6 +1339,51 @@ class BoardProjectionTest(unittest.TestCase):
         scope = page.scope
         self.assertEqual((2, None, None), (scope.revision, scope.obligations, scope.checkout_policy))
 
+    def test_order_skips_map_reads_until_the_map_is_missing(self) -> None:
+        project, roots, store = self._ledger(_validatable_state())
+        self._rebuild(roots, store)
+        views = roots.work_root / "views"
+        map_path = views / "map.html"
+        original = _file_identity(map_path)
+        queue = [item.item_id for item in store.read_overview_page(0, 25).items]
+        reordered = [*queue[1:], queue[0]]
+
+        def reorder(expected: list[str], requested: list[str]) -> JsonObject:
+            return call_advertised_tool(
+                mcp_server.ORDER_TOOL,
+                {
+                    "request": {
+                        "project_root": str(project),
+                        "work_root": str(roots.work_root),
+                        "actor_task_id": "priority-owner",
+                        "actor_host_id": "local",
+                        "order": {
+                            "schema": "pinboard-live-order/v1",
+                            "expected_order": list[JsonValue](expected),
+                            "requested_order": list[JsonValue](requested),
+                        },
+                    }
+                },
+            )
+
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            self.assertEqual("committed", reorder(queue, reordered)["status"])
+            map_reads.assert_not_called()
+        self.assertEqual(original, _file_identity(map_path))
+        common = ("--project-root", str(project), "--work-root", str(roots.work_root))
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
+
+        map_path.unlink()
+        for name in ("roadmap.html", "roadmap.md"):
+            (views / name).write_text("Retired view.", encoding="utf-8")
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            self.assertEqual("committed", reorder(reordered, queue)["status"])
+            map_reads.assert_called_once()
+        self.assertEqual(original[0], map_path.read_bytes())
+        self.assertFalse((views / "roadmap.html").exists())
+        self.assertFalse((views / "roadmap.md").exists())
+        self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
+
     def test_board_write_failure_is_a_view_warning_with_the_commit_intact(self) -> None:
         project, roots, store = self._ledger(complete_sqlite_state())
         current = ["intake-work", "work-a", "work-c", "zz-proposal-a"]
@@ -1047,6 +1431,7 @@ class BoardProjectionTest(unittest.TestCase):
                 roots.work_root,
                 {},
                 board_reader(roots.work_root, store),
+                hotspot_map.AggregateViewScope.BOARD_ONLY,
                 SQLITE_NOW,
             )
         self.assertIsNotNone(refreshed.warning)
@@ -1064,6 +1449,8 @@ class BoardProjectionTest(unittest.TestCase):
     def test_cli_close_and_committed_proposal_refresh_the_board(self) -> None:
         project, roots, store = self._ledger(complete_sqlite_state())
         self._rebuild(roots, store)
+        retired = roots.work_root / "views" / "roadmap.html"
+        retired.mkdir()
 
         result, _stdout, stderr = self._run_cli(
             "--project-root",
@@ -1084,6 +1471,14 @@ class BoardProjectionTest(unittest.TestCase):
         )
 
         self.assertEqual(0, result, stderr)
+        self.assertIn(f"Retired view could not be removed: {retired}", stderr)
+        self.assertIn("pinboard views rebuild", stderr)
+        map_html = (roots.work_root / "views" / "map.html").read_text()
+        self.assertEqual(
+            "delivered", next(item.status for item in _map_data(map_html).items if item.item_id == "intake-work")
+        )
+        retired.rmdir()
+        self._rebuild(roots, store)
         markdown, html = self._board(roots)
         self.assertNotIn("intake-work", markdown)
         self.assertNotIn("intake-work", html)
@@ -1107,26 +1502,36 @@ class BoardProjectionTest(unittest.TestCase):
         )
         self.assertIn("required-before-work-c", [value.item_id for value in _page_items(html)])
 
-    def test_rebuild_writes_both_files_and_validate_reports_board_drift(self) -> None:
+    def test_rebuild_repairs_all_aggregate_files_and_removes_retired_views(self) -> None:
         project, roots, _store = self._ledger(_validatable_state())
         common = ("--project-root", str(project), "--work-root", str(roots.work_root))
         view_root = roots.work_root / "views"
 
+        view_root.mkdir(exist_ok=True)
+        (view_root / "roadmap.md").write_text("retired")
+        (view_root / "roadmap.html").write_text("retired")
+        (view_root / "roadmap.local.md").write_text("keep this")
+
         rebuilt, _stdout, rebuild_error = self._run_cli(*common, "views", "rebuild")
 
         self.assertEqual(0, rebuilt, rebuild_error)
-        self.assertTrue(all((view_root / name).is_file() for name in BOARD_FILES))
+        self.assertTrue(all((view_root / name).is_file() for name in AGGREGATE_FILES))
+        self.assertFalse((view_root / "roadmap.md").exists())
+        self.assertFalse((view_root / "roadmap.html").exists())
+        self.assertEqual("keep this", (view_root / "roadmap.local.md").read_text())
         self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
         (view_root / "board.md").unlink()
         (view_root / "board.html").write_text("edited\n", encoding="utf-8")
+        (view_root / "map.html").write_text("edited\n", encoding="utf-8")
 
         result, stdout, stderr = self._run_cli(*common, "validate")
 
         self.assertEqual(0, result, stderr)
         drift = [line for line in stdout.splitlines() if "VIEW_REFRESH_REQUIRED" in line]
-        self.assertEqual(2, len(drift), stdout)
+        self.assertEqual(3, len(drift), stdout)
         self.assertTrue(any("board.md" in line for line in drift))
         self.assertTrue(any("board.html" in line for line in drift))
+        self.assertTrue(any("map.html" in line for line in drift))
         self.assertEqual(0, self._run_cli(*common, "views", "rebuild")[0])
         self.assertEqual((0, "OK WORK_STATE_VALID\n"), self._run_cli(*common, "validate")[:2])
 
@@ -1143,7 +1548,12 @@ class BoardProjectionTest(unittest.TestCase):
         def refresh(portfolio: ports.BoardReader) -> None:
             try:
                 result = refresh_facts(
-                    store.read_generated_view_facts((), (), (), SQLITE_NOW), roots.work_root, {}, portfolio, SQLITE_NOW
+                    store.read_generated_view_facts((), (), (), SQLITE_NOW),
+                    roots.work_root,
+                    {},
+                    portfolio,
+                    hotspot_map.AggregateViewScope.BOARD_ONLY,
+                    SQLITE_NOW,
                 )
                 if result.warning is not None:
                     raise AssertionError(result.warning.message)
@@ -1233,6 +1643,7 @@ class BoardProjectionTest(unittest.TestCase):
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
+            hotspot_map.AggregateViewScope.BOARD_ONLY,
             SQLITE_NOW,
         )
 
@@ -1273,7 +1684,9 @@ class BoardProjectionTest(unittest.TestCase):
 
     def test_board_renderers_require_shared_projection_status_without_fallback(self) -> None:
         _project, roots, store = self._ledger(_every_state())
-        snapshot = board_reader(roots.work_root, store).read_board_snapshot(SQLITE_NOW)
+        snapshot = board_reader(roots.work_root, store).read_aggregate_snapshot(
+            hotspot_map.AggregateViewScope.BOARD_ONLY, SQLITE_NOW
+        )
         empty_projection = roadmap.project(roadmap.Facts(0, (), (), frozenset(), ()))
         with self.assertRaises(KeyError):
             views_module._render_board_markdown(snapshot.board, empty_projection)
@@ -1357,6 +1770,128 @@ class BoardHistoryTest(ItemLifecycleSupport):
         rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
 
+    def test_delivered_attempt_revoke_rejects_current_token_and_fences_stale_token(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.close_prerequisite(fixture)
+        self.complete(fixture, "The reviewed work was delivered.")
+        views_root = fixture.work / "views"
+        path = views_root / "map.html"
+        before_map = _map_data(path.read_text(encoding="utf-8"))
+        delivered = next(item for item in before_map.items if item.item_id == "work-a")
+        self.assertEqual("delivered", delivered.status)
+        self.rebuild(fixture)
+        self.assertEqual(before_map, _map_data(path.read_text(encoding="utf-8")))
+        before = fixture.store.validated_snapshot()
+        attempt_ids = {entry.attempt_id for entry in before.lifecycle.attempts if entry.item_id == WorkItemId("work-a")}
+        generations = sum(entry.attempt_id in attempt_ids for entry in before.authority.attempt_generations)
+        self.assertGreater(generations, 0)
+        self.assertEqual(generations, delivered.lease_generations)
+        outputs = {p: _file_identity(p) for p in views_root.rglob("*") if p.is_file()}
+        authority = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_AUTHORITY_TOOL,
+            {"request": {**self.roots(fixture), "attempt_id": "work-a-1", "operation": "status"}},
+        )
+        self.assertEqual("present", authority["status"], authority)
+        request: JsonObject = {
+            **self.roots(fixture),
+            "attempt_id": "work-a-1",
+            "operation": "revoke",
+            "lease_id": authority["lease_id"],
+            "generation": authority["generation"],
+            "actor_task_id": "review-owner",
+            "actor_host_id": "local",
+        }
+        generation = authority["generation"]
+        assert isinstance(generation, int) and generation > 1
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            stale = fixture.call_advertised_tool(
+                mcp_server.ATTEMPT_AUTHORITY_TOOL, {"request": request | {"generation": generation - 1}}
+            )
+            self.assertEqual("LEASE_FENCED", stale["code"], stale)
+            rejected = fixture.call_advertised_tool(mcp_server.ATTEMPT_AUTHORITY_TOOL, {"request": request})
+            self.assertEqual("ACTION_NOT_AVAILABLE", rejected.get("code"), rejected)
+            map_reads.assert_not_called()
+        self.assertEqual("rejected", rejected["status"])
+        self.assertEqual("do-not-retry", rejected["retry"])
+        self.assertIs(False, rejected["state_changed"])
+        self.assertEqual("unchanged", rejected["effect"])
+        self.assertEqual([], rejected["changed_surfaces"])
+        self.assertIn(
+            {"field": "matching_nonterminal_attempt", "expected": True, "observed": False},
+            self.json_array(rejected["mismatches"]),
+        )
+        observations = {
+            entry["field"]: entry["value"] for entry in map(self.json_object, self.json_array(rejected["observed"]))
+        }
+        self.assertEqual(mcp_server.ATTEMPT_INSPECT_TOOL, observations["next_step_tool"])
+        next_input = observations["next_step_input"]
+        assert isinstance(next_input, str)
+        inspected = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL, self.json_object(json.loads(next_input))
+        )
+        self.assertIs(True, self.json_object(inspected["continuation"])["terminal"])
+        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(outputs, {p: _file_identity(p) for p in views_root.rglob("*") if p.is_file()})
+        self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
+
+    def test_nonterminal_attempt_revoke_records_a_generation_and_skips_the_map(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.rebuild(fixture)
+        path = fixture.work / "views" / "map.html"
+        before_map = _file_identity(path)
+        live = next(item for item in _map_data(before_map[0].decode()).items if item.item_id == "work-a")
+        self.assertEqual(0, live.lease_generations)
+        subject = {**self.roots(fixture), "attempt_id": "work-a-1"}
+        authority = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_AUTHORITY_TOOL, {"request": {**subject, "operation": "status"}}
+        )
+        self.assertEqual("present", authority["status"], authority)
+        generation = authority["generation"]
+        assert isinstance(generation, int)
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            revoked = fixture.call_advertised_tool(
+                mcp_server.ATTEMPT_AUTHORITY_TOOL,
+                {
+                    "request": {
+                        **subject,
+                        "operation": "revoke",
+                        "lease_id": authority["lease_id"],
+                        "generation": generation,
+                        "actor_task_id": "review-owner",
+                        "actor_host_id": "local",
+                    }
+                },
+            )
+            self.assertEqual("committed", revoked["status"], revoked)
+            map_reads.assert_not_called()
+        self.assertEqual("revoked", revoked["authority_status"])
+        self.assertEqual(generation + 1, revoked["generation"])
+        reopened = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        current = reopened.read_attempt_authority_status(AttemptId("work-a-1"))
+        assert current is not None
+        self.assertEqual(revoked["generation"], current.generation)
+        history_id = revoked["history_id"]
+        self.assertIn(history_id, {receipt.history_id for receipt in reopened.validated_snapshot().transition_receipts})
+        self.assertEqual(before_map, _file_identity(path))
+        self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
+
+    def test_revising_a_live_definition_refreshes_the_map_title(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.rebuild(fixture)
+        path = fixture.work / "views" / "map.html"
+        before = path.read_bytes()
+        title = "Describe the revised outcome"
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            self.revise_title(fixture, title)
+            map_reads.assert_called_once()
+        after = path.read_bytes()
+        self.assertNotEqual(before, after)
+        data = _map_data(after.decode())
+        self.assertEqual(title, next(item.title for item in data.items if item.item_id == "work-a"))
+        code, stdout, stderr = self.run_cli(*fixture.common, "validate")
+        self.assertEqual(0, code, stderr)
+        self.assertNotIn(str(path), stdout)
+
     def assert_board_parity(self, fixture: CheckpointFixture) -> dict[str, bytes]:
         """Require refresh, rebuild, validation and diagnosis to agree on the board bytes of this ledger."""
 
@@ -1417,7 +1952,11 @@ class BoardHistoryTest(ItemLifecycleSupport):
             return connection
 
         with patch.object(sqlite_store, "open_database", recording_open):
-            board = board_reader(fixture.work, fixture.store).read_board_snapshot(LATER).board
+            board = (
+                board_reader(fixture.work, fixture.store)
+                .read_aggregate_snapshot(hotspot_map.AggregateViewScope.BOARD_ONLY, LATER)
+                .board
+            )
         return board, [value for value in statements if value.lstrip().upper().startswith("SELECT")], tables
 
     def grow_unrelated_history(self, fixture: CheckpointFixture, count: int) -> None:
@@ -1866,14 +2405,16 @@ class BoardHistoryTest(ItemLifecycleSupport):
         acquired_at = SQLITE_NOW
         expires_at = acquired_at + timedelta(minutes=30)
 
-        def assert_parity_at(now: datetime) -> tuple[str, str, str, str]:
-            refresh = work_views.refresh(work_root_durable(fixture.work), fixture.store, AffectedViews((), (), ()), now)
+        def assert_parity_at(now: datetime) -> tuple[str, str, map_page._Page]:
+            refresh = generated_views.refresh(
+                work_root_durable(fixture.work),
+                fixture.store,
+                AffectedViews((), (), (), hotspot_map.AggregateViewScope.BOARD_AND_MAP),
+                now,
+            )
             self.assertIsNone(refresh.warning)
             view_root = fixture.work / "views"
-            live_bytes = {
-                name: (view_root / name).read_bytes()
-                for name in ("board.md", "board.html", "roadmap.md", "roadmap.html")
-            }
+            live_bytes = {name: (view_root / name).read_bytes() for name in ("board.md", "board.html", "map.html")}
             rebuilt = rebuild_facts(
                 fixture.store.read_all_generated_view_facts(now),
                 fixture.work,
@@ -1896,20 +2437,18 @@ class BoardHistoryTest(ItemLifecycleSupport):
             return (
                 live_bytes["board.md"].decode("utf-8"),
                 live_bytes["board.html"].decode("utf-8"),
-                live_bytes["roadmap.md"].decode("utf-8"),
-                live_bytes["roadmap.html"].decode("utf-8"),
+                _map_data(live_bytes["map.html"].decode("utf-8")),
             )
 
         def assert_not_preparing_at(now: datetime) -> None:
-            board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(now)
+            board_md, board_html, map_data = assert_parity_at(now)
             self.assertNotIn("work-c", _markdown_groups(board_md)["In progress"])
             self.assertIn("work-c", _markdown_groups(board_md)["Can start now"])
             self.assertNotIn("being prepared", board_md)
             page = _page_data(board_html)
             work_c = next(item for item in page.items if item.item_id == "work-c")
             self.assertEqual(("ready", "Can start now", None), (work_c.state, work_c.group, work_c.preparation))
-            self.assertNotIn("preparing", roadmap_md)
-            self.assertNotIn("preparing", roadmap_html)
+            self.assertEqual("can start now", next(item.status for item in map_data.items if item.item_id == "work-c"))
 
         # Absent lease: work-c is under Can start now with no preparing indicator.
         assert_not_preparing_at(acquired_at)
@@ -1926,7 +2465,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
                 expires_at=expires_at,
             )
         )
-        board_md, board_html, roadmap_md, roadmap_html = assert_parity_at(acquired_at + timedelta(minutes=5))
+        board_md, board_html, map_data = assert_parity_at(acquired_at + timedelta(minutes=5))
         self.assertIn("work-c", _markdown_groups(board_md)["In progress"])
         self.assertNotIn("work-c", _markdown_groups(board_md)["Can start now"])
         self.assertIn(
@@ -1945,8 +2484,16 @@ class BoardHistoryTest(ItemLifecycleSupport):
         )
         assert isinstance(work_c.standing, views_module._BoardPageNextStep)
         self.assertIn("Preparation is in progress", work_c.standing.text)
-        self.assertNotIn("wave", roadmap_md.lower())
-        self.assertNotIn("wave", roadmap_html.lower())
+        self.assertEqual("being prepared", next(item.status for item in map_data.items if item.item_id == "work-c"))
+
+        map_path = fixture.work / "views" / "map.html"
+        map_before_expiry = _file_identity(map_path)
+        with patch("pinboard.cli.work_state_commands.datetime") as clock:
+            clock.now.return_value = expires_at
+            code, stdout, stderr = self.run_cli(*fixture.common, "validate")
+        self.assertEqual(0, code, stderr)
+        self.assertTrue(any("VIEW_REFRESH_REQUIRED" in line and str(map_path) in line for line in stdout.splitlines()))
+        self.assertEqual(map_before_expiry, _file_identity(map_path))
 
         # Expired lease (boundary expires_at == now and after): returns to Ready with no preparing indicator.
         for expired_now in (expires_at, expires_at + timedelta(seconds=1)):
@@ -2090,8 +2637,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         view_root = roots.work_root / "views"
         markdown = (view_root / "board.md").read_text(encoding="utf-8")
         html = (view_root / "board.html").read_text(encoding="utf-8")
-        roadmap_md = (view_root / "roadmap.md").read_text(encoding="utf-8")
-        roadmap_html = (view_root / "roadmap.html").read_text(encoding="utf-8")
+        map_data = _map_data((view_root / "map.html").read_text(encoding="utf-8"))
         page = _page_data(html)
         by_id = {item.item_id: item for item in page.items}
         self.assertEqual(1, sum(item.item_id == "work-c" for item in page.items))
@@ -2106,11 +2652,10 @@ class BoardHistoryTest(ItemLifecycleSupport):
         self.assertIn("(Off-roadmap)", markdown)
         alpha_summary = next(i for i in page.initiatives if i.initiative_id == "alpha")
         self.assertEqual((0, 1, 2), (alpha_summary.delivered, alpha_summary.superseded, alpha_summary.total))
-        self.assertEqual("roadmap.html#initiative-alpha", alpha_summary.record_anchor)
-        self.assertIn("[`work-b`](items/work-b.md)", roadmap_md)
-        self.assertNotIn("[`work-c`](items/work-c.md)", roadmap_md)
-        self.assertNotIn("wave", roadmap_md.lower())
-        self.assertNotIn("wave", roadmap_html.lower())
+        self.assertIn('id="initiative-history-alpha"', html)
+        self.assertIn('href="items/work-b.md"', html)
+        shared = next(item for item in map_data.items if item.item_id == "work-c")
+        self.assertEqual(["Alpha initiative", "Beta initiative"], [map_data.lanes[i].label for i in shared.lanes])
         self.assertNotIn("wave", markdown.lower())
         self.assertNotIn("wave", html.lower())
         mcp_res = initiative_operations._roadmap_result(store.read_roadmap(SQLITE_NOW)).record

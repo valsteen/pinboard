@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
 
@@ -27,3 +28,4 @@ class AffectedViews:
     items: tuple[WorkItemId, ...]
     attempts: tuple[AttemptId, ...]
     history_receipts: tuple[HistoryId, ...]
+    aggregate_scope: AggregateViewScope

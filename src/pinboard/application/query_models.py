@@ -11,6 +11,7 @@ from pinboard.application import (
     artifacts,
     decision_batches,
     definition_compatibility,
+    hotspot_map,
     released_receipt_compatibility,
     roadmap,
     stored_state,
@@ -1437,6 +1438,12 @@ class LiveBoardRecords:
 
 
 @dataclass(frozen=True, slots=True)
+class AggregateViewRecords:
+    live: LiveBoardRecords
+    map_facts: hotspot_map.Facts
+
+
+@dataclass(frozen=True, slots=True)
 class ReadyRecordAcceptance:
     """A valid ready review recorded for an attempt's current candidate and evidence, and when it was accepted."""
 
@@ -1753,11 +1760,23 @@ class BoardPortfolio:
 
 
 @dataclass(frozen=True, slots=True)
-class BoardSnapshot:
-    """Consistent board portfolio and roadmap projection read from one SQLite snapshot."""
+class BoardOnlySnapshot:
+    """Consistent board and initiative projections without map metadata."""
 
     board: BoardPortfolio
     roadmap: roadmap.Projection
+
+
+@dataclass(frozen=True, slots=True)
+class BoardAndMapSnapshot:
+    """Consistent board, initiative and map projections read from one SQLite snapshot."""
+
+    board: BoardPortfolio
+    roadmap: roadmap.Projection
+    map_facts: hotspot_map.Facts
+
+
+type AggregateViewSnapshot = BoardOnlySnapshot | BoardAndMapSnapshot
 
 
 class DiscoveryItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

@@ -4,11 +4,10 @@ The grouping is hypothetical; the original read-only Bitwig observations were at
 revision 1084. These scenarios never open that project or claim its current state.
 """
 
-import re
 import unittest
 from dataclasses import replace
 
-from pinboard.adapters.files import roadmap as renderer
+from pinboard.adapters.files import initiative_history
 from pinboard.application import roadmap, stored_state, unblockers
 from pinboard.domain import initiatives, work_models
 from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
@@ -84,7 +83,7 @@ class RoadmapTest(unittest.TestCase):
             (),
         )
 
-    def test_shared_unique_counts_live_statuses_and_slim_initiative_record(self) -> None:
+    def test_shared_unique_counts_live_statuses_and_terminal_member_history(self) -> None:
         for completed, expected_can_start in (
             (frozenset(), {"o", "p", "a", "k", "c", "t"}),
             (frozenset({"o"}), {"p", "a", "k", "c", "t", "r", "d", "m"}),
@@ -104,16 +103,12 @@ class RoadmapTest(unittest.TestCase):
                 self.assertEqual(expected_can_start, can_start)
                 self.assertIsInstance(value.statuses[WorkItemId("s")], roadmap.WaitingOnOtherWork)
                 self.assertIsInstance(value.statuses[WorkItemId("b")], roadmap.OnHold)
-                markdown, html = renderer.render(value)
-                text = markdown.decode()
-                page = html.decode()
-                # Slim initiative record lists no live items and mentions no waves.
-                self.assertNotIn("wave", text.lower())
+                page = initiative_history.render(value).decode()
                 self.assertNotIn("wave", page.lower())
-                self.assertNotIn("[`s`](items/s.md)", text)
+                self.assertNotIn('href="items/s.md"', page)
                 for done_id in completed:
-                    self.assertIn(f"[`{done_id}`](items/{done_id}.md)", text)
-                self.assertIn("Not assessed", page)
+                    self.assertIn(f'href="items/{done_id}.md"', page)
+                self.assertIn("Complete membership history", page)
 
     def test_a_held_item_states_its_hold_and_classifies_as_on_hold(self) -> None:
         for completed, started, replacement, expected, resume_needed in (
@@ -153,23 +148,10 @@ class RoadmapTest(unittest.TestCase):
                 self.assertEqual(resume_needed, value.holds[WorkItemId("b")].resume_needed)
                 self.assertIn(expected, unblockers.sentence_text(value.holds[WorkItemId("b")].parts))
 
-    def test_offline_theme_choices_default_to_system_and_keep_content_escaped(self) -> None:
+    def test_initiative_history_escapes_terminal_item_titles(self) -> None:
         facts = self.facts(frozenset({"o"}))
         unsafe = replace(facts.items[0], title='</style><script>alert("title")</script>')
-        html = renderer.render(roadmap.project(replace(facts, items=(unsafe, *facts.items[1:]))))[1].decode()
-        controls = re.findall(r"<label>(<input[^>]+>) (System|Light|Dark)</label>", html)
-        self.assertEqual(["System", "Light", "Dark"], [label for _, label in controls])
-        self.assertIn('<fieldset class="theme"><legend>Theme</legend>', html)
-        for control, label in controls:
-            with self.subTest(theme=label):
-                self.assertIn('type="radio"', control)
-                self.assertIn('name="theme"', control)
-                self.assertIn(f'id="theme-{label.lower()}"', control)
-                self.assertEqual(label == "System", " checked" in control)
-        self.assertIn(":root { color-scheme: light dark;", html)
-        self.assertIn(":root:has(#theme-light:checked) { color-scheme: light; }", html)
-        self.assertIn(":root:has(#theme-dark:checked) { color-scheme: dark; }", html)
-        self.assertIn("light-dark(", html)
+        html = initiative_history.render(roadmap.project(replace(facts, items=(unsafe, *facts.items[1:])))).decode()
         self.assertIn("&lt;/style&gt;&lt;script&gt;", html)
         self.assertNotIn("<script", html)
         self.assertNotRegex(html, r"<(?:link|script|iframe)\b|url\(")
@@ -218,7 +200,7 @@ class RoadmapTest(unittest.TestCase):
         first = replace(first, memberships=(removed, *first.memberships[1:]))
         value = roadmap.project(replace(facts, initiatives=(first, second, third)))
         self.assertEqual(2, value.totals.delivered)
-        html = renderer.render(value)[1]
+        html = initiative_history.render(value)
         self.assertIn(b"Removed membership earns no delivery credit", html)
         self.assertEqual(
             1,
@@ -240,7 +222,7 @@ class RoadmapTest(unittest.TestCase):
                 for member in lane.memberships
             ),
         )
-        self.assertIn(b"episode 2", renderer.render(value)[1])
+        self.assertIn(b"episode 2", initiative_history.render(value))
 
     def test_removed_only_terminal_history_is_not_external_prerequisite_context(self) -> None:
         facts = self.facts(frozenset())
@@ -261,7 +243,7 @@ class RoadmapTest(unittest.TestCase):
         value = roadmap.project(replace(facts, initiatives=(first, *others), items=(*facts.items, historical)))
         self.assertNotIn(WorkItemId("retired-history"), value.external_prerequisites)
         self.assertEqual(roadmap.Counts(0, 0, 0, 12), value.totals)
-        self.assertIn(b"retired-history", renderer.render(value)[1])
+        self.assertIn(b"retired-history", initiative_history.render(value))
 
     def test_missing_cycle_and_unresolved_replacement_classify_as_cannot_proceed(self) -> None:
         facts = self.facts(frozenset())

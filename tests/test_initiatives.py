@@ -1,27 +1,40 @@
 """Installed initiative facts, independent assessment context, and selected offline roadmap behavior."""
 
+import re
 import sqlite3
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 from dataclasses import replace
 from datetime import timedelta
+from html import escape
 from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters.files import roadmap as roadmap_files
+from pinboard.adapters import generated_views
+from pinboard.adapters.files import initiative_history, map_page
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.models import AffectedViews
+from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import compact_queue, move_item_state_count
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import authority_operations, initiative_records, project_export, roadmap, stored_state
+from pinboard.application import (
+    authority_operations,
+    hotspot_map,
+    initiative_records,
+    project_export,
+    roadmap,
+    stored_state,
+)
 from pinboard.application import initiatives as initiative_application
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.cli import work_views
 from pinboard.domain import initiatives
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
@@ -99,6 +112,8 @@ class InitiativeTest(CheckpointPackageSupport):
 
     def test_membership_decision_and_assessment_survive_application_reload_and_export(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
+        code, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
+        self.assertEqual(0, code, stdout + stderr)
         self.create(fixture)
         operations: tuple[tuple[str, JsonObject], ...] = (
             ("member-add", {"item_id": "work-a"}),
@@ -110,11 +125,22 @@ class InitiativeTest(CheckpointPackageSupport):
             ("member-remove", {"item_id": "work-a"}),
             ("member-add", {"item_id": "work-a"}),
         )
+        map_path = fixture.work / "views" / "map.html"
         for operation, fields in operations:
-            result = self.mutate(
-                fixture, operation, {"expected_revision": self.read(fixture).subject_revision, **fields}
-            )
-            self.assertEqual("committed", result["status"], result)
+            before = (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
+            with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+                result = self.mutate(
+                    fixture, operation, {"expected_revision": self.read(fixture).subject_revision, **fields}
+                )
+                self.assertEqual("committed", result["status"], result)
+                if operation in ("decision", "assess"):
+                    map_reads.assert_not_called()
+                    self.assertEqual(
+                        before, (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
+                    )
+                else:
+                    map_reads.assert_called_once()
+                    self.assertNotEqual(before[0], map_path.read_bytes())
         value = self.read(fixture)
         self.assertEqual(6, value.subject_revision)
         self.assertEqual((1, 2), tuple(member.episode for member in value.memberships))
@@ -139,8 +165,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual("ok", projected["status"], projected)
         self.assertEqual({"delivered": 0, "unfinished": 4, "cancelled": 0, "superseded": 0}, projected["totals"])
         self.assertEqual(value.assessments[0].judgment, self.read(fixture).assessments[0].judgment)
-        code, _, error = self.run_cli(*fixture.common, "validate", "--json")
-        self.assertEqual(0, code, error)
+        self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
 
     def test_explicit_creation_intents_and_off_roadmap_lifecycle_reload_atomically(self) -> None:  # noqa: PLR0915 - one end-to-end disposition lifecycle
         fixture = self.checkpoint_fixture(local=True)
@@ -397,7 +422,9 @@ class InitiativeTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         nested = fixture.project / "docs"
         nested.mkdir()
-        for operation, reference, revision in (("create", "docs/vision.md", None), ("revise", "docs/principles.md", 1)):
+        url = "HTTPS://example.test/plan?q=board&phase=two"
+        disallowed = "javascript:alert(1)"
+        for operation, reference, revision in (("create", "docs/vision.md", None), ("revise", "docs/plan:phase.md", 1)):
             with self.subTest(operation=operation), chdir(nested):
                 fields: JsonObject = {
                     "project_root": ".",
@@ -405,15 +432,18 @@ class InitiativeTest(CheckpointPackageSupport):
                     "goal": "Goal",
                     "rationale": "Reason",
                     "success_signal": "Signal",
-                    "project_references": [reference],
+                    "project_references": [reference, url, disallowed],
                 }
                 if revision is not None:
                     fields["expected_revision"] = revision
                 result = self.mutate(fixture, operation, fields)
                 self.assertEqual("committed", result["status"], result)
-                target = str(fixture.project / reference)
-                self.assertEqual((target,), self.read(fixture).revisions[-1].definition.project_references)
-                self.assertIn(f'href="{target}"', (fixture.work / "views" / "roadmap.html").read_text())
+                targets = (str(fixture.project / reference), url)
+                self.assertEqual((*targets, disallowed), self.read(fixture).revisions[-1].definition.project_references)
+                page = (fixture.work / "views" / "board.html").read_text()
+                for target in targets:
+                    self.assertIn(f'<a href="{escape(target, quote=True)}">{escape(target)}</a>', page)
+                self.assertNotIn(f'href="{disallowed}"', page)
 
     def test_goal_signal_changes_and_reversions_create_new_context_while_metadata_preserves_it(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -455,7 +485,7 @@ class InitiativeTest(CheckpointPackageSupport):
         )
         self.assertEqual("ASSESSMENT_CONTEXT_STALE", refused["code"], refused)
         self.assertEqual(before, fixture.store.validated_snapshot())
-        page = (fixture.work / "views" / "roadmap.html").read_text()
+        page = (fixture.work / "views" / "board.html").read_text()
         self.assertIn("Not assessed", page)
         self.assertIn(original.success_signal, page)
 
@@ -531,7 +561,7 @@ class InitiativeTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         with patch(
             "pinboard.adapters.files.views.atomic_replace",
-            side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "roadmap.html unavailable"),
+            side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "board.html unavailable"),
         ):
             result = self.mutate(
                 fixture,
@@ -549,7 +579,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual(1, self.read(fixture).subject_revision)
         repaired = work_views.rebuild(work_root_durable(fixture.work), fixture.store, SQLITE_NOW)
         self.assertIsNone(repaired.warning)
-        self.assertIn("snapshot revision", (fixture.work / "views" / "roadmap.html").read_text())
+        self.assertIn("Workflow", (fixture.work / "views" / "board.html").read_text())
 
     def test_projection_read_failure_after_commit_reports_rebuild_without_fabricated_revision(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -638,7 +668,7 @@ class InitiativeTest(CheckpointPackageSupport):
             {"expected_revision": 1, "evaluation_context": 1, "judgment": "met", "supporting_links": ["http://["]},
         )
         self.assertEqual("committed", result["status"], result)
-        self.assertIn("http://[", (fixture.work / "views" / "roadmap.html").read_text())
+        self.assertIn("http://[", (fixture.work / "views" / "board.html").read_text())
         self.assertEqual(("http://[",), self.read(fixture).assessments[0].supporting_links)
 
     def test_offline_text_escaping_complete_history_and_selected_archive_scope(self) -> None:
@@ -658,8 +688,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-a"})
         self.mutate(fixture, "member-remove", {"expected_revision": 2, "item_id": "work-a", "reason": hostile})
         projection = fixture.store.read_roadmap(SQLITE_NOW)
-        markdown, html = roadmap_files.render(projection)
-        self.assertIn(hostile.encode(), markdown)
+        html = (fixture.work / "views" / "board.html").read_bytes()
         self.assertNotIn(b"<img", html)
         self.assertNotIn(b'href="javascript:', html)
         self.assertIn(b"&lt;img", html)
@@ -667,7 +696,9 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertNotIn(b"<script src=", html)
         self.assertIn(b"width=device-width", html)
         with patch("pinboard.adapters.files.views.datetime"):
-            self.assertEqual((markdown, html), roadmap_files.render(projection))
+            self.assertEqual(
+                initiative_history.render(projection), initiative_history.render(fixture.store.read_roadmap(SQLITE_NOW))
+            )
         with fixture.store.write() as transaction:
             transaction.connection.executemany(
                 "INSERT INTO work_items VALUES (?, 'done', NULL, NULL, 'unrelated archive', NULL, NULL, 0, ?, ?, NULL)",
@@ -677,7 +708,7 @@ class InitiativeTest(CheckpointPackageSupport):
                 ),
             )
         self.assertEqual(projection, fixture.store.read_roadmap(SQLITE_NOW))
-        self.assertNotIn(b"unrelated-archive", roadmap_files.render(fixture.store.read_roadmap(SQLITE_NOW))[1])
+        self.assertNotIn(b"unrelated-archive", initiative_history.render(fixture.store.read_roadmap(SQLITE_NOW)))
 
     def test_shared_terminal_member_removal_and_readdition_use_single_item_identity(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -718,11 +749,19 @@ class InitiativeTest(CheckpointPackageSupport):
             )
         value = SQLiteWorkStore(fixture.work / "state.sqlite3").read_roadmap(SQLITE_NOW)
         self.assertEqual(1, value.totals.delivered)
-        self.assertEqual(2, roadmap_files.render(value)[0].count(b"](items/work-a.md)"))
         self.assertEqual((), next(item.dependencies for item in value.facts.items if item.item_id == "work-a"))
         self.assertEqual(value, roadmap.from_state(fixture.store.validated_snapshot(), SQLITE_NOW))
         code, output, error = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, code, (output, error))
+        page = (fixture.work / "views" / "board.html").read_text()
+        delivered = re.findall(r"<summary>Delivered \(1\)</summary><ul>(.*?)</ul>", page)
+        self.assertEqual(2, len(delivered))
+        title = next(item.title for item in value.facts.items if item.item_id == "work-a")
+        for entries in delivered:
+            self.assertEqual(1, entries.count("</li>"))
+            self.assertIn('href="items/work-a.md">work-a</a>', entries)
+            self.assertIn("Shared across initiatives", entries)
+            self.assertIn(escape(title), entries)
         code, output, error = self.run_cli(*fixture.common, "validate", "--json")
         self.assertEqual(0, code, (output, error))
         self.assertTrue(all(not initiative.assessments for initiative in value.facts.initiatives))
@@ -774,27 +813,33 @@ class InitiativeTest(CheckpointPackageSupport):
     def test_older_refresh_cannot_overwrite_newer_snapshot(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.create(fixture)
+        self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-a"})
+        initiative = self.read(fixture)
+        definition = replace(initiative.revisions[-1].definition, title="A revised workflow")
         old_revision = fixture.store.read_roadmap(SQLITE_NOW).facts.project_revision
         snapshot_read, release, second_started = Event(), Event(), Event()
-        real_render = roadmap_files.render
+        real_render = map_page.render
 
-        def render(value: roadmap.Projection) -> tuple[bytes, bytes]:
+        def render(facts: hotspot_map.Facts, value: roadmap.Projection, live: Mapping[WorkItemId, str]) -> bytes:
             if value.facts.project_revision == old_revision:
                 snapshot_read.set()
                 if not release.wait(10):
                     raise AssertionError("Old refresh was never released")
-            return real_render(value)
+            return real_render(facts, value, live)
 
         def refresh(second: bool) -> None:
             if second:
                 second_started.set()
-            result = work_views.refresh(
-                work_root_durable(fixture.work), fixture.store, AffectedViews((), (), ()), SQLITE_NOW
+            result = generated_views.refresh(
+                work_root_durable(fixture.work),
+                fixture.store,
+                AffectedViews((), (), (), AggregateViewScope.BOARD_AND_MAP),
+                SQLITE_NOW,
             )
             self.assertIsNone(result.warning)
 
         with (
-            patch("pinboard.adapters.files.roadmap.render", side_effect=render),
+            patch("pinboard.adapters.files.map_page.render", side_effect=render),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             first = executor.submit(refresh, False)
@@ -803,7 +848,7 @@ class InitiativeTest(CheckpointPackageSupport):
                 changed = initiative_application.change(
                     fixture.store,
                     initiatives.InitiativeId("workflow"),
-                    initiatives.RecordDecision(1, "Keep the target", ()),
+                    initiatives.Revise(initiative.subject_revision, definition),
                     initiatives.HumanReason("Owner", SQLITE_NOW.date(), "Observed evidence"),
                     TaskId("test"),
                     HostId("local"),
@@ -816,10 +861,11 @@ class InitiativeTest(CheckpointPackageSupport):
                 release.set()
             first.result(timeout=10)
             second.result(timeout=10)
-        page = (fixture.work / "views" / "roadmap.html").read_text()
-        self.assertIn(f"snapshot revision {changed}", page)
-        self.assertIn("Keep the target", page)
-        self.assertNotIn(f"snapshot revision {old_revision}<", page)
+        page = (fixture.work / "views" / "board.html").read_text()
+        self.assertIn(definition.title, page)
+        map_html = (fixture.work / "views" / "map.html").read_text()
+        self.assertIn(definition.title, map_html)
+        self.assertNotIn(initiative.revisions[-1].definition.title, map_html)
 
     def test_roadmap_queries_are_batched_and_use_selected_indexes(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -887,10 +933,9 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), active_now), live)
         self.assertTrue(item_preparing(live))
         self.assertEqual(roadmap.InProgress(True), live.statuses[item_id])
-        markdown, html = roadmap_files.render(live)
-        self.assertNotIn(b"work-c`", markdown)
-        self.assertNotIn(b"wave", markdown.lower())
-        self.assertNotIn(b"wave", html.lower())
+        history_html = initiative_history.render(live)
+        self.assertNotIn(b'href="items/work-c.md"', history_html)
+        self.assertNotIn(b"wave", history_html.lower())
 
         # MCP roadmap operation succeeds and uses pinboard-roadmap-result/v2 without waves.
         mcp_roadmap = self.operation(fixture, "roadmap", {})

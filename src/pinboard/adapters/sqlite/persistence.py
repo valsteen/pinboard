@@ -77,6 +77,7 @@ from pinboard.application import (
     cancellation_models,
     candidate_snapshots,
     consolidation_models,
+    hotspot_map,
     query_models,
     stored_state,
 )
@@ -1512,7 +1513,12 @@ class SQLiteWorkTransaction:
             and isinstance(mutation.decision.change, decision_models.ActivationChange)
         ):
             continuation_attempt_id = mutation.decision.change.attempt
-        return self._select(CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id))
+        scope = (
+            mutation.aggregate_scope
+            if isinstance(mutation, (AttemptAuthorityMutation, PreparationAuthorityMutation))
+            else hotspot_map.aggregate_scope_for_action(mutation.receipt.action_kind)
+        )
+        return self._select(CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope))
 
 
 def accept_artifact_reference(

@@ -4,7 +4,7 @@ from typing import Literal, assert_never, overload
 
 import msgspec
 
-from pinboard.application import obligation_coverage, query_models, stored_state, unblockers
+from pinboard.application import hotspot_map, obligation_coverage, query_models, stored_state, unblockers
 from pinboard.application.actions import action_subject_ids
 from pinboard.application.artifact_publication import validate_transition_work_brief
 from pinboard.application.artifacts import (
@@ -281,21 +281,19 @@ def _commit_attempt_authority_change(
         decided_at,
     ).snapshot
     retained = transaction.read_attempt_authority_status(attempt_id)
-    generation_before = transaction.read_attempt_generation(attempt_id)
+    attempt = decision_context.attempt(attempt_id)
     decision_result = decide_attempt_authority(
         retained=_project_retained_attempt_authority(decision_context, retained, attempt_id),
-        counter=generation_before,
+        counter=transaction.read_attempt_generation(attempt_id),
         operation=requested_change,
         live_attempt=(
             (attempt_id, attempt.work_item_id)
-            if (attempt := decision_context.attempt(attempt_id)) is not None
-            and attempt.state == work_models.AttemptState.ACTIVE
+            if attempt is not None and attempt.state == work_models.AttemptState.ACTIVE
             else None
         ),
-        transferable_attempt=(
+        nonterminal_attempt=(
             (attempt_id, attempt.work_item_id)
-            if (attempt := decision_context.attempt(attempt_id)) is not None
-            and attempt.state != work_models.AttemptState.DONE
+            if attempt is not None and attempt.state != work_models.AttemptState.DONE
             else None
         ),
         project_host_epoch=decision_context.host_epoch,
@@ -328,6 +326,7 @@ def _commit_attempt_authority_change(
     mutation = AttemptAuthorityMutation(
         receipt=mutation_receipt,
         decision=accepted_decision,
+        aggregate_scope=hotspot_map.aggregate_scope_for_attempt_authority(requested_change),
     )
     committed = transaction.commit(mutation)
     if isinstance(committed, DecisionFailure):
@@ -515,7 +514,11 @@ def _commit_preparation_authority_change(
         input_schema="preparation-authority/v1",
         input_payload=work_models.CanonicalJson(b"{}"),
     )
-    mutation = PreparationAuthorityMutation(receipt=mutation_receipt, decision=accepted_decision)
+    mutation = PreparationAuthorityMutation(
+        receipt=mutation_receipt,
+        decision=accepted_decision,
+        aggregate_scope=hotspot_map.aggregate_scope_for_preparation_authority(requested_change),
+    )
     committed = transaction.commit(mutation)
     if isinstance(committed, DecisionFailure):
         return committed

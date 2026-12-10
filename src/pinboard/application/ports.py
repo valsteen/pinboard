@@ -9,6 +9,7 @@ from pinboard.application import (
     artifact_identity,
     cancellation_models,
     consolidation_models,
+    hotspot_map,
     landing_decisions,
     obligation_coverage,
     query_models,
@@ -50,6 +51,7 @@ class WorkStoreError(RuntimeError):
 class ArtifactReferenceAcceptance:
     reference: stored_state.ArtifactReference
     ledger_changed: bool
+    aggregate_scope: hotspot_map.AggregateViewScope
 
 
 class WorkTransaction(Protocol):
@@ -100,7 +102,51 @@ class WorkTransaction(Protocol):
         ...
 
 
-class WorkStore(Protocol):
+class BoardRecordReader(Protocol):
+    """Read the live portfolio and the selected records its board cards show, in one SQLite read transaction.
+
+    Beyond live items, their direct dependency reasons, and live preparation authority statuses, the read selects, for
+    open attempts only, the current brief references, the receipts at their subject revisions, their checkpoint
+    acceptances and, for review-state attempts, their candidate snapshot references, plus every accepted definition
+    revision of each live item. It reads no artifact bytes or files and no other retained history.
+    """
+
+    def read_board_records(self, now: datetime) -> query_models.LiveBoardRecords: ...
+
+
+class CandidateReviewReferenceReader(Protocol):
+    """Read accepted candidate-review references by exact key; absent keys are omitted from the result."""
+
+    def read_candidate_review_references(
+        self, keys: tuple[str, ...]
+    ) -> Mapping[str, stored_state.ArtifactReference]: ...
+
+
+class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
+    """Read the shared aggregate snapshot and the keyed ready-review references."""
+
+    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords: ...
+
+
+class BoardReader(Protocol):
+    """Read the composed board and map from one consistent snapshot; called under the board lock."""
+
+    def read_aggregate_snapshot(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> query_models.AggregateViewSnapshot: ...
+
+
+class GeneratedViewReader(BoardStore, Protocol):
+    def read_generated_view_facts(
+        self,
+        work_item_ids: tuple[WorkItemId, ...],
+        attempt_ids: tuple[AttemptId, ...],
+        history_ids: tuple[HistoryId, ...],
+        now: datetime,
+    ) -> query_models.GeneratedViewFacts: ...
+
+
+class WorkStore(GeneratedViewReader, Protocol):
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts: ...
 
     def read_obligation_origins(
@@ -210,20 +256,6 @@ class WorkStore(Protocol):
 
     def read_overview_page(self, after_position: int, max_items: int) -> query_models.DiscoveryFacts: ...
 
-    def read_board_records(self, now: datetime) -> query_models.LiveBoardRecords: ...
-
-    def read_candidate_review_references(
-        self, keys: tuple[str, ...]
-    ) -> Mapping[str, stored_state.ArtifactReference]: ...
-
-    def read_generated_view_facts(
-        self,
-        work_item_ids: tuple[WorkItemId, ...],
-        attempt_ids: tuple[AttemptId, ...],
-        history_ids: tuple[HistoryId, ...],
-        now: datetime,
-    ) -> query_models.GeneratedViewFacts: ...
-
 
 class ProjectExportReader(Protocol):
     def read_project_export_batches(self) -> Iterable[ProjectExportState]: ...
@@ -294,46 +326,6 @@ class ParallelPreviewReader(Protocol):
     def read_parallel_preview(
         self, work_item_ids: tuple[WorkItemId, ...]
     ) -> query_models.ParallelPreviewFacts | None: ...
-
-
-class BoardRecordReader(Protocol):
-    """Read the live portfolio and the selected records its board cards show, in one SQLite read transaction.
-
-    Beyond live items, their direct dependency reasons, and live preparation authority statuses, the read selects, for
-    open attempts only, the current brief references, the receipts at their subject revisions, their checkpoint
-    acceptances and, for review-state attempts, their candidate snapshot references, plus every accepted definition
-    revision of each live item. It reads no artifact bytes or files and no other retained history.
-    """
-
-    def read_board_records(self, now: datetime) -> query_models.LiveBoardRecords: ...
-
-
-class CandidateReviewReferenceReader(Protocol):
-    """Read accepted candidate-review references by exact key; absent keys are omitted from the result."""
-
-    def read_candidate_review_references(
-        self, keys: tuple[str, ...]
-    ) -> Mapping[str, stored_state.ArtifactReference]: ...
-
-
-class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
-    """The SQLite reads a composed board refresh needs: its selected records + roadmap, then keyed ready-review references."""
-
-
-class BoardReader(Protocol):
-    """Read the composed board and initiative-record projection from one consistent snapshot; called under the board lock."""
-
-    def read_board_snapshot(self, now: datetime) -> query_models.BoardSnapshot: ...
-
-
-class GeneratedViewReader(BoardStore, Protocol):
-    def read_generated_view_facts(
-        self,
-        work_item_ids: tuple[WorkItemId, ...],
-        attempt_ids: tuple[AttemptId, ...],
-        history_ids: tuple[HistoryId, ...],
-        now: datetime,
-    ) -> query_models.GeneratedViewFacts: ...
 
 
 class GeneratedViewSetReader(BoardStore, Protocol):

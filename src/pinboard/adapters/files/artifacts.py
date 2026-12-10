@@ -21,6 +21,7 @@ from pinboard.adapters.files.file_io import (
 from pinboard.application import stored_state
 from pinboard.application.artifact_publication import ArtifactWriteCause, ArtifactWriteFailure, PublishedFailureDetails
 from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, BriefArtifactRef, NewArtifact
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import work_models
 from pinboard.domain.errors import ChangedSurface, FailureFact
 
@@ -136,6 +137,7 @@ def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPub
                     (),
                     (ChangedSurface.IMMUTABLE_ARTIFACT,),
                     (),
+                    AggregateViewScope.BOARD_ONLY,
                 ),
             )
         except FileIOError as error:

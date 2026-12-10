@@ -35,6 +35,7 @@ from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, RootErr
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
 from pinboard.adapters.files.views import board_pages
+from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -1320,6 +1321,7 @@ class McpTransportTest(unittest.TestCase):
             self.assertIn("pinboard_brief_draft_export", str(correction["instruction"]))
             self.assertIn("pinboard_brief_publish_file", str(correction["instruction"]))
             before = reopened.validated_snapshot()
+            map_path = roots.work_root / "views" / "map.html"
             publication_request: dict[str, contracts.JsonValue] = {
                 "operation": "publish",
                 "brief_artifact_ref_id": 1,
@@ -1338,14 +1340,12 @@ class McpTransportTest(unittest.TestCase):
             self.assertEqual(msgspec.json.decode(needs_correction_review(brief)), found["review"])
             self.assertEqual(published["reference"], found["reference"])
             after = SQLiteWorkStore(roots.database_path).validated_snapshot()
-            self.assertIn(
-                f"snapshot revision {after.lifecycle.project.revision}",
-                (roots.work_root / "views" / "roadmap.html").read_text(),
-            )
+            accepted_map = (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
             self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
             self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
             self.assertEqual(before.authority, after.authority)
             self.assertEqual("unchanged", (await call(mcp_server.BRIEF_REVIEW_TOOL, publication_request))["status"])
+            self.assertEqual(accepted_map, (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns))
             self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
             latest = replace_struct(review, artifact_revision=2)
             publication_request["review"] = msgspec.to_builtins(latest)
@@ -2692,17 +2692,22 @@ class McpTransportTest(unittest.TestCase):
                 mcp_server.PREPARATION_AUTHORITY_TOOL,
                 common | {"operation": "unsupported", "item_id": "work-c"},
             )
-            preparation_renew = await call(
-                mcp_server.PREPARATION_AUTHORITY_TOOL,
-                common
-                | {
-                    "operation": "renew",
-                    "item_id": "work-c",
-                    "lease_id": started["lease_id"],
-                    "generation": started["generation"],
-                    "ttl_seconds": 1200,
-                },
-            )
+            map_path = roots.work_root / "views" / "map.html"
+            before_map = (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
+            with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+                preparation_renew = await call(
+                    mcp_server.PREPARATION_AUTHORITY_TOOL,
+                    common
+                    | {
+                        "operation": "renew",
+                        "item_id": "work-c",
+                        "lease_id": started["lease_id"],
+                        "generation": started["generation"],
+                        "ttl_seconds": 1200,
+                    },
+                )
+                map_reads.assert_not_called()
+            self.assertEqual(before_map, (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns))
             renewed = preparation_renew.structured_content
             if not isinstance(renewed, dict):
                 raise AssertionError("Preparation renewal did not return structured content.")
@@ -2835,17 +2840,22 @@ class McpTransportTest(unittest.TestCase):
                 ),
             ):
                 decision_failed = await call(mcp_server.TRANSITION_TOOL, submit_arguments)
-            attempt_renew = await call(
-                mcp_server.ATTEMPT_AUTHORITY_TOOL,
-                common
-                | {
-                    "operation": "renew",
-                    "attempt_id": "work-a-1",
-                    "lease_id": held["lease_id"],
-                    "generation": held["generation"],
-                    "ttl_seconds": 1200,
-                },
-            )
+            map_path = roots.work_root / "views" / "map.html"
+            before_map = (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
+            with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+                attempt_renew = await call(
+                    mcp_server.ATTEMPT_AUTHORITY_TOOL,
+                    common
+                    | {
+                        "operation": "renew",
+                        "attempt_id": "work-a-1",
+                        "lease_id": held["lease_id"],
+                        "generation": held["generation"],
+                        "ttl_seconds": 1200,
+                    },
+                )
+                map_reads.assert_not_called()
+            self.assertEqual(before_map, (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns))
             attempt_renewed = attempt_renew.structured_content
             if not isinstance(attempt_renewed, dict):
                 raise AssertionError("Attempt renewal did not return structured content.")

@@ -3,7 +3,15 @@ from datetime import datetime
 from typing import Literal, assert_never
 
 from pinboard.domain import authority_models, routing, work_models
-from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
+from pinboard.domain.errors import (
+    DecisionFailure,
+    DecisionFailureCode,
+    DecisionResult,
+    EffectDisposition,
+    FailureDetails,
+    FailureMismatch,
+    RetryDisposition,
+)
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.domain.ledger import LedgerSnapshot
 
@@ -53,12 +61,13 @@ def decide_attempt_authority(  # noqa: C901, PLR0912
     counter: int,
     operation: authority_models.AttemptAuthorityOperation,
     *,
-    live_attempt: tuple[AttemptId, WorkItemId] | None = None,
-    transferable_attempt: tuple[AttemptId, WorkItemId] | None = None,
-    project_host_epoch: int | None = None,
+    live_attempt: tuple[AttemptId, WorkItemId] | None,
+    nonterminal_attempt: tuple[AttemptId, WorkItemId] | None,
+    project_host_epoch: int,
 ) -> DecisionResult[
     authority_models.AttemptAuthorityDecision,
     Literal[
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.ATTEMPT_LEASE_REQUIRED,
         DecisionFailureCode.ATTEMPT_LEASE_EXPIRED,
         DecisionFailureCode.LEASE_FENCED,
@@ -122,7 +131,7 @@ def decide_attempt_authority(  # noqa: C901, PLR0912
             acquired_at=acquired_at,
             expires_at=expires_at,
         ):
-            if retained is None or transferable_attempt != (retained.attempt, retained.work_item_id):
+            if retained is None or nonterminal_attempt != (retained.attempt, retained.work_item_id):
                 return DecisionFailure(
                     DecisionFailureCode.ATTEMPT_LEASE_REQUIRED,
                     "Attempt transfer requires the exact retained nonterminal attempt.",
@@ -200,6 +209,19 @@ def decide_attempt_authority(  # noqa: C901, PLR0912
                 generation,
             ):
                 return DecisionFailure(DecisionFailureCode.LEASE_FENCED, "Attempt authority is fenced.", None)
+            if nonterminal_attempt != (attempt, retained.work_item_id):
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                    f"Attempt '{attempt}' must be nonterminal to revoke its authority.",
+                    FailureDetails(
+                        observed=(),
+                        mismatches=(FailureMismatch("matching_nonterminal_attempt", True, False),),
+                        retry=RetryDisposition.DO_NOT_RETRY,
+                        effect=EffectDisposition.UNCHANGED,
+                        changed_surfaces=(),
+                        alternatives=(),
+                    ),
+                )
             proposed_replacement = replace(
                 retained,
                 generation=counter + 1,

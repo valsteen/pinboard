@@ -12,6 +12,7 @@ from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_models
 from pinboard.application.artifacts import NewArtifact
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.work_briefs import (
     build_attempt_brief_views,
     build_selected_attempt_brief_views,
@@ -83,12 +84,7 @@ class GeneratedViewsTest(unittest.TestCase):
         advanced_views = derive_expected_view_bytes(
             advanced, {}, loaded_board_history(work_root, advanced), now=SQLITE_NOW
         ).views
-        self.assertEqual(
-            {name: value for name, value in original_views.items() if name not in {"roadmap.md", "roadmap.html"}},
-            {name: value for name, value in advanced_views.items() if name not in {"roadmap.md", "roadmap.html"}},
-        )
-        for name in ("roadmap.md", "roadmap.html"):
-            self.assertNotEqual(original_views[name], advanced_views[name])
+        self.assertEqual(original_views, advanced_views)
 
     def test_item_view_labels_allowed_deferral(self) -> None:
         work_root, store = self._state()
@@ -135,6 +131,7 @@ class GeneratedViewsTest(unittest.TestCase):
                 work_root,
                 {},
                 board_reader(work_root, store),
+                AggregateViewScope.BOARD_ONLY,
                 SQLITE_NOW,
             )
 

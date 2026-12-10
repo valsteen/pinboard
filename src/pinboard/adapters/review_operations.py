@@ -58,6 +58,7 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.artifacts import BriefArtifactRef, NewArtifact
 from pinboard.application.candidate_identity import candidate_diffs_match
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
@@ -227,6 +228,7 @@ class RecordedCandidateReview:
     base_revision: str
     checkpoint_disposition: work_brief_models.CheckpointDisposition
     changed_surfaces: tuple[PublicationSurface, ...]
+    aggregate_scope: AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,7 +606,9 @@ def record_ready_candidate_review(
     existing = store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
     if existing is not None:
         if artifacts.read(existing) == canonical:
-            return RecordedCandidateReview(existing, review, base_revision, checkpoint_disposition, ())
+            return RecordedCandidateReview(
+                existing, review, base_revision, checkpoint_disposition, (), AggregateViewScope.BOARD_ONLY
+            )
         return _review_job_failure("A different candidate review is already accepted for the current evidence.")
     publication = publish_accepted_artifact(
         store,
@@ -618,7 +622,12 @@ def record_ready_candidate_review(
     ):
         return publication
     return RecordedCandidateReview(
-        publication.reference, review, base_revision, checkpoint_disposition, accepted_publication_surfaces(publication)
+        publication.reference,
+        review,
+        base_revision,
+        checkpoint_disposition,
+        accepted_publication_surfaces(publication),
+        publication.aggregate_scope,
     )
 
 

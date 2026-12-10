@@ -1,7 +1,7 @@
 """Render and replace human-readable views from supplied authoritative facts.
 
 Ordinary and rebuild callers supply exact projection facts and verified brief
-content, plus a composed board reader for the two board projections, which are
+content, plus a composed reader for the board and map, which are
 read and replaced under one board lock. Validation alone supplies complete state
 and decoded board history facts to derive every expected byte. This adapter never
 reads generated views as authority, decodes briefs or reads the store itself.
@@ -20,13 +20,14 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters.files import roadmap as roadmap_files
+from pinboard.adapters.files import html_hold, initiative_history, map_page
 from pinboard.adapters.files.errors import FileIOError, ViewRefreshError
-from pinboard.adapters.files.file_io import atomic_replace, ensure_child_directory
+from pinboard.adapters.files.file_io import atomic_replace, ensure_child_directory, remove_replaceable_file
 from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
 from pinboard.application import (
     decision_batches,
     definition_compatibility,
+    hotspot_map,
     ports,
     pr_reviews,
     query_models,
@@ -456,6 +457,7 @@ def _damaged_view_message(damaged: tuple[query_models.DamagedTransitionReceipt, 
 
 BOARD_MARKDOWN = "board.md"
 BOARD_HTML = "board.html"
+MAP_HTML = "map.html"
 BOARD_LOCK = "board.lock"
 
 
@@ -752,7 +754,6 @@ def _page_initiatives(
                 total,
                 breakdown,
                 tuple(remaining_refs),
-                f"roadmap.html#initiative-{initiative.initiative_id}",
             )
         )
     return tuple(result)
@@ -858,13 +859,13 @@ def _render_markdown_initiatives(
         )
         initiative_lines.append(
             f"- **{initiative.title}** — {initiative.delivered} of {initiative.total} delivered{extra_suffix}; "
-            f"remaining: {breakdown} · [Initiative record](roadmap.md#initiative-{initiative.initiative_id})\n"
+            f"remaining: {breakdown}\n"
             f"  - Goal: {initiative.goal}\n"
             f"  - Rationale: {initiative.rationale}\n"
             f"  - Success signal: {initiative.success_signal}\n"
             f"  - Goal assessment: {initiative.goal_assessment}\n" + refs
         )
-    return f"## Initiatives\n\n{''.join(initiative_lines) or '- None.\n'}\n[Open the initiative record](roadmap.md)\n\n"
+    return f"## Initiatives\n\n{''.join(initiative_lines) or '- None.\n'}\n"
 
 
 def _render_board_markdown(board: query_models.BoardPortfolio, projection: roadmap.Projection) -> bytes:
@@ -892,7 +893,7 @@ def _render_board_markdown(board: query_models.BoardPortfolio, projection: roadm
         _render_header("work-board-view")
         + "# Board\n\n"
         + updated
-        + f"[{BOARD_HTML}]({BOARD_HTML}) adds the dependency tree view, filtering, and expandable item detail.\n\n"
+        + f"[{BOARD_HTML}]({BOARD_HTML}) adds filtering, the dependency tree, expandable item details and initiative history.\n\n"
         + "".join(sections)
         + _render_markdown_initiatives(projection, live_item_ids, titles)
         + f"---\n\n{_board_footer()}\n"
@@ -942,7 +943,6 @@ class _BoardPageInitiative(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     total: int
     remaining_by_status: tuple[_BoardPageStatusCount, ...]
     remaining_items: tuple[_BoardPageReference, ...]
-    record_anchor: str
 
 
 class _BoardPageTreePointer(msgspec.Struct, tag="pointer", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -961,19 +961,10 @@ class _BoardPageTree(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     independent: tuple[str, ...]
 
 
-class _BoardPageHoldText(msgspec.Struct, tag="text", tag_field="kind", frozen=True, forbid_unknown_fields=True):
-    text: str
-
-
-class _BoardPageHoldItem(msgspec.Struct, tag="item", tag_field="kind", frozen=True, forbid_unknown_fields=True):
-    item_id: str
-    on_board: bool
-
-
 class _BoardPageHold(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """The shared hold sentence, with each waited-for item as a link part."""
 
-    parts: tuple[_BoardPageHoldText | _BoardPageHoldItem, ...]
+    parts: tuple[html_hold.Part, ...]
     resume_needed: bool
 
 
@@ -1127,8 +1118,16 @@ class _BoardPageItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     scope: _BoardPageScope
 
 
+class _BoardPageTotals(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    delivered: int
+    unfinished: int
+    cancelled: int
+    superseded: int
+
+
 class _BoardPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-board-page/v3"]
+    schema: Literal["pinboard-board-page/v4"]
+    totals: _BoardPageTotals
     notice: str
     updated_at: str | None
     footer: str
@@ -1435,16 +1434,7 @@ def _page_scope(item: query_models.BoardItem) -> _BoardPageScope:
 def _page_hold(hold: unblockers.HoldDescription | None, live_item_ids: frozenset[str]) -> _BoardPageHold | None:
     if hold is None:
         return None
-    parts: list[_BoardPageHoldText | _BoardPageHoldItem] = []
-    for part in hold.parts:
-        match part:
-            case unblockers.SentenceText(text=text):
-                parts.append(_BoardPageHoldText(text))
-            case unblockers.SentenceItem(item_id=item_id):
-                parts.append(_BoardPageHoldItem(str(item_id), str(item_id) in live_item_ids))
-            case _ as unreachable:
-                assert_never(unreachable)
-    return _BoardPageHold(tuple(parts), hold.resume_needed)
+    return _BoardPageHold(html_hold.sentence_parts(hold, live_item_ids), hold.resume_needed)
 
 
 def _page_preparation(
@@ -1543,8 +1533,10 @@ def _board_page_data(board: query_models.BoardPortfolio, projection: roadmap.Pro
         _board_page_item(value, live_item_ids, projection, initiatives_map, off_roadmap_set, titles)
         for value in board.items
     )
+    totals = projection.totals
     page = _BoardPage(
-        "pinboard-board-page/v3",
+        "pinboard-board-page/v4",
+        _BoardPageTotals(totals.delivered, totals.unfinished, totals.cancelled, totals.superseded),
         NOTICE,
         None if board.updated_at is None else _utc_instant(board.updated_at),
         _board_footer(),
@@ -1702,6 +1694,7 @@ footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line
 <header>
 <div class="header-title">
 <h1>Board</h1>
+<a href="map.html">Effort map</a>
 <span id="board-meta" class="when"></span>
 </div>
 <fieldset class="theme"><legend>Theme</legend>
@@ -1725,11 +1718,10 @@ footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line
 <section id="initiatives"></section>
 </main>
 <footer id="board-footer"></footer>
-<noscript><p>This page needs JavaScript. Open <a href="board.md">board.md</a> for the same board as plain text.</p></noscript>
+<noscript><p>Open <a href="board.md">board.md</a> for the live work list. Enable JavaScript for the interactive board, including inline initiative history and Off-roadmap history.</p></noscript>
 <script id="board-data" type="application/json">"""
 
-_BOARD_PAGE_TAIL = """</script>
-<script>
+_BOARD_PAGE_TAIL = """<script>
 (function () {
   "use strict";
   var data = JSON.parse(document.getElementById("board-data").textContent);
@@ -2428,14 +2420,20 @@ _BOARD_PAGE_TAIL = """</script>
   function renderInitiatives() {
     var head = node("div", "initiatives-head");
     head.appendChild(node("h2", null, "Initiatives"));
-    head.appendChild(safeLink("roadmap.html", "Open full initiative record"));
     initiativesSection.appendChild(head);
+    var totals = data.totals;
+    initiativesSection.appendChild(node("p", "empty",
+      totals.delivered + " delivered · " + totals.unfinished + " unfinished · " +
+      totals.cancelled + " cancelled · " + totals.superseded + " superseded across current members and unassigned live work."));
+    initiativesSection.appendChild(node("p", "empty",
+      "Delivered records successful item completion. Goal success requires a dated human assessment."));
     if (!data.initiatives.length) {
       initiativesSection.appendChild(node("p", "empty", "No initiatives recorded."));
       return;
     }
     data.initiatives.forEach(function (init) {
       var details = node("details", "initiative-line");
+      details.id = "initiative-" + init.initiative_id;
       var summary = node("summary");
       summary.appendChild(node("span", "init-name", init.title));
       var parts = [init.delivered + " of " + init.total + " delivered"];
@@ -2452,13 +2450,8 @@ _BOARD_PAGE_TAIL = """</script>
       field(body, "Success signal", init.success_signal);
       field(body, "Goal assessment", init.goal_assessment);
       if (init.project_references.length) {
-        var refsP = node("p");
-        refsP.appendChild(node("strong", null, "Project references: "));
-        init.project_references.forEach(function (ref, idx) {
-          if (idx > 0) { refsP.appendChild(document.createTextNode(", ")); }
-          refsP.appendChild(safeLink(ref, ref));
-        });
-        body.appendChild(refsP);
+        var references = document.getElementById("initiative-references-" + init.initiative_id);
+        body.appendChild(references.content.cloneNode(true));
       }
       if (init.remaining_items.length) {
         body.appendChild(node("p", null, "Remaining items:"));
@@ -2466,9 +2459,8 @@ _BOARD_PAGE_TAIL = """</script>
         init.remaining_items.forEach(function (ref) { ul.appendChild(refListItem(ref)); });
         body.appendChild(ul);
       }
-      var recP = node("p");
-      recP.appendChild(safeLink(init.record_anchor, "Open initiative record (delivered, cancelled, superseded & history)"));
-      body.appendChild(recP);
+      var history = document.getElementById("initiative-history-" + init.initiative_id);
+      body.appendChild(history.content.cloneNode(true));
       details.appendChild(body);
       initiativesSection.appendChild(details);
     });
@@ -2511,6 +2503,7 @@ _BOARD_PAGE_TAIL = """</script>
 
   renderTree();
   renderInitiatives();
+  initiativesSection.appendChild(document.getElementById("off-roadmap-history"));
   document.getElementById("board-footer").appendChild(node("p", null, data.footer));
 
   function applyFilter() {
@@ -2559,6 +2552,7 @@ _BOARD_PAGE_TAIL = """</script>
   initSelect.addEventListener("change", applyFilter);
   applyFilter();
   renderStamps();
+  if (location.hash.startsWith("#item-")) jumpToItem(location.hash.slice(6));
 }());
 </script>
 </body>
@@ -2567,7 +2561,13 @@ _BOARD_PAGE_TAIL = """</script>
 
 
 def _render_board_html(board: query_models.BoardPortfolio, projection: roadmap.Projection) -> bytes:
-    return _BOARD_PAGE_HEAD.encode() + _board_page_data(board, projection) + _BOARD_PAGE_TAIL.encode()
+    return (
+        _BOARD_PAGE_HEAD.encode()
+        + _board_page_data(board, projection)
+        + b"</script>\n"
+        + initiative_history.render(projection)
+        + _BOARD_PAGE_TAIL.encode()
+    )
 
 
 @contextmanager
@@ -2589,16 +2589,39 @@ def _board_lock(view_root: Path) -> Generator[None]:
         os.close(descriptor)
 
 
-def _write_board(view_root: Path, board_reader: ports.BoardReader, now: datetime) -> None:
-    """Read the composed board and initiative record from one snapshot and replace all four files under one lock."""
+def _aggregate_view_bytes(snapshot: query_models.AggregateViewSnapshot) -> dict[str, bytes]:
+    files = {
+        BOARD_MARKDOWN: _render_board_markdown(snapshot.board, snapshot.roadmap),
+        BOARD_HTML: _render_board_html(snapshot.board, snapshot.roadmap),
+    }
+    match snapshot:
+        case query_models.BoardOnlySnapshot():
+            return files
+        case query_models.BoardAndMapSnapshot():
+            live_status = {item_id: _status_label(status) for item_id, status in snapshot.roadmap.statuses.items()}
+            files[MAP_HTML] = map_page.render(snapshot.map_facts, snapshot.roadmap, live_status)
+            return files
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _remove_retired_roadmap_views(view_root: Path) -> None:
+    remove_replaceable_file(view_root / "roadmap.md")
+    remove_replaceable_file(view_root / "roadmap.html")
+
+
+def _write_board(
+    view_root: Path, board_reader: ports.BoardReader, scope: hotspot_map.AggregateViewScope, now: datetime
+) -> None:
+    """Read and publish the selected aggregate views from one snapshot under one lock."""
 
     with _board_lock(view_root):
-        snapshot = board_reader.read_board_snapshot(now)
-        roadmap_markdown, roadmap_html = roadmap_files.render(snapshot.roadmap)
-        atomic_replace(view_root / "roadmap.md", roadmap_markdown)
-        atomic_replace(view_root / "roadmap.html", roadmap_html)
-        atomic_replace(view_root / BOARD_MARKDOWN, _render_board_markdown(snapshot.board, snapshot.roadmap))
-        atomic_replace(view_root / BOARD_HTML, _render_board_html(snapshot.board, snapshot.roadmap))
+        if scope is hotspot_map.AggregateViewScope.BOARD_ONLY and not (view_root / MAP_HTML).exists():
+            scope = hotspot_map.AggregateViewScope.BOARD_AND_MAP
+        snapshot = board_reader.read_aggregate_snapshot(scope, now)
+        for selector, content in _aggregate_view_bytes(snapshot).items():
+            atomic_replace(view_root / selector, content)
+        _remove_retired_roadmap_views(view_root)
 
 
 def refresh_facts(
@@ -2606,13 +2629,14 @@ def refresh_facts(
     work_root: Path,
     attempt_briefs: Mapping[AttemptId, bytes],
     board_reader: ports.BoardReader,
+    scope: hotspot_map.AggregateViewScope,
     now: datetime,
 ) -> ViewRefreshResult:
-    """Write selectors named by exact post-commit projection facts, then both board projections."""
+    """Write selectors named by exact post-commit projection facts, then the selected aggregate views."""
 
     try:
         damaged = _write_facts(facts, work_root, attempt_briefs)
-        _write_board(ensure_child_directory(work_root, "views"), board_reader, now)
+        _write_board(ensure_child_directory(work_root, "views"), board_reader, scope, now)
     except (FileIOError, ViewRefreshError, ports.WorkStoreError) as error:
         return ViewRefreshResult(
             facts.project_revision,
@@ -2694,7 +2718,7 @@ def rebuild_facts(
     try:
         view_root = ensure_child_directory(work_root, "views")
         damaged = _write_facts(facts, work_root, attempt_briefs)
-        _write_board(view_root, board_reader, now)
+        _write_board(view_root, board_reader, hotspot_map.AggregateViewScope.BOARD_AND_MAP, now)
     except (FileIOError, ViewRefreshError, ports.WorkStoreError) as error:
         return ViewRefreshResult(
             facts.project_revision,
@@ -2816,10 +2840,11 @@ def derive_expected_view_bytes(
         )
         for receipt in state.transition_receipts
     )
-    roadmap_projection = roadmap.from_state(state, now)
-    roadmap_markdown, roadmap_html = roadmap_files.render(roadmap_projection)
-    expected_views["roadmap.md"] = roadmap_markdown
-    expected_views["roadmap.html"] = roadmap_html
-    expected_views[BOARD_MARKDOWN] = _render_board_markdown(view_inputs.board, roadmap_projection)
-    expected_views[BOARD_HTML] = _render_board_html(view_inputs.board, roadmap_projection)
+    expected_views.update(
+        _aggregate_view_bytes(
+            query_models.BoardAndMapSnapshot(
+                view_inputs.board, roadmap.from_state(state, now), hotspot_map.from_state(state)
+            )
+        )
+    )
     return ExpectedViews(MappingProxyType(expected_views), tuple(damaged))

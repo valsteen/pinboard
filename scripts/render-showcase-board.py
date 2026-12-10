@@ -824,12 +824,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "output_dir",
         type=Path,
-        help="Directory where board.html, board.md, roadmap.html, roadmap.md, and item views are written.",
+        help="Directory where board.html, board.md, map.html, and item views are written.",
     )
     args = parser.parse_args(argv)
     written = render_showcase(args.output_dir.resolve())
     print(f"Rendered {len(written)} production views into {args.output_dir.resolve()}")
-    for name in ("board.html", "board.md", "roadmap.html", "roadmap.md"):
+    for name in ("board.html", "board.md", "map.html"):
         if name in written:
             print(f"  {written[name]}")
     return 0

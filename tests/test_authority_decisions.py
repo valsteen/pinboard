@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 
 from pinboard.domain import authority_models
 from pinboard.domain.authority_decisions import (
@@ -56,6 +57,12 @@ class AuthorityDecisionTest(unittest.TestCase):
     def test_attempt_authority_lifecycle_covers_transfer_release_and_revocation(self) -> None:
         snapshot = project_decision_snapshot(complete_sqlite_state(), SQLITE_NOW)
         command = snapshot.command_attempt_authorities[0]
+        decide = partial(
+            decide_attempt_authority,
+            live_attempt=(command.attempt, command.work_item_id),
+            nonterminal_attempt=(command.attempt, command.work_item_id),
+            project_host_epoch=command.host_epoch,
+        )
         retained = authority_models.AttemptLeaseAuthority(
             command.host_epoch,
             command.attempt,
@@ -68,7 +75,7 @@ class AuthorityDecisionTest(unittest.TestCase):
             command.expires_at,
             authority_models.AttemptLeaseStatus.ACTIVE,
         )
-        initial = decide_attempt_authority(
+        initial = decide(
             None,
             0,
             authority_models.AcquireInitialAttemptAuthority(
@@ -81,8 +88,6 @@ class AuthorityDecisionTest(unittest.TestCase):
                 SQLITE_NOW,
                 SQLITE_NOW + timedelta(minutes=1),
             ),
-            live_attempt=(command.attempt, command.work_item_id),
-            project_host_epoch=command.host_epoch,
         )
         self.assertNotIsInstance(initial, DecisionFailure)
         released_retained = replace(
@@ -101,7 +106,7 @@ class AuthorityDecisionTest(unittest.TestCase):
             released_retained.expires_at,
             authority_models.AttemptLeaseStatus.RELEASED,
         )
-        transfer = decide_attempt_authority(
+        transfer = decide(
             released_retained,
             command.generation,
             authority_models.TransferAttemptAuthority(
@@ -112,10 +117,9 @@ class AuthorityDecisionTest(unittest.TestCase):
                 SQLITE_NOW + timedelta(seconds=1),
                 SQLITE_NOW + timedelta(minutes=2),
             ),
-            transferable_attempt=(command.attempt, command.work_item_id),
         )
         self.assertNotIsInstance(transfer, DecisionFailure)
-        renewed = decide_attempt_authority(
+        renewed = decide(
             retained,
             command.generation,
             authority_models.RenewAttemptAuthority(
@@ -123,13 +127,13 @@ class AuthorityDecisionTest(unittest.TestCase):
             ),
         )
         self.assertNotIsInstance(renewed, DecisionFailure)
-        released = decide_attempt_authority(
+        released = decide(
             retained,
             command.generation,
             authority_models.ReleaseAttemptAuthority(command, SQLITE_NOW + timedelta(seconds=1)),
         )
         self.assertNotIsInstance(released, DecisionFailure)
-        revoked = decide_attempt_authority(
+        revoked = decide(
             retained,
             command.generation,
             authority_models.RevokeAttemptAuthority(
@@ -146,6 +150,12 @@ class AuthorityDecisionTest(unittest.TestCase):
     def test_attempt_authority_rejects_stale_cross_wired_and_unresolved_changes(self) -> None:
         snapshot = project_decision_snapshot(complete_sqlite_state(), SQLITE_NOW)
         command = snapshot.command_attempt_authorities[0]
+        decide = partial(
+            decide_attempt_authority,
+            live_attempt=(command.attempt, command.work_item_id),
+            nonterminal_attempt=(command.attempt, command.work_item_id),
+            project_host_epoch=command.host_epoch,
+        )
         retained = authority_models.AttemptLeaseAuthority(
             command.host_epoch,
             command.attempt,
@@ -168,8 +178,8 @@ class AuthorityDecisionTest(unittest.TestCase):
             SQLITE_NOW,
             SQLITE_NOW + timedelta(minutes=1),
         )
-        self.assert_failure(decide_attempt_authority(retained, command.generation, initial))
-        self.assert_failure(decide_attempt_authority(None, 0, replace(initial, expires_at=SQLITE_NOW)))
+        self.assert_failure(decide(retained, command.generation, initial))
+        self.assert_failure(decide(None, 0, replace(initial, expires_at=SQLITE_NOW)))
         transfer = authority_models.TransferAttemptAuthority(
             authority_models.InactiveAttemptAuthority(
                 retained.host_epoch,
@@ -188,8 +198,7 @@ class AuthorityDecisionTest(unittest.TestCase):
             SQLITE_NOW + timedelta(seconds=1),
             SQLITE_NOW + timedelta(minutes=2),
         )
-        self.assert_failure(decide_attempt_authority(retained, command.generation, transfer))
-        active_transfer = decide_attempt_authority(
+        active_transfer = decide(
             retained,
             command.generation,
             transfer,
@@ -198,14 +207,14 @@ class AuthorityDecisionTest(unittest.TestCase):
         assert isinstance(active_transfer, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ATTEMPT_LEASE_REQUIRED, active_transfer.code)
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 retained,
                 command.generation,
                 replace(transfer, expires_at=transfer.acquired_at),
             )
         )
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 None,
                 command.generation,
                 authority_models.RenewAttemptAuthority(
@@ -214,7 +223,7 @@ class AuthorityDecisionTest(unittest.TestCase):
             )
         )
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 replace(retained, state=authority_models.AttemptLeaseStatus.RELEASED),
                 command.generation,
                 authority_models.RenewAttemptAuthority(
@@ -224,7 +233,7 @@ class AuthorityDecisionTest(unittest.TestCase):
         )
         expired = replace(retained, expires_at=SQLITE_NOW)
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 expired,
                 command.generation,
                 authority_models.RenewAttemptAuthority(
@@ -233,7 +242,7 @@ class AuthorityDecisionTest(unittest.TestCase):
             )
         )
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 retained,
                 command.generation,
                 authority_models.RenewAttemptAuthority(command, SQLITE_NOW + timedelta(seconds=1), command.expires_at),
@@ -247,9 +256,9 @@ class AuthorityDecisionTest(unittest.TestCase):
             HostId("host-a"),
             SQLITE_NOW + timedelta(seconds=1),
         )
-        self.assertNotIsInstance(decide_attempt_authority(retained, command.generation, revoke), DecisionFailure)
+        self.assertNotIsInstance(decide(retained, command.generation, revoke), DecisionFailure)
         self.assert_failure(
-            decide_attempt_authority(
+            decide(
                 retained,
                 command.generation,
                 replace(revoke, generation=command.generation + 1),

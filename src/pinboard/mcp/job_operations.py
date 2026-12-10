@@ -55,6 +55,7 @@ from pinboard.application.candidate_identity import (
     commit_required_message,
     working_tree_submission,
 )
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore
 from pinboard.domain import decision_models, routing, work_models
 from pinboard.domain.errors import (
@@ -544,8 +545,10 @@ def _record_ready_review(
     reference = recorded.reference
     surfaces = _job_publication_surfaces(recorded.changed_surfaces)
     warning = (
-        common._refresh_affected_views(durable, store, AffectedViews((), (), ()), datetime.now(UTC)).warning
-        if surfaces
+        common._refresh_affected_views(
+            durable, store, AffectedViews((), (), (), recorded.aggregate_scope), datetime.now(UTC)
+        ).warning
+        if ChangedSurface.LEDGER in recorded.changed_surfaces
         else None
     )
     review = (
@@ -797,7 +800,7 @@ def _dispatch_job(
                 *readiness_facts, False, "unchanged", "safe-to-repeat", (), None
             )
             return execution.TypedOperationResult(unchanged, "unchanged", accepted_revision)
-        view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+        view_warning = _job_publication_warning(durable, store, surfaces, readiness.aggregate_scope, datetime.now(UTC))
         result = contracts.ReplacementReadinessReady(
             *readiness_facts, True, "committed", "do-not-retry", surfaces, view_warning
         )
@@ -836,7 +839,7 @@ def _dispatch_job(
     if not surfaces:
         unchanged = contracts.DispatchReadyUnchanged(*launch, False, "unchanged", "safe-to-repeat", (), None, *subject)
         return execution.TypedOperationResult(unchanged, "unchanged", accepted_revision)
-    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+    view_warning = _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, datetime.now(UTC))
     result = contracts.DispatchReady(*launch, True, "committed", "do-not-retry", surfaces, view_warning, *subject)
     return execution.TypedOperationResult(result, "committed", accepted_revision)
 
@@ -1013,7 +1016,7 @@ def _landing_review_job(
                     "committed",
                     "do-not-retry",
                     surfaces,
-                    _job_publication_warning(durable, store, surfaces, now),
+                    _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, now),
                 ),
                 "committed",
                 prompt_revision,
@@ -1081,7 +1084,7 @@ def _landing_review_job(
                     "committed",
                     "do-not-retry",
                     surfaces,
-                    _job_publication_warning(durable, store, surfaces, now),
+                    _job_publication_warning(durable, store, surfaces, accepted.aggregate_scope, now),
                 ),
                 "committed",
                 str(reference.accepted_revision),
@@ -1216,7 +1219,7 @@ def _review_job(
             *launch, False, "unchanged", "safe-to-repeat", (), None, *commission
         )
         return execution.TypedOperationResult(unchanged, "unchanged", commit_reference)
-    view_warning = _job_publication_warning(durable, store, surfaces, datetime.now(UTC))
+    view_warning = _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, datetime.now(UTC))
     result = contracts.ReviewJobReady(*launch, True, "committed", "do-not-retry", surfaces, view_warning, *commission)
     return execution.TypedOperationResult(result, "committed", commit_reference)
 
@@ -1416,10 +1419,11 @@ def _job_publication_warning(
     durable: DurableRoots,
     store: ports.GeneratedViewReader,
     surfaces: tuple[contracts.JobPublicationSurface, ...],
+    scope: AggregateViewScope,
     now: datetime,
 ) -> contracts.WarningResult | None:
     """Refresh a job's committed ledger reference and convert its repair warning once."""
     if "ledger" not in surfaces:
         return None
-    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), ()), now).warning
+    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), (), scope), now).warning
     return None if warning is None else contracts.WarningResult(warning.message, warning.repair)

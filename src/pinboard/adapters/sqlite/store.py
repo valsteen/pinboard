@@ -16,6 +16,7 @@ import msgspec
 
 from pinboard.adapters.sqlite import cancellation, overview, pr_review
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
+from pinboard.adapters.sqlite import hotspot_map as hotspot_map_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
@@ -486,6 +487,21 @@ def _read_live_portfolio_facts(
             preparation for item in snapshot.items if (preparation := preparations.get(item.work_item_id)) is not None
         ),
         tuple((row.item_id, row.updated_at) for row in item_times),
+    )
+
+
+def _read_live_board_records(connection: sqlite3.Connection, now: datetime) -> query_models.LiveBoardRecords:
+    snapshot = read_current_snapshot(
+        connection,
+        now,
+        include_proposals=False,
+        include_action_authorities=False,
+        include_pause_reasons=False,
+    )
+    return query_models.LiveBoardRecords(
+        _read_live_portfolio_facts(connection, snapshot),
+        _read_board_records(connection, snapshot),
+        roadmap.project(initiative_storage.read_roadmap(connection, now)),
     )
 
 
@@ -1186,22 +1202,23 @@ class SQLiteWorkStore:
             connection.close()
 
     def read_board_records(self, now: datetime) -> query_models.LiveBoardRecords:
-        """Read the live portfolio and its open attempts' and live items' selected board records in one transaction."""
+        """Read the board's live portfolio and selected records without the map metadata."""
 
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                snapshot = read_current_snapshot(
-                    connection,
-                    now,
-                    include_proposals=False,
-                    include_action_authorities=False,
-                    include_pause_reasons=False,
-                )
-                return query_models.LiveBoardRecords(
-                    _read_live_portfolio_facts(connection, snapshot),
-                    _read_board_records(connection, snapshot),
-                    roadmap.project(initiative_storage.read_roadmap(connection, now)),
+                return _read_live_board_records(connection, now)
+        finally:
+            connection.close()
+
+    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords:
+        """Add the map metadata only for aggregate view publication, under the board's read transaction."""
+
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return query_models.AggregateViewRecords(
+                    _read_live_board_records(connection, now), hotspot_map_storage.read(connection)
                 )
         finally:
             connection.close()

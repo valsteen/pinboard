@@ -76,19 +76,17 @@ def _review_covers_current_candidate_and_head(
             assert_never(unreachable)
 
 
-def _checkpoint_has_changed(
+def _current_checkpoint_matches_acceptance(
     accepted_checkpoint: str | None,
     current_checkpoint: query_models.CurrentCheckpoint,
 ) -> bool:
-    if accepted_checkpoint is None:
-        return False
     match current_checkpoint:
         case (
             query_models.ContinuingCurrentCheckpoint(checkpoint_id=current_id)
             | query_models.TerminalCurrentCheckpoint(checkpoint_id=current_id)
             | query_models.FinalHumanStepsCurrentCheckpoint(checkpoint_id=current_id)
         ):
-            return current_id != accepted_checkpoint
+            return accepted_checkpoint is None or current_id == accepted_checkpoint
         case query_models.UnreadableCurrentCheckpoint():
             return False
         case _ as unreachable:
@@ -134,7 +132,7 @@ def _attempt_stop_reason(
                 return None
             match verdict:
                 case query_models.CheckpointAcceptedVerdict(checkpoint=accepted_checkpoint):
-                    if _checkpoint_has_changed(accepted_checkpoint, attempt.current_checkpoint):
+                    if not _current_checkpoint_matches_acceptance(accepted_checkpoint, attempt.current_checkpoint):
                         return None
                     return (
                         f"Pinboard checkpoint handoff reminder ({item_id} / {attempt.attempt_id} on {branch}). "

@@ -153,7 +153,7 @@ Both lookup paths use the same decision over current item status. The hook emits
 
 - The attempt is active with no decision batch.
 - The attempt is in review without a `ReadyReviewVerdict` covering the current candidate and HEAD. The session fallback checks `refs/heads/<attempt.branch>` for commit candidates and exits silently when a ready verdict covers the recorded working-tree candidate in another checkout.
-- The attempt is paused with a `CheckpointAcceptedVerdict`, no decision batch, and no recorded pause reason. If the verdict and current brief both name a checkpoint, their identities must match. The reminder cues the coordinator to continue the next authorized checkpoint or finish read-only inspection and ask a concrete decision question with options and a recommendation.
+- The attempt is paused with a readable current brief, a `CheckpointAcceptedVerdict`, no decision batch, and no recorded pause reason. When the verdict names a checkpoint, its identity must match the current brief's checkpoint. The reminder cues the coordinator to continue the next authorized checkpoint or finish read-only inspection and ask a concrete decision question with options and a recommendation.
 
 The hook exits 0 silently for all other cases, including unmatched sessions, non-Pinboard directories, malformed input, read errors, and unprepared runtimes.
 

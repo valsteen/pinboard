@@ -1670,9 +1670,9 @@
       ]
     },
     "inspect-codex-standard-single": {
-      "path": "documents/f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3.md",
-      "sha256": "f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3",
-      "size_bytes": 9516,
+      "path": "documents/43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4.md",
+      "sha256": "43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4",
+      "size_bytes": 9535,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1686,9 +1686,9 @@
       ]
     },
     "inspect-codex-standard-checkpoints": {
-      "path": "documents/f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3.md",
-      "sha256": "f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3",
-      "size_bytes": 9516,
+      "path": "documents/43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4.md",
+      "sha256": "43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4",
+      "size_bytes": 9535,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1702,9 +1702,9 @@
       ]
     },
     "inspect-codex-small-single": {
-      "path": "documents/f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3.md",
-      "sha256": "f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3",
-      "size_bytes": 9516,
+      "path": "documents/43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4.md",
+      "sha256": "43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4",
+      "size_bytes": 9535,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",
@@ -1718,9 +1718,9 @@
       ]
     },
     "inspect-codex-small-checkpoints": {
-      "path": "documents/f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3.md",
-      "sha256": "f84ad5f8f50a8e59339d42eb858b77adfc5ccdbfe05b9b469e86d5e6cfee81c3",
-      "size_bytes": 9516,
+      "path": "documents/43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4.md",
+      "sha256": "43f12d96c32bfdaa3e311df844e54953f6802e2e49b000ffa4062745e974a7c4",
+      "size_bytes": 9535,
       "owners": [
         "diagnosis.capture",
         "native.detail.codex.mcp-configuration",

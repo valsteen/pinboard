@@ -23,6 +23,7 @@ PLATFORM_CONTRACT_MODULES = frozenset(
         "test_artifacts",
         "test_attempt_amendments",
         "test_board_views",
+        "test_codex_hook",
         "test_contributor_traces",
         "test_invocation_capture",
         "test_launcher",

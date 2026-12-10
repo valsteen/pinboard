@@ -1,4 +1,4 @@
-"""Codex native Stop hook entry: phase-gated max-once-per-turn active-work reminder."""
+"""Codex native Stop hook entry: max-once-per-turn reminder when the agent owns the next step."""
 
 import re
 import sys
@@ -76,6 +76,25 @@ def _review_covers_current_candidate_and_head(
             assert_never(unreachable)
 
 
+def _checkpoint_has_changed(
+    accepted_checkpoint: str | None,
+    current_checkpoint: query_models.CurrentCheckpoint,
+) -> bool:
+    if accepted_checkpoint is None:
+        return False
+    match current_checkpoint:
+        case (
+            query_models.ContinuingCurrentCheckpoint(checkpoint_id=current_id)
+            | query_models.TerminalCurrentCheckpoint(checkpoint_id=current_id)
+            | query_models.FinalHumanStepsCurrentCheckpoint(checkpoint_id=current_id)
+        ):
+            return current_id != accepted_checkpoint
+        case query_models.UnreadableCurrentCheckpoint():
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _attempt_stop_reason(
     item_id: str,
     branch: str,
@@ -110,7 +129,30 @@ def _attempt_stop_reason(
                 "and HEAD. Continue the next authorized step in this turn rather than stopping on a status report; "
                 "if you genuinely need user input, ask an explicit question or state what you are waiting for."
             )
-        case work_models.AttemptState.PAUSED | work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
+        case work_models.AttemptState.PAUSED:
+            if attempt.decision_batch is not None or attempt.pause_reason is not None:
+                return None
+            match verdict:
+                case query_models.CheckpointAcceptedVerdict(checkpoint=accepted_checkpoint):
+                    if _checkpoint_has_changed(accepted_checkpoint, attempt.current_checkpoint):
+                        return None
+                    return (
+                        f"Pinboard checkpoint handoff reminder ({item_id} / {attempt.attempt_id} on {branch}). "
+                        "If the next checkpoint needs a human decision or authorization, finish the read-only "
+                        "inspection and ask a concrete question with options and a recommendation in this turn. "
+                        "If progression is already authorized, continue to rebind or resume the next checkpoint "
+                        "in this turn."
+                    )
+                case (
+                    query_models.NoReviewVerdict()
+                    | query_models.ReturnedForCorrectionVerdict()
+                    | query_models.ReadyReviewVerdict()
+                    | query_models.AcceptedAndContinuedVerdict()
+                ):
+                    return None
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
             return None
         case _ as unreachable:
             assert_never(unreachable)
@@ -121,8 +163,6 @@ def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_i
     snapshot = opened.store.read_current_action_snapshot(datetime.now(UTC))
     artifact_reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
     for attempt_record in snapshot.attempts:
-        if attempt_record.state not in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
-            continue
         facts = opened.store.read_item_status(attempt_record.work_item_id)
         if facts is None:
             continue

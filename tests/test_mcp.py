@@ -6368,35 +6368,65 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
 
 
 class ContinuationCueTest(CheckpointPackageSupport):
-    def test_accept_checkpoint_and_accept_review_and_continue_surface_continuation_cues(self) -> None:
+    def test_accept_checkpoint_commits_a_pause_with_a_rebind_action(self) -> None:
         fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1")
 
-        accepted = self.transition_result(
-            fixture,
-            self.project_action(fixture, "accept-checkpoint:work-a-1"),
-            {
-                "checkpoint": "checkpoint-1",
-                "candidate": fixture.candidate_revision,
-                "evidence": "Checkpoint 1 verified.",
-            },
+        accepted = fixture.call_advertised_tool(
+            mcp_server.TRANSITION_TOOL,
+            self.native_transition_request(
+                fixture,
+                self.project_action(fixture, "accept-checkpoint:work-a-1"),
+                {
+                    "checkpoint": "checkpoint-1",
+                    "candidate": fixture.candidate_revision,
+                    "evidence": "Checkpoint 1 verified.",
+                },
+            ),
         )
         self.assertEqual("committed", accepted["status"], accepted)
-        self.assertIn("Checkpoint accepted; the item remains open", str(accepted["continuation"]))
-        self.assertIn("rebind/continue", str(accepted["continuation"]))
+        self.assertEqual("do-not-retry", accepted["retry"])
+        item = self.json_object(accepted["item_status"])
+        self.assertEqual("paused", item["state"])
+        self.assertEqual({"kind": "checkpoint-accepted", "checkpoint": "checkpoint-1"}, item["review_verdict"])
+        attempt = self.json_object(self.json_array(item["attempts"])[0])
+        self.assertEqual("paused", attempt["state"])
+        self.assertIsNone(attempt["decision_batch"])
+        self.assertIsNone(attempt["pause_reason"])
+        self.assertEqual("checkpoint-1", self.json_object(attempt["current_checkpoint"])["checkpoint_id"])
 
-        # Now test accept-review-and-continue on a non-checkpoint attempt.
-        fixture_continue = self.checkpoint_fixture()
-        continued = self.transition_result(
-            fixture_continue,
-            self.project_action(fixture_continue, "accept-review-and-continue:work-a-1"),
+        action_id: dict[str, contracts.JsonValue] = {"kind": "rebind-attempt", "subject": fixture.brief.attempt_id}
+        discovered = fixture.call_advertised_tool(
+            mcp_server.ACTIONS_TOOL,
             {
-                "candidate": fixture_continue.candidate_revision,
-                "evidence": "Round 1 verified.",
+                "request": {
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "role": "project",
+                    "action_id": action_id,
+                }
             },
         )
+        self.assertEqual("ok", discovered["status"], discovered)
+        (rebind,) = self.json_array(discovered["actions"])
+        self.assertEqual(action_id, self.json_object(rebind)["action_id"])
+
+    def test_accept_review_and_continue_commits_an_active_attempt(self) -> None:
+        fixture = self.checkpoint_fixture()
+        evidence = "Round 1 verified."
+        continued = fixture.call_advertised_tool(
+            mcp_server.TRANSITION_TOOL,
+            self.native_transition_request(
+                fixture,
+                self.project_action(fixture, "accept-review-and-continue:work-a-1"),
+                {"candidate": fixture.candidate_revision, "evidence": evidence},
+            ),
+        )
         self.assertEqual("committed", continued["status"], continued)
-        self.assertIn("Review accepted and attempt remains active", str(continued["continuation"]))
-        self.assertIn("next authorized round", str(continued["continuation"]))
+        item = self.json_object(continued["item_status"])
+        self.assertEqual("active", item["state"])
+        self.assertEqual({"kind": "accepted-and-continued", "evidence": evidence}, item["review_verdict"])
+        attempt = self.json_object(self.json_array(item["attempts"])[0])
+        self.assertEqual("active", attempt["state"])
 
     def test_attempt_inspect_populates_turn_continuation_only_for_active_and_review_without_decision_batch(
         self,

@@ -1217,9 +1217,11 @@ def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
             )
         case decision_models.ActionKind.ACCEPT_CHECKPOINT:
             return (
-                "Checkpoint accepted; the item remains open. If autonomous progression is already authorized, "
-                "continue directly to rebind/continue the next checkpoint in this turn rather than stopping on a "
-                "status report; ask the human only when a decision or authorization is pending. "
+                "Checkpoint accepted. The item remains open. If the next checkpoint needs a human design or "
+                "contract decision or authorization, finish the read-only inspection and present a concrete "
+                "proposal with options and a recommendation in this turn. If progression is already authorized, "
+                "use the current item status and legal actions to rebind the next accepted brief when required "
+                "or resume the next checkpoint in this turn. Use the exact action and revision. "
             )
         case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
             return (

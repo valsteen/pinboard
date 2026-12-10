@@ -212,6 +212,58 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             codex_hook._attempt_stop_reason("work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False)
         )
 
+    def test_only_checkpoint_acceptance_can_prompt_a_paused_attempt(self) -> None:
+        attempt = _sample_attempt(work_models.AttemptState.PAUSED)
+        verdicts: tuple[query_models.ReviewVerdict, ...] = (
+            query_models.NoReviewVerdict(),
+            query_models.ReturnedForCorrectionVerdict(1, "Fix issue", False),
+            query_models.ReadyReviewVerdict("a" * 40, _sample_review_artifact()),
+            query_models.AcceptedAndContinuedVerdict("Continued"),
+            query_models.CheckpointAcceptedVerdict("cp-1"),
+        )
+        for verdict in verdicts:
+            with self.subTest(verdict=type(verdict).__name__):
+                reason = codex_hook._attempt_stop_reason(
+                    "work-a", attempt.branch, "a" * 40, Path("/nonexistent/checkout"), attempt, verdict, True
+                )
+                self.assertEqual(isinstance(verdict, query_models.CheckpointAcceptedVerdict), reason is not None)
+
+    def test_checkpoint_reminder_respects_explicit_pauses_and_known_checkpoint_identity(self) -> None:
+        attempt = _sample_attempt(work_models.AttemptState.PAUSED)
+        accepted = query_models.CheckpointAcceptedVerdict("cp-1")
+        for label, status, verdict, blocks in (
+            ("matching", attempt, accepted, True),
+            (
+                "decision batch",
+                msgspec.structs.replace(attempt, decision_batch=_sample_decision_batch()),
+                accepted,
+                False,
+            ),
+            ("plain pause", msgspec.structs.replace(attempt, pause_reason="Wait for approval."), accepted, False),
+            (
+                "rebound",
+                msgspec.structs.replace(
+                    attempt, current_checkpoint=query_models.TerminalCurrentCheckpoint("cp-2", "Checkpoint 2")
+                ),
+                accepted,
+                False,
+            ),
+            ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True),
+            (
+                "missing current identity",
+                msgspec.structs.replace(
+                    attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
+                ),
+                accepted,
+                True,
+            ),
+        ):
+            with self.subTest(case=label):
+                reason = codex_hook._attempt_stop_reason(
+                    "work-a", status.branch, "a" * 40, Path("/nonexistent/checkout"), status, verdict, True
+                )
+                self.assertEqual(blocks, reason is not None)
+
 
 class CodexStopHookTest(CheckpointPackageSupport):
     def _ready_commit_fixture(self) -> tuple[CheckpointFixture, str]:
@@ -429,8 +481,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
             _run_codex_stop(_codex_stop_payload(blocked_fixture.project, "Blocked work-a-1.")),
         )
 
-    def _linked_worktree_fixture(self) -> tuple[CheckpointFixture, CheckpointFixture, Path]:
-        fixture = self.checkpoint_fixture()
+    def _linked_worktree_fixture(self, fixture: CheckpointFixture) -> tuple[CheckpointFixture, Path]:
         _link_default_board(fixture)
         worktree_dir = fixture.project.parent / "linked-wt-work-a"
         subprocess.run(["git", "checkout", "--", "."], cwd=fixture.project, check=True, capture_output=True, text=True)
@@ -456,10 +507,60 @@ class CodexStopHookTest(CheckpointPackageSupport):
             capture_output=True,
             text=True,
         )
-        return fixture, replace(fixture, project=worktree_dir), worktree_dir
+        return replace(fixture, project=worktree_dir), worktree_dir
+
+    def test_checkpoint_acceptance_reminds_the_owning_checkout_and_session_once(self) -> None:
+        fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1", candidate_form="current-head")
+        worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
+        accepted = self.transition_result(
+            worktree_fixture,
+            self.project_action(worktree_fixture, "accept-checkpoint:work-a-1"),
+            {
+                "checkpoint": "checkpoint-1",
+                "candidate": fixture.candidate_revision,
+                "evidence": "Checkpoint 1 verified.",
+            },
+        )
+        self.assertEqual("committed", accepted["status"], accepted)
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
+        owner_session = fixture.brief.owner_task_id
+        status_message = "Checkpoint 1 is accepted. Checkpoint 2 is next."
+
+        for checkout, session_id in ((worktree_dir, None), (fixture.project, owner_session)):
+            with self.subTest(checkout=checkout):
+                code, stdout, stderr = _run_codex_stop(
+                    _codex_stop_payload(checkout, status_message, session_id=session_id)
+                )
+                self.assertEqual((0, ""), (code, stderr))
+                self.assertTrue(stdout, "A status-only stop after checkpoint acceptance needs a reminder.")
+                output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+                self.assertEqual("block", output.decision)
+                self.assertIn(fixture.brief.attempt_id, output.reason)
+                self.assertIn(fixture.brief.branch, output.reason)
+
+                for message, hook_active in (
+                    (status_message, True),
+                    ("Which design should we use for Checkpoint 2?", False),
+                    ("Waiting for your decision on the next checkpoint.", False),
+                ):
+                    with self.subTest(message=message, hook_active=hook_active):
+                        payload = _codex_stop_payload(
+                            checkout, message, stop_hook_active=hook_active, session_id=session_id
+                        )
+                        self.assertEqual((0, "", ""), _run_codex_stop(payload))
+
+        for session_id in ("unrelated-codex-session", None):
+            with self.subTest(unowned_session=session_id):
+                payload = _codex_stop_payload(fixture.project, status_message, session_id=session_id)
+                self.assertEqual((0, "", ""), _run_codex_stop(payload))
+        with patch.object(codex_hook.hook_reminders, "open_checkout_store", side_effect=OSError("Ledger unreadable.")):
+            payload = _codex_stop_payload(fixture.project, status_message, session_id=owner_session)
+            self.assertEqual((0, "", ""), _run_codex_stop(payload))
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
     def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
-        fixture, worktree_fixture, worktree_dir = self._linked_worktree_fixture()
+        fixture = self.checkpoint_fixture()
+        worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
         owner_session = fixture.brief.owner_task_id
         attempt_branch = fixture.brief.branch
 
@@ -524,7 +625,8 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertIn("review", stale_decoded.reason)
 
     def test_session_id_fallback_fails_open_for_working_tree_candidate_from_main_checkout(self) -> None:
-        fixture, worktree_fixture, worktree_dir = self._linked_worktree_fixture()
+        fixture = self.checkpoint_fixture()
+        worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
         self.transition_result(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),

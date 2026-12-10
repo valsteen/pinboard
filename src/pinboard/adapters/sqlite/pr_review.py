@@ -28,7 +28,8 @@ from pinboard.adapters.sqlite.lifecycle import (
     read_held_attempt_ids,
 )
 from pinboard.adapters.sqlite.models import ItemIdRow, OpenMode
-from pinboard.application import cancellation_models, pr_reviews, query_models, stored_state
+from pinboard.application import cancellation_models, hotspot_map, pr_reviews, query_models, stored_state
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, decisions, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
@@ -543,6 +544,7 @@ class WriteResult:
     state: ReviewState
     affected_item_ids: tuple[WorkItemId, ...]
     affected_attempt_ids: tuple[AttemptId, ...]
+    aggregate_scope: AggregateViewScope
 
 
 def write(  # noqa: C901, PLR0912, PLR0915
@@ -716,6 +718,11 @@ def write(  # noqa: C901, PLR0912, PLR0915
             if updated is None:
                 raise ValueError("Committed review item disappeared.")
             deduped_items = tuple(dict.fromkeys(affected_items))
-            return WriteResult(updated, deduped_items, read_held_attempt_ids(connection, deduped_items))
+            return WriteResult(
+                updated,
+                deduped_items,
+                read_held_attempt_ids(connection, deduped_items),
+                hotspot_map.aggregate_scope_for_action(kind),
+            )
     finally:
         connection.close()

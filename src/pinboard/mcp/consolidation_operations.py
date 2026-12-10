@@ -7,7 +7,7 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.adapters.files.errors import RootError
-from pinboard.adapters.files.models import AffectedViews
+from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import consolidation
 from pinboard.domain.consolidation import ConsolidationDecisionCode
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, RetryDisposition
@@ -98,7 +98,7 @@ def operate(
             refreshed = common._refresh_affected_views(
                 durable,
                 store,
-                AffectedViews(effect.work_item_ids, effect.attempt_ids, (effect.receipt.history_id,)),
+                affected_views_for_effect(effect),
                 now,
             )
             warning = refreshed.warning

@@ -23,6 +23,7 @@ from pinboard.application.artifacts import (
     EvidenceArtifactRef,
     ResultArtifactRef,
 )
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import ArtifactReferenceAcceptance, StaleWriteCode
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionResult
@@ -300,7 +301,7 @@ def accept_artifact_reference(
             )
         if ownership is not None and ownership not in existing.owners:
             raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "An accepted artifact has another owner.")
-        return ArtifactReferenceAcceptance(existing, False)
+        return ArtifactReferenceAcceptance(existing, False, AggregateViewScope.BOARD_ONLY)
     allocation = connection.execute(
         """
         SELECT project.revision,
@@ -340,4 +341,16 @@ def accept_artifact_reference(
         )
     ) is not None:
         return failure
-    return ArtifactReferenceAcceptance(reference, True)
+    affects_map = (
+        ownership is not None
+        and connection.execute(
+            """
+        SELECT 1 FROM attempts AS a JOIN work_items AS w USING (item_id)
+        WHERE a.attempt_id = ? AND (w.queue_position IS NOT NULL OR w.state = 'done')
+        """,
+            (ownership.attempt_id,),
+        ).fetchone()
+        is not None
+    )
+    scope = AggregateViewScope.BOARD_AND_MAP if affects_map else AggregateViewScope.BOARD_ONLY
+    return ArtifactReferenceAcceptance(reference, True, scope)

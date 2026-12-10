@@ -8,19 +8,14 @@ from pathlib import Path
 from typing import Literal, assert_never
 
 from pinboard.adapters import dispatch_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
-from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
+from pinboard.adapters.files.models import AffectedViews, ViewWarning
 from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
-from pinboard.adapters.files.views import refresh_facts
-from pinboard.adapters.generated_views import ComposedBoardReader
+from pinboard.adapters.generated_views import refresh as _refresh_affected_views
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     candidate_snapshots,
-    ports,
     stored_state,
-    work_brief_models,
-    work_briefs,
 )
 from pinboard.application.artifact_publication import PublishedFailureDetails, UnpublishedFailureDetails
 from pinboard.application.ports import GeneratedViewReader
@@ -139,33 +134,6 @@ def _failure_evidence(
     )
 
 
-def _refresh_affected_views(
-    durable: DurableRoots,
-    store: GeneratedViewReader,
-    affected: AffectedViews,
-    now: datetime,
-) -> ViewRefreshResult | UnavailableViewRefresh:
-    try:
-        facts = store.read_generated_view_facts(affected.items, affected.attempts, affected.history_receipts, now)
-        briefs = work_briefs.build_selected_attempt_brief_views(facts.attempts, ArtifactRepository(durable))
-        if isinstance(briefs, work_brief_models.WorkBriefFailure):
-            return ViewRefreshResult(
-                facts.project_revision,
-                ViewWarning(
-                    f"The SQLite mutation succeeded, but generated views need repair: {briefs}",
-                    "Run 'pinboard views rebuild'.",
-                ),
-            )
-        return refresh_facts(facts, durable.work_root, briefs, ComposedBoardReader(durable, store), now)
-    except ports.WorkStoreError as error:
-        return UnavailableViewRefresh(
-            ViewWarning(
-                f"The ledger change committed, but generated views under '{durable.work_root}' could not read current projection facts: {error}",
-                "Repair the named database condition, then run 'pinboard views rebuild'; do not replay the committed mutation.",
-            )
-        )
-
-
 def publication_retry(
     retry: Literal[RetryDisposition.RETRY_SAME_INPUT, RetryDisposition.DO_NOT_RETRY],
 ) -> Literal["retry-same-input", "do-not-retry"]:
@@ -187,7 +155,9 @@ def _refresh_published_ledger(
     """Refresh an earlier confirmed ledger commit even when later publication failed."""
     match details:
         case PublishedFailureDetails() if ChangedSurface.LEDGER in details.changed_surfaces:
-            return _refresh_affected_views(durable, store, AffectedViews((), (), ()), now).warning
+            return _refresh_affected_views(
+                durable, store, AffectedViews((), (), (), details.aggregate_scope), now
+            ).warning
         case PublishedFailureDetails() | UnpublishedFailureDetails() | FailureDetails() | None:
             # Only a publication that changed durable surfaces can have committed the ledger.
             return None

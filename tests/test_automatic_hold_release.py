@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import msgspec
 from msgspec.structs import replace as replace_struct
 
+from pinboard.adapters.files import map_page
 from pinboard.adapters.files import views as views_module
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.lifecycle import move_item_state_count
@@ -897,6 +898,16 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             ],
         }
 
+    def assert_map_delivery_receipt(self, fixture: CheckpointFixture, item_id: str, history_id: int) -> None:
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        receipt = next(row for row in fresh.transition_receipts if row.history_id == history_id)
+        map_html = (fixture.work / "views" / "map.html").read_bytes()
+        encoded = map_html.split(b'id="map-data">', 1)[1].split(b"</script>", 1)[0]
+        page = msgspec.json.decode(encoded, type=map_page._Page)
+        node = next(node for node in page.items if node.item_id == item_id)
+        self.assertEqual("delivered", node.status)
+        self.assertEqual(receipt.committed_at, node.delivered_at)
+
     def test_complete_close_pr_review_and_checkpoint_acceptance_release_only_releasable_unstarted_holds(  # noqa: PLR0915 - one persisted trigger and sibling-exclusion matrix
         self,
     ) -> None:
@@ -911,7 +922,9 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
                 self._completion_payload(fixture, candidate, "commissioned-reviewer"),
             )
             self.assertEqual("committed", completed["status"], completed)
-            self.assert_mixed_sibling_release(fixture, int(str(completed["history_id"])), ("work-a",))
+            history_id = int(str(completed["history_id"]))
+            self.assert_mixed_sibling_release(fixture, history_id, ("work-a",))
+            self.assert_map_delivery_receipt(fixture, "work-a", history_id)
 
         with self.subTest(trigger="close-done"):
             fixture = self.native_fixture(self.checkpoint_fixture(local=True))
@@ -926,6 +939,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             self.setup_sibling_dependents(fixture, "pr-prereq")
             history_id = self._run_pr_review_close(fixture, "pr-prereq", "accepted")
             self.assert_mixed_sibling_release(fixture, history_id, ("pr-prereq",))
+            self.assert_map_delivery_receipt(fixture, "pr-prereq", history_id)
 
         with self.subTest(trigger="pr-review-stopped-and-cancel-do-not-release"):
             fixture = self.native_fixture(self.checkpoint_fixture(local=True))

@@ -45,6 +45,7 @@ from pinboard.application.candidate_snapshots import (
     validate_candidate_snapshot_history,
     verify_candidate_snapshot_context,
 )
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
     ChangedSurface,
@@ -1138,6 +1139,7 @@ class CandidateSnapshotTest(unittest.TestCase):
                 (),
                 (ChangedSurface.IMMUTABLE_ARTIFACT,),
                 (),
+                AggregateViewScope.BOARD_ONLY,
             ),
         )
         with (

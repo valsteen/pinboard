@@ -277,7 +277,7 @@ class RoadmapResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         "Distinct current initiative members, unassigned live items, live off-roadmap items and off-roadmap history"
     ]
     continuation: Literal[
-        "Read-only snapshot; reload generated board.html or roadmap.html after refresh. Initiative membership and the status shown grant no lifecycle or execution authority."
+        "Read-only snapshot. For the work board and initiative history, open board.html. Its Effort map link opens map.html. Initiative membership and the status shown grant no lifecycle or execution authority."
     ]
     state_changed: Literal[False]
     effect: Literal["unchanged"]

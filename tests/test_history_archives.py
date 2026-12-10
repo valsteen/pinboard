@@ -12,6 +12,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifact_ownership
+from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -477,15 +478,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         with self.assertRaisesRegex(ValueError, "exact verified terminal archive"):
             candidate_snapshots.validate_candidate_snapshot_history(nonterminal, all_bytes, verified)
 
-    def test_archive_membership_preserves_independent_current_snapshot_validation(self) -> None:
-        fixture = self.completed_fixture()
-        state = fixture.store.validated_snapshot()
-        facts = history_archives.select_archive_facts(
-            state.lifecycle.attempts[0],
-            state.artifact_references,
-            state.transition_receipts,
-            state.lifecycle.definition_revisions,
-        )
+    def accept_archive(
+        self, fixture: AcceptedPackageFixture, facts: stored_state.ArchiveHistoryFacts
+    ) -> tuple[history_archives.HistoryArchive, stored_state.ArtifactReference]:
         roots = resolve_durable_roots(fixture.project, fixture.work)
         artifacts = ArtifactRepository(roots)
         source_bytes = {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
@@ -510,7 +505,68 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             ),
         )
         assert not isinstance(accepted, DecisionFailure)
+        return archive, accepted.reference
+
+    def test_archived_attempt_revoke_preserves_the_original_closure_and_views(self) -> None:
+        fixture = self.completed_fixture()
+        completed = fixture.store.validated_snapshot()
+        facts = history_archives.select_archive_facts(
+            completed.lifecycle.attempts[0],
+            completed.artifact_references,
+            completed.transition_receipts,
+            completed.lifecycle.definition_revisions,
+        )
+        archive, reference = self.accept_archive(fixture, facts)
         self.assert_archive_readable(fixture, archive)
+        archive_path = fixture.work / reference.selector
+        certificate = archive_path.read_bytes()
+        view_root = fixture.work / "views"
+        views = {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()}
+        before = fixture.store.validated_snapshot()
+        subject = {**self.roots(fixture), "attempt_id": archive.attempt_id}
+        authority = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_AUTHORITY_TOOL, {"request": {**subject, "operation": "status"}}
+        )
+        self.assertEqual("present", authority["status"], authority)
+        with patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads:
+            result = fixture.call_advertised_tool(
+                mcp_server.ATTEMPT_AUTHORITY_TOOL,
+                {
+                    "request": {
+                        **subject,
+                        "operation": "revoke",
+                        "lease_id": authority["lease_id"],
+                        "generation": authority["generation"],
+                        "actor_task_id": "archive-owner",
+                        "actor_host_id": "local",
+                    }
+                },
+            )
+            self.assertEqual("ACTION_NOT_AVAILABLE", result.get("code"), result)
+            map_reads.assert_not_called()
+        self.assertEqual("rejected", result["status"])
+        self.assertEqual("do-not-retry", result["retry"])
+        self.assertEqual("unchanged", result["effect"])
+        self.assertEqual([], result["changed_surfaces"])
+        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(certificate, archive_path.read_bytes())
+        self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
+        self.assert_archive_readable(fixture, archive)
+        self.assertEqual(certificate, archive_path.read_bytes())
+        self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
+
+    def test_archive_membership_preserves_independent_current_snapshot_validation(self) -> None:
+        fixture = self.completed_fixture()
+        state = fixture.store.validated_snapshot()
+        facts = history_archives.select_archive_facts(
+            state.lifecycle.attempts[0],
+            state.artifact_references,
+            state.transition_receipts,
+            state.lifecycle.definition_revisions,
+        )
+        archive, _reference = self.accept_archive(fixture, facts)
+        self.assert_archive_readable(fixture, archive)
+        artifacts = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
         snapshot_reference = next(value for value in facts.artifact_references if "-candidate-snapshot-" in value.key)
         snapshot_payload = json.loads(artifacts.read(snapshot_reference))
         snapshot_payload["recorded_at"] = "2000-01-01T00:00:00+00:00"

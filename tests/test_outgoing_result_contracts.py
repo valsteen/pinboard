@@ -26,6 +26,7 @@ from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application.artifact_publication import PublishedArtifactRejected, PublishedFailureDetails
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import initiatives, work_models
 from pinboard.domain.errors import ChangedSurface, DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, HistoryId
@@ -198,6 +199,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             (),
             (ChangedSurface.IMMUTABLE_ARTIFACT, ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER),
             (),
+            AggregateViewScope.BOARD_AND_MAP,
         )
         rejection: DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] = DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE, "The action is unavailable.", None

@@ -11,7 +11,7 @@ import msgspec
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
-from pinboard.application import initiative_records, initiatives, query_models, roadmap
+from pinboard.application import hotspot_map, initiative_records, initiatives, query_models, roadmap
 from pinboard.application.ports import GeneratedViewReader
 from pinboard.domain import history
 from pinboard.domain import initiatives as models
@@ -89,7 +89,7 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
                     WorkItemId(request.item_id),
                 )
         result = initiatives.change_disposition(store, disposition, reason, actor_task_id, actor_host_id, now)
-        if isinstance(outcome := _mutation_outcome(durable, store, result, now), models.Rejected):
+        if isinstance(outcome := _mutation_outcome(durable, store, result, disposition, now), models.Rejected):
             return rejected(outcome.code, outcome.message)
         return _disposition_committed(
             request.item_id,
@@ -133,7 +133,7 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
         case _ as unreachable:
             assert_never(unreachable)
     result = initiatives.change(store, initiative_id, change, reason, actor_task_id, actor_host_id, now)
-    if isinstance(outcome := _mutation_outcome(durable, store, result, now), models.Rejected):
+    if isinstance(outcome := _mutation_outcome(durable, store, result, change, now), models.Rejected):
         return rejected(outcome.code, outcome.message)
     return _initiative_committed(initiative_id, outcome)
 
@@ -183,11 +183,14 @@ def _mutation_outcome(
     durable: DurableRoots,
     store: GeneratedViewReader,
     result: int | models.Rejected,
+    change: models.Change | models.DispositionChange,
     now: datetime,
 ) -> MutationOutcome | models.Rejected:
     if isinstance(result, models.Rejected):
         return result
-    return result, common._refresh_affected_views(durable, store, AffectedViews((), (), ()), now).warning
+    return result, common._refresh_affected_views(
+        durable, store, AffectedViews((), (), (), hotspot_map.aggregate_scope_for_initiative_change(change)), now
+    ).warning
 
 
 def _project_references(project_root: Path, references: tuple[str, ...]) -> tuple[str, ...]:
@@ -267,7 +270,7 @@ def _roadmap_result(value: roadmap.Projection) -> execution.TypedOperationResult
         value.external_prerequisites,
         msgspec.convert(value.totals, type=contracts.Counts, from_attributes=True),
         "Distinct current initiative members, unassigned live items, live off-roadmap items and off-roadmap history",
-        "Read-only snapshot; reload generated board.html or roadmap.html after refresh. Initiative membership and the status shown grant no lifecycle or execution authority.",
+        "Read-only snapshot. For the work board and initiative history, open board.html. Its Effort map link opens map.html. Initiative membership and the status shown grant no lifecycle or execution authority.",
         False,
         "unchanged",
         "safe-to-repeat",

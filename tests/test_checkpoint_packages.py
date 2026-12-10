@@ -945,6 +945,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         original_read_operation = sqlite_store.read_operation
         original_receipt_read = sqlite_state.read_history_receipt
+        map_path = fixture.work / "views" / "map.html"
+        previous_map = map_path.read_bytes()
         with (
             patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete state used")),
             patch.object(
@@ -968,10 +970,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual(4, transactions.call_count)  # Selected review plus single-snapshot post-commit view refresh.
         prompt_reference = job["prompt_reference"]
         assert isinstance(prompt_reference, dict)
-        self.assertIn(
-            f"snapshot revision {prompt_reference['accepted_revision']}",
-            (fixture.work / "views" / "roadmap.html").read_text(),
-        )
+        self.assertNotEqual(previous_map, map_path.read_bytes())
         self.assertEqual(3, receipt_reads.call_count)
         self.assertTrue(git_calls.call_args_list)
         allowed_git_prefixes = (

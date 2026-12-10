@@ -11,6 +11,7 @@ from pinboard.application.artifacts import (
     NewArtifact,
     WorkBriefIdentity,
 )
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import StaleWriteCode, WorkStore, WorkStoreError
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
@@ -46,6 +47,7 @@ class AcceptedArtifactPublication:
     reference: stored_state.ArtifactReference
     artifact_created: bool
     ledger_changed: bool
+    aggregate_scope: AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +55,7 @@ class AcceptedEvidencePublication:
     reference: stored_state.EvidenceArtifactReference
     artifact_created: bool
     ledger_changed: bool
+    aggregate_scope: AggregateViewScope
 
 
 # The durable surfaces an artifact publication can change; no other surface reaches a publication result.
@@ -69,6 +72,7 @@ class PublishedFailureDetails:
     mismatches: tuple[FailureMismatch, ...]
     changed_surfaces: tuple[PublicationSurface, ...]
     alternatives: tuple[FailureAction, ...]
+    aggregate_scope: AggregateViewScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +158,9 @@ def publish_accepted_artifact(
         return ArtifactAcceptanceFailure(
             published_reference.selector,
             error,
-            PublishedFailureDetails(selector_facts, (), (ChangedSurface.IMMUTABLE_ARTIFACT,), ())
+            PublishedFailureDetails(
+                selector_facts, (), (ChangedSurface.IMMUTABLE_ARTIFACT,), (), AggregateViewScope.BOARD_ONLY
+            )
             if artifact_created
             else UnpublishedFailureDetails(
                 selector_facts,
@@ -172,10 +178,13 @@ def publish_accepted_artifact(
                     () if prior is None else prior.mismatches,
                     (ChangedSurface.IMMUTABLE_ARTIFACT,),
                     (),
+                    AggregateViewScope.BOARD_ONLY,
                 ),
             )
         return accepted
-    return AcceptedArtifactPublication(accepted.reference, artifact_created, accepted.ledger_changed)
+    return AcceptedArtifactPublication(
+        accepted.reference, artifact_created, accepted.ledger_changed, accepted.aggregate_scope
+    )
 
 
 def publish_accepted_evidence(
@@ -203,6 +212,7 @@ def publish_accepted_evidence(
         stored_state.evidence_reference(accepted.reference, kind),
         accepted.artifact_created,
         accepted.ledger_changed,
+        accepted.aggregate_scope,
     )
 
 

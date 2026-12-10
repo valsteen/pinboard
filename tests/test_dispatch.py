@@ -28,6 +28,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.root import classify_checkout
+from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -50,6 +51,7 @@ from pinboard.application.work_briefs import (
     canonical_work_brief_review_bytes,
     decode_work_brief_review,
 )
+from pinboard.cli import work_views
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult, FailureDetails
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, HostId, ReviewId
@@ -955,10 +957,10 @@ class DispatchTest(unittest.TestCase):
             prompt_failure["changed_surfaces"],
         )
         self.assertEqual("do-not-retry", prompt_failure["retry"])
-        self.assertIn(
-            f"snapshot revision {store.read_project_status().project_revision}",
-            (roots.work_root / "views" / "roadmap.html").read_text(),
-        )
+        map_path = roots.work_root / "views" / "map.html"
+        published_map = map_path.read_bytes()
+        self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
+        self.assertEqual(published_map, map_path.read_bytes())
 
         expect_dispatch_success(
             prepare_dispatch(
@@ -1169,10 +1171,10 @@ class DispatchTest(unittest.TestCase):
         reference = ready["prompt_reference"]
         assert isinstance(reference, dict)
         prompt = (roots.work_root / str(reference["selector"])).read_text()
-        self.assertIn(
-            f"snapshot revision {reference['accepted_revision']}",
-            (roots.work_root / "views" / "roadmap.html").read_text(),
-        )
+        map_path = roots.work_root / "views" / "map.html"
+        published_map = map_path.read_bytes()
+        self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
+        self.assertEqual(published_map, map_path.read_bytes())
         self.assertNotIn("Correction context:", prompt)
         verified = self.native_dispatch(
             project,
@@ -1417,6 +1419,9 @@ class DispatchTest(unittest.TestCase):
         database_failure = StorageError(StorageErrorCode.BUSY, "database failed", retryable=True)
         accept_reference = SQLiteWorkStore.accept_artifact_reference
         acceptance_calls = 0
+        self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
+        map_path = roots.work_root / "views" / "map.html"
+        before_map = map_path.read_bytes()
 
         def fail_reused_prompt_acceptance(
             selected_store: SQLiteWorkStore,
@@ -1431,13 +1436,21 @@ class DispatchTest(unittest.TestCase):
                 raise database_failure
             return accept_reference(selected_store, work_root, published, accepted_at, ownership)
 
-        with patch.object(
-            SQLiteWorkStore,
-            "accept_artifact_reference",
-            autospec=True,
-            side_effect=fail_reused_prompt_acceptance,
+        with (
+            patch.object(
+                SQLiteWorkStore,
+                "accept_artifact_reference",
+                autospec=True,
+                side_effect=fail_reused_prompt_acceptance,
+            ),
+            patch.object(sqlite_map, "read", wraps=sqlite_map.read) as map_reads,
         ):
             with_prior_effect = self.native_dispatch(project, roots, choice(action(), publish_review=True))
+            map_reads.assert_called_once()
+        after_map = map_path.read_bytes()
+        self.assertNotEqual(before_map, after_map)
+        self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
+        self.assertEqual(after_map, map_path.read_bytes())
         self.assertEqual("failed-after-publication", with_prior_effect["status"])
         self.assertEqual("do-not-retry", with_prior_effect["retry"])
         self.assertEqual(

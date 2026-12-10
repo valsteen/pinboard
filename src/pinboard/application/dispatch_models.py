@@ -20,6 +20,7 @@ from pinboard.application.artifact_publication import (
     publish_accepted_artifact,
 )
 from pinboard.application.artifacts import NewArtifact
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.domain import work_models
 from pinboard.domain.errors import (
@@ -182,16 +183,19 @@ type NativeLaunchEnvelope = CodexNativeLaunchEnvelope | ClaudeNativeLaunchEnvelo
 class PublishedAgentPrompt(str):
     reference: PromptReferenceView
     changed_surfaces: tuple[PublicationSurface, ...]
+    aggregate_scope: AggregateViewScope
 
     def __new__(
         cls,
         prompt: str,
         reference: PromptReferenceView,
         changed_surfaces: tuple[PublicationSurface, ...],
+        aggregate_scope: AggregateViewScope,
     ) -> Self:
         value = super().__new__(cls, prompt)
         value.reference = reference
         value.changed_surfaces = changed_surfaces
+        value.aggregate_scope = aggregate_scope
         return value
 
 
@@ -291,4 +295,6 @@ def publish_agent_prompt(
         accepted, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
     ):
         return accepted
-    return PublishedAgentPrompt(prompt, _reference_view(accepted), accepted_publication_surfaces(accepted))
+    return PublishedAgentPrompt(
+        prompt, _reference_view(accepted), accepted_publication_surfaces(accepted), accepted.aggregate_scope
+    )

@@ -20,7 +20,7 @@ from pinboard.adapters.files.errors import ArtifactError, FileIOError, ViewRefre
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
 from pinboard.adapters.files.root import ensure_git_exclude
 from pinboard.adapters.files.views import derive_expected_view_bytes, rebuild_facts
-from pinboard.adapters.generated_views import ComposedBoardReader
+from pinboard.adapters.generated_views import ComposedBoardReader, archive_attempt_views
 from pinboard.adapters.sqlite.database import initialize_database, open_database, reconcile_database_publication
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import InitReceipt, OpenMode
@@ -29,6 +29,7 @@ from pinboard.application import (
     candidate_snapshots,
     close_compatibility,
     history_archives,
+    hotspot_map,
     lifecycle_packages,
     ports,
     queries,
@@ -45,7 +46,6 @@ from pinboard.cli.errors import (
     ViewRefreshFailure,
 )
 from pinboard.cli.work_state_models import Diagnostic, Severity, ValidationDiagnosticCode, ValidationReport
-from pinboard.cli.work_views import archive_attempt_views
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
@@ -233,7 +233,17 @@ def validate_loaded_work_state(
         and (message := cancellation.receipt_failure(receipt)) is not None
     )
     view_root = work_root / "views"
-    expected_views = derive_expected_view_bytes(state, all_attempt_briefs, board_history, now=now)
+    try:
+        expected_views = derive_expected_view_bytes(state, all_attempt_briefs, board_history, now=now)
+    except hotspot_map.DeliveryReceiptDecodeError as error:
+        diagnostics.append(
+            _error_diagnostic(
+                ValidationDiagnosticCode.TRANSITION_RECEIPT_DAMAGED.value,
+                view_root / "map.html",
+                f"The map could not derive delivery chronology. {error}",
+            )
+        )
+        return ValidationReport(tuple(diagnostics))
     diagnostics.extend(
         _error_diagnostic(
             ValidationDiagnosticCode.TRANSITION_RECEIPT_DAMAGED.value,

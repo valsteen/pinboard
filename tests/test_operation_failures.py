@@ -17,6 +17,7 @@ from pinboard.application.artifact_publication import PublishedFailureDetails, v
 from pinboard.application.artifacts import WorkBriefIdentity
 from pinboard.application.dispatch import publish_dispatch_review, recheck_dispatch_authority
 from pinboard.application.dispatch_models import DispatchFailure
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.cli import cli_commands
 from pinboard.domain import authority_models, decision_models, work_models
 from pinboard.domain.errors import ChangedSurface, EffectDisposition, RetryDisposition
@@ -245,7 +246,9 @@ class OperationFailureTest(unittest.TestCase):
             ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE,
             ChangedSurface.LEDGER,
         )
-        failure = recheck_dispatch_authority(store, supplied, publication_surfaces, SQLITE_NOW)
+        failure = recheck_dispatch_authority(
+            store, supplied, publication_surfaces, AggregateViewScope.BOARD_AND_MAP, SQLITE_NOW
+        )
 
         self.assertIsInstance(failure, DispatchFailure)
         assert isinstance(failure, DispatchFailure)

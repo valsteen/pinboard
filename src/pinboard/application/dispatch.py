@@ -19,6 +19,7 @@ from pinboard.application.dispatch_models import (
     DispatchRejectionCode,
     DispatchResult,
 )
+from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
@@ -43,6 +44,7 @@ class SelectedDispatch:
 class AcceptedDispatchReview:
     reference: stored_state.EvidenceArtifactReference
     changed_surfaces: tuple[PublicationSurface, ...]
+    aggregate_scope: AggregateViewScope
 
 
 def _rediscover_dispatch_action(
@@ -174,7 +176,7 @@ def publish_dispatch_review(
     existing = _find_ready_review_reference(store, attempt_id, review_key_sha256)
     if existing is not None:
         if artifacts.read(existing) == candidate:
-            return AcceptedDispatchReview(existing, ())
+            return AcceptedDispatchReview(existing, (), AggregateViewScope.BOARD_ONLY)
         rejected_acceptance = publish_accepted_evidence(
             store,
             artifacts,
@@ -202,7 +204,7 @@ def publish_dispatch_review(
         return DispatchFailure(
             DispatchRejectionCode.REVIEW_COLLISION,
             f"Ready review already differs; later evidence is preserved at '{rejected.selector}'.",
-            PublishedFailureDetails(observed, (), changed_surfaces, ())
+            PublishedFailureDetails(observed, (), changed_surfaces, (), rejected_acceptance.aggregate_scope)
             if changed_surfaces
             else FailureDetails(
                 observed=observed,
@@ -231,13 +233,18 @@ def publish_dispatch_review(
             accepted_publication.message,
             accepted_publication.details,
         )
-    return AcceptedDispatchReview(accepted_publication.reference, accepted_publication_surfaces(accepted_publication))
+    return AcceptedDispatchReview(
+        accepted_publication.reference,
+        accepted_publication_surfaces(accepted_publication),
+        accepted_publication.aggregate_scope,
+    )
 
 
 def recheck_dispatch_authority(
     store: WorkStore,
     supplied: decision_models.DispatchAction,
-    review_publication_surfaces: tuple[PublicationSurface, ...],
+    publication_surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
     now: datetime,
 ) -> DispatchFailure | None:
     capability = supplied.capability
@@ -257,8 +264,8 @@ def recheck_dispatch_authority(
     return DispatchFailure(
         DispatchRejectionCode.ACTION_UNAVAILABLE,
         "Dispatch authority changed during prompt preparation.",
-        PublishedFailureDetails((), mismatches, review_publication_surfaces, ())
-        if review_publication_surfaces
+        PublishedFailureDetails((), mismatches, publication_surfaces, (), scope)
+        if publication_surfaces
         else FailureDetails(
             observed=(),
             mismatches=mismatches,

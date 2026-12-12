@@ -89,13 +89,15 @@ def assess(layout: Layout, budget: Budget, model: str) -> list[str]:
             skipped.append(record.run.display())
             continue
         try:
-            assess_run(record, directory, budget.window, model)
+            outcome = assess_run(record, directory, budget.window, model)
+            if model == oneshot.CODEX_JUDGE and isinstance(outcome, AssessmentFailure):
+                raise SystemExit(outcome.reason)
         finally:
             budget.release(projected)
     return skipped
 
 
-def assess_run(record: RunRecord, directory: Path, window: processes.Window, model: str) -> None:
+def assess_run(record: RunRecord, directory: Path, window: processes.Window, model: str) -> AssessmentOutcome:
     label = f"S{secrets.token_hex(4)}"
     directory.mkdir(parents=True)
     text = prompt(record, label)
@@ -129,11 +131,14 @@ def assess_run(record: RunRecord, directory: Path, window: processes.Window, mod
             raise processes.ProcessIncomplete(answer.stdout.encode(), b"", failure) from failure
         finally:
             _write_assessment(record, directory, model, answer.cost_usd, outcome)
+        return outcome
 
 
 def _write_assessment(
     record: RunRecord, directory: Path, model: str, cost_usd: float | None, outcome: AssessmentOutcome
 ) -> None:
+    if model == oneshot.CODEX_JUDGE and cost_usd is None:
+        oneshot.record_partial(directory, (directory / "raw.json").read_text())
     write_new(
         directory / "assessment.json",
         AssessmentRecord(

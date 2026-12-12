@@ -12,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Literal, Self, assert_never
 
+from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite import cancellation
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
@@ -40,6 +41,7 @@ from pinboard.adapters.sqlite.database import (
     open_database,
     require_one_changed_row,
     select_by_ids,
+    stale_write,
     translate_database_error,
 )
 from pinboard.adapters.sqlite.decision_reads import read_selected_decision_facts
@@ -48,6 +50,7 @@ from pinboard.adapters.sqlite.lifecycle import (
     insert_attempt,
     insert_definition_revision,
     persist_released_holds,
+    read_brief_definitions,
     read_current_definitions,
     read_held_attempt_ids,
     rebind_attempt,
@@ -80,6 +83,8 @@ from pinboard.application import (
     hotspot_map,
     query_models,
     stored_state,
+    work_brief_models,
+    work_briefs,
 )
 from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
 from pinboard.application.mutation_models import (
@@ -1544,7 +1549,19 @@ def accept_artifact_reference(
     """Accept and exactly reload one immutable artifact inside one write transaction."""
     with SQLiteWorkTransaction(database_path) as transaction:
         try:
-            result = write_artifact_reference(transaction.connection, work_root, published, accepted_at, ownership)
+            data = read_reference(work_root, published)
+            if published.kind == work_models.ArtifactKind.BRIEF:
+                brief = work_briefs.decode_canonical_accepted_brief(data)
+                if isinstance(brief, work_brief_models.WorkBrief) and brief.exclusions:
+                    owners = work_briefs.phasing_owners(brief)
+                    definitions = read_brief_definitions(
+                        transaction.connection, work_briefs.brief_definition_ids(brief, owners)
+                    )
+                    if (failure := work_briefs.check_brief_definitions(brief, owners, definitions)) is not None:
+                        return transaction._select(
+                            stale_write(f"Brief sources changed before acceptance. {failure.message}")
+                        )
+            result = write_artifact_reference(transaction.connection, published, accepted_at, ownership)
         except ArtifactError as error:
             match error.code:
                 case ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION:

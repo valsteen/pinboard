@@ -39,14 +39,21 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, 
 
 type CheckpointWorkBriefValue = (
     work_brief_models.WorkBrief
+    | work_brief_models.CompatibilityWorkBriefV4
     | work_brief_compatibility_models.HistoricalWorkBriefV3
     | work_brief_compatibility_models.HistoricalWorkBriefV2
 )
 type HistoricalWorkBriefValue = CheckpointWorkBriefValue | work_brief_models.SmallWorkBrief
 
 
+V4_RECOVERY = (
+    "pinboard-work-brief/v4 is read-only. Request a pinboard-work-brief/v5 starter from pinboard_brief_contract "
+    "(small starter for small items without checkpoints). Publish a fresh brief without inferring provenance. "
+    "For an unfinished attempt inspect pinboard_attempt_inspect, return a protected candidate for correction "
+    "if necessary, then use an available rebind or revised-brief resume and obtain fresh review."
+)
 _SMALL_BRIEF_SCHEMA = "pinboard-small-work-brief/v1"
-_SMALL_BRIEF_NOT_V4 = (
+_SMALL_BRIEF_NOT_STANDARD = (
     "The accepted brief is a pinboard-small-work-brief/v1 brief, which this operation does not take. "
     "Small items take no worker dispatch, brief review, checkpoint package or correction dispatch: the owning "
     "coordinator acquires attempt authority with its own identity, edits, submits for review and releases, then "
@@ -67,7 +74,7 @@ def publish_work_brief(
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):
-    if (failure := _validate_current_definition(store, brief)) is not None:
+    if (failure := validate_current_brief_definition(store, brief)) is not None:
         return failure
     if (failure := _validate_brief_route(store, brief)) is not None:
         return failure
@@ -125,10 +132,13 @@ def canonical_work_brief_bytes(
 
 
 def decode_accepted_brief(data: bytes) -> work_brief_models.AcceptedBrief:
-    """Decode either current brief record by its schema field; raises msgspec.DecodeError for invalid bytes."""
+    """Decode stored evidence including read-only v4. Invalid bytes raise msgspec.DecodeError."""
+    schema = _brief_schema(data)
+    if schema == "pinboard-work-brief/v4":
+        return msgspec.json.decode(data, type=work_brief_models.CompatibilityWorkBriefV4)
     return (
         msgspec.json.decode(data, type=work_brief_models.SmallWorkBrief)
-        if _brief_schema(data) == _SMALL_BRIEF_SCHEMA
+        if schema == _SMALL_BRIEF_SCHEMA
         else msgspec.json.decode(data, type=work_brief_models.WorkBrief)
     )
 
@@ -150,16 +160,21 @@ def decode_canonical_accepted_brief(
 
 
 def decode_canonical_work_brief(data: bytes) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBrief]:
-    """Decode at a v4-only entry, refusing a small brief there with the inline route it takes instead."""
+    """Decode a dispatchable standard brief and name the recovery path for other shapes."""
     brief = decode_canonical_accepted_brief(data)
     if isinstance(brief, work_brief_models.SmallWorkBrief):
-        return _invalid(_SMALL_BRIEF_NOT_V4)
+        return _invalid(_SMALL_BRIEF_NOT_STANDARD)
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _invalid(V4_RECOVERY)
     return brief
 
 
 def accepted_brief_checkpoint_id(brief: work_brief_models.AcceptedBrief) -> str:
     match brief:
-        case work_brief_models.WorkBrief(checkpoint=checkpoint):
+        case (
+            work_brief_models.WorkBrief(checkpoint=checkpoint)
+            | work_brief_models.CompatibilityWorkBriefV4(checkpoint=checkpoint)
+        ):
             return checkpoint.checkpoint_id
         case work_brief_models.SmallWorkBrief():
             return work_brief_models.SMALL_BRIEF_CHECKPOINT_ID
@@ -169,7 +184,10 @@ def accepted_brief_checkpoint_id(brief: work_brief_models.AcceptedBrief) -> str:
 
 def accepted_brief_checkpoint_title(brief: work_brief_models.AcceptedBrief) -> str:
     match brief:
-        case work_brief_models.WorkBrief(checkpoint=checkpoint):
+        case (
+            work_brief_models.WorkBrief(checkpoint=checkpoint)
+            | work_brief_models.CompatibilityWorkBriefV4(checkpoint=checkpoint)
+        ):
             return checkpoint.title
         case work_brief_models.SmallWorkBrief(title=title):
             return title
@@ -180,7 +198,10 @@ def accepted_brief_checkpoint_title(brief: work_brief_models.AcceptedBrief) -> s
 def accepted_brief_disposition(brief: work_brief_models.AcceptedBrief) -> work_brief_models.CheckpointDisposition:
     """Return the checkpoint disposition; a small brief's implicit checkpoint is always terminal."""
     match brief:
-        case work_brief_models.WorkBrief(checkpoint=checkpoint):
+        case (
+            work_brief_models.WorkBrief(checkpoint=checkpoint)
+            | work_brief_models.CompatibilityWorkBriefV4(checkpoint=checkpoint)
+        ):
             return checkpoint.disposition
         case work_brief_models.SmallWorkBrief():
             return work_brief_models.TerminalCheckpointDisposition()
@@ -229,7 +250,16 @@ def validate_definition_brief_agreement(
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     match brief:
+        case work_brief_models.CompatibilityWorkBriefV4():
+            return _invalid(V4_RECOVERY)
         case work_brief_models.WorkBrief():
+            for entry in brief.exclusions:
+                if isinstance(entry, work_brief_models.ItemNonScope) and (
+                    entry.position > len(definition.non_scope) or definition.non_scope[entry.position - 1] != entry.text
+                ):
+                    return _invalid(
+                        f"Copy exact non_scope text at 1-based position {entry.position} from the accepted item definition or correct that position."
+                    )
             return _validate_definition_work_brief_agreement(definition, brief)
         case work_brief_models.SmallWorkBrief():
             if (
@@ -309,12 +339,60 @@ def _validate_definition_work_brief_agreement(
     return None
 
 
-def _validate_current_definition(
+def validate_current_brief_definition(
     store: WorkStore,
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
-    selected = store.read_item_definition(WorkItemId(brief.item_id))
-    definition = selected.definition
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _invalid(V4_RECOVERY)
+    if isinstance(brief, work_brief_models.WorkBrief) and (owners := phasing_owners(brief)):
+        definitions = store.read_brief_definitions(brief_definition_ids(brief, owners))
+        return check_brief_definitions(brief, owners, definitions)
+    definition = store.read_item_definition(WorkItemId(brief.item_id)).definition
+    return check_current_scope(brief, definition)
+
+
+def phasing_owners(brief: work_brief_models.WorkBrief) -> tuple[work_brief_models.OwningItem, ...]:
+    return tuple(
+        entry.owner
+        for entry in brief.exclusions
+        if isinstance(entry, work_brief_models.CheckpointPhasing)
+        and isinstance(entry.owner, work_brief_models.OwningItem)
+    )
+
+
+def brief_definition_ids(
+    brief: work_brief_models.WorkBrief, owners: tuple[work_brief_models.OwningItem, ...]
+) -> tuple[WorkItemId, ...]:
+    return tuple(dict.fromkeys((WorkItemId(brief.item_id), *(WorkItemId(owner.item_id) for owner in owners))))
+
+
+def check_brief_definitions(
+    brief: work_brief_models.WorkBrief,
+    owners: tuple[work_brief_models.OwningItem, ...],
+    definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
+) -> work_brief_models.WorkBriefFailure | None:
+    for owner in owners:
+        selected = definitions.get(WorkItemId(owner.item_id))
+        if (
+            selected is None
+            or not isinstance(selected.definition, work_models.WorkItemDefinition)
+            or selected.revision != owner.accepted_scope.revision
+            or selected.digest != owner.accepted_scope.digest
+            or not any(
+                value.obligation_id == owner.obligation_id and value.statement == owner.statement
+                for value in selected.definition.obligations
+            )
+        ):
+            return _invalid(
+                f"Check '{owner.item_id}' with pinboard_item_status. A dropped or superseded item cannot carry checkpoint phasing. Read the current owner with pinboard_item_definition and copy its revision, digest and exact obligation '{owner.obligation_id}' statement."
+            )
+    return check_current_scope(brief, definitions.get(WorkItemId(brief.item_id)))
+
+
+def check_current_scope(
+    brief: work_brief_models.AcceptedBrief, definition: stored_state.ItemDefinitionRevision | None
+) -> work_brief_models.WorkBriefFailure | None:
     if (
         definition is None
         or not isinstance(definition.definition, work_models.WorkItemDefinition)
@@ -326,7 +404,7 @@ def _validate_current_definition(
 
 
 def takes_small_brief(route: work_models.RouteFacts | None) -> bool:
-    """Whether a definition with these recorded route facts takes the small brief rather than a v4 brief."""
+    """Whether a definition with these recorded route facts takes the small brief rather than a v5 brief."""
     return route is not None and route.size_class == work_models.SizeClass.SMALL and not route.declares_checkpoints
 
 
@@ -336,7 +414,7 @@ def _validate_brief_route(
 ) -> work_brief_models.WorkBriefFailure | None:
     """Require the small brief exactly for a recorded small item that declares no checkpoints.
 
-    Only new publication applies this gate, so retained accepted v4 briefs of earlier small attempts stay executable.
+    Executing an older standard brief requires a fresh publication on the current route.
     """
     selected = store.read_item_definition(WorkItemId(brief.item_id)).definition
     route = (
@@ -346,12 +424,14 @@ def _validate_brief_route(
     )
     qualifies = takes_small_brief(route)
     match brief:
+        case work_brief_models.CompatibilityWorkBriefV4():
+            return _invalid(V4_RECOVERY)
         case work_brief_models.WorkBrief():
             if qualifies:
                 return _invalid(
                     f"Item '{brief.item_id}' records size_class small and declares no checkpoints, so it takes a "
                     "pinboard-small-work-brief/v1 brief that its coordinator delivers inline. Request the small "
-                    "starter from pinboard_brief_contract and publish that brief instead of a v4 brief."
+                    "starter from pinboard_brief_contract and publish that brief instead of a v5 brief."
                 )
         case work_brief_models.SmallWorkBrief():
             if not qualifies:
@@ -364,7 +444,7 @@ def _validate_brief_route(
                 return _invalid(
                     f"Item '{brief.item_id}' cannot take a small brief: its current definition {observed}. A small "
                     "brief requires recorded size_class small and no declared checkpoints; publish a "
-                    "pinboard-work-brief/v4 brief with a local or cross-boundary checkpoint instead."
+                    "pinboard-work-brief/v5 brief with a local or cross-boundary checkpoint instead."
                 )
         case _ as unreachable:
             assert_never(unreachable)
@@ -374,11 +454,13 @@ def _validate_brief_route(
 def _validate_contract_reference_form(
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
-    """Require new v4 briefs to reference contracts by position; retained invariant-text briefs stay readable.
+    """Require new v5 briefs to reference contracts by position; retained invariant-text briefs stay readable.
 
     Only new publication applies this gate, so republishing retained invariant-text bytes is refused, not reused.
     """
     match brief:
+        case work_brief_models.CompatibilityWorkBriefV4():
+            return _invalid(V4_RECOVERY)
         case work_brief_models.SmallWorkBrief():
             return None
         case work_brief_models.WorkBrief(checkpoint=checkpoint, obligation_correspondence=correspondence):
@@ -413,7 +495,7 @@ def validate_executable_work_brief(
 ) -> work_brief_models.WorkBriefFailure | None:
     """Require the exact current definition, current brief schema, and selected checkout."""
 
-    if (failure := _validate_current_definition(store, brief)) is not None:
+    if (failure := validate_current_brief_definition(store, brief)) is not None:
         return failure
     if brief.checkout_selection != observed_checkout:
         return _invalid("The selected source checkout does not match the checkout recorded by the work brief.")
@@ -674,7 +756,8 @@ def decode_canonical_work_brief_review_needs_correction(
 
 
 def needs_correction_review_key(
-    brief: work_brief_models.WorkBrief, checkpoint: work_brief_models.CrossBoundaryCheckpoint
+    brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
+    checkpoint: work_brief_models.CrossBoundaryCheckpoint,
 ) -> str:
     brief_sha256 = hashlib.sha256(canonical_work_brief_bytes(brief)).hexdigest()
     checkpoint_sha256 = hashlib.sha256(canonical_checkpoint_bytes(checkpoint)).hexdigest()
@@ -764,9 +847,9 @@ def bind_source_plan_to_brief_bytes(
         schema = None if schema_raw is None else msgspec.json.decode(schema_raw, type=str)
     except msgspec.DecodeError as error:
         return _invalid(f"Cannot decode work brief JSON: {error}")
-    if schema != "pinboard-work-brief/v4":
+    if schema != "pinboard-work-brief/v5":
         return _invalid(
-            "source_plan binding applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+            "source_plan binding applies only to pinboard-work-brief/v5 briefs with a cross-boundary checkpoint; "
             "omit source_plan for small or local briefs."
         )
     checkpoint_raw = raw_brief.get("checkpoint")
@@ -799,12 +882,14 @@ def export_work_brief_draft(
     source_plan: BriefSourcePlan | None,
 ) -> work_brief_models.WorkBriefResult[tuple[bytes, int, str, tuple[work_brief_models.BriefDraftAuthorityChange, ...]]]:
     """Project accepted brief rev N into deterministic indented rev N+1 JSON without failing on unedited coverage."""
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _invalid(V4_RECOVERY)
     if source_plan is not None and not (
         isinstance(brief, work_brief_models.WorkBrief)
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
     ):
         return _invalid(
-            "source_plan refresh applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+            "source_plan refresh applies only to pinboard-work-brief/v5 briefs with a cross-boundary checkpoint; "
             "pass source_plan:null for local or small briefs."
         )
     raw_brief = msgspec.json.decode(canonical_work_brief_bytes(brief), type=dict[str, msgspec.Raw])
@@ -832,7 +917,7 @@ def read_accepted_brief(
     reader: ArtifactReader,
     brief_artifact_ref_id: ArtifactRefId,
 ) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedBriefRecord]:
-    """Resolve any exact accepted brief reference (v4 local, v4 cross-boundary, or small) and verify canonical bytes."""
+    """Resolve any exact accepted brief reference (local, cross-boundary, or small) and verify canonical bytes."""
     reference = store.read_artifact_reference_by_id(brief_artifact_ref_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return work_brief_models.WorkBriefFailure(
@@ -904,6 +989,8 @@ def publish_brief_review_needs_correction(
     selected = read_accepted_work_brief(store, reader, brief_artifact_ref_id)
     if isinstance(selected, work_brief_models.WorkBriefFailure):
         return selected
+    if isinstance(selected.brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _invalid(V4_RECOVERY)
     if (
         failure := validate_work_brief_review_needs_correction(review, selected.brief, selected.checkpoint)
     ) is not None:
@@ -944,7 +1031,7 @@ def read_brief_review_status(
 
 def validate_work_brief_review_needs_correction(
     review: work_brief_models.WorkBriefReviewNeedsCorrection,
-    brief: work_brief_models.WorkBrief,
+    brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
     checkpoint: work_brief_models.CrossBoundaryCheckpoint,
 ) -> work_brief_models.WorkBriefFailure | None:
     if review.attempt_id != brief.attempt_id or review.checkpoint_id != checkpoint.checkpoint_id:
@@ -1120,7 +1207,9 @@ def decode_canonical_completion_review_package(
 
 def validate_work_brief_review(
     review: work_brief_models.WorkBriefReview,
-    brief: work_brief_models.WorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3,
+    brief: work_brief_models.WorkBrief
+    | work_brief_models.CompatibilityWorkBriefV4
+    | work_brief_compatibility_models.HistoricalWorkBriefV3,
 ) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
     """Check exact ready-review facts; current callers separately require current briefs."""
     checkpoint = brief.checkpoint
@@ -1263,6 +1352,7 @@ def render_historical_work_brief_markdown(brief: HistoricalWorkBriefValue) -> by
             return _render_small_work_brief_markdown(brief)
         case (
             work_brief_models.WorkBrief()
+            | work_brief_models.CompatibilityWorkBriefV4()
             | work_brief_compatibility_models.HistoricalWorkBriefV3()
             | work_brief_compatibility_models.HistoricalWorkBriefV2()
         ):
@@ -1334,6 +1424,46 @@ def _checkpoint_disposition_markdown(disposition: work_brief_models.CheckpointDi
             assert_never(unreachable)
 
 
+def brief_limits(brief: HistoricalWorkBriefValue) -> str:
+    """Give both launch roles the same labelled view as the Markdown projection."""
+    if isinstance(brief, work_brief_models.SmallWorkBrief):
+        return ""
+    if not isinstance(brief, work_brief_models.WorkBrief):
+        historical: list[str] = []
+        _section(historical, "Historical non-goals (provenance unknown)", brief.non_goals)
+        return "\n".join(historical)
+    accepted: list[str] = []
+    phased: list[str] = []
+    for entry in brief.exclusions:
+        match entry:
+            case work_brief_models.ItemNonScope(position=position, text=text):
+                accepted.append(f"non_scope[{position}] — {text}")
+            case work_brief_models.CheckpointPhasing(owner=owner):
+                match owner:
+                    case work_brief_models.RemainingWork(remaining_work=text):
+                        phased.append(f"Continue checkpoint — {text}")
+                    case work_brief_models.OwningItem():
+                        phased.append(
+                            f"{owner.item_id} revision {owner.accepted_scope.revision}, {owner.obligation_id} — {owner.statement}"
+                        )
+                    case _ as unreachable:
+                        assert_never(unreachable)
+            case _ as unreachable:
+                assert_never(unreachable)
+    lines: list[str] = []
+    _section(lines, "Human-accepted non-scope", tuple(accepted))
+    _section(lines, "Checkpoint phasing", tuple(phased))
+    _section(
+        lines,
+        "Coordinator write limits (no human scope authority)",
+        tuple(
+            f"{boundary.surface} — {boundary.reason} Bounded read-only inspection is permitted."
+            for boundary in brief.edit_boundaries
+        ),
+    )
+    return "\n".join(lines)
+
+
 def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
     checkpoint = brief.checkpoint
     lines = [
@@ -1355,7 +1485,7 @@ def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
     _section(lines, "Scope", brief.scope)
     _section(lines, "Bootstrap", brief.bootstrap)
     _section(lines, "Compatibility", brief.compatibility)
-    _section(lines, "Non-goals", brief.non_goals)
+    lines.append(brief_limits(brief))
     lines.extend(("## Product decision and provenance", "", brief.product_decision_and_provenance, ""))
     lines.extend(("## Testing strategy", "", brief.testing_strategy, ""))
     if not isinstance(brief, work_brief_compatibility_models.HistoricalWorkBriefV2):
@@ -1438,7 +1568,10 @@ def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
         f"- `{value.deferral_id}` — {value.reason} Reopen when: {value.reopen_when}" for value in checkpoint.deferrals
     )
     match brief:
-        case work_brief_models.WorkBrief(checkpoint=current_checkpoint):
+        case (
+            work_brief_models.WorkBrief(checkpoint=current_checkpoint)
+            | work_brief_models.CompatibilityWorkBriefV4(checkpoint=current_checkpoint)
+        ):
             lines.extend(_checkpoint_disposition_markdown(current_checkpoint.disposition))
         case (
             work_brief_compatibility_models.HistoricalWorkBriefV3(remaining_work=remaining_work)

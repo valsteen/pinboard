@@ -65,6 +65,7 @@ from pinboard.application.candidate_identity import (
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
+    V4_RECOVERY,
     accepted_brief_disposition,
     canonical_checkpoint_bytes,
     canonical_checkpoint_review_package_bytes,
@@ -75,6 +76,7 @@ from pinboard.application.work_briefs import (
     decode_canonical_accepted_brief,
     decode_canonical_work_brief_review,
     ready_review_key_sha256,
+    validate_current_brief_definition,
     validate_work_brief_review,
 )
 from pinboard.domain import decision_models, history, work_models
@@ -482,12 +484,14 @@ class _CheckpointContext:
 def _read_current_attempt_brief(
     artifacts: ArtifactRepository,
     context: query_models.NonterminalAttemptContextFacts,
-) -> DecisionResult[work_brief_models.AcceptedBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+) -> DecisionResult[work_brief_models.CurrentBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read verified accepted bytes and compare the brief with current attempt facts."""
 
     brief = decode_canonical_accepted_brief(artifacts.read(context.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _unchanged(f"The accepted brief is invalid: {brief.message}", candidate=None)
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _unchanged(V4_RECOVERY, candidate=None)
     if (
         brief.attempt_id,
         brief.item_id,
@@ -1415,6 +1419,8 @@ def _refresh_base(
     if isinstance(checked, DecisionFailure):
         return checked
     branch, observed_commit = checked
+    if (failure := validate_current_brief_definition(store, brief)) is not None:
+        return _unchanged(failure.message, candidate=candidate)
     refreshed_brief = msgspec.structs.replace(
         brief, artifact_revision=brief.artifact_revision + 1, base_revision=value.new_base_revision
     )

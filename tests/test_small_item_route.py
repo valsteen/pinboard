@@ -24,6 +24,7 @@ from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_native_tool
 from tests.support import SQLITE_DEFINITION, SQLITE_DIGEST, SQLITE_NOW, complete_sqlite_state, initialize_store
+from tests.support import test_definition as fixture_definition
 from tests.test_proposals import proposal
 from tests.work_brief_support import work_a_brief
 
@@ -166,12 +167,12 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 brief = self.json_object(_fill(starter["starter"], facts))
                 self.json_object(self.json_array(brief["scope"])[0])["obligations"] = ["visible-fix", "kept-check"]
 
-                v4 = await raw(
+                standard = await raw(
                     mcp_server.BRIEF_PUBLISH_TOOL,
-                    {"brief": msgspec.to_builtins(replace_small_with_v4(brief))},
+                    {"brief": msgspec.to_builtins(replace_small_with_standard(brief))},
                 )
-                self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (v4["status"], v4["code"]), v4)
-                self.assertIn("pinboard-small-work-brief/v1", str(v4["message"]))
+                self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (standard["status"], standard["code"]), standard)
+                self.assertIn("pinboard-small-work-brief/v1", str(standard["message"]))
                 missing = await raw(
                     mcp_server.BRIEF_PUBLISH_TOOL,
                     {
@@ -406,13 +407,13 @@ class SmallItemRouteTest(CheckpointPackageSupport):
         self.assertEqual((), projected.checkpoint_packages)
 
 
-def replace_small_with_v4(brief: JsonDict) -> JsonDict:
-    """A v4 local brief carrying the same identity, which a qualifying small item must refuse."""
+def replace_small_with_standard(brief: JsonDict) -> JsonDict:
+    """A v5 local brief carrying the same identity, which a qualifying small item must refuse."""
     scope = brief["accepted_scope"]
     assert isinstance(scope, dict)
     revision = scope["revision"]
     return {
-        "schema": "pinboard-work-brief/v4",
+        "schema": "pinboard-work-brief/v5",
         **{
             key: brief[key]
             for key in (
@@ -434,7 +435,8 @@ def replace_small_with_v4(brief: JsonDict) -> JsonDict:
         "scope": ["Rewrite product.txt."],
         "bootstrap": [],
         "compatibility": [],
-        "non_goals": [],
+        "exclusions": [],
+        "edit_boundaries": [],
         "checkpoint": {
             "boundary": "local",
             "checkpoint_id": "delivery",
@@ -509,12 +511,18 @@ class SmallBriefRecordTest(CheckpointPackageSupport):
     def test_retained_v4_brief_bytes_are_unchanged_through_the_accepted_union(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             brief = work_a_brief(Path(directory))
-        data = work_briefs.canonical_work_brief_bytes(brief)
+        raw = self.json_object(msgspec.to_builtins(brief))
+        raw["schema"] = "pinboard-work-brief/v4"
+        raw["non_goals"] = ["No listener changes"]
+        del raw["edit_boundaries"], raw["exclusions"]
+        data = msgspec.json.encode(raw, order="sorted") + b"\n"
         decoded = work_briefs.decode_canonical_accepted_brief(data)
-        self.assertEqual(brief, decoded)
-        assert isinstance(decoded, work_brief_models.WorkBrief)
+        assert isinstance(decoded, work_brief_models.CompatibilityWorkBriefV4)
         self.assertEqual(data, work_briefs.canonical_work_brief_bytes(decoded))
-        self.assertEqual(brief, work_briefs.decode_canonical_historical_work_brief(data))
+        self.assertEqual(decoded, work_briefs.decode_canonical_historical_work_brief(data))
+        self.assertIn(b"No listener changes", work_briefs.render_work_brief_markdown(decoded))
+        self.assertIsInstance(work_briefs.decode_canonical_work_brief(data), work_brief_models.WorkBriefFailure)
+        self.assertIsInstance(work_briefs.decode_work_brief_identity(data), work_briefs.WorkBriefIdentity)
 
     def test_attempt_view_renders_outcome_scope_exclusions_and_check(self) -> None:
         brief = small_work_a_brief(SQLITE_DIGEST)
@@ -611,13 +619,15 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
     def test_route_gate_requires_the_small_brief_exactly_for_small_single_checkpoint_items(self) -> None:
         small = small_work_a_brief(SQLITE_DIGEST)
         with tempfile.TemporaryDirectory() as directory:
-            v4 = replace_struct(work_a_brief(Path(directory)), checkout_selection=work_models.CheckoutSelection.MAIN)
+            standard = replace_struct(
+                work_a_brief(Path(directory)), checkout_selection=work_models.CheckoutSelection.MAIN
+            )
         refused = (
             ("unclassified", replace(SQLITE_DEFINITION, route_facts=None), small),
             ("standard", self.route(work_models.SizeClass.STANDARD, checkpoints=False), small),
             ("campaign", self.route(work_models.SizeClass.CAMPAIGN, checkpoints=False), small),
             ("small with checkpoints", self.route(work_models.SizeClass.SMALL, checkpoints=True), small),
-            ("qualifying v4", self.route(work_models.SizeClass.SMALL, checkpoints=False), v4),
+            ("qualifying standard", self.route(work_models.SizeClass.SMALL, checkpoints=False), standard),
         )
         for label, definition, brief in refused:
             with self.subTest(label):
@@ -625,13 +635,52 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
                 self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (result["status"], result["code"]), result)
                 self.assertTrue(unchanged)
                 expected = (
-                    "pinboard-work-brief/v4"
+                    "pinboard-work-brief/v5"
                     if isinstance(brief, work_brief_models.SmallWorkBrief)
                     else "pinboard-small-work-brief/v1"
                 )
                 self.assertIn(expected, str(result["message"]))
         accepted, _ = self.published(self.route(work_models.SizeClass.SMALL, checkpoints=False), small)
         self.assertEqual("committed", accepted["status"], accepted)
+
+    def test_exclusions_bind_to_the_exact_definition_and_another_items_obligation(self) -> None:
+        definition = replace(SQLITE_DEFINITION, non_scope=("Exclude remote uploads.",))
+        with tempfile.TemporaryDirectory() as directory:
+            brief = work_a_brief(Path(directory))
+        other, digest = fixture_definition(WorkItemId("work-c"))
+        obligation = other.obligations[0]
+        owner = work_brief_models.OwningItem(
+            "work-c", work_brief_models.AcceptedScope(1, digest), obligation.obligation_id, obligation.statement
+        )
+        exclusion = work_brief_models.ItemNonScope(1, definition.non_scope[0])
+        boundary = work_brief_models.EditBoundary(
+            "storage", "Check the existing subscription first.", "bounded-read-only"
+        )
+        scoped = replace_struct(
+            brief,
+            exclusions=(exclusion, work_brief_models.CheckpointPhasing(owner)),
+            edit_boundaries=(boundary,),
+            checkpoint=replace_struct(brief.checkpoint, disposition=work_brief_models.TerminalCheckpointDisposition()),
+        )
+        published, _ = self.published(definition, scoped)
+        self.assertEqual("committed", published["status"], published)
+        rendered = work_briefs.render_work_brief_markdown(scoped).decode()
+        for value in (exclusion.text, owner.statement, boundary.surface, boundary.reason):
+            self.assertIn(value, rendered)
+        for invalid in (
+            replace_struct(exclusion, position=2),
+            replace_struct(exclusion, text="Exclude live updates."),
+            work_brief_models.CheckpointPhasing(replace_struct(owner, item_id="missing")),
+            work_brief_models.CheckpointPhasing(
+                replace_struct(owner, accepted_scope=work_brief_models.AcceptedScope(2, digest))
+            ),
+            work_brief_models.CheckpointPhasing(replace_struct(owner, statement="A different task.")),
+            work_brief_models.CheckpointPhasing(replace_struct(owner, obligation_id="missing")),
+        ):
+            with self.subTest(invalid=invalid):
+                refused, unchanged = self.published(definition, replace_struct(scoped, exclusions=(invalid,)))
+                self.assertEqual("rejected", refused["status"], refused)
+                self.assertTrue(unchanged)
 
     def test_publication_requires_every_accepted_obligation_discharged_exactly_once(self) -> None:
         qualifying = self.route(work_models.SizeClass.SMALL, checkpoints=False)

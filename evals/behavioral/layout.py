@@ -90,7 +90,12 @@ class Layout:
 
     def codex_accounting(self) -> Iterator[tuple[Path, CodexAccounting]]:
         for path in sorted(
-            [*(self.root / "runs").glob("*/*/accounting.json"), *(self.root / "probes").glob("*/accounting.json")]
+            [
+                *(self.root / "runs").glob("*/*/accounting.json"),
+                *(self.root / "probes").glob("*/accounting.json"),
+                *(self.root / "scores").glob("*/accounting.json"),
+                *(self.root / "assessments").glob("*/*/accounting.json"),
+            ]
         ):
             yield path, msgspec.json.decode(path.read_bytes(), type=CodexAccounting)
 

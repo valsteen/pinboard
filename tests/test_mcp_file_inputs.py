@@ -78,6 +78,9 @@ class McpFileInputsTest(CheckpointPackageSupport):
             fixture.brief,
             artifact_revision=fixture.brief.artifact_revision + 1,
             product_decision_and_provenance="Exact complete selected input. " * 6000,
+            edit_boundaries=(
+                work_brief_models.EditBoundary("storage", "Existing events may suffice.", "bounded-read-only"),
+            ),
         )
         selected = fixture.work / "selected-brief.json"
         raw = json.dumps(msgspec.to_builtins(brief), indent=4).encode()

@@ -145,12 +145,27 @@ class _ProposalInputSchema(Projection, frozen=True):
     definitions: _ProposalDefinitions = msgspec.field(name="$defs")
 
 
-class _SchemaDefinition(Projection, frozen=True):
-    """Any advertised definition; only its name is consumed."""
+type StandardSchema = Literal["pinboard-work-brief/v4", "pinboard-work-brief/v5"]
+
+
+class _BriefTag(Projection, frozen=True):
+    enum: tuple[StandardSchema]
+
+
+class _BriefProperties(Projection, frozen=True):
+    schema: _BriefTag
+
+
+class _BriefSchema(Projection, frozen=True):
+    properties: _BriefProperties
+
+
+class _BriefDefinitions(Projection, frozen=True):
+    standard: _BriefSchema = msgspec.field(name="WorkBrief")
 
 
 class _BriefPublishInputSchema(Projection, frozen=True):
-    definitions: dict[str, _SchemaDefinition] = msgspec.field(name="$defs")
+    definitions: _BriefDefinitions = msgspec.field(name="$defs")
 
 
 class PreparationStart(Request, frozen=True):
@@ -240,12 +255,14 @@ class Brief(Request, frozen=True):
     checkpoint: Checkpoint
     compatibility: list[str]
     item_id: str
-    non_goals: list[str]
+    non_goals: tuple[()] | msgspec.UnsetType
+    exclusions: tuple[()] | msgspec.UnsetType
+    edit_boundaries: tuple[()] | msgspec.UnsetType
     obligation_correspondence: list[Correspondence]
     outcome: str
     owner_task_id: str
     product_decision_and_provenance: str
-    schema: Literal["pinboard-work-brief/v4"]
+    schema: StandardSchema
     scope: list[str]
     supported_production_roots: list[str]
     testing_strategy: str
@@ -323,6 +340,16 @@ class SubmitPayload(Request, frozen=True):
     candidate: str
 
 
+class HumanDecision(Request, frozen=True):
+    kind: Literal["human-decision"]
+    question: str
+
+
+class PausePayload(Request, frozen=True):
+    reason: str
+    unblocker: HumanDecision
+
+
 class ReasonPayload(Request, frozen=True):
     reason: str
 
@@ -353,7 +380,7 @@ class ProjectTransition(Request, frozen=True):
     project_root: str
     work_root: str
     receipt: Receipt
-    payload: ReasonPayload | ReviewedCompletion
+    payload: PausePayload | ReasonPayload | ReviewedCompletion
     actor_task_id: str
     actor_host_id: str
 
@@ -582,6 +609,7 @@ class BoardClient:
     window: processes.Window
     proposal_format: Literal["pinboard-proposal/v2", "pinboard-proposal/v4", "pinboard-proposal/v6"]
     small_brief: bool
+    standard_schema: StandardSchema
 
     async def call[T: Projection](self, tool: str, arguments: Request, projection: type[T]) -> T:
         with anyio.fail_after(self.window.timeout(300)):
@@ -610,7 +638,7 @@ async def connect(launcher: Path, log: Path, window: processes.Window) -> AsyncG
             async with stdio_client(parameters, errlog=errlog) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 yield BoardClient(
-                    session, operation_window, await proposal_format(session), await small_brief_format(session)
+                    session, operation_window, await proposal_format(session), *await brief_formats(session)
                 )
     except OSError as error:
         raise SeedFailure(f"the evaluated launcher could not serve MCP: {error}") from error
@@ -631,7 +659,7 @@ async def proposal_format(
     return schema.definitions.proposal.properties.schema.enum[0]
 
 
-async def small_brief_format(session: ClientSession) -> bool:
+async def brief_formats(session: ClientSession) -> tuple[bool, StandardSchema]:
     """Whether the evaluated revision's brief publication advertises the small brief, before any effect."""
     tools = await session.list_tools()
     publish_tool = next((tool for tool in tools.tools if tool.name == "pinboard_brief_publish"), None)
@@ -641,7 +669,7 @@ async def small_brief_format(session: ClientSession) -> bool:
         schema = msgspec.convert(publish_tool.input_schema, type=_BriefPublishInputSchema)
     except (msgspec.ValidationError, ValueError) as error:
         raise SeedFailure(f"the advertised brief publication schema is unsupported: {error}") from error
-    return "SmallWorkBrief" in schema.definitions
+    return "SmallWorkBrief" in publish_tool.input_schema["$defs"], schema.definitions.standard.properties.schema.enum[0]
 
 
 def require(status: str, accepted: tuple[str, ...], what: str) -> None:

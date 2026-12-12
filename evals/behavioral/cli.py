@@ -49,6 +49,7 @@ from evals.behavioral.records import (
     RegisteredScenario,
     Scored,
     ScorerInput,
+    ScoringFailure,
     write_new,
 )
 from evals.behavioral.scenarios import RegisteredSet, declared_exercise, exercise_path, load_set
@@ -129,6 +130,7 @@ class Score:
 
 @dataclass(frozen=True)
 class Assess:
+    model: str
     out: Path
     cap_usd: float
 
@@ -332,6 +334,9 @@ def parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     scoring_parser.add_argument("--model", type=scorer_model, default=scoring.SCORER_MODEL)
 
     assessing = commands.add_parser("assess", help="assess whether Codex final replies carry the substance")
+    assessing.add_argument(
+        "--model", choices=(substance.ASSESSOR_MODEL, oneshot.CODEX_JUDGE), default=substance.ASSESSOR_MODEL
+    )
     assessing.add_argument("--out", type=Path, required=True)
     assessing.add_argument("--cap-usd", type=float, required=True)
 
@@ -470,6 +475,8 @@ def scorer_model(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("model must be non-empty")
     try:
+        if value.startswith("gpt-") and value != oneshot.CODEX_JUDGE:
+            raise argparse.ArgumentTypeError("unsupported Codex judge")
         oneshot.is_agy_model(value)
     except agy_driver.AgyUnavailableError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
@@ -489,7 +496,7 @@ def decode(arguments: Sequence[str]) -> Command:  # noqa: C901, PLR0912
         case "score":
             return Score(options.out, options.cap_usd, options.scores_per_run, tuple(options.variant), options.model)
         case "assess":
-            return Assess(options.out, options.cap_usd)
+            return Assess(options.model, options.out, options.cap_usd)
         case "compare":
             return Compare(
                 options.out, options.scenario_set, options.baseline, options.candidate, frozenset(options.changed_tool)
@@ -698,7 +705,7 @@ def dispatch(command: Command) -> int:  # noqa: C901, PLR0912
                 substance.assess(
                     Layout(c.out),
                     spend.Budget(Layout(c.out), c.cap_usd, processes.Window(None), False),
-                    substance.ASSESSOR_MODEL,
+                    c.model,
                 )
             )
             print(substance.summarize(Layout(c.out)), end="")
@@ -971,6 +978,8 @@ def score(command: Score) -> list[str]:
                 skipped.append(source.run.display())
                 break
             print(f"scored {source.run.display()}: {type(outcome).__name__}")
+            if command.model == oneshot.CODEX_JUDGE and isinstance(outcome, ScoringFailure):
+                raise SystemExit(outcome.reason)
     return skipped
 
 

@@ -54,6 +54,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         if legacy:
             payload = msgspec.to_builtins(brief)
             assert isinstance(payload, dict)
+            payload["non_goals"] = payload.pop("exclusions")
+            del payload["edit_boundaries"]
             payload["schema"] = "pinboard-work-brief/v2"
             checkpoint = payload["checkpoint"]
             assert isinstance(checkpoint, dict)
@@ -397,6 +399,87 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             if str(value.item_id) == "work-a"
         )
         self.assertEqual((before.next_action, before.notes), (after.next_action, after.notes))
+
+    def test_v4_protected_review_recovers_by_return_and_rebind_without_changing_old_bytes(self) -> None:
+        def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
+            raw = self.json_object(msgspec.to_builtins(brief))
+            del raw["edit_boundaries"], raw["exclusions"]
+            raw.update(schema="pinboard-work-brief/v4", non_goals=["Old note"])
+            return msgspec.json.encode(raw, order="sorted") + b"\n"
+
+        with patch("tests.checkpoint_support.canonical_work_brief_bytes", side_effect=old_bytes):
+            fixture = self.native_fixture(
+                self.checkpoint_fixture(review_condition="missing", candidate_form="current-head")
+            )
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+
+        def inspect() -> JsonObject:
+            return fixture.call_advertised_tool(
+                mcp_server.ATTEMPT_INSPECT_TOOL, roots | {"attempt_id": "work-a-1", "reconciliation": None}
+            )
+
+        first = inspect()
+        self.assertEqual("ok", first["status"], first)
+        old = self.json_object(first["accepted_brief"])
+        path = fixture.work / str(old["selector"])
+        evidence = path.read_bytes()
+        self.assertEqual(evidence, old_bytes(fixture.brief))
+        before = fixture.store.validated_snapshot()
+        for tool, arguments in (
+            (mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.json.decode(evidence)}),
+            (mcp_server.BRIEF_PUBLISH_FILE_TOOL, roots | {"brief_path": str(path), "brief_sha256": old["sha256"]}),
+        ):
+            rejected = fixture.call_native_tool(tool, arguments)
+            self.assertEqual("rejected", rejected["status"], rejected)
+            self.assertIn("pinboard-work-brief/v5", str(rejected["message"]))
+        refresh = self.transition_result(
+            fixture,
+            self.project_action(fixture, "refresh-base:work-a-1"),
+            {
+                "new_base_revision": "e" * 40,
+                "candidate": fixture.candidate_revision,
+                "prior_candidate_review_ref_id": 999999,
+            },
+        )
+        self.assertEqual("rejected", refresh["status"], refresh)
+        self.assertIn("pinboard-work-brief/v4", str(refresh["message"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertIn("return-for-correction", str(self.json_object(first["continuation"])["next_operation"]))
+        status = fixture.call_advertised_tool(
+            mcp_server.BRIEF_REVIEW_TOOL,
+            {"request": roots | {"operation": "status", "brief_artifact_ref_id": old["artifact_ref_id"]}},
+        )
+        self.assertEqual(old["sha256"], status["accepted_brief_sha256"], status)
+        refused = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
+        self.assertEqual("rejected", refused["status"], refused)
+        self.assertFalse(refused["state_changed"])
+        self.assertIn("pinboard-work-brief/v4", str(refused["message"]))
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Rebuild scope references."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        self.assertIn("rebind", str(self.json_object(inspect()["continuation"])["next_operation"]))
+        current = replace_struct(fixture.brief, artifact_revision=2)
+        published = fixture.call_advertised_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(current)}
+        )
+        self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])
+        rebound = self.transition_result(
+            fixture,
+            self.project_action(fixture, "rebind-attempt:work-a-1"),
+            {
+                "branch": current.branch,
+                "base_revision": current.base_revision,
+                "brief_artifact_ref_id": reference["artifact_ref_id"],
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertEqual(reference["artifact_ref_id"], self.json_object(inspect()["accepted_brief"])["artifact_ref_id"])
+        self.assertEqual(evidence, path.read_bytes())
+        SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
 
     def test_active_rebind_carries_no_pause_reason(self) -> None:
         fixture = self.native_fixture(self.active_fixture())

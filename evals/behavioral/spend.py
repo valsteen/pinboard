@@ -107,7 +107,12 @@ def items(layout: Layout) -> list[Item]:
             cost, unknown = probe.cost_usd or 0.0, probe.cost_usd is None
         recorded.append(Item(Category.PROBE, probe.name, cost, unknown))
     for file, accounting in accounting_records.items():
-        category = Category.CODEX_AGENT_RUN if file.relative_to(layout.root).parts[0] == "runs" else Category.PROBE
+        category = {
+            "runs": Category.CODEX_AGENT_RUN,
+            "probes": Category.PROBE,
+            "scores": Category.SCORER,
+            "assessments": Category.SUBSTANCE_ASSESSMENT,
+        }[file.relative_to(layout.root).parts[0]]
         recorded.append(
             Item(category, file.parent.name, accounting.main_known_cost_usd, not accounting.main_usage_complete)
         )

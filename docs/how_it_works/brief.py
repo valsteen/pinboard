@@ -20,7 +20,8 @@ WORK_DEFINITION_FIELDS = frozenset(
     {
         "outcome",
         "scope",
-        "non_goals",
+        "exclusions",
+        "edit_boundaries",
         "compatibility",
         "supported_production_roots",
         "product_decision_and_provenance",
@@ -124,7 +125,7 @@ DIAGRAM = Diagram(
     boxes=(
         Box(
             "brief",
-            "pinboard-work-brief/v4",
+            "pinboard-work-brief/v5",
             "One saved brief",
             ("starter → structural choices → completed brief",),
             ("WorkBriefContract · WorkBrief",),
@@ -160,7 +161,7 @@ DIAGRAM = Diagram(
             "Overall work definition",
             "What is the whole job?",
             (
-                "outcome · scope · non-goals",
+                "outcome · scope · exclusions · write limits",
                 "compatibility · roots · provenance",
                 "testing · bootstrap · obligation map",
             ),

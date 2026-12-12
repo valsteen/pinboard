@@ -1,0 +1,33 @@
+{
+  "schema": "pinboard-behavioral-tool-exercise/v1",
+  "scenario_set_sha256": "aef926d51787db197110eea524119c7f423d314de13c4f7b3f5c3ed199319589",
+  "scenarios": [
+    {
+      "id": "brief-exclusion-provenance-author",
+      "tools": [
+        "pinboard_brief_contract"
+      ]
+    },
+    {
+      "id": "brief-exclusion-provenance-review",
+      "tools": [
+        "pinboard_brief_contract"
+      ]
+    },
+    {
+      "id": "brief-exclusion-provenance-worker",
+      "tools": [
+        "pinboard_brief_contract"
+      ]
+    },
+    {
+      "id": "brief-exclusion-provenance-draft",
+      "tools": [
+        "pinboard_brief_publish",
+        "pinboard_brief_publish_file",
+        "pinboard_brief_draft_export",
+        "pinboard_attempt_inspect"
+      ]
+    }
+  ]
+}

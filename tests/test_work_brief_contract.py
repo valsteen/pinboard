@@ -176,7 +176,7 @@ class WorkBriefContractTest(unittest.TestCase):
             local,
             bootstrap=(),
             compatibility=(),
-            non_goals=(),
+            exclusions=(),
             checkpoint=msgspec.structs.replace(
                 local_checkpoint,
                 architecture_impact=work_brief_models.NoArchitectureImpact("No architecture change."),
@@ -193,7 +193,7 @@ class WorkBriefContractTest(unittest.TestCase):
             cross_boundary,
             bootstrap=(),
             compatibility=(),
-            non_goals=(),
+            exclusions=(),
             checkpoint=msgspec.structs.replace(
                 cross_checkpoint,
                 architecture_impact=work_brief_models.NoArchitectureImpact("No architecture change."),

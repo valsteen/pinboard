@@ -1133,7 +1133,15 @@ class McpDeadlineTest(unittest.IsolatedAsyncioTestCase):
                             "$defs": {"Proposal": {"properties": {"schema": {"enum": ["pinboard-proposal/v6"]}}}}
                         },
                     ),
-                    Tool(name="pinboard_brief_publish", input_schema={"$defs": {"SmallWorkBrief": {}}}),
+                    Tool(
+                        name="pinboard_brief_publish",
+                        input_schema={
+                            "$defs": {
+                                "WorkBrief": {"properties": {"schema": {"enum": ["pinboard-work-brief/v5"]}}},
+                                "SmallWorkBrief": {},
+                            }
+                        },
+                    ),
                 ]
             )
         )

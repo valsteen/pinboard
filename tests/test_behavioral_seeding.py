@@ -128,6 +128,52 @@ class ToolResultTest(unittest.TestCase):
 
 
 class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_brief_formats_come_from_the_export_before_any_effect(self) -> None:
+        for version in ("pinboard-work-brief/v4", "pinboard-work-brief/v5", "unsupported"):
+            session = MagicMock(spec=ClientSession)
+            session.list_tools = AsyncMock(
+                return_value=ListToolsResult(
+                    tools=[
+                        Tool(
+                            name="pinboard_brief_publish",
+                            input_schema={
+                                "$defs": {
+                                    "WorkBrief": {"properties": {"schema": {"enum": [version]}}},
+                                    "SmallWorkBrief": {},
+                                }
+                            },
+                        )
+                    ]
+                )
+            )
+            if version == "unsupported":
+                with self.assertRaises(SeedFailure):
+                    await board.brief_formats(session)
+            else:
+                small, schema = await board.brief_formats(session)
+                self.assertTrue(small)
+                self.assertEqual(version, schema)
+                brief = seeding.local_brief(
+                    "sample",
+                    "title",
+                    "criterion",
+                    "scope",
+                    board.TerminalDisposition(),
+                    "base",
+                    "owner",
+                    board.Definition(
+                        1,
+                        "a" * 64,
+                        board.ClassifiedDefinitionFacts(board.RouteFacts("standard", "none", "none", False)),
+                    ),
+                    schema,
+                )
+                wire = msgspec.to_builtins(brief)
+                assert isinstance(wire, dict)
+                self.assertEqual(version, wire["schema"])
+                self.assertEqual(version.endswith("/v5"), "edit_boundaries" in wire)
+            session.call_tool.assert_not_called()
+
     async def test_proposal_format_is_selected_from_metadata_before_any_effect(self) -> None:
         for version in ("pinboard-proposal/v2", "pinboard-proposal/v6", "unsupported"):
             session = MagicMock(spec=ClientSession)
@@ -151,7 +197,10 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
                 selected = await board.proposal_format(session)
                 self.assertEqual(version, selected)
                 seeder = seeding.Seeder(
-                    board.BoardClient(session, Window(None), selected, False), Path("project"), Path("work"), "owner"
+                    board.BoardClient(session, Window(None), selected, False, "pinboard-work-brief/v4"),
+                    Path("project"),
+                    Path("work"),
+                    "owner",
                 )
                 await seeder.propose(
                     "item",
@@ -207,7 +256,7 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
 
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-            yield board.BoardClient(session, window, "pinboard-proposal/v6", True)
+            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5")
 
         with patch.object(board, "connect", connected):
             observed = await board.overview(
@@ -244,7 +293,7 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
 
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-            yield board.BoardClient(session, window, "pinboard-proposal/v6", True)
+            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5")
 
         with patch.object(board, "connect", connected):
             observed = await board.item_states(
@@ -287,7 +336,7 @@ class SeededReviewTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temporary, patch.object(seeding, "head", return_value="d" * 40):
             root = Path(temporary)
             fixture = seeding.Seeder(
-                board.BoardClient(session, Window(None), "pinboard-proposal/v6", True),
+                board.BoardClient(session, Window(None), "pinboard-proposal/v6", True, "pinboard-work-brief/v5"),
                 root / "project",
                 root / "board",
                 "fixture-owner",
@@ -386,7 +435,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             project = committed_project(Path(temporary), window)
             seeder = seeding.Seeder(
-                board.BoardClient(session, window, "pinboard-proposal/v6", True),
+                board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"),
                 project,
                 project / ".pinboard",
                 "owner",
@@ -424,7 +473,9 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
 
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-            yield board.BoardClient(MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True)
+            yield board.BoardClient(
+                MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"
+            )
 
         async def seed(seeder: seeding.Seeder) -> None:
             seeded_content.append(seeder.work_root)
@@ -469,7 +520,9 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
 
             @asynccontextmanager
             async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-                yield board.BoardClient(MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True)
+                yield board.BoardClient(
+                    MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"
+                )
 
             async def states(*arguments: Path | tuple[str, ...] | Window) -> list[tuple[str, str]]:
                 self.assertEqual(("exit-status",), arguments[4])

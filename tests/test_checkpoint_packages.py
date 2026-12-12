@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import msgspec
@@ -55,18 +56,22 @@ from tests.support import SQLITE_NOW, JsonObject, JsonValue
 
 
 class CheckpointPackageTest(CheckpointPackageSupport):
-    def historical_package_fixture(self, original: bool) -> AcceptedPackageFixture:
+    def historical_package_fixture(self, version: Literal[2, 3, 4]) -> AcceptedPackageFixture:
+        original = version == 2
         fixture = self.accepted_package_fixture()
         current = fixture.brief
         payload = msgspec.to_builtins(current)
         assert isinstance(payload, dict)
-        payload["schema"] = "pinboard-work-brief/v2" if original else "pinboard-work-brief/v3"
+        payload["non_goals"] = payload.pop("exclusions")
+        del payload["edit_boundaries"]
+        payload["schema"] = f"pinboard-work-brief/v{version}"
         payload["artifact_revision"] = 2
         checkpoint = payload["checkpoint"]
         assert isinstance(checkpoint, dict)
-        disposition = checkpoint.pop("disposition")
-        assert isinstance(disposition, dict)
-        payload["remaining_work"] = disposition["remaining_work"]
+        if version != 4:
+            disposition = checkpoint.pop("disposition")
+            assert isinstance(disposition, dict)
+            payload["remaining_work"] = disposition["remaining_work"]
         if original:
             del payload["checkout_selection"]
             del payload["obligation_correspondence"]
@@ -74,7 +79,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         retained = work_briefs.decode_canonical_historical_work_brief(brief_bytes)
         assert not isinstance(retained, (work_brief_models.WorkBriefFailure, work_brief_models.SmallWorkBrief))
         retained_checkpoint = retained.checkpoint
-        assert isinstance(retained_checkpoint, work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint)
+        assert isinstance(
+            retained_checkpoint,
+            (
+                work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint,
+                work_brief_models.CrossBoundaryCheckpoint,
+            ),
+        )
         checkpoint_sha256 = hashlib.sha256(work_briefs.canonical_checkpoint_bytes(retained_checkpoint)).hexdigest()
         authority_sha256 = hashlib.sha256(
             work_briefs.canonical_reviewed_authority_set_bytes(retained_checkpoint.reviewed_authorities)
@@ -171,12 +182,19 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         return fixture
 
-    def test_retained_v3_brief_keeps_cross_boundary_package_provenance(self) -> None:
-        fixture = self.historical_package_fixture(False)
-        self.run_json_cli(*fixture.common, "validate")
+    def test_v3_and_v4_briefs_keep_cross_boundary_package_provenance(self) -> None:
+        for version in (3, 4):
+            with self.subTest(version=version):
+                fixture = self.historical_package_fixture(version)
+                package = self.package(fixture)
+                brief = fixture.work / package.accepted_brief.selector
+                original = brief.read_bytes()
+                self.run_json_cli(*fixture.common, "validate")
+                self.run_json_cli(*fixture.common, "export")
+                self.assertEqual(original, brief.read_bytes())
 
     def test_original_ready_review_facts_validate_and_export_without_current_readiness(self) -> None:
-        fixture = self.historical_package_fixture(True)
+        fixture = self.historical_package_fixture(2)
         self.run_json_cli(*fixture.common, "validate")
         self.run_json_cli(*fixture.common, "export")
         package = self.package(fixture)

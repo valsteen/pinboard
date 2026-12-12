@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import assert_never
 
+import msgspec
+
 from evals.behavioral import processes
 from evals.behavioral.board import (
     SEEDED_AT,
@@ -45,6 +47,7 @@ from evals.behavioral.board import (
     NoInitiativesIntent,
     NoRelatedDisposition,
     Obligation,
+    PausePayload,
     PreparationStart,
     ProjectActions,
     ProjectTransition,
@@ -63,6 +66,7 @@ from evals.behavioral.board import (
     SmallBrief,
     SmallBriefPublish,
     SmallScopeEntry,
+    StandardSchema,
     Status,
     SubmitPayload,
     TerminalDisposition,
@@ -207,14 +211,24 @@ class Seeder:
             Definition,
         )
         # A revision that advertises the small brief requires it exactly for recorded small items without
-        # checkpoints and refuses a v4 brief for them; the small brief's one implicit checkpoint is terminal.
+        # checkpoints and refuses a standard brief for them; the small brief's one implicit checkpoint is terminal.
         takes_small_brief = self.board.small_brief and definition.takes_small_brief()
         match disposition:
             case TerminalDisposition() | ContinueDisposition() if not takes_small_brief:
                 request: BriefPublish | SmallBriefPublish = BriefPublish(
                     project_root=str(worktree),
                     work_root=str(self.work_root),
-                    brief=local_brief(item, title, criterion, scope, disposition, base, self.owner, definition),
+                    brief=local_brief(
+                        item,
+                        title,
+                        criterion,
+                        scope,
+                        disposition,
+                        base,
+                        self.owner,
+                        definition,
+                        self.board.standard_schema,
+                    ),
                 )
             case TerminalDisposition():
                 request = SmallBriefPublish(
@@ -400,7 +414,7 @@ class Seeder:
         require(recorded.status, ("recorded",), f"record-ready {item}")
 
     async def project_transition(
-        self, kind: str, subject: str, payload: ReasonPayload | ReviewedCompletion, root: Path
+        self, kind: str, subject: str, payload: PausePayload | ReasonPayload | ReviewedCompletion, root: Path
     ) -> None:
         action = ActionId(kind=kind, subject=subject)
         actions = await self.board.call(
@@ -494,6 +508,7 @@ def local_brief(
     base: str,
     owner: str,
     definition: Definition,
+    schema: StandardSchema,
 ) -> Brief:
     basis = AuthorizationBasis(item_id=item, kind="accepted-scope", scope_revision=definition.definition_revision)
     return Brief(
@@ -517,14 +532,16 @@ def local_brief(
         ),
         compatibility=[],
         item_id=item,
-        non_goals=[],
+        non_goals=() if schema == "pinboard-work-brief/v4" else msgspec.UNSET,
+        exclusions=() if schema == "pinboard-work-brief/v5" else msgspec.UNSET,
+        edit_boundaries=() if schema == "pinboard-work-brief/v5" else msgspec.UNSET,
         obligation_correspondence=[
             Correspondence(obligation_id="outcome", target=CorrespondenceTarget(kind="criterion", number=1))
         ],
         outcome=criterion,
         owner_task_id=owner,
         product_decision_and_provenance="Requested by the maintainer in conversation",
-        schema="pinboard-work-brief/v4",
+        schema=schema,
         scope=[scope],
         supported_production_roots=["tally.sh", "docs/usage.md"],
         testing_strategy="Run ./test.sh",

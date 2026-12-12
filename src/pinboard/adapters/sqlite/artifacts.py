@@ -1,18 +1,15 @@
 """Read and accept artifact records on a supplied connection.
 
-Artifact acceptance verifies the supplied filesystem reference; no other
-operation reads files. This module never commits, rolls back, closes the
+The transaction owner verifies the filesystem reference before acceptance. This module never commits, rolls back, closes the
 connection, calls callbacks, or obtains time. Expected stale CAS writes return a
 ``DecisionFailure``; SQLite and persisted-invariant failures remain exceptional.
 """
 
 import sqlite3
 from datetime import datetime
-from pathlib import Path
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import verify_reference
 from pinboard.adapters.sqlite.artifact_ownership import accept_ownership, attach_ownership
 from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -280,14 +277,12 @@ def accept_checkpoint_artifact(
 
 def accept_artifact_reference(
     connection: sqlite3.Connection,
-    work_root: Path,
     published: ArtifactRef,
     accepted_at: datetime,
     ownership: artifact_identity.Ownership | None,
 ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
     """Accept one verified reference; the caller owns transaction and readback."""
 
-    verify_reference(work_root, published)
     existing = _read_accepted_artifact(connection, published)
     if existing is not None:
         if (

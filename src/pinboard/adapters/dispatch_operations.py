@@ -70,6 +70,8 @@ from pinboard.application.dispatch_models import DispatchFailure as ApplicationD
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore, WorkStoreError
 from pinboard.application.work_briefs import (
+    V4_RECOVERY,
+    brief_limits,
     canonical_checkpoint_bytes,
     canonical_correction_source_review_bytes,
     canonical_reviewed_authority_set_bytes,
@@ -709,12 +711,13 @@ def _canonical_prompt(
     work_root: Path,
     attempt_path: Path,
     accepted_brief_bytes: bytes,
-    attempt_id: str,
+    brief: work_brief_models.WorkBrief,
     checkpoint_id: str,
     environment: DispatchEnvironment,
     choice: DispatchPreparationChoice,
     current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
 ) -> str:
+    attempt_id = brief.attempt_id
     permissions = ", ".join(sorted(permission.value for permission in environment.permissions)) or "none"
     result_path = work_root / "attempts" / attempt_id / "result.md"
     blocker_path = work_root / "attempts" / attempt_id / "blocker.md"
@@ -749,6 +752,7 @@ def _canonical_prompt(
         "----- BEGIN CANONICAL PINBOARD BRIEF -----\n"
         f"{brief_text}"
         "----- END CANONICAL PINBOARD BRIEF -----\n\n"
+        f"{brief_limits(brief)}\n"
         f"{_amendments_context(current_amendments)}"
         f"{correction_context}"
         "Execution environment declaration:\n"
@@ -1623,6 +1627,8 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
         brief = decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
     except ArtifactError as error:
         return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, str(error), None)
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, V4_RECOVERY, None)
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_INVALID,
@@ -2073,7 +2079,7 @@ def _render_dispatch_prompt(
         work_root,
         attempt_path,
         accepted_brief_bytes,
-        brief.attempt_id,
+        brief,
         checkpoint,
         environment,
         choice,

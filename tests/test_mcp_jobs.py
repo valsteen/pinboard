@@ -978,6 +978,10 @@ class McpJobsTest(CheckpointPackageSupport):
                 self.assertIn(str(fixture.work / str(reference["selector"])), prompt)
                 self.assertIn(str(reference["sha256"]), prompt)
                 self.assertIn(work_briefs.canonical_work_brief_bytes(fixture.brief).decode(), published_prompt)
+                self.assertIn(
+                    work_briefs.brief_limits(fixture.brief),
+                    published_prompt.split("----- END CANONICAL PINBOARD BRIEF -----")[1],
+                )
                 round_ = self.json_object(outcome["review_round"])
                 if "correction" in kind:
                     self.assertEqual("candidate-a", round_["candidate_revision"])

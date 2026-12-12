@@ -77,7 +77,7 @@ def example_work_brief() -> work_brief_models.WorkBrief:
         ),
     )
     return work_brief_models.WorkBrief(
-        schema="pinboard-work-brief/v4",
+        schema="pinboard-work-brief/v5",
         artifact_revision=1,
         attempt_id="make-canonical-briefs-typed-json-1",
         item_id="make-canonical-briefs-typed-json",
@@ -93,7 +93,8 @@ def example_work_brief() -> work_brief_models.WorkBrief:
         scope=("Publish and dispatch strict JSON.", "Generate read-only Markdown."),
         bootstrap=("The installed v1 command launches this bridge attempt.",),
         compatibility=("Do not retain a v1 reader.",),
-        non_goals=("Do not change lifecycle legality.",),
+        exclusions=(),
+        edit_boundaries=(),
         checkpoint=checkpoint,
         checkout_selection=work_models.CheckoutSelection.MAIN,
         obligation_correspondence=(

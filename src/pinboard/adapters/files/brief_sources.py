@@ -11,7 +11,7 @@ from pinboard.application.brief_source_models import (
     BriefSourceResult,
     SelectedBriefSource,
 )
-from pinboard.application.brief_sources import select_brief_source_bytes
+from pinboard.application.brief_sources import AbsentBriefSource, observe_brief_source_bytes, select_brief_source_bytes
 
 
 def select_checkout_brief_source(
@@ -38,6 +38,16 @@ def select_base_brief_source(
     require_utf8: bool,
 ) -> BriefSourceResult[SelectedBriefSource]:
     """Select reviewed authority bytes from the accepted base revision."""
+    selected = observe_base_brief_source(source_checkout_root, base_revision, selector, require_utf8)
+    return selected.failure if isinstance(selected, AbsentBriefSource) else selected
+
+
+def observe_base_brief_source(
+    source_checkout_root: Path,
+    base_revision: str,
+    selector: AuthoritySelector,
+    require_utf8: bool,
+) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource:
     try:
         raw = root.read_commit_file(source_checkout_root, base_revision, selector.relative_path.as_posix())
     except (RootError, OSError) as error:
@@ -45,4 +55,11 @@ def select_base_brief_source(
             BriefSourceErrorCode.SOURCE_UNREADABLE,
             f"Cannot read authority '{selector.relative_path}' at accepted base '{base_revision}': {error}",
         )
-    return select_brief_source_bytes(selector, raw, require_utf8)
+    if raw is None:
+        return AbsentBriefSource(
+            BriefSourceFailure(
+                BriefSourceErrorCode.SOURCE_UNREADABLE,
+                f"Authority '{selector.relative_path}' is absent at accepted base '{base_revision}'.",
+            )
+        )
+    return observe_brief_source_bytes(selector, raw, require_utf8)

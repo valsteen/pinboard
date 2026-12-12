@@ -278,14 +278,21 @@ def _git_bytes(cwd: Path, *arguments: str, unavailable_message: str) -> bytes:
 
 
 def _git_bytes_env(cwd: Path, env: dict[str, str] | None, *arguments: str, unavailable_message: str) -> bytes:
+    return _checked_git_bytes(_run_git_bytes(cwd, env, *arguments), unavailable_message)
+
+
+def _run_git_bytes(cwd: Path, env: dict[str, str] | None, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
-    result = subprocess.run(
+    return subprocess.run(
         ["git", *arguments],
         cwd=cwd,
         env=env,
         capture_output=True,
         check=False,
     )
+
+
+def _checked_git_bytes(result: subprocess.CompletedProcess[bytes], unavailable_message: str) -> bytes:
     if result.returncode != 0:
         raise RootError(
             RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE,
@@ -294,15 +301,18 @@ def _git_bytes_env(cwd: Path, env: dict[str, str] | None, *arguments: str, unava
     return result.stdout
 
 
-def read_commit_file(cwd: Path, revision: str, relative_path: str) -> bytes:
-    """Read exact authority bytes from the accepted Git commit tree."""
-    return _git_bytes(
-        cwd,
-        "show",
-        "--no-ext-diff",
-        f"{revision}:{relative_path}",
-        unavailable_message=f"Cannot read '{relative_path}' at accepted base '{revision}'.",
-    )
+def read_commit_file(cwd: Path, revision: str, relative_path: str) -> bytes | None:
+    """Read one blob. Only an explicit absent path returns None. Other Git failures raise RootError."""
+    # Git accepts a raw object ID even when it is absent in a shallow clone.
+    # Force it to resolve both the commit and its tree before diagnosing the path.
+    tree = f"{revision}^{{commit}}^{{tree}}"
+    result = _run_git_bytes(cwd, {**os.environ, "LC_ALL": "C"}, "cat-file", "blob", f"{tree}:{relative_path}")
+    if result.returncode == 128 and result.stderr in (
+        f"fatal: path '{relative_path}' exists on disk, but not in '{tree}'\n".encode(),
+        f"fatal: path '{relative_path}' does not exist in '{tree}'\n".encode(),
+    ):
+        return None
+    return _checked_git_bytes(result, f"Cannot read '{relative_path}' at accepted base '{revision}'.")
 
 
 def read_deleted_candidate_paths(cwd: Path, base_revision: str, relative_paths: tuple[str, ...]) -> frozenset[str]:

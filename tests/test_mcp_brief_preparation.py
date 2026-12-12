@@ -332,6 +332,7 @@ class McpBriefPreparationTest(unittest.TestCase):
             {"authority_id": "second", "selector": "second.md", "families": ["contract"]},
         ]
         planned = brief_sources.plan_brief_sources(
+            None,
             lambda selector, require_utf8: mcp_reads.select_checkout_brief_source(self.project, selector, require_utf8),
             msgspec.convert(manifest, type=brief_source_models.BriefSourceManifest),
             24_000,
@@ -396,6 +397,7 @@ class McpBriefPreparationTest(unittest.TestCase):
             sources.append({"authority_id": f"source-{index}", "selector": name, "families": ["contract"]})
         manifest: dict[str, contracts.JsonValue] = {"schema": "pinboard-brief-sources/v1", "sources": sources}
         complete = brief_sources.plan_brief_sources(
+            None,
             lambda selector, require_utf8: mcp_reads.select_checkout_brief_source(self.project, selector, require_utf8),
             msgspec.convert(manifest, type=brief_source_models.BriefSourceManifest),
             brief_sources.MAX_PRESENTED_BATCH_BYTES,
@@ -576,11 +578,12 @@ class McpBriefPreparationTest(unittest.TestCase):
         original = mcp_reads.brief_sources.plan_brief_sources
 
         def cancel_after_plan(
+            revision: str | None,
             select_source: brief_sources.BriefSourceSelector,
             manifest: brief_source_models.BriefSourceManifest,
             max_batch_bytes: int,
         ) -> brief_source_models.BriefSourceResult[brief_source_models.BriefSourcePlan]:
-            plan = original(select_source, manifest, max_batch_bytes)
+            plan = original(revision, select_source, manifest, max_batch_bytes)
             token.cancel()
             return plan
 

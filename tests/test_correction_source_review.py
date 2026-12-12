@@ -53,6 +53,8 @@ from tests.native_support import native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 from tests.work_brief_support import ready_review, work_a_brief
 
+EXTERNAL_AUTHORITY = "# Architecture\n\n## Contract\n\nChanged outside the attempt.\n"
+
 
 class CorrectionSourceReviewTest(CheckpointPackageSupport):
     def test_brief_entry_refuses_an_owner_no_runtime_can_issue(self) -> None:
@@ -125,7 +127,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         *,
         review_condition: Literal["ready", "missing", "malformed", "stale", "wrong-owner"] = "ready",
         test_baseline: str = "assert True\n",
-        drifted_authority: bool = False,
+        base_authority: str | None = None,
     ) -> CheckpointFixture:
         """Return the fixture candidate for correction on an accepted base that already holds the test file.
 
@@ -133,11 +135,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         difference from the pin is external drift rather than the returned candidate's own edit.
         """
 
-        drift = (("architecture.md", "# Architecture\n\n## Contract\n\nChanged outside the attempt.\n"),)
+        drift = () if base_authority is None else (("architecture.md", base_authority),)
         fixture = self.native_fixture(
             self.checkpoint_fixture(
                 review_condition=review_condition,
-                base_files=(("tests/test_only.py", test_baseline), *(drift if drifted_authority else ())),
+                base_files=(("tests/test_only.py", test_baseline), *drift),
             )
         )
         payload = fixture.work / "bootstrap-return.json"
@@ -186,6 +188,9 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         authorities: list[work_brief_models.ReviewedAuthority] = []
         for authority in checkpoint.reviewed_authorities:
+            if not (fixture.project / authority_selector(authority.selector).relative_path).exists():
+                authorities.append(authority)
+                continue
             selected = select_checkout_brief_source(fixture.project, authority_selector(authority.selector), True)
             assert not isinstance(selected, BriefSourceFailure)
             authorities.append(
@@ -456,6 +461,144 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         decoded = msgspec.json.decode(persisted[0], type=work_brief_models.ReusedCoverageCorrectionReview)
         self.assertEqual(persisted[0], work_briefs.canonical_correction_source_review_bytes(decoded))
 
+    def test_correction_authority_matrix(self) -> None:
+        # Activation has its preparation fixture in test_first_worker_dispatch_recovery, ordinary/reviewed
+        # dispatch in test_dispatch and a rebound return in cross_base_replacement_recovery.
+        for drift in (False, True):
+            for kind in ("correction", "reuse-correction", "candidate-correction"):
+                with self.subTest(base_drift=drift, kind=kind):
+                    fixture = self.correction_fixture(base_authority=EXTERNAL_AUTHORITY if drift else None)
+                    text = "Typed JSON is canonical." if drift else "Candidate edit."
+                    (fixture.project / "architecture.md").write_text(f"# Architecture\n\n## Contract\n\n{text}\n")
+                    history, choice = self.submit_and_return(fixture, "matrix", committed=True)
+                    self.json_object(choice["brief_review"])["contract_review"] = json.loads(
+                        ready_review(fixture.brief)
+                    )
+                    if kind == "candidate-correction":
+                        choice = self.current_candidate_choice(fixture, history, choice)
+                    elif kind == "reuse-correction":
+                        choice = self.reuse_choice(fixture, choice)
+                    result = self.dispatch_native(fixture, choice)
+                    if drift and kind == "reuse-correction":
+                        self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", result["code"], result)
+                        self.assertEqual(
+                            [
+                                {
+                                    "field": "reviewed_authorities.architecture.reviewed_sha256",
+                                    "expected": hashlib.sha256(
+                                        b"## Contract\n\nTyped JSON is canonical.\n"
+                                    ).hexdigest(),
+                                    "observed": hashlib.sha256(
+                                        b"## Contract\n\nChanged outside the attempt.\n"
+                                    ).hexdigest(),
+                                }
+                            ],
+                            result["mismatches"],
+                        )
+                    else:
+                        self.assertEqual("ready", result["status"], result)
+
+    def test_ambiguous_base_requires_full_correction_despite_restored_candidate_text(self) -> None:
+        fixture = self.correction_fixture(base_authority=EXTERNAL_AUTHORITY * 2)
+        (fixture.project / "architecture.md").write_text("# Architecture\n\n## Contract\n\nTyped JSON is canonical.\n")
+        _, choice = self.submit_and_return(fixture, "restored", committed=True)
+        reuse = self.dispatch_native(fixture, self.reuse_choice(fixture, choice))
+        self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", reuse["code"], reuse)
+        self.assertIn("not unique", str(reuse))
+        self.assertEqual("unchanged", reuse["effect"])
+        full = self.dispatch_native(fixture, choice)
+        self.assertEqual("ready", full["status"], full)
+
+    def test_historical_return_in_shallow_clone_cannot_reuse_an_unavailable_base(self) -> None:
+        fixture = self.native_fixture(self.checkpoint_fixture(committed_context=True))
+        snapshot = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
+        assert snapshot is not None
+        reason = "Repair the historical working tree."
+        fixture.payload.write_text(json.dumps({"reason": reason}), encoding="utf-8")
+        receipt = self.transition_json(
+            fixture, self.project_action(fixture, "return-for-correction:work-a-1"), fixture.payload
+        )
+        history = receipt["history_id"]
+        assert isinstance(history, int)
+        shallow = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        test_dispatch.DispatchTest().run_git(shallow, "clone", "--depth=1", fixture.project.as_uri(), ".")
+        (shallow / "tracked.txt").write_bytes((fixture.project / "tracked.txt").read_bytes())
+        self.assertIsNone(root.resolve_local_ref_revision(shallow, fixture.brief.base_revision))
+        self.assertEqual(root.read_working_tree_candidate(fixture.project), root.read_working_tree_candidate(shallow))
+        fixture = dataclasses.replace(fixture, project=shallow)
+        full = self.correction_choice(fixture, "shallow", snapshot.reference, history, reason)
+        before = sorted((fixture.work / "artifacts").rglob("*"))
+        context = fixture.call_native_tool(
+            server.CORRECTION_CONTEXT_TOOL,
+            {
+                "project_root": str(shallow),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "correction_history_id": history,
+            },
+        )
+        reuse = self.dispatch_native(fixture, self.reuse_choice(fixture, full))
+        self.assertFalse(context["reuse_eligible"], context)
+        self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", reuse["code"], reuse)
+        self.assertIn(fixture.brief.base_revision, str(reuse["observed"]))
+        self.assertEqual("unchanged", reuse["effect"])
+        self.assertEqual(before, sorted((fixture.work / "artifacts").rglob("*")))
+        assessed = self.dispatch_native(fixture, full)
+        self.assertEqual("ready", assessed["status"], assessed)
+
+    def test_missing_heading_allows_structural_reuse_only_after_successful_base_read(self) -> None:
+        fixture = self.correction_fixture(base_authority="# Architecture\n")
+        (fixture.project / "architecture.md").write_text("# Architecture\n\n## Contract\n\nTyped JSON is canonical.\n")
+        _, choice = self.submit_and_return(fixture, "added-heading", committed=True)
+        request = self.reuse_choice(fixture, choice)
+        for cause in (OSError("cannot read Git blob"), b"\xff"):
+            with self.subTest(cause=cause), patch.object(root, "read_commit_file", side_effect=[cause]):
+                refused = self.dispatch_native(fixture, request)
+                self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", refused["code"], refused)
+                self.assertEqual("unchanged", refused["effect"])
+        accepted = self.dispatch_native(fixture, request)
+        self.assertEqual("ready", accepted["status"], accepted)
+
+    def test_reuse_reports_changed_pin_alongside_tracked_removal(self) -> None:
+        def two_authorities(project: Path) -> work_brief_models.WorkBrief:
+            brief = work_a_brief(project)
+            checkpoint = brief.checkpoint
+            assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+            removed = work_brief_models.ReviewedAuthority(
+                "tracked", "tracked.txt", hashlib.sha256(b"base\n").hexdigest(), ("contract",)
+            )
+            return msgspec.structs.replace(
+                brief,
+                checkpoint=msgspec.structs.replace(
+                    checkpoint,
+                    reviewed_authorities=(*checkpoint.reviewed_authorities, removed),
+                    coverage=(
+                        *checkpoint.coverage,
+                        msgspec.structs.replace(checkpoint.coverage[0], authority_id="tracked"),
+                    ),
+                ),
+            )
+
+        with patch("tests.checkpoint_support.work_a_brief", two_authorities):
+            fixture = self.correction_fixture(base_authority=EXTERNAL_AUTHORITY)
+        (fixture.project / "tracked.txt").unlink()
+        _, choice = self.submit_and_return(fixture, "mixed", committed=True)
+        reuse = self.dispatch_native(fixture, self.reuse_choice(fixture, choice))
+        self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", reuse["code"], reuse)
+        self.assertIn(
+            {"field": "removed_authority_selectors", "value": "tracked.txt"}, self.json_array(reuse["observed"])
+        )
+        self.assertEqual(
+            [
+                {
+                    "field": "reviewed_authorities.architecture.reviewed_sha256",
+                    "expected": hashlib.sha256(b"## Contract\n\nTyped JSON is canonical.\n").hexdigest(),
+                    "observed": hashlib.sha256(b"## Contract\n\nChanged outside the attempt.\n").hexdigest(),
+                }
+            ],
+            reuse["mismatches"],
+        )
+
     def test_reuse_correction_accepts_the_returned_candidates_own_source_edit(self) -> None:
         fixture = self.correction_fixture()
         source = fixture.project / "architecture.md"
@@ -523,7 +666,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         for review_condition in review_conditions:
             with self.subTest(review_condition=review_condition):
                 fixture = self.correction_fixture(
-                    review_condition=review_condition, drifted_authority=review_condition == "ready"
+                    review_condition=review_condition,
+                    base_authority=EXTERNAL_AUTHORITY if review_condition == "ready" else None,
                 )
                 history_id, full = self.submit_and_return(fixture, review_condition, committed=True)
                 choice = self.reuse_choice(fixture, full)
@@ -757,7 +901,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
     def test_cross_base_replacement_reviews_rebased_candidate_and_preserves_history(self) -> None:
         self.fixed_native_time()
-        for candidate_form in ("commit", "working-tree"):
+        for candidate_form in ("commit", "working-tree", "masked-drift", "ambiguous"):
             with self.subTest(candidate_form=candidate_form):
                 self.cross_base_replacement_recovery(candidate_form, prior_review=True)
 
@@ -767,45 +911,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.fixed_native_time()
         self.cross_base_replacement_recovery("commit", prior_review=False)
 
-    def cross_base_replacement_recovery(self, candidate_form: str, *, prior_review: bool) -> None:  # noqa: PLR0915 - one native persisted cross-base journey
-        fixture = self.correction_fixture()
-        old_base = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=fixture.project, check=True, capture_output=True, text=True
-        ).stdout.strip()
-        (fixture.project / "tests" / "test_only.py").write_text("assert 'original'\n", encoding="utf-8")
-        original = self.commit_all(fixture.project, "original candidate")
-        lease = self.native_attempt_acquire(fixture, "original-worker")
-        submitted = self.transition_result(
-            fixture,
-            self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease),
-            {"candidate": original},
-        )
-        self.assertEqual("committed", submitted["status"], submitted)
-        attempt_root = fixture.work / "attempts" / "work-a-1"
-        original_verdict: JsonObject | None = None
-        original_review_evidence: tuple[Path, bytes] | None = None
-        if prior_review:
-            original_review = self.record_commissioned_review(fixture, original, "original-reviewer")
-            original_review_reference = self.json_object(original_review["candidate_review"])
-            original_review_path = fixture.work / str(original_review_reference["selector"])
-            original_review_evidence = (original_review_path, original_review_path.read_bytes())
-            original_verdict = self.json_object(json.loads(original_review_evidence[1]))
-        else:
-            (attempt_root / "review.md").unlink()
-        original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
-        assert original_context is not None
-        original_snapshot = (fixture.work / original_context.reference.selector).read_bytes()
-        returned = self.transition_result(
-            fixture,
-            self.project_action(fixture, "return-for-correction:work-a-1"),
-            {"reason": "Reassess the candidate on its new accepted base."},
-        )
-        history_id = returned["history_id"]
-        assert isinstance(history_id, int)
+    def rebase_returned_candidate(
+        self, fixture: CheckpointFixture, old_base: str, original: str, candidate_form: str
+    ) -> tuple[str, str]:
         subprocess.run(
             ["git", "switch", "-c", "new-base", old_base], cwd=fixture.project, check=True, capture_output=True
         )
         (fixture.project / "tracked.txt").write_text("new base\n", encoding="utf-8")
+        if candidate_form in ("masked-drift", "ambiguous"):
+            external = "# Architecture\n\n## Contract\n\nExternal change.\n"
+            (fixture.project / "architecture.md").write_text(external * (2 if candidate_form == "ambiguous" else 1))
         new_base = self.commit_all(fixture.project, "new accepted base")
         subprocess.run(["git", "switch", fixture.brief.branch], cwd=fixture.project, check=True, capture_output=True)
         rebase_environment = os.environ.copy()
@@ -838,6 +953,51 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         ).stdout.strip()
         self.assertNotEqual(original, rebased)
         self.assertNotEqual(fixture.brief.base_revision, new_base)
+        if candidate_form in ("masked-drift", "ambiguous"):
+            (fixture.project / "architecture.md").write_text(
+                "# Architecture\n\n## Contract\n\nTyped JSON is canonical.\n"
+            )
+            rebased = self.commit_all(fixture.project, "restore old authority in candidate")
+        return new_base, rebased
+
+    def cross_base_replacement_recovery(self, candidate_form: str, *, prior_review: bool) -> None:  # noqa: PLR0915 - one native persisted cross-base journey
+        fixture = self.correction_fixture()
+        old_base = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=fixture.project, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        (fixture.project / "tests" / "test_only.py").write_text("assert 'original'\n", encoding="utf-8")
+        if candidate_form not in ("masked-drift", "ambiguous"):
+            (fixture.project / "architecture.md").write_text("# Architecture\n\n## Contract\n\nCandidate edit.\n")
+        original = self.commit_all(fixture.project, "original candidate")
+        lease = self.native_attempt_acquire(fixture, "original-worker")
+        submitted = self.transition_result(
+            fixture,
+            self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease),
+            {"candidate": original},
+        )
+        self.assertEqual("committed", submitted["status"], submitted)
+        attempt_root = fixture.work / "attempts" / "work-a-1"
+        original_verdict: JsonObject | None = None
+        original_review_evidence: tuple[Path, bytes] | None = None
+        if prior_review:
+            original_review = self.record_commissioned_review(fixture, original, "original-reviewer")
+            original_review_reference = self.json_object(original_review["candidate_review"])
+            original_review_path = fixture.work / str(original_review_reference["selector"])
+            original_review_evidence = (original_review_path, original_review_path.read_bytes())
+            original_verdict = self.json_object(json.loads(original_review_evidence[1]))
+        else:
+            (attempt_root / "review.md").unlink()
+        original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
+        assert original_context is not None
+        original_snapshot = (fixture.work / original_context.reference.selector).read_bytes()
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Reassess the candidate on its new accepted base."},
+        )
+        history_id = returned["history_id"]
+        assert isinstance(history_id, int)
+        new_base, rebased = self.rebase_returned_candidate(fixture, old_base, original, candidate_form)
         rebased_head = rebased
         if candidate_form == "working-tree":
             (fixture.project / "tests" / "test_only.py").write_text("assert 'rebased working tree'\n", encoding="utf-8")
@@ -922,6 +1082,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             original_context.reference.content_sha256,
             self.json_object(recovered["starting_candidate"])["content_sha256"],
         )
+        self.json_object(choice["brief_review"])["contract_review"] = json.loads(ready_review(replacement))
         self.json_object(choice["brief_review"])["starting_candidate"] = recovered["starting_candidate"]
         self.json_object(choice["brief_review"])["correction_input"] = {"reason": recovered["correction_reason"]}
         forbidden = fixture.call_advertised_tool(
@@ -1000,6 +1161,26 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 "dispatch": choice,
             },
         )
+        if candidate_form == "ambiguous":
+            self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ready["code"], ready)
+            self.assertIn("not unique", str(ready))
+            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual("unchanged", ready["effect"])
+            return
+        if candidate_form == "masked-drift":
+            self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ready["code"], ready)
+            self.assertEqual(
+                [
+                    {
+                        "field": "reviewed_authorities.architecture.reviewed_sha256",
+                        "expected": hashlib.sha256(b"## Contract\n\nTyped JSON is canonical.\n").hexdigest(),
+                        "observed": hashlib.sha256(b"## Contract\n\nExternal change.\n").hexdigest(),
+                    }
+                ],
+                ready["mismatches"],
+            )
+            self.assertEqual(before, fixture.store.validated_snapshot())
+            return
         self.assertEqual("replacement-ready", ready["status"], ready)
         self.assertEqual(rebased, ready["candidate_revision"])
         proof_path = fixture.work / str(self.json_object(ready["proof_reference"])["selector"])
@@ -1826,7 +2007,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             asyncio.run(scenario())
 
     def test_native_correction_context_binds_fresh_review_before_dispatch(self) -> None:
-        fixture = self.correction_fixture(drifted_authority=True)
+        fixture = self.correction_fixture(base_authority=EXTERNAL_AUTHORITY)
         (fixture.project / "architecture.md").write_text(
             "# Architecture\n\n## Contract\n\nTyped JSON stays canonical after correction.\n", encoding="utf-8"
         )
@@ -1911,7 +2092,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             source_checkout_root: Path,
             brief: work_brief_models.WorkBrief,
             dispatch: dispatch_operations.CorrectionDispatch,
-        ) -> dispatch_operations.DispatchResult[candidate_snapshots.CandidateSnapshot]:
+        ) -> dispatch_operations.DispatchResult[dispatch_operations.CorrectionCheckoutWitness]:
             nonlocal calls
             calls += 1
             if calls == 2:
@@ -2190,7 +2371,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             source_checkout_root: Path,
             brief: work_brief_models.WorkBrief,
             choice: dispatch_operations.CorrectionPreparation,
-        ) -> dispatch_operations.DispatchResult[candidate_snapshots.CandidateSnapshot]:
+        ) -> dispatch_operations.DispatchResult[dispatch_operations.CorrectionCheckoutWitness]:
             nonlocal calls
             calls += 1
             if calls == publication_stage:

@@ -1778,7 +1778,7 @@ class DispatchTest(unittest.TestCase):
             assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
             authority = checkpoint.reviewed_authorities[0]
             if invalidity == "changed-heading":
-                authority = replace(authority, reviewed_sha256="0" * 64)
+                authority = replace(authority, reviewed_sha256=sha256(b"## Contract\n\nLive edit.\n").hexdigest())
             else:
                 authority = replace(authority, selector="missing.md#Contract")
             return canonical_work_brief_bytes(
@@ -1793,14 +1793,15 @@ class DispatchTest(unittest.TestCase):
                 project, roots, store, brief, action, environment = self.initialized(
                     brief_content=partial(invalid_brief_bytes, invalidity)
                 )
+                (project / "architecture.md").write_text("# Architecture\n\n## Contract\n\nLive edit.\n")
                 before = store.validated_snapshot()
-                rejected = self.native_dispatch(
-                    project,
-                    roots,
-                    self.dispatch_choice(action(), environment, ready_review(brief), "invalid-review", None),
-                )
-                self.assertEqual(expected.value, rejected["code"], rejected)
-                self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                for review in (None, ready_review(brief)):
+                    with self.subTest(reviewed=review is not None):
+                        rejected = self.native_dispatch(
+                            project, roots, self.dispatch_choice(action(), environment, review, "invalid-review", None)
+                        )
+                        self.assertEqual(expected.value, rejected["code"], rejected)
+                        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
     def test_native_dispatch_environment_rejects_invalid_shapes_before_effects(self) -> None:
         project, roots, store, value, action, environment = self.initialized()

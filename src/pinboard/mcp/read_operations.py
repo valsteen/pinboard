@@ -18,7 +18,7 @@ from pinboard.adapters import candidate_evidence, dispatch_operations, review_op
 from pinboard.adapters.files import file_io, root, views
 from pinboard.adapters.files import fixture_review as fixture_review_files
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
-from pinboard.adapters.files.brief_sources import select_checkout_brief_source
+from pinboard.adapters.files.brief_sources import select_base_brief_source, select_checkout_brief_source
 from pinboard.adapters.files.errors import (
     ArtifactError,
     FileIOError,
@@ -855,10 +855,46 @@ def _publish_source_plan(
     return execution.TypedOperationResult(unchanged, "unchanged", None)
 
 
+def _source_reader(
+    checkout: Path, revision: str | None
+) -> brief_source_models.BriefSourceResult[brief_sources.BriefSourceSelector]:
+    if revision is None:
+        return partial(select_checkout_brief_source, checkout)
+    if root.resolve_local_ref_revision(checkout, revision) != revision:
+        return brief_source_models.BriefSourceFailure(
+            brief_source_models.BriefSourceErrorCode.PLAN_INVALID,
+            f"Revision '{revision}' must name an available full Git commit in '{checkout}'. Select the exact brief base.",
+        )
+    return partial(select_base_brief_source, checkout, revision)
+
+
+def _plan_sources(
+    checkout: Path,
+    request: contracts.BriefSourcesPlanRequest
+    | contracts.BriefSourcesPlanToFileRequest
+    | contracts.BriefSourcesRevisionRequest
+    | contracts.BriefSourcesRevisionToFileRequest,
+) -> brief_source_models.BriefSourceResult[brief_source_models.BriefSourcePlan]:
+    match request:
+        case contracts.BriefSourcesPlanRequest() | contracts.BriefSourcesPlanToFileRequest():
+            revision = None
+        case (
+            contracts.BriefSourcesRevisionRequest(revision=revision)
+            | contracts.BriefSourcesRevisionToFileRequest(revision=revision)
+        ):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    reader = _source_reader(checkout, revision)
+    if isinstance(reader, brief_source_models.BriefSourceFailure):
+        return reader
+    return brief_sources.plan_brief_sources(revision, reader, request.manifest, request.max_batch_bytes)
+
+
 def _brief_sources(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.BriefSourcesResult]:
-    """Read selected-checkout sources without an output write."""
+    """Plan or emit checkout or Git sources without an output write."""
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.BriefSourcesEnvelope, strict=True).request
@@ -872,11 +908,10 @@ def _brief_sources(
         return execution.TypedOperationResult(
             _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
         )
-    select_source = partial(select_checkout_brief_source, source_checkout)
     token.checkpoint()
     match request:
-        case contracts.BriefSourcesPlanRequest():
-            source_plan = brief_sources.plan_brief_sources(select_source, request.manifest, request.max_batch_bytes)
+        case contracts.BriefSourcesPlanRequest() | contracts.BriefSourcesRevisionRequest():
+            source_plan = _plan_sources(source_checkout, request)
             if isinstance(source_plan, brief_source_models.BriefSourceFailure):
                 return execution.TypedOperationResult(
                     _brief_sources_rejected(_source_error_code(source_plan.code), source_plan.message), "rejected", None
@@ -922,11 +957,17 @@ def _brief_sources(
         case _ as unreachable:
             assert_never(unreachable)
     token.checkpoint()
-    batch = brief_sources.render_brief_source_batch(select_source, source_plan, request.batch_index)
+    reader = _source_reader(source_checkout, source_plan.revision)
+    batch = (
+        reader
+        if isinstance(reader, brief_source_models.BriefSourceFailure)
+        else brief_sources.render_brief_source_batch(reader, source_plan, request.batch_index)
+    )
     if isinstance(batch, brief_source_models.BriefSourceFailure):
         message = batch.message
         if batch.code == brief_source_models.BriefSourceErrorCode.SOURCE_CHANGED:
-            message += " Re-plan the original selected manifest through pinboard_brief_sources operation plan with the same project_root/work_root and restart at batch_index:0. If saving the plan, use pinboard_brief_source_plan_output operation plan-to-file with a fresh explicit destination; preserve the previous plan."
+            operation = "plan" if source_plan.revision is None else "plan-revision"
+            message += f" Re-plan the original selected manifest through pinboard_brief_sources operation {operation} with the same project_root/work_root and revision if applicable and restart at batch_index:0. If saving the plan, use pinboard_brief_source_plan_output operation {operation}-to-file with a fresh explicit destination and preserve the previous plan."
         return execution.TypedOperationResult(
             _brief_sources_rejected(_source_error_code(batch.code), message), "rejected", None
         )
@@ -952,9 +993,7 @@ def _brief_source_plan_output(
             _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
         )
     token.checkpoint()
-    source_plan = brief_sources.plan_brief_sources(
-        partial(select_checkout_brief_source, source_checkout), request.manifest, request.max_batch_bytes
-    )
+    source_plan = _plan_sources(source_checkout, request)
     if isinstance(source_plan, brief_source_models.BriefSourceFailure):
         return execution.TypedOperationResult(
             _brief_sources_rejected(_source_error_code(source_plan.code), source_plan.message), "rejected", None

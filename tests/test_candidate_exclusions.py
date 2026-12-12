@@ -288,7 +288,8 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                     identity,
                     "Repair candidate.",
                 )
-                self.assertEqual(evidence.snapshot, result)
+                assert isinstance(result, dispatch_operations.VerifiedReturnedCandidate)
+                self.assertEqual(evidence.snapshot, result.snapshot)
                 arguments: JsonObject = {
                     "project_root": str(fixture.project),
                     "work_root": str(fixture.work),

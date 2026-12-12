@@ -1,1 +1,1 @@
-Publish one immutable source plan to an explicit destination; writes only that destination. Put all fields inside request.
+Write one immutable plan at destination using plan-to-file for checkout or plan-revision-to-file with a full commit revision for Git. Read Git plans via emit-file. Put all fields inside request.

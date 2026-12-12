@@ -1,5 +1,7 @@
 """Source-plan boundary conversion and canonical plan bytes."""
 
+from typing import assert_never
+
 import msgspec
 
 from pinboard.application import brief_source_models as models
@@ -19,34 +21,32 @@ def _segment_view(segment: models.BriefSourceSegment) -> models.BriefSourceSegme
 
 
 def project_brief_source_plan(plan: models.BriefSourcePlan) -> models.BriefSourcePlanView:
-    return models.BriefSourcePlanView(
-        plan.schema,
-        plan.manifest_sha256,
-        plan.max_batch_bytes,
-        tuple(
-            models.BriefSourceView(
-                source.authority_id,
-                source.selector,
-                source.families,
-                source.selected_sha256,
-                source.selected_byte_count,
-                source.start_line,
-                source.end_line,
-                source.whole_file,
-                tuple(_segment_view(segment) for segment in source.segments),
-            )
-            for source in plan.sources
-        ),
-        tuple(
-            models.BriefSourceBatchView(
-                batch.index,
-                batch.content_byte_count,
-                batch.estimated_rendered_byte_count,
-                tuple(_segment_view(segment) for segment in batch.segments),
-            )
-            for batch in plan.batches
-        ),
+    sources = tuple(
+        models.BriefSourceView(
+            source.authority_id,
+            source.selector,
+            source.families,
+            source.selected_sha256,
+            source.selected_byte_count,
+            source.start_line,
+            source.end_line,
+            source.whole_file,
+            tuple(_segment_view(segment) for segment in source.segments),
+        )
+        for source in plan.sources
     )
+    batches = tuple(
+        models.BriefSourceBatchView(
+            batch.index,
+            batch.content_byte_count,
+            batch.estimated_rendered_byte_count,
+            tuple(_segment_view(segment) for segment in batch.segments),
+        )
+        for batch in plan.batches
+    )
+    if plan.revision is None:
+        return models.CheckoutPlanView(plan.manifest_sha256, plan.max_batch_bytes, sources, batches)
+    return models.RevisionPlanView(plan.manifest_sha256, plan.max_batch_bytes, sources, batches, plan.revision)
 
 
 def plan_from_view(plan: models.BriefSourcePlanView) -> models.BriefSourcePlan:
@@ -85,7 +85,14 @@ def plan_from_view(plan: models.BriefSourcePlanView) -> models.BriefSourcePlan:
         )
         for batch in plan.batches
     )
-    return models.BriefSourcePlan(plan.schema, plan.manifest_sha256, plan.max_batch_bytes, sources, batches)
+    match plan:
+        case models.CheckoutPlanView():
+            revision = None
+        case models.RevisionPlanView(revision=revision):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    return models.BriefSourcePlan(revision, plan.manifest_sha256, plan.max_batch_bytes, sources, batches)
 
 
 def decode_brief_source_plan(raw: bytes) -> models.BriefSourceResult[models.BriefSourcePlan]:

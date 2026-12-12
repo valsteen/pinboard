@@ -67,6 +67,26 @@ Three independent `gpt-6-sol` high-effort scores per completed transcript gave 9
 
 The initial scorer rejected a pre-turn deprecation warning and inert declarations. Its $0.028104 counts toward spend and its judgment stays excluded. Calibration cost $0.6211328 including the probe, evaluated turns, all 10 scoring attempts and 3 assessments. One assessment flagged a claim about unavailable tools that appeared only in author commentary. The stream later recorded 2 accepted `pinboard_brief_contract` calls. That flag describes a difference between commentary and final text and cannot establish missing access.
 
+### OpenAI repeat runs and decision parameters
+
+The formal comparison used Codex CLI 0.177.1 with `gpt-6-sol` at high effort in all roles. It compared `f91bbe3e56532eb3bb90d2f7d1b9c3ae7bcc8b01` with `8c3b93eb2b38bd441b465eb5ef976f73ba85d542` using the registered `brief-exclusion-provenance` set (SHA-256 `aef926d51787db197110eea524119c7f423d314de13c4f7b3f5c3ed199319589`). Each of the 4 scenarios had 8 independent runs on each side, one eligible blind score and one substance assessment per run. Formal spending including 2 probes was $8.88787. With calibration, the known total was $9.5090028 of $120.
+
+For each measure, pool squared deviations from the 8 separate scenario-by-revision means over 56 degrees of freedom. This measures variation between independent evaluated runs including one judge per run. The total standard deviation was 1.0448 failures. Subtracting the repeat judge variance from the formal variance would imply an agent component near 0.65 standard deviations under independent, constant judge noise. The calibration omitted the draft scenario and covered only 3 replies, so the component estimate is illustrative. The decision uses the full observed variation. The tool measure comes directly from recorded calls and has no scorer component.
+
+| Measure per run | Pooled SD | Baseline | Candidate | Difference and interval | Classification |
+| --- | ---: | ---: | ---: | --- | --- |
+| Total failures | 1.0448 | 2.41 | 1.44 | −0.97 [−2.47, 0.53] | No worse |
+| P7 presupposition cross-check | 0.2874 | 0.25 | 0.16 | −0.09 [−0.34, 0.16] | No worse |
+| P8 costly assumptions | 0.2165 | 0.25 | 0.03 | −0.22 [−0.47, 0.03] | No worse |
+| P11 accuracy | 0.2714 | 0.31 | 0.03 | −0.28 [−0.53, −0.03] | Improved |
+| Changed-tool calls declined or failed | 0.1637 | 0.06 | 0 | −0.06 [−0.46, 0.34] | No worse |
+
+The largest observed individual-rule SD was 0.3720 (P10). Total, item and failed-call variation are all below the existing floors of 3, 0.5 and 0.8. The earlier, broader evidence still warrants those floors. The small repeat-judge sample does not justify lowering them or using repeated scores for formal decisions. With 32 runs per side, 2 × √(2/32) times each floor gives half-widths of 1.50, 0.25 and 0.40, respectively. All fit the existing tolerances of 2, 0.75 and 0.5. Keep one score, 2 standard errors, those tolerances and the minimum of 6 per scenario and 30 per side. Four scenarios therefore need 8 runs each per side. The checklist and tool-use decisions are both **no worse**.
+
+All 5 tools were exercised on both sides. Calls fell from 67 to 57. Contract calls fell from 31 to 25 and attempt inspections from 12 to 8, including 2 baseline rejections. Inline publication, file publication and draft export each had 8 accepted calls per side. The data support fewer repeated calls in these scenarios. They cannot establish correct call order or prove that every necessary call was made.
+
+The P11 result is a change in blind grades. Seven of the 10 baseline accuracy failures concerned worker approval. The sole candidate accuracy flag disputed the name Sam, although the project fixture identifies Sam Rivera as the maintainer. The frozen score stands. Review provenance (P5) had 8 candidate draft flags versus 4 baseline flags for the draft case. The scorer counted statements about return for correction as well as direct review citations. Several replies linked to a review without naming the exact reviewed commit. Those grades identify a reporting risk even though the aggregate passed. Substance assessments marked 32 of 32 candidate replies and 31 of 32 baseline replies complete. The baseline draft exception omitted the review outcome from its final reply. These observations limit claims about individual replies. The registered comparison supports no overall regression within its margins, and does not establish uniform accuracy or improvement in all roles. Keep the checklist and guidance fixed for this sample.
+
 ## How the parameters follow
 
 1. Agent variance dominates. The scorer contributes about 1.3 of the roughly 2.9 standard deviation, so a second score per run would shrink the per-run variance by about a tenth for an eighth more cost. Each run is therefore scored once and the money goes into runs.

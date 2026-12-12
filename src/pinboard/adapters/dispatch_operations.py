@@ -69,9 +69,9 @@ from pinboard.application.dispatch_models import (
 from pinboard.application.dispatch_models import DispatchFailure as ApplicationDispatchFailure
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore, WorkStoreError
+from pinboard.application.work_brief_views import brief_limits
 from pinboard.application.work_briefs import (
     V4_RECOVERY,
-    brief_limits,
     canonical_checkpoint_bytes,
     canonical_correction_source_review_bytes,
     canonical_reviewed_authority_set_bytes,

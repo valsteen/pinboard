@@ -14,6 +14,9 @@ from typing import Annotated, Literal, assert_never
 import msgspec
 
 from pinboard.application import (
+    archive_compatibility_v1 as v1,
+)
+from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
     stored_state,
@@ -52,7 +55,7 @@ class ArchiveDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
 
 class ArchiveBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: Positive
-    markdown: Annotated[str, msgspec.Meta(min_length=1)]
+    markdown: Annotated[v1.CertificateText, msgspec.Meta(min_length=1)]
 
 
 class UnavailableCandidate(
@@ -157,10 +160,6 @@ def decode_archive(data: bytes) -> work_brief_models.ReviewEvidenceResult[Histor
     if canonical_archive_bytes(archive) != data:
         return _failure("Historical archive must use its canonical encoding.")
     return archive
-
-
-def _digest(value: stored_state.StoredAttempt | stored_state.StoredTransitionReceipt) -> str:
-    return hashlib.sha256(msgspec.json.encode(value, order="sorted")).hexdigest()
 
 
 def _candidate(
@@ -315,18 +314,14 @@ def derive_archive(  # noqa: C901, PLR0912 - one complete original-history proje
             )
         )
         if reference.kind == work_models.ArtifactKind.BRIEF and reference.selector.endswith(".md"):
-            briefs.append(ArchiveBrief(int(reference.artifact_ref_id), data.decode("utf-8")))
+            briefs.append(ArchiveBrief(int(reference.artifact_ref_id), v1.CertificateText(data.decode("utf-8"))))
         elif reference.kind == work_models.ArtifactKind.BRIEF:
             brief = work_briefs.decode_canonical_historical_work_brief(data)
             if isinstance(brief, work_brief_models.WorkBriefFailure):
                 return brief
             if (brief.attempt_id, brief.item_id) != (str(attempt.attempt_id), str(attempt.item_id)):
                 return _failure("Archived brief does not belong to its terminal attempt.")
-            briefs.append(
-                ArchiveBrief(
-                    int(reference.artifact_ref_id), work_briefs.render_historical_work_brief_markdown(brief).decode()
-                )
-            )
+            briefs.append(ArchiveBrief(int(reference.artifact_ref_id), v1.brief_text(brief)))
     for receipt in facts.transition_receipts:
         if receipt.outcome_schema not in ("checkpoint-acceptance/v2", "completion-acceptance/v2"):
             continue
@@ -380,10 +375,10 @@ def derive_archive(  # noqa: C901, PLR0912 - one complete original-history proje
             "pinboard-history-archive/v1",
             str(attempt.attempt_id),
             str(attempt.item_id),
-            _digest(attempt),
+            v1.attempt_digest(attempt),
             tuple(value for _, value in sorted((value.artifact_ref_id, value) for value in sources)),
             tuple(
-                ArchiveReceipt(int(value.history_id), _digest(value))
+                ArchiveReceipt(int(value.history_id), v1.receipt_digest(value))
                 for value in (
                     value for _, value in sorted((int(value.history_id), value) for value in facts.transition_receipts)
                 )
@@ -497,37 +492,3 @@ def verify_archives(
             return verified
         archives[attempt.attempt_id] = verified
     return MappingProxyType(archives)
-
-
-def render_archive(archive: HistoryArchive) -> bytes:
-    lines = [
-        f"# Archived attempt {archive.attempt_id}",
-        "",
-        f"Item: {archive.item_id}",
-        "",
-        "This is historical evidence. It cannot authorize execution, restoration, correction or a new ready review.",
-        "",
-        "## Original accepted checkpoints",
-        "",
-    ]
-    for checkpoint in archive.checkpoints:
-        match checkpoint.candidate:
-            case UnavailableCandidate():
-                assurance = "candidate bytes unavailable"
-            case PatchCandidate():
-                assurance = "patch-only evidence"
-            case CompleteCandidate():
-                assurance = "complete-state snapshot"
-            case _ as unreachable:
-                assert_never(unreachable)
-        lines.append(
-            f"- History {checkpoint.history_id}: {checkpoint.checkpoint_id}; {checkpoint.candidate.candidate}; {assurance}. {history.nest_record_text(checkpoint.acceptance_evidence, '  ')}"
-        )
-    lines.extend(["", "## Original completion evidence", ""])
-    lines.extend(
-        f"- History {value.history_id}: {value.candidate}; covers {', '.join(map(str, value.checkpoint_history_ids)) or 'no checkpoints'}. {value.outcome_evidence}"
-        for value in archive.completions
-    )
-    for brief in archive.briefs:
-        lines.extend(["", f"## Original brief reference {brief.artifact_ref_id}", "", brief.markdown])
-    return ("\n".join(lines) + "\n").encode()

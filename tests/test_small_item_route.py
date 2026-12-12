@@ -16,7 +16,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import project_export, work_brief_contract, work_brief_models, work_briefs
+from pinboard.application import project_export, work_brief_contract, work_brief_models, work_brief_views, work_briefs
 from pinboard.domain import history, work_models
 from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import contracts
@@ -520,13 +520,13 @@ class SmallBriefRecordTest(CheckpointPackageSupport):
         assert isinstance(decoded, work_brief_models.CompatibilityWorkBriefV4)
         self.assertEqual(data, work_briefs.canonical_work_brief_bytes(decoded))
         self.assertEqual(decoded, work_briefs.decode_canonical_historical_work_brief(data))
-        self.assertIn(b"No listener changes", work_briefs.render_work_brief_markdown(decoded))
+        self.assertIn(b"No listener changes", work_brief_views.render_work_brief_markdown(decoded))
         self.assertIsInstance(work_briefs.decode_canonical_work_brief(data), work_brief_models.WorkBriefFailure)
         self.assertIsInstance(work_briefs.decode_work_brief_identity(data), work_briefs.WorkBriefIdentity)
 
     def test_attempt_view_renders_outcome_scope_exclusions_and_check(self) -> None:
         brief = small_work_a_brief(SQLITE_DIGEST)
-        view = work_briefs.render_work_brief_markdown(brief).decode()
+        view = work_brief_views.render_work_brief_markdown(brief).decode()
         for fact in (brief.outcome, brief.scope[0].statement, brief.exclusions[0], brief.check, "`delivery`"):
             self.assertIn(fact, view)
 
@@ -664,7 +664,7 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
         )
         published, _ = self.published(definition, scoped)
         self.assertEqual("committed", published["status"], published)
-        rendered = work_briefs.render_work_brief_markdown(scoped).decode()
+        rendered = work_brief_views.render_work_brief_markdown(scoped).decode()
         for value in (exclusion.text, owner.statement, boundary.surface, boundary.reason):
             self.assertIn(value, rendered)
         for invalid in (

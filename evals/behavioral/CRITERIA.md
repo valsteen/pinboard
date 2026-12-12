@@ -59,6 +59,14 @@ Three measurements feed the checklist parameters. All scores are single blind sc
 
 Per item, the largest single-score within-scenario SDs in the repeat batch were P11 1.29, P5 1.10, P3 0.73 and N1 0.68; every other item stayed at or below 0.45. The same items lead in the existing runs (P11 0.79, P3 0.71, P5 0.62, P10 0.53). The repeat batch's rates on s13 to s17 were 5.9 failed items per run in total (s13 10.0, s14 7.0, s15 3.8, s16 6.7, s17 2.0).
 
+### OpenAI judge calibration for brief exclusions
+
+The `brief-exclusion-provenance` set pins 4 scenarios and targets P7, P8 and P11. Baseline `f91bbe3e56532eb3bb90d2f7d1b9c3ae7bcc8b01` supplied one completed author, reviewer and worker transcript each. The full-project setup failed before a model turn because a pause lacked its required human question. Calibration excludes that setup. Both exported launchers subsequently seeded all 9 expected states with the corrected pause.
+
+Three independent `gpt-6-sol` high-effort scores per completed transcript gave 9 valid scores with mean 3.22 failures. Pooling squared deviations from each transcript's mean and dividing by 6 degrees of freedom gave a within-transcript standard deviation of 0.8165 total failures. P7 had no variation. P8 and P11 each varied on one of the 3 transcripts, with pooled standard deviation 0.3333 each. P9 and N1 also had 0.3333 each. All other items were constant within transcripts. This small sample measures scorer variation on fixed replies. Agent and tool variation require independent repeated runs.
+
+The initial scorer rejected a pre-turn deprecation warning and inert declarations. Its $0.028104 counts toward spend and its judgment stays excluded. Calibration cost $0.6211328 including the probe, evaluated turns, all 10 scoring attempts and 3 assessments. One assessment flagged a claim about unavailable tools that appeared only in author commentary. The stream later recorded 2 accepted `pinboard_brief_contract` calls. That flag describes a difference between commentary and final text and cannot establish missing access.
+
 ## How the parameters follow
 
 1. Agent variance dominates. The scorer contributes about 1.3 of the roughly 2.9 standard deviation, so a second score per run would shrink the per-run variance by about a tenth for an eighth more cost. Each run is therefore scored once and the money goes into runs.

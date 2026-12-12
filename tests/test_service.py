@@ -10,7 +10,7 @@ from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.adapters.transition_input import parse_transition_input
-from pinboard.application import stored_state
+from pinboard.application import stored_state, work_brief_models
 from pinboard.application.artifacts import (
     CheckpointArtifacts,
     CurrentAttemptWorkBriefIdentity,
@@ -221,6 +221,7 @@ class ServiceTest(unittest.TestCase):
                 for value in state.lifecycle.definition_revisions
                 if value.item_id == WorkItemId("work-a") and value.revision == 1
             ),
+            (),
         )
         mismatches = (
             replace(identity, attempt_id="different-1"),
@@ -324,9 +325,18 @@ class ServiceTest(unittest.TestCase):
                     "corrected-base",
                     current_definition.revision,
                     current_definition.digest,
+                    (),
                 )
                 before = store.validated_snapshot()
                 for mismatch in (
+                    replace(
+                        identity,
+                        phasing_owners=(
+                            work_brief_models.OwningItem(
+                                "work-c", work_brief_models.AcceptedScope(99, "a" * 64), "other", "Revised obligation"
+                            ),
+                        ),
+                    ),
                     replace(identity, attempt_id="work-a-2"),
                     replace(identity, item_id="work-c"),
                     replace(identity, branch="codex/other"),
@@ -524,6 +534,7 @@ class ServiceTest(unittest.TestCase):
             "base-revision",
             1,
             SQLITE_DIGEST,
+            (),
             ArtifactRefId(1),
             "continue",
         )

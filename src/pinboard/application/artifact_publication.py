@@ -415,6 +415,7 @@ def validate_transition_work_brief(  # noqa: C901, PLR0912
         base_revision,
         definition.revision,
         definition.digest,
+        (),
     )
     identity_mismatches = tuple(
         mismatch

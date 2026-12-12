@@ -172,6 +172,8 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(wire, dict)
                 self.assertEqual(version, wire["schema"])
                 self.assertEqual(version.endswith("/v5"), "edit_boundaries" in wire)
+                self.assertEqual(version.endswith("/v5"), "exclusions" in wire)
+                self.assertEqual(version.endswith("/v4"), "non_goals" in wire)
             session.call_tool.assert_not_called()
 
     async def test_proposal_format_is_selected_from_metadata_before_any_effect(self) -> None:

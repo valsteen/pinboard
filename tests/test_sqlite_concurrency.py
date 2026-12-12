@@ -354,6 +354,7 @@ def _activate_same_prepared_item(
         "candidate-base",
         authority.definition_revision,
         authority.definition_digest,
+        (),
     )
     barrier.wait()
     result = decide_and_commit_transition(

@@ -435,7 +435,13 @@ def _submit_review(
     )
     try:
         result = service.decide_and_commit_review_submission(
-            store, command, operation_time, reference, snapshot.schema, read_authorization_time=read_authorization_time
+            store,
+            command,
+            operation_time,
+            reference,
+            snapshot.schema,
+            transition_brief_identity=current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
+            read_authorization_time=read_authorization_time,
         )
     except StorageError as error:
         if error.invariant_violation:
@@ -1498,6 +1504,7 @@ def _refresh_base(
             brief_ref,
             snapshot_ref,
             snapshot.schema,
+            transition_brief_identity=current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
             actor_task_id=selected.actor_task_id,
             actor_host_id=selected.actor_host_id,
             read_authorization_time=read_authorization_time,

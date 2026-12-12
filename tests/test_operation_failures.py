@@ -198,7 +198,7 @@ class OperationFailureTest(unittest.TestCase):
                 (),
             ),
         )
-        supplied = WorkBriefIdentity("wrong-attempt", "wrong-item", "wrong-branch", "wrong-base", 2, "f" * 64)
+        supplied = WorkBriefIdentity("wrong-attempt", "wrong-item", "wrong-branch", "wrong-base", 2, "f" * 64, ())
 
         failure = validate_transition_work_brief(decision_facts(state, SQLITE_NOW), command, supplied)
 

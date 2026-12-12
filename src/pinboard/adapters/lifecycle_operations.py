@@ -346,6 +346,9 @@ def transition_brief_identity(
             | decision_models.RebindAttemptCommand(value=value)
         ) if value.brief_artifact_ref_id is not None:
             reference = store.read_artifact_reference_by_id(value.brief_artifact_ref_id)
+        case decision_models.ResumeCommand(action=action):
+            held = store.read_item_status(action.capability.subject)
+            reference = held.attempts[0].brief_reference if held is not None and held.attempts else None
         case _:
             reference = None
     return read_selected_work_brief_identity(reference, artifacts)

@@ -234,6 +234,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                     "candidate-base",
                     authority.definition_revision,
                     authority.definition_digest,
+                    (),
                 )
                 committed = service.decide_and_commit_transition(
                     fresh,
@@ -387,6 +388,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                         "candidate-base",
                         authority.definition_revision,
                         authority.definition_digest,
+                        (),
                     ),
                 )
             )

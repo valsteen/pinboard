@@ -4,17 +4,20 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime
+from pathlib import Path
 
 import msgspec
 
+from pinboard.adapters.files.artifacts import read_reference
+from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite.amendments import read_attempt_amendments
+from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches
 from pinboard.adapters.sqlite.dependencies import DependencyRow, read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     current_definition_anchor,
-    pending_checkpoint_rebinds,
     read_current_definitions,
     read_item_unblockers,
     read_pause_reasons,
@@ -22,7 +25,14 @@ from pinboard.adapters.sqlite.lifecycle import (
 )
 from pinboard.adapters.sqlite.proposals import decode_proposal_relation
 from pinboard.adapters.sqlite.replacements import read_current_replacements
-from pinboard.application import decision_batches, query_models, stored_state, unblockers
+from pinboard.application import (
+    decision_batches,
+    query_models,
+    stored_state,
+    unblockers,
+    work_brief_models,
+    work_briefs,
+)
 from pinboard.domain import authority_models, work_models
 from pinboard.domain.identifiers import (
     ArtifactRefId,
@@ -328,8 +338,61 @@ def _work_item_record(
     )
 
 
+class _CheckpointBinding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    attempt_id: AttemptId
+    brief_artifact_ref_id: ArtifactRefId
+
+
+class _PackageKey(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    artifact_key: str
+
+
+def pending_checkpoint_rebinds(
+    connection: sqlite3.Connection, work_root: Path, attempts: Iterable[AttemptId]
+) -> frozenset[AttemptId]:
+    """Only a readable binding to a different checkpoint clears the need to rebind after acceptance."""
+    bindings = tuple(
+        decode_row(row, _CheckpointBinding)
+        for row in select_by_ids(
+            connection,
+            """SELECT a.attempt_id, a.brief_artifact_ref_id FROM attempts a
+               WHERE a.attempt_id IN ({ids}) AND a.state = 'active'
+                 AND (
+                     SELECT history_id FROM transition_history INDEXED BY checkpoint_history_by_subject
+                     WHERE subject_id = a.attempt_id AND outcome_schema = 'checkpoint-acceptance/v2'
+                     ORDER BY history_id DESC LIMIT 1
+                 ) IS NOT NULL""",
+            attempts,
+        )
+    )
+    references = read_artifact_references_by_ids(connection, tuple(b.brief_artifact_ref_id for b in bindings))
+    pending: set[AttemptId] = set()
+    packages: dict[str, AttemptId] = {}
+    for binding in bindings:
+        try:
+            brief = work_briefs.decode_canonical_accepted_brief(
+                read_reference(work_root, references[binding.brief_artifact_ref_id])
+            )
+        except ArtifactError:
+            pending.add(binding.attempt_id)
+            continue
+        if isinstance(brief, work_brief_models.WorkBriefFailure) or brief.attempt_id != binding.attempt_id:
+            pending.add(binding.attempt_id)
+            continue
+        packages[work_briefs.checkpoint_package_key(brief)] = binding.attempt_id
+    for row in select_by_ids(
+        connection,
+        """SELECT artifact_key FROM artifact_refs
+           WHERE kind = 'evidence' AND artifact_revision = 1 AND artifact_key IN ({ids})""",
+        packages,
+    ):
+        pending.add(packages[decode_row(row, _PackageKey).artifact_key])
+    return frozenset(pending)
+
+
 def _attempt_records(
     connection: sqlite3.Connection,
+    work_root: Path,
     attempts: Iterable[_AttemptRow | _AttemptLineageRow],
     *,
     include_pause_reasons: bool,
@@ -337,7 +400,7 @@ def _attempt_records(
 ) -> tuple[work_models.AttemptRecord, ...]:
     selected = tuple(attempts)
     pending = pending_checkpoint_rebinds(
-        connection, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
+        connection, work_root, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
     )
     batches = (
         read_decision_batches(connection, (attempt.attempt_id for attempt in selected)) if include_pause_reasons else {}
@@ -403,6 +466,7 @@ def _proposal_record(
 
 def read_current_snapshot(
     connection: sqlite3.Connection,
+    work_root: Path,
     now: datetime,
     *,
     include_proposals: bool,
@@ -572,7 +636,11 @@ def read_current_snapshot(
             for item in item_rows
         ),
         attempts=_attempt_records(
-            connection, attempt_rows, include_pause_reasons=include_pause_reasons, include_current_amendments=False
+            connection,
+            work_root,
+            attempt_rows,
+            include_pause_reasons=include_pause_reasons,
+            include_current_amendments=False,
         ),
         artifacts=(),
         proposals=tuple(
@@ -614,6 +682,7 @@ def read_current_snapshot(
 
 def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
     connection: sqlite3.Connection,
+    work_root: Path,
     scope: query_models.DecisionScope,
     now: datetime,
 ) -> query_models.DecisionFacts:
@@ -937,6 +1006,7 @@ def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
         ),
         attempts=_attempt_records(
             connection,
+            work_root,
             attempts.values(),
             include_pause_reasons=True,
             include_current_amendments=scope.read_current_amendments,

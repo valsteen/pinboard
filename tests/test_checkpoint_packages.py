@@ -781,7 +781,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
 
     def test_review_job_selects_older_real_return_with_newer_review_and_third_candidate(self) -> None:
-        fixture = self.accepted_package_fixture()
+        fixture = self.rebind_after_checkpoint(self.accepted_package_fixture())
         package_receipt = next(
             value
             for value in fixture.store.validated_snapshot().transition_receipts

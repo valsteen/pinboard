@@ -636,6 +636,7 @@ def write(  # noqa: C901, PLR0912, PLR0915
                     if payload.outcome == "accepted":
                         snapshot = read_selected_decision_facts(
                             connection,
+                            path.parent,
                             query_models.DecisionScope(
                                 (item_id,), (), (), (item_id,), (), (), (), (), (), read_current_amendments=False
                             ),

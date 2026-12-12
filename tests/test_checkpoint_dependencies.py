@@ -28,6 +28,7 @@ from tests.domain_support import expect_success
 from tests.sqlite_support import downgrade_to_v17
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
+from tests.test_record_text import RecordTextSupport
 from tests.test_work_item_definitions import definition
 from tests.work_brief_support import ready_review, work_c_brief
 
@@ -137,11 +138,29 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
 
     def test_commissioned_checkpoint_requires_next_brief_before_dispatch_and_worker_access(self) -> None:
         fixture = self.checkpoint_fixture()
-        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         attempt = fixture.brief.attempt_id
         self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         self.assertEqual("accept-checkpoint", self.inspection_step(fixture))
         self.accept_checkpoint(fixture, self.project_action(fixture, "accept-checkpoint:work-a-1"), fixture.payload)
+        self.assert_work_withheld(fixture)
+        original = fixture.store.read_latest_artifact_reference(work_models.ArtifactKind.BRIEF, attempt)
+        assert original is not None
+        rejected = self.transition_result(
+            fixture,
+            self.project_action(fixture, "rebind-attempt:work-a-1"),
+            {
+                "branch": fixture.brief.branch,
+                "base_revision": fixture.brief.base_revision,
+                "brief_artifact_ref_id": original.artifact_ref_id,
+            },
+        )
+        self.assertEqual("rejected", rejected["status"], rejected)
+        next_fixture = self.rebind_after_checkpoint(fixture)
+        self.assert_next_dispatch(fixture, next_fixture)
+
+    def assert_work_withheld(self, fixture: CheckpointFixture) -> None:
+        attempt = fixture.brief.attempt_id
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         self.assertEqual("rebind-attempt", self.inspection_step(fixture))
         for kind in ("continue", "dispatch", "record-amendment"):
             unavailable = self.actions_result(
@@ -162,19 +181,10 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", denied["status"], denied)
-        original = fixture.store.read_latest_artifact_reference(work_models.ArtifactKind.BRIEF, attempt)
-        assert original is not None
-        rejected = self.transition_result(
-            fixture,
-            self.project_action(fixture, "rebind-attempt:work-a-1"),
-            {
-                "branch": fixture.brief.branch,
-                "base_revision": fixture.brief.base_revision,
-                "brief_artifact_ref_id": original.artifact_ref_id,
-            },
-        )
-        self.assertEqual("rejected", rejected["status"], rejected)
-        next_fixture = self.rebind_after_checkpoint(fixture)
+
+    def assert_next_dispatch(self, fixture: CheckpointFixture, next_fixture: CheckpointFixture) -> None:
+        attempt = fixture.brief.attempt_id
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         self.assertEqual("continue", self.inspection_step(next_fixture))
         action = self.project_action(next_fixture, "dispatch:work-a-1")
         dispatch: JsonObject = {
@@ -201,6 +211,87 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual("ready", launched["status"], launched)
         lease = self.native_attempt_acquire(next_fixture, "next-worker")
         self.native_actions(next_fixture, "continue", attempt, role="worker", lease=lease)
+
+    def put_on_checkpoint_hold(self, fixture: CheckpointFixture, hold: JsonObject) -> None:
+        path = fixture.work / "state.sqlite3"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute("UPDATE work_items SET state='paused' WHERE item_id='work-a'")
+            connection.execute("UPDATE attempts SET state='paused' WHERE attempt_id='work-a-1'")
+            connection.execute(
+                "INSERT INTO work_item_unblockers VALUES('work-a',?)",
+                (msgspec.json.encode(hold, order="sorted").decode(),),
+            )
+            connection.execute("UPDATE work_item_state_counts SET item_count=item_count-1 WHERE state='active'")
+            connection.execute("UPDATE work_item_state_counts SET item_count=item_count+1 WHERE state='paused'")
+
+    def test_upgraded_brief_revision_cannot_reopen_an_accepted_checkpoint(self) -> None:
+        for route in ("rebind-attempt:work-a-1", "resume:work-a"):
+            with self.subTest(route=route):
+                fixture = self.accepted_package_fixture()
+                support = RecordTextSupport()
+                support.close_prerequisite(fixture)
+                checkpoint = fixture.brief.checkpoint.checkpoint_id
+                self.put_on_checkpoint_hold(
+                    fixture,
+                    {
+                        "kind": "human-decision",
+                        "question": f"Checkpoint {checkpoint} is accepted; should work on work-a continue with its recorded remaining work?",
+                    },
+                )
+                revised = replace_struct(fixture.brief, artifact_revision=2)
+                payload: JsonObject = {"brief_artifact_ref_id": support.publish_brief(fixture, revised)}
+                if route.startswith("rebind"):
+                    payload.update(branch=revised.branch, base_revision=revised.base_revision)
+                # The v17 validator allowed a later revision naming the same checkpoint.
+                with patch("pinboard.adapters.lifecycle_operations.validate_executable_work_brief", return_value=None):
+                    support.transition(fixture, route, payload)
+                fixture = replace(fixture, brief=revised)
+                lease = None
+                if route.startswith("resume"):
+                    # An already active v17 attempt could have a live worker at upgrade.
+                    with patch(
+                        "pinboard.adapters.sqlite.decision_reads.pending_checkpoint_rebinds", return_value=frozenset()
+                    ):
+                        lease = self.native_attempt_acquire(fixture, "existing-worker")
+                downgrade_to_v17(fixture.work / "state.sqlite3")
+                plan = self.run_json_cli(*fixture.common, "migrate-schema")
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan["plan_id"]))
+                support.assert_valid(fixture)
+                self.assert_work_withheld(fixture)
+                if lease is not None:
+                    self.native_actions(fixture, "pause", revised.attempt_id, role="worker", lease=lease)
+                    for kind in ("continue", "submit-review"):
+                        denied = self.actions_result(
+                            fixture,
+                            {
+                                "role": "worker",
+                                "lease_id": lease["lease_id"],
+                                "generation": lease["generation"],
+                                "action_id": {"kind": kind, "subject": revised.attempt_id},
+                            },
+                        )
+                        self.assertEqual("rejected", denied["status"], denied)
+                current = self.project_action(fixture, "rebind-attempt:work-a-1")
+                dispatch: JsonObject = {
+                    "kind": "reviewed",
+                    "receipt": {
+                        "action_id": {"kind": "dispatch", "subject": revised.attempt_id},
+                        "subject_revision": current["subject_revision"],
+                    },
+                    "checkpoint_id": checkpoint,
+                    "environment": msgspec.to_builtins(
+                        test_dispatch.DispatchTest().environment(fixture.project),
+                        enc_hook=test_dispatch.dispatch_environment_enc_hook,
+                    ),
+                    "prompt": None,
+                    "brief_review": self.json_object(json.loads(ready_review(revised))),
+                    "review_id": "old-phase-review",
+                }
+                stale = fixture.call_advertised_tool(
+                    mcp_server.DISPATCH_TOOL, {**support.roots(fixture), "dispatch": dispatch}
+                )
+                self.assertEqual("rejected", stale["status"], stale)
+                self.assert_next_dispatch(fixture, self.rebind_after_checkpoint(fixture))
 
     def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:
         for case in ("direct", "rebound", "explicit", "ambiguous", "pending"):
@@ -232,19 +323,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 else:
                     if case == "ambiguous":
                         hold["question"] = "Do we need a second release?"
-                    with closing(sqlite3.connect(path)) as connection, connection:
-                        connection.execute("UPDATE work_items SET state='paused' WHERE item_id='work-a'")
-                        connection.execute("UPDATE attempts SET state='paused' WHERE attempt_id='work-a-1'")
-                        connection.execute(
-                            "INSERT INTO work_item_unblockers VALUES('work-a',?)",
-                            (msgspec.json.encode(hold, order="sorted").decode(),),
-                        )
-                        connection.execute(
-                            "UPDATE work_item_state_counts SET item_count=item_count-1 WHERE state='active'"
-                        )
-                        connection.execute(
-                            "UPDATE work_item_state_counts SET item_count=item_count+1 WHERE state='paused'"
-                        )
+                    self.put_on_checkpoint_hold(fixture, hold)
                 if case in {"rebound", "explicit"}:
                     self.rebind_after_checkpoint(fixture)
                 prior = fixture.store.validated_snapshot()

@@ -36,9 +36,7 @@ from pinboard.application import (
     query_models,
     stored_state,
     work_brief_models,
-)
-from pinboard.application.work_briefs import (
-    build_selected_attempt_brief_views,
+    work_brief_views,
 )
 from pinboard.cli.errors import (
     CliEffectFailure,
@@ -72,7 +70,7 @@ def initialize_work_state(
             initialize_database(roots, operation_time)
             database_path = roots.database_path
         projection_facts = store.read_all_generated_view_facts(operation_time)
-        rendered_attempt_briefs = build_selected_attempt_brief_views(
+        rendered_attempt_briefs = work_brief_views.build_selected_attempt_brief_views(
             projection_facts.attempts, ArtifactRepository(roots)
         )
         if isinstance(rendered_attempt_briefs, work_brief_models.WorkBriefFailure):
@@ -180,7 +178,7 @@ def validate_loaded_work_state(
         diagnostics.append(_error_diagnostic(archived.code.value, work_root, archived.message))
     else:
         all_attempt_briefs.update(
-            (identity, history_archives.render_archive(archive)) for identity, archive in archived.items()
+            (identity, work_brief_views.render_archive(archive)) for identity, archive in archived.items()
         )
     try:
         candidate_snapshots.validate_candidate_snapshot_history(

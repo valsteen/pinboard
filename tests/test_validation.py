@@ -18,7 +18,8 @@ from pinboard.adapters.sqlite.models import InitReceipt
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state, work_brief_models
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.work_briefs import canonical_work_brief_bytes, render_work_brief_markdown
+from pinboard.application.work_brief_views import render_work_brief_markdown
+from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.cli.entrypoint import main
 from pinboard.cli.errors import CliEffectFailure, InitializationAfterCommittedEffects
 from pinboard.cli.work_state import initialize_work_state

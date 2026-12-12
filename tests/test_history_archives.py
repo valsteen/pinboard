@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifact_ownership
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
+from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -22,6 +24,7 @@ from pinboard.application import (
     history_archives,
     stored_state,
     work_brief_models,
+    work_brief_views,
     work_briefs,
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
@@ -35,7 +38,7 @@ from tests.artifact_support import write_revision
 from tests.checkpoint_support import AcceptedPackageFixture
 from tests.native_support import call_native_tool
 from tests.sqlite_support import _insert_artifacts
-from tests.support import SQLITE_NOW, JsonObject
+from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
 from tests.test_close_and_completion_enforcement import SubmittedCandidateSupport
 from tests.test_proposals import proposal
 from tests.test_storage_migration import StorageMigrationTests
@@ -332,7 +335,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
         self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         self.assertEqual(
-            history_archives.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
+            work_brief_views.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
         )
 
     def assert_same_name_work_preserves_archive(
@@ -625,7 +628,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertEqual(1, len(portable.checkpoint_packages))
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
-            history_archives.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
+            work_brief_views.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
         )
         self.assertEqual(
             source_bytes, {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
@@ -814,6 +817,118 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 self.assertIsInstance(
                     history_archives.derive_archive(
                         replace(facts, transition_receipts=invalid_receipts), source_bytes, (captured,)
+                    ),
+                    work_brief_models.ReviewEvidenceFailure,
+                )
+
+    def test_predecessor_archives(self) -> None:
+        fixtures = Path(__file__).parent / "fixtures/history_archive_v1"
+        for version in (2, 3, 4):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory).resolve()
+                roots = resolve_durable_roots(project)
+                initialize_database(roots, SQLITE_NOW)
+                state = complete_sqlite_state()
+                attempt = replace(
+                    state.lifecycle.attempts[0],
+                    state=work_models.AttemptState.DONE,
+                    candidate_revision="a" * 40,
+                    candidate_recorded_at=SQLITE_NOW,
+                )
+                receipt = replace(state.transition_receipts[0], artifact_ref_id=None)
+                references: list[stored_state.ArtifactReference] = []
+                originals: list[bytes] = []
+                for index, (name, kind, key, role) in enumerate(
+                    (
+                        ("brief", work_models.ArtifactKind.BRIEF, "work-a-1", artifact_identity.AttemptRole.SOURCE),
+                        (
+                            "archive",
+                            work_models.ArtifactKind.EVIDENCE,
+                            "work-a-1-history-archive",
+                            artifact_identity.AttemptRole.ARCHIVE,
+                        ),
+                    )
+                ):
+                    data = (fixtures / f"{name}-v{version}.json").read_bytes()
+                    originals.append(data)
+                    published = write_revision(roots, NewArtifact(kind, key, 1, ".json", data))
+                    references.append(
+                        replace(
+                            state.artifact_references[index],
+                            key=key,
+                            kind=kind,
+                            selector=published.selector,
+                            content_sha256=published.content_sha256,
+                            size_bytes=len(data),
+                            owners=(artifact_identity.AttemptMembership(attempt.attempt_id, role),),
+                        )
+                    )
+                initialize_store(
+                    SQLiteWorkStore(roots.database_path),
+                    replace(
+                        state,
+                        lifecycle=replace(
+                            state.lifecycle,
+                            attempts=(attempt,),
+                            work_items=tuple(
+                                replace(item, state=stored_state.StoredWorkItemState.READY)
+                                if item.item_id == attempt.item_id
+                                else item
+                                for item in state.lifecycle.work_items
+                            ),
+                        ),
+                        authority=stored_state.AuthorityRecords((), (), (), (), (), ()),
+                        transition_receipts=(receipt,),
+                        artifact_references=tuple(references),
+                    ),
+                )
+                common = ("--project-root", str(project), "--work-root", str(roots.work_root))
+                brief = work_briefs.decode_canonical_historical_work_brief(originals[0])
+                assert not isinstance(brief, work_brief_models.WorkBriefFailure)
+                self.assertIn(
+                    b"Historical non-goals (provenance unknown)",
+                    work_brief_views.render_historical_work_brief_markdown(brief),
+                )
+                with patch.object(work_brief_views, "brief_limits", return_value="New display heading"):
+                    self.assertIn(b"New display heading", work_brief_views.render_historical_work_brief_markdown(brief))
+                    valid = self.run_cli(*common, "validate", "--json")
+                    exported = self.run_cli(*common, "export", "--json")
+                self.assertEqual((0, 0), (valid[0], exported[0]), (valid, exported[1][:500], exported[2]))
+                self.assertTrue(json.loads(valid[1])["valid"])
+                package = msgspec.json.decode(exported[1], type=ProjectExport)
+                self.assertEqual(originals, [row.content.encode() for row in package.artifact_contents])
+                self.assertEqual(originals, [(roots.work_root / ref.selector).read_bytes() for ref in references])
+
+                facts = history_archives.select_archive_facts(
+                    attempt, tuple(references), (receipt,), state.lifecycle.definition_revisions
+                )
+                sources = {references[0].artifact_ref_id: originals[0]}
+                altered = originals[1].replace(b"## Non-goals", b"## Different heading")
+                self.assertNotEqual(altered, originals[1])
+                rebound = replace(
+                    references[1], size_bytes=len(altered), content_sha256=hashlib.sha256(altered).hexdigest()
+                )
+                self.assertIsInstance(
+                    history_archives.verify_archive(rebound, altered, facts, sources),
+                    work_brief_models.ReviewEvidenceFailure,
+                )
+                for changed in (
+                    replace(facts, attempt=replace(attempt, provenance="different")),
+                    replace(
+                        facts,
+                        transition_receipts=(
+                            replace(receipt, input_payload=work_models.CanonicalJson(b'{"changed":true}')),
+                        ),
+                    ),
+                    replace(facts, definition_revisions=(replace(facts.definition_revisions[0], digest="a" * 64),)),
+                ):
+                    self.assertIsInstance(
+                        history_archives.verify_archive(references[1], originals[1], changed, sources),
+                        work_brief_models.ReviewEvidenceFailure,
+                    )
+                self.assertIsInstance(
+                    history_archives.verify_archive(
+                        references[1], originals[1], facts, {references[0].artifact_ref_id: originals[0] + b" "}
                     ),
                     work_brief_models.ReviewEvidenceFailure,
                 )

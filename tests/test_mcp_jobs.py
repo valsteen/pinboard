@@ -31,6 +31,7 @@ from pinboard.application import (
     project_export,
     stored_state,
     work_brief_models,
+    work_brief_views,
     work_briefs,
 )
 from pinboard.application.brief_source_models import BriefSourceFailure, authority_selector
@@ -979,7 +980,7 @@ class McpJobsTest(CheckpointPackageSupport):
                 self.assertIn(str(reference["sha256"]), prompt)
                 self.assertIn(work_briefs.canonical_work_brief_bytes(fixture.brief).decode(), published_prompt)
                 self.assertIn(
-                    work_briefs.brief_limits(fixture.brief),
+                    work_brief_views.brief_limits(fixture.brief),
                     published_prompt.split("----- END CANONICAL PINBOARD BRIEF -----")[1],
                 )
                 round_ = self.json_object(outcome["review_round"])

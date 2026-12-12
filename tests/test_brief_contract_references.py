@@ -12,7 +12,7 @@ from msgspec.structs import replace
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import artifact_identity, work_brief_models, work_briefs
+from pinboard.application import artifact_identity, work_brief_models, work_brief_views, work_briefs
 from pinboard.application.artifact_publication import AcceptedArtifactPublication, publish_accepted_artifact
 from pinboard.application.artifacts import NewArtifact
 from pinboard.domain import work_models
@@ -214,7 +214,7 @@ class RetainedInvariantTextFormTest(unittest.TestCase):
         assert isinstance(review, work_brief_models.WorkBriefReview)
         self.assertEqual(review_bytes, work_briefs.canonical_work_brief_review_bytes(review))
         self.assertIsNone(work_briefs.validate_work_brief_review(review, retained))
-        self.assertTrue(work_briefs.render_work_brief_markdown(retained))
+        self.assertTrue(work_brief_views.render_work_brief_markdown(retained))
 
     def test_ready_review_echoing_reference_owners_validates_against_its_brief(self) -> None:
         brief = self.brief()

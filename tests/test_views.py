@@ -13,11 +13,8 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_models
 from pinboard.application.artifacts import NewArtifact
 from pinboard.application.hotspot_map import AggregateViewScope
-from pinboard.application.work_briefs import (
-    build_attempt_brief_views,
-    build_selected_attempt_brief_views,
-    canonical_work_brief_bytes,
-)
+from pinboard.application.work_brief_views import build_attempt_brief_views, build_selected_attempt_brief_views
+from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import work_models
 from tests.artifact_support import write_revision
 from tests.support import SQLITE_NOW, board_reader, complete_sqlite_state, initialize_store, loaded_board_history

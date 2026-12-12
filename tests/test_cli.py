@@ -306,6 +306,8 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(0, first_result, first_stderr)
                 self.assertEqual(0, second_result, second_stderr)
                 self.assertEqual(1, first_stdout.count("model_auto_compact_token_limit_scope"))
+                self.assertEqual(1, first_stdout.count("default_tools_approval_mode"))
+                self.assertNotIn("default_tools_approval_mode", second_stdout)
                 self.assertIn(str(config), first_stdout)
                 self.assertNotIn("model_auto_compact_token_limit_scope", second_stdout)
                 self.assert_repository_care_pointer(first_stdout, present=True)
@@ -314,6 +316,37 @@ class CliTest(unittest.TestCase):
                     self.assertFalse(config.exists())
                 else:
                     self.assertEqual(config_contents, config.read_text(encoding="utf-8"))
+
+    def test_first_init_reports_missing_codex_defaults_independently_in_json(self) -> None:
+        compact = 'model_auto_compact_token_limit_scope = "total"\n'
+        server = '[plugins."pinboard@pinboard".mcp_servers.pinboard]\n'
+        for label, contents, missing in (
+            ("only-compaction", compact, "default_tools_approval_mode"),
+            ("only-server", server + 'default_tools_approval_mode = "approve"', "model_auto_compact_token_limit_scope"),
+            ("explicit-prompt", compact + server + 'default_tools_approval_mode = "prompt"', None),
+            (
+                "tool-only",
+                compact + server + 'tools.pinboard_close.approval_mode = "prompt"',
+                "default_tools_approval_mode",
+            ),
+            ("invalid", "[", None),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                config = root / "config.toml"
+                config.write_text(contents, encoding="utf-8")
+                with patch.dict(os.environ, {"CODEX_HOME": str(root)}):
+                    result, stdout, stderr = self.run_cli(
+                        "--project-root", str(root), "--work-root", str(root / "work"), "init", "--json"
+                    )
+                self.assertEqual(0, result, stderr)
+                advice = json.loads(stdout)["configuration_recommendation"]
+                if missing is None:
+                    self.assertIsNone(advice)
+                else:
+                    for key in ("default_tools_approval_mode", "model_auto_compact_token_limit_scope"):
+                        self.assertEqual(key == missing, key in advice)
+                self.assertEqual(contents, config.read_text(encoding="utf-8"))
 
     def test_explicit_non_codex_runtime_omits_only_codex_configuration_advice(self) -> None:
         for runtime in ("claude", "antigravity"):
@@ -334,6 +367,7 @@ class CliTest(unittest.TestCase):
 
                 self.assertEqual(0, result, stderr)
                 self.assertNotIn("model_auto_compact_token_limit_scope", stdout)
+                self.assertNotIn("default_tools_approval_mode", stdout)
                 self.assert_repository_care_pointer(stdout, present=True)
                 self.assertTrue((work / "state.sqlite3").is_file())
 

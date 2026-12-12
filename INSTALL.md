@@ -40,19 +40,26 @@ For an inquiry that needs later sessions, choose a local home outside the eviden
 
 ### Optionally pre-approve Pinboard tools
 
-To avoid repeated Pinboard MCP tool prompts, you can pre-approve the installed server in your Codex configuration. This is independent of `approval_policy`: it also works with interactive policies such as `"on-request"`. With `"never"`, calls that require approval need pre-approval because Codex cannot ask:
+Codex can ask for approval on individual Pinboard calls even after you authorize the work. With [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review), the reviewer can reject a routine step such as returning a candidate for correction because it treats each round as a new decision.
+
+For unattended work, you can pre-approve the installed Pinboard server in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`). Keep your existing approval policy and reviewer for other tools. This setting covers **all current and future tools on this server** unless you override them individually. Leave it unset if you prefer Codex to assess calls under its usual policy. With `approval_policy = "never"`, Codex cannot ask for missing approvals.
 
 ```toml
 [plugins."pinboard@pinboard".mcp_servers.pinboard]
 default_tools_approval_mode = "approve"
 ```
 
-`pinboard@pinboard` is the plugin identity installed by the marketplace commands above. Use the actual installed marketplace identity if yours differs. The server default covers its tools unless an explicit per-tool `approval_mode` overrides it. To require a [close confirmation](#close-confirmation) under an interactive approval policy, use:
+`pinboard@pinboard` is the plugin identity installed by the marketplace commands above. Use your installed identity if it differs. To keep [close](#close-confirmation) and cancellation subject to approval, add these exceptions under an interactive policy. Your configured reviewer handles the requests, which can still be Auto-review.
 
 ```toml
 [plugins."pinboard@pinboard".mcp_servers.pinboard.tools.pinboard_close]
 approval_mode = "prompt"
+
+[plugins."pinboard@pinboard".mcp_servers.pinboard.tools.pinboard_cancel]
+approval_mode = "prompt"
 ```
+
+These exceptions do not cover whole-item completion. Codex settings apply to a tool by name. Submission for review, return for correction and completion all use `pinboard_transition`, so they share one setting. Pinboard still requires your explicit decision to complete an item.
 
 Approving a selected list of tools covers only those names; another or newly added tool still follows the server default. Review existing per-tool settings when prompts continue. See [Codex plugin MCP policy](https://developers.openai.com/plugins/build/plugins#bundled-mcp-servers-and-lifecycle-hooks).
 
@@ -354,7 +361,7 @@ Direct CLI use covers root discovery, initialization, schema migration, summary 
 
 After the first successful setup, Pinboard may point to the optional Repository Readiness, Slop Cleanup, and Maintaining Agent Guidance skills. It does not run them, create work, or change configuration.
 
-After a successful first setup, Pinboard may suggest `model_auto_compact_token_limit_scope` for long Codex tasks if the setting is absent from your user config. You can set it in `~/.codex/config.toml` or its equivalent under `CODEX_HOME`. A trusted project's `.codex/config.toml` can override the user default. Pinboard leaves both files untouched. See the [setup command](src/pinboard/cli/work_state_commands.py) for when it offers the suggestion.
+After a successful first setup, Pinboard checks your Codex user config for two independent settings. It suggests [optional tool pre-approval](#optionally-pre-approve-pinboard-tools) if the default marketplace installation has no server approval default, and `model_auto_compact_token_limit_scope` for long tasks if that key is absent. A trusted project's `.codex/config.toml` can override user defaults. The [setup command](src/pinboard/cli/work_state_commands.py) leaves both files untouched and cannot determine the effective policy from user settings alone.
 
 ## Troubleshooting
 

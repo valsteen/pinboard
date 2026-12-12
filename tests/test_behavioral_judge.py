@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 import msgspec
 
-from evals.behavioral import cli, codex_driver, credentials, oneshot, processes, spend
+from evals.behavioral import cli, codex_driver, credentials, oneshot, processes, scoring, spend, substance
 from evals.behavioral.layout import Layout
+from evals.behavioral.records import AssessmentFailure, RunKey, ScoringFailure
+from tests.test_behavioral_spend import record_run
 
 CONTEXT = msgspec.json.encode(
     [
@@ -141,6 +143,89 @@ class CodexJudgeTests(unittest.TestCase):
             ):
                 oneshot.ask("prompt", "gpt-6-sol", processes.Window(None))
             self.assertEqual(ROLLOUT, msgspec.json.decode(caught.exception.stdout, type=oneshot.CodexEvidence).rollout)
+
+    def test_post_process_failures_preserve_sanitized_usage_and_stop_both_judges(self) -> None:
+        secret = "private-value-never-in-evidence"
+        model = oneshot.CODEX_JUDGE
+        cases = (
+            ("scorer", "settle", False),
+            ("assessor", "settle", False),
+            ("scorer", "settle", True),
+            ("scorer", "login", False),
+            ("assessor", "rollout", False),
+            ("assessor", "login", True),
+        )
+        read_bytes = Path.read_bytes
+
+        def unreadable_login(path: Path) -> bytes:
+            if path.name == credentials.AUTH_FILE:
+                raise OSError(secret)
+            return read_bytes(path)
+
+        for owner, failure, interrupted in cases:
+            with (
+                self.subTest(owner=owner, failure=failure, interrupted=interrupted),
+                tempfile.TemporaryDirectory() as root,
+            ):
+                login = Path(root) / "login"
+                login.write_bytes(msgspec.json.encode({"token": secret}))
+                layout = Layout(Path(root) / "output")
+                key = RunKey(scenario_id="s14-motivating-replay", variant="candidate", index=1)
+                record_run(layout, key, [0.0])
+                budget = spend.Budget(layout, 120, processes.Window(None), True)
+                events = EVENTS.replace("verdict", secret)
+                with (
+                    patch.object(tempfile, "gettempdir", return_value=root),
+                    patch.object(credentials, "default_source", return_value=login),
+                    patch.object(Path, "read_bytes", unreadable_login if failure == "login" else read_bytes),
+                    patch.object(
+                        credentials,
+                        "settle",
+                        side_effect=OSError(secret) if failure == "settle" else credentials.settle,
+                    ),
+                    patch.object(
+                        processes,
+                        "run_tool",
+                        side_effect=[
+                            processes.Completed(0, CONTEXT, "", False),
+                            processes.Completed(0, "[]", "", False),
+                            processes.ProcessIncomplete(events.encode(), b"", RuntimeError("interrupted"))
+                            if interrupted
+                            else processes.Completed(0, events, "", False),
+                        ],
+                    ),
+                    patch.object(
+                        codex_driver,
+                        "rollout_text",
+                        return_value=ROLLOUT,
+                        side_effect=OSError(secret) if failure == "rollout" else None,
+                    ),
+                    self.assertRaises(processes.ProcessIncomplete) as caught,
+                ):
+                    if owner == "scorer":
+                        scoring.ScoringRun(layout, budget, model).score(next(layout.scorer_inputs()))
+                    else:
+                        substance.assess_run(
+                            next(layout.run_records()), layout.assessment_directory(key), budget.window, model
+                        )
+                self.assertNotIn(secret, str(caught.exception))
+                saved = Layout(layout.root)
+                if owner == "scorer":
+                    self.assertIsInstance(next(saved.scorer_sessions()).outcome, ScoringFailure)
+                    self.assertFalse(list(saved.root.rglob("score.json")))
+                else:
+                    self.assertIsInstance(next(saved.assessments()).outcome, AssessmentFailure)
+                raw = next(saved.root.rglob("raw.json")).read_text()
+                self.assertNotIn(secret, raw)
+                if failure == "settle":
+                    self.assertIn(credentials.LOGIN_PLACEHOLDER, raw)
+                else:
+                    evidence = msgspec.json.decode(raw, type=oneshot.CodexEvidence)
+                    self.assertEqual("", evidence.rollout)
+                    self.assertNotIn("agent_message", evidence.events)
+                self.assertEqual(codex_driver.turn_cost(model, USAGE), spend.total(spend.items(saved)))
+                self.assertTrue(spend.main_usage_unknown(saved))
+                self.assertIsNone(budget.reserve(spend.Category.SCORER))
 
     def test_missing_usage_is_never_free_or_scored(self) -> None:
         answer = oneshot.codex_answer(

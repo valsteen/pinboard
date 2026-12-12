@@ -861,7 +861,7 @@ class CheckpointPackageSupport(unittest.TestCase):
     def review_job_fixture(self, *, terminal: bool = False) -> tuple[AcceptedPackageFixture, int, int]:
         fixture = self.accepted_package_fixture()
         if terminal:
-            fixture = self.terminalize_brief(fixture)
+            fixture = self.terminalize_brief(self.rebind_after_checkpoint(fixture))
         package_receipt = next(
             value
             for value in fixture.store.validated_snapshot().transition_receipts

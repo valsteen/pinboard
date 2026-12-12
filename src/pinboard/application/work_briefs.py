@@ -492,6 +492,17 @@ def _validate_contract_reference_form(
     )
 
 
+def checkpoint_package_key(brief: work_brief_models.AcceptedBrief) -> str:
+    return artifact_identity.artifact_key(
+        artifact_identity.CheckpointAddress(
+            AttemptId(brief.attempt_id),
+            CheckpointId(accepted_brief_checkpoint_id(brief)),
+            artifact_identity.CheckpointRole.PACKAGE,
+            1,
+        )
+    )
+
+
 def validate_executable_work_brief(
     store: WorkStore,
     brief: work_brief_models.AcceptedBrief,
@@ -503,11 +514,8 @@ def validate_executable_work_brief(
         return failure
     if isinstance(brief, work_brief_models.WorkBrief):
         checkpoint = brief.checkpoint.checkpoint_id
-        package = artifact_identity.CheckpointAddress(
-            AttemptId(brief.attempt_id), CheckpointId(checkpoint), artifact_identity.CheckpointRole.PACKAGE, 1
-        )
         if (
-            store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, artifact_identity.artifact_key(package), 1)
+            store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, checkpoint_package_key(brief), 1)
             is not None
         ):
             return _invalid(

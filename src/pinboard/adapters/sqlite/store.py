@@ -53,6 +53,7 @@ from pinboard.adapters.sqlite.database import (
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
 from pinboard.adapters.sqlite.decision_reads import (
+    pending_checkpoint_rebinds,
     read_current_snapshot,
     read_selected_decision_facts,
 )
@@ -64,7 +65,6 @@ from pinboard.adapters.sqlite.lifecycle import (
     TerminalAttemptContextSelection,
     current_definition_anchor,
     decode_definition_revision,
-    pending_checkpoint_rebinds,
     read_attempt_context,
     read_branch_owners,
     read_brief_definitions,
@@ -493,9 +493,12 @@ def _read_live_portfolio_facts(
     )
 
 
-def _read_live_board_records(connection: sqlite3.Connection, now: datetime) -> query_models.LiveBoardRecords:
+def _read_live_board_records(
+    connection: sqlite3.Connection, work_root: Path, now: datetime
+) -> query_models.LiveBoardRecords:
     snapshot = read_current_snapshot(
         connection,
+        work_root,
         now,
         include_proposals=False,
         include_action_authorities=False,
@@ -602,6 +605,7 @@ def _read_board_records(connection: sqlite3.Connection, snapshot: LedgerSnapshot
 
 def _read_attempt_inspection_facts(
     connection: sqlite3.Connection,
+    work_root: Path,
     attempt_id: AttemptId,
 ) -> query_models.AttemptContextFacts | query_models.DamagedTransitionReceipt | None:
     selected = read_attempt_context(connection, attempt_id)
@@ -650,7 +654,7 @@ def _read_attempt_inspection_facts(
                 selected.pause_reason,
                 read_decision_batches(connection, (selected.attempt_id,)).get(selected.attempt_id),
                 read_amendment_facts(connection, selected.attempt_id, selected.work_item.work_item_id),
-                selected.attempt_id in pending_checkpoint_rebinds(connection, (selected.attempt_id,)),
+                selected.attempt_id in pending_checkpoint_rebinds(connection, work_root, (selected.attempt_id,)),
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -658,11 +662,12 @@ def _read_attempt_inspection_facts(
 
 def _read_attempt_context_facts(
     connection: sqlite3.Connection,
+    work_root: Path,
     attempt_id: AttemptId,
 ) -> query_models.AttemptContextFacts | None:
     """Read one attempt context for decision reads, which reject a damaged pause receipt as invalid state."""
 
-    selected = _read_attempt_inspection_facts(connection, attempt_id)
+    selected = _read_attempt_inspection_facts(connection, work_root, attempt_id)
     if isinstance(selected, query_models.DamagedTransitionReceipt):
         reject_damaged_pause_receipt(selected)
     return selected
@@ -921,7 +926,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return consolidation_storage.read_facts(connection, plan, now)
+                return consolidation_storage.read_facts(connection, self._path.parent, plan, now)
         finally:
             connection.close()
 
@@ -1114,6 +1119,7 @@ class SQLiteWorkStore:
             with read_operation(connection):
                 return read_current_snapshot(
                     connection,
+                    self._path.parent,
                     now,
                     include_proposals=include_proposals,
                     include_action_authorities=True,
@@ -1178,7 +1184,7 @@ class SQLiteWorkStore:
                         )
                     case _ as unreachable:
                         assert_never(unreachable)
-                return read_selected_decision_facts(connection, scope, now).snapshot
+                return read_selected_decision_facts(connection, self._path.parent, scope, now).snapshot
         finally:
             connection.close()
 
@@ -1189,7 +1195,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return read_selected_decision_facts(connection, scope, now)
+                return read_selected_decision_facts(connection, self._path.parent, scope, now)
         finally:
             connection.close()
 
@@ -1207,7 +1213,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return _read_live_board_records(connection, now)
+                return _read_live_board_records(connection, self._path.parent, now)
         finally:
             connection.close()
 
@@ -1218,7 +1224,7 @@ class SQLiteWorkStore:
         try:
             with read_operation(connection):
                 return query_models.AggregateViewRecords(
-                    _read_live_board_records(connection, now), hotspot_map_storage.read(connection)
+                    _read_live_board_records(connection, self._path.parent, now), hotspot_map_storage.read(connection)
                 )
         finally:
             connection.close()
@@ -1371,7 +1377,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return _read_attempt_context_facts(connection, attempt_id)
+                return _read_attempt_context_facts(connection, self._path.parent, attempt_id)
         finally:
             connection.close()
 
@@ -1381,7 +1387,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return _read_attempt_inspection_facts(connection, attempt_id)
+                return _read_attempt_inspection_facts(connection, self._path.parent, attempt_id)
         finally:
             connection.close()
 
@@ -1406,7 +1412,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                attempt = _read_attempt_context_facts(connection, attempt_id)
+                attempt = _read_attempt_context_facts(connection, self._path.parent, attempt_id)
                 if attempt is None:
                     return None
                 candidate_snapshot = _read_candidate_snapshot_context_facts(connection, attempt_id, None)
@@ -1511,7 +1517,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                attempt = _read_attempt_context_facts(connection, attempt_id)
+                attempt = _read_attempt_context_facts(connection, self._path.parent, attempt_id)
                 if attempt is None:
                     return None
                 receipts = sqlite_state.read_checkpoint_receipts(connection, (attempt_id,)).get(attempt_id, ())

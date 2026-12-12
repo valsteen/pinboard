@@ -1298,7 +1298,7 @@ class SQLiteWorkTransaction:
         return initiative_storage.read_membership_intent_facts(self.connection, related)
 
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts:
-        return consolidation_storage.read_facts(self.connection, plan, now)
+        return consolidation_storage.read_facts(self.connection, self._path.parent, plan, now)
 
     def read_obligation_origins(
         self, origins: tuple[work_models.ObligationOrigin, ...]
@@ -1401,7 +1401,7 @@ class SQLiteWorkTransaction:
         return read_brief_definitions(self._active_connection(), item_ids)
 
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
-        return read_selected_decision_facts(self.connection, scope, now)
+        return read_selected_decision_facts(self.connection, self._path.parent, scope, now)
 
     def read_mutation_allocation(self) -> MutationAllocation:
         allocation = self.connection.execute(

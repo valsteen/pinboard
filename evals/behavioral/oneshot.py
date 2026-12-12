@@ -10,6 +10,7 @@ pricing token usage via ``agy_driver.turn_cost``.
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -231,97 +232,130 @@ def record_partial(directory: Path, raw: str) -> None:
         accounting = codex_driver.rollout_accounting(evidence.rollout, CODEX_JUDGE, False)
     except msgspec.DecodeError, KeyError, codex_driver.CodexStreamError:
         accounting = codex_driver.rollout_accounting("", CODEX_JUDGE, False)
-    for line in evidence.events.split("\n"):
-        try:
-            if msgspec.json.decode(line, type=codex_driver.Event).type == "turn.completed":
-                cost = codex_driver.turn_cost(
-                    CODEX_JUDGE, msgspec.json.decode(line, type=codex_driver.TurnCompleted).usage
-                )
-                if cost > accounting.main_known_cost_usd:
-                    accounting = msgspec.structs.replace(accounting, main_known_cost_usd=cost)
-        except msgspec.DecodeError:
-            continue
+    for usage in _completed_usage(evidence.events):
+        cost = codex_driver.turn_cost(CODEX_JUDGE, usage)
+        if cost > accounting.main_known_cost_usd:
+            accounting = msgspec.structs.replace(accounting, main_known_cost_usd=cost)
     write_new(directory / "accounting.json", accounting)
 
 
-def ask_codex(prompt: str, window: processes.Window) -> Answer:
-    """Use the ordinary serialized login and settlement path. Process failures escape to the session recorder."""
-    answer = None
-    with (
-        credentials.exclusive_codex_session(Path(tempfile.gettempdir()), window),
-        credentials.isolated_home(credentials.default_source(), None, window) as home,
-        tempfile.TemporaryDirectory(prefix="pinboard-eval-judge-") as empty,
-    ):
-        (home.path / "config.toml").write_text(CODEX_CONFIG)
-        environment = {
-            key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG", "SHELL", "USER", "LOGNAME") if key in os.environ
-        }
-        environment.update(HOME=str(home.path), CODEX_HOME=str(home.path), RUST_LOG="warn")
-
-        def run(args: list[str], stdin: str | None) -> processes.Completed:
-            return processes.run_tool(
-                processes.Tool.CODEX,
-                args,
-                cwd=Path(empty),
-                environment=environment,
-                stdin=stdin,
-                timeout_seconds=SESSION_TIMEOUT_SECONDS,
-                window=window,
-            )
-
-        def clean(text: str) -> str:
-            return credentials.without_login(
-                credentials.without_login(text, home.copied), (home.path / credentials.AUTH_FILE).read_bytes()
-            )
-
-        ready = False
-        context = servers = processes.Completed(1, "", "", False)
+def _completed_usage(events: str) -> Iterator[codex_driver.Usage]:
+    for line in events.split("\n"):
         try:
-            context = run(["debug", "prompt-input"], None)
-            servers = run(["mcp", "list", "--json"], None)
+            if msgspec.json.decode(line, type=codex_driver.Event).type == "turn.completed":
+                yield msgspec.json.decode(line, type=codex_driver.TurnCompleted).usage
+        except msgspec.DecodeError:
+            continue
+
+
+def _usage_only(events: str) -> bytes:
+    """When login filtering cannot finish, only validated numeric counts may leave the disposable home."""
+    counts = "\n".join(
+        msgspec.json.encode({"type": "turn.completed", "usage": usage}).decode() for usage in _completed_usage(events)
+    )
+    return msgspec.json.encode(CodexEvidence(CODEX_CONFIG, "", "", counts, ""))
+
+
+def ask_codex(prompt: str, window: processes.Window) -> Answer:
+    """Report failed settlement as ProcessIncomplete so both recorders save sanitized partial usage."""
+    answer = None
+    interrupted = None
+    try:
+        with (
+            credentials.exclusive_codex_session(Path(tempfile.gettempdir()), window),
+            credentials.isolated_home(credentials.default_source(), None, window) as home,
+            tempfile.TemporaryDirectory(prefix="pinboard-eval-judge-") as empty,
+        ):
             try:
-                ready = not (
-                    context.returncode
-                    or servers.returncode
-                    or context.timed_out
-                    or servers.timed_out
-                    or any(Path(empty).iterdir())
-                ) and isolated_context(context.stdout, servers.stdout)
-            except msgspec.DecodeError:
-                ready = False
-            if ready:
-                completed = run(["exec", "--strict-config", "--skip-git-repo-check", "--json"], prompt)
-                evidence = CodexEvidence(
-                    CODEX_CONFIG,
-                    clean(context.stdout),
-                    clean(servers.stdout),
-                    clean(completed.stdout),
-                    clean(codex_driver.rollout_text(home.path)),
-                )
-                answer = codex_answer(evidence, completed)
-            else:
-                answer = Answer(0.0, None, "", "Codex judge isolation preflight failed before model invocation")
-        except (processes.ProcessIncomplete, processes.CleanupUnconfirmed) as error:
-            error.stdout = (
-                msgspec.json.encode(
-                    CodexEvidence(
-                        CODEX_CONFIG,
-                        clean(context.stdout),
-                        clean(servers.stdout),
-                        clean(error.stdout),
-                        clean(codex_driver.rollout_text(home.path)),
-                    )
-                ).decode()
-                if ready
-                else ""
-            )
-            error.stderr = clean(error.stderr)
+                answer = _run_codex_judge(prompt, window, home, Path(empty))
+            except processes.ProcessIncomplete as error:
+                interrupted = error
+                raise
+    except OSError as failure:
+        if interrupted is not None:
+            raise interrupted from failure
+        if answer is None:
             raise
+        reason = OSError(failure.errno, "Codex judge session cleanup or login settlement failed")
+        raise processes.ProcessIncomplete(answer.stdout.encode(), b"", reason) from failure
     if home.settlement is credentials.CredentialSettlement.REFUSED_SOURCE_CHANGED:
         return Answer(
             answer.cost_usd, None, answer.stdout, "Codex source login changed during judge session. Stop before retry."
         )
     return answer
+
+
+def _run_codex_judge(prompt: str, window: processes.Window, home: credentials.IsolatedHome, empty: Path) -> Answer:
+    (home.path / "config.toml").write_text(CODEX_CONFIG)
+    environment = {
+        key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG", "SHELL", "USER", "LOGNAME") if key in os.environ
+    }
+    environment.update(HOME=str(home.path), CODEX_HOME=str(home.path), RUST_LOG="warn")
+
+    def run(args: list[str], stdin: str | None) -> processes.Completed:
+        return processes.run_tool(
+            processes.Tool.CODEX,
+            args,
+            cwd=empty,
+            environment=environment,
+            stdin=stdin,
+            timeout_seconds=SESSION_TIMEOUT_SECONDS,
+            window=window,
+        )
+
+    def capture(events: str, stderr: str) -> tuple[CodexEvidence, str]:
+        refreshed = (home.path / credentials.AUTH_FILE).read_bytes()
+
+        def clean(text: str) -> str:
+            return credentials.without_login(credentials.without_login(text, home.copied), refreshed)
+
+        return CodexEvidence(
+            CODEX_CONFIG,
+            clean(context.stdout),
+            clean(servers.stdout),
+            clean(events),
+            clean(codex_driver.rollout_text(home.path)),
+        ), clean(stderr)
+
+    ready = False
+    context = servers = processes.Completed(1, "", "", False)
+    try:
+        context = run(["debug", "prompt-input"], None)
+        servers = run(["mcp", "list", "--json"], None)
+        try:
+            ready = not (
+                context.returncode
+                or servers.returncode
+                or context.timed_out
+                or servers.timed_out
+                or any(empty.iterdir())
+            ) and isolated_context(context.stdout, servers.stdout)
+        except msgspec.DecodeError:
+            ready = False
+        if not ready:
+            return Answer(0.0, None, "", "Codex judge isolation preflight failed before model invocation")
+        completed = run(["exec", "--strict-config", "--skip-git-repo-check", "--json"], prompt)
+    except (processes.ProcessIncomplete, processes.CleanupUnconfirmed) as error:
+        try:
+            if ready:
+                evidence, error.stderr = capture(error.stdout, error.stderr)
+                error.stdout = msgspec.json.encode(evidence).decode()
+            else:
+                error.stdout = ""
+                error.stderr = credentials.without_login(
+                    credentials.without_login(error.stderr, home.copied),
+                    (home.path / credentials.AUTH_FILE).read_bytes(),
+                )
+        except OSError, UnicodeError:
+            error.stdout = _usage_only(error.stdout).decode() if ready else ""
+            error.stderr = ""
+        raise
+    try:
+        evidence, _ = capture(completed.stdout, "")
+    except (OSError, UnicodeError) as failure:
+        reason = OSError("Codex judge evidence capture failed after execution")
+        raise processes.ProcessIncomplete(_usage_only(completed.stdout), b"", reason) from failure
+    return codex_answer(evidence, completed)
 
 
 def is_agy_model(model: str) -> bool:

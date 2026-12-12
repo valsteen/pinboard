@@ -798,6 +798,56 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual("committed", result["status"], result)
         self.assertEqual({"branch": fixture.brief.branch, "disposition": "remove"}, result["local_cleanup"])
 
+    def test_v4_landing_observation_cannot_publish_a_commission_or_verdict(self) -> None:
+        fixture = self.native_fixture(self.checkpoint_fixture())
+
+        def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
+            raw = self.json_object(msgspec.to_builtins(brief))
+            del raw["edit_boundaries"], raw["exclusions"]
+            raw.update(schema="pinboard-work-brief/v4", non_goals=["Old note"])
+            return msgspec.json.encode(raw, order="sorted") + b"\n"
+
+        with patch("tests.checkpoint_support.canonical_work_brief_bytes", side_effect=old_bytes):
+            fixture = self.terminalize_brief(fixture)
+        # Simulate the pre-upgrade reviewer. Restore current decoding before any landing call.
+        with patch("pinboard.application.work_briefs.decode_canonical_accepted_brief", return_value=fixture.brief):
+            ready = self.record_commissioned_review(fixture, fixture.candidate_revision, "independent-reviewer")
+        base = fixture.brief.base_revision
+        target = self.target_worktree(fixture, base)
+        (target / "tracked.txt").write_text("candidate\n")
+        (target / "extra.txt").write_text("additional change\n")
+        selection: JsonObject = {
+            "attempt_id": "work-a-1",
+            "candidate_review_ref_id": self.json_object(ready["candidate_review"])["artifact_ref_id"],
+            "target": "main",
+            "pre_landing_revision": base,
+            "landed_revision": commit(target, "land with extra change"),
+        }
+
+        def artifacts() -> dict[Path, bytes]:
+            return {p: p.read_bytes() for p in (fixture.work / "artifacts").rglob("*") if p.is_file()}
+
+        before = fixture.store.validated_snapshot()
+        original = artifacts()
+        self.assertIn(old_bytes(fixture.brief), original.values())
+        observed = self.landing_review(fixture, selection | {"kind": "observe-landing-difference"})
+        self.assertEqual("landing-difference-observed", observed["status"], observed)
+        verdict = self.external_landing_review(
+            self.json_object(observed["subject"]), "Review the full range.", "Checked both files."
+        )
+        writes: tuple[JsonObject, ...] = (
+            {"kind": "commission-landing-difference", "runtime": "codex", "background": False},
+            {"kind": "record-landing-difference", "review": verdict},
+        )
+        for choice in writes:
+            with self.subTest(operation=choice["kind"]):
+                result = self.landing_review(fixture, selection | choice)
+                self.assertEqual(("rejected", "unchanged"), (result["status"], result["effect"]))
+                self.assertIn("pinboard-work-brief/v5", str(result["message"]))
+                self.assertIn("rebind", str(result["message"]))
+                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(original, artifacts())
+
     def test_landed_completion_requires_a_nonempty_reviewed_diff(self) -> None:
         fixture = self.native_fixture(self.checkpoint_fixture())
         self.return_for_review(fixture)

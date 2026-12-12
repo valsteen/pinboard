@@ -18,11 +18,12 @@ from pinboard.adapters.transition_input import (
     TransitionInputFailure,
     parse_transition_input,
 )
-from pinboard.application import action_models, actions, ports, service, work_brief_models
+from pinboard.application import action_models, actions, ports, query_models, service, work_brief_models
 from pinboard.application.artifacts import WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
+    V4_RECOVERY,
     decode_canonical_accepted_brief,
     read_selected_work_brief_identity,
     validate_executable_work_brief,
@@ -199,7 +200,18 @@ def resolve_amendment(
     )
 
 
-def _validate_replacement_brief(
+def _validate_bound_schema(
+    data: bytes,
+) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
+    original = decode_canonical_accepted_brief(data)
+    if isinstance(original, work_brief_models.CompatibilityWorkBriefV4):
+        return _input_failure(V4_RECOVERY, ())
+    if isinstance(original, work_brief_models.WorkBriefFailure):
+        return _input_failure(original.message, ())
+    return None
+
+
+def _validate_transition_brief(
     source_checkout: Path,
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
@@ -209,6 +221,17 @@ def _validate_replacement_brief(
         case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
             reference_id = value.brief_artifact_ref_id
             operation = "resume"
+        case decision_models.ResumeCommand(action=action):
+            held = store.read_item_status(action.capability.subject)
+            if held is None or not held.attempts:
+                return None
+            reference = held.attempts[0].brief_reference
+            return _validate_bound_schema(artifacts.read(reference))
+        case decision_models.AcceptReviewAndContinueCommand() | decision_models.CompleteCommand():
+            attempt = store.read_attempt_context(command.action.capability.subject)
+            if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+                return None
+            return _validate_bound_schema(artifacts.read(attempt.brief_reference))
         case decision_models.RebindAttemptCommand(value=value):
             reference_id = value.brief_artifact_ref_id
             operation = "rebind"
@@ -296,7 +319,7 @@ def select_transition(
         command = decoded
     if isinstance(command, DecisionFailure):
         return command
-    if (failure := _validate_replacement_brief(source_checkout, store, artifacts, command)) is not None:
+    if (failure := _validate_transition_brief(source_checkout, store, artifacts, command)) is not None:
         return failure
     if isinstance(
         command,

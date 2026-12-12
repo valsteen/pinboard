@@ -7,6 +7,7 @@ Keychain-linked ``HOME`` with ``permissions.allow: []`` and no installed plugins
 pricing token usage via ``agy_driver.turn_cost``.
 """
 
+import os
 import re
 import tempfile
 from dataclasses import dataclass
@@ -15,7 +16,8 @@ from pathlib import Path
 
 import msgspec
 
-from evals.behavioral import agy_driver, processes
+from evals.behavioral import agy_driver, codex_driver, credentials, processes
+from evals.behavioral.records import write_new
 
 SESSION_TIMEOUT_SECONDS = 1800
 AGY_TIMEOUT_SECONDS = 330
@@ -37,6 +39,289 @@ class Answer:
     text: str | None
     stdout: str
     problem: str | None
+
+
+CODEX_JUDGE = "gpt-6-sol"
+CODEX_CONFIG = f"""model = "{CODEX_JUDGE}"
+model_reasoning_effort = "high"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+
+[agents]
+enabled = false
+
+[skills.bundled]
+enabled = false
+
+[features]
+shell_tool = false
+multi_agent = false
+apps = false
+plugins = false
+memories = false
+view_image = false
+sleep_tool = false
+tool_suggest = false
+remote_plugin = false
+image_generation = false
+browser_use = false
+computer_use = false
+
+[features.code_mode]
+excluded_tool_namespaces = ["functions", "clock", "collaboration", "mcp"]
+"""
+
+
+class Declaration(msgspec.Struct, frozen=True):
+    name: str
+    description: str
+
+
+class Namespace(msgspec.Struct, frozen=True):
+    name: str
+    tools: tuple[Declaration, ...]
+
+
+class Declarations(msgspec.Struct, frozen=True):
+    tools: tuple[Namespace, ...]
+
+
+class CodexEvidence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    config: str
+    context: str
+    servers: str
+    events: str
+    rollout: str
+
+
+def isolated_context(context: str, servers: str) -> bool:
+    """Check the rendered inventory and the nested tools available to code mode before sending the prompt."""
+    text = codex_driver.prompt_text(context)
+    if (
+        msgspec.json.decode(servers, type=list[msgspec.Raw])
+        or codex_driver.skill_entries(text)
+        or codex_driver.instruction_entries(text)
+        or codex_driver.writable_roots(text)
+        or "`sandbox_mode` is `read-only`" not in text
+        or "Approval policy is currently never" not in text
+        or re.search(r"<(?:skills|plugins|recommended_plugins|mcp|INSTRUCTIONS)|# AGENTS\.md", text)
+        or any(
+            name != "message_user"
+            for name in re.findall(r"^- ([\w.]+):", "\n".join(re.findall(r"<tools>(.*?)</tools>", text, re.S)), re.M)
+        )
+    ):
+        return False
+    for item in msgspec.json.decode(context, type=list[msgspec.Raw]):
+        kind = msgspec.json.decode(item, type=codex_driver.PromptItem).type
+        if kind == "message":
+            continue
+        if kind != "additional_tools":
+            return False
+        if not inert_declarations(item):
+            return False
+    return True
+
+
+def inert_declarations(item: msgspec.Raw) -> bool:
+    return all(
+        group.name == "functions"
+        and all(
+            tool.name in {"exec", "wait", "request_user_input_async", "request_user_input"}
+            and not re.search(r"declare const tools:|^### `|apply_patch|view_image", tool.description, re.M)
+            for tool in group.tools
+        )
+        for group in msgspec.json.decode(item, type=Declarations).tools
+    )
+
+
+class Diagnostic(msgspec.Struct, frozen=True):
+    message: str
+
+
+class DiagnosticEvent(msgspec.Struct, frozen=True):
+    item: Diagnostic
+
+
+MULTI_AGENT_WARNING = (
+    "`[features].multi_agent` is deprecated. It still controls the V1 fallback. "
+    "`[agents].enabled = false` disables subagent tools even when the model selects a subagent version, "
+    "unless `[features].multi_agent_v2` is enabled."
+)
+
+
+def allowed_event(line: str, started: bool) -> bool:
+    event = msgspec.json.decode(line, type=codex_driver.Event)
+    if not event.type.startswith("item."):
+        return event.type in {"thread.started", "turn.started", "turn.completed"}
+    kind = msgspec.json.decode(line, type=codex_driver.ItemEvent).item.type
+    if kind == "error" and not started and event.type == "item.completed":
+        return msgspec.json.decode(line, type=DiagnosticEvent).item.message == MULTI_AGENT_WARNING
+    return kind in {"agent_message", "reasoning"}
+
+
+def allowed_record(record: codex_driver.RolloutEnvelope) -> bool:
+    if record.type not in {"response_item", "event_msg"}:
+        return record.type in {"session_meta", "world_state", "turn_context", "token_usage_record"}
+    kind = msgspec.json.decode(record.payload, type=codex_driver.Event).type
+    if record.type == "response_item":
+        return kind in {"message", "reasoning"} or (kind == "additional_tools" and inert_declarations(record.payload))
+    if kind in {"item_started", "item_completed"}:
+        return msgspec.json.decode(record.payload, type=codex_driver.ItemEvent).item.type in {
+            "UserMessage",
+            "AgentMessage",
+            "Reasoning",
+        }
+    return kind in {
+        "task_started",
+        "thread_settings_applied",
+        "token_count",
+        "task_complete",
+        "agent_message",
+        "agent_reasoning",
+        "user_message",
+    }
+
+
+def tool_free(events: str, rollout: str) -> bool:
+    started = False
+    for line in events.split("\n"):
+        if not line.strip():
+            continue
+        if not allowed_event(line, started):
+            return False
+        started |= msgspec.json.decode(line, type=codex_driver.Event).type == "turn.started"
+    return all(
+        allowed_record(msgspec.json.decode(line, type=codex_driver.RolloutEnvelope))
+        for line in rollout.split("\n")
+        if line.strip()
+    )
+
+
+def codex_answer(evidence: CodexEvidence, completed: processes.Completed) -> Answer:
+    raw = msgspec.json.encode(evidence).decode()
+    try:
+        result = codex_driver.read_events(evidence.events)
+        complete = not (completed.timed_out or completed.returncode or result.errors or result.usage is None)
+        accounting = codex_driver.rollout_accounting(evidence.rollout, CODEX_JUDGE, complete)
+        cost = accounting.main_known_cost_usd
+        if (
+            not accounting.main_usage_complete
+            or accounting.reviewer_usage
+            or result.usage is None
+            or not isfinite(cost)
+            or cost < 0
+            or cost != codex_driver.turn_cost(CODEX_JUDGE, result.usage)
+        ):
+            return Answer(None, None, raw, "incomplete Codex judge session or conflicting usage")
+        if not tool_free(evidence.events, evidence.rollout) or not result.messages:
+            return Answer(cost, None, raw, "Codex judge tool call, missing reply or unexpected event")
+        return Answer(cost, result.messages[-1], raw, None)
+    except (msgspec.DecodeError, KeyError, codex_driver.CodexStreamError) as error:
+        return Answer(None, None, raw, f"invalid Codex judge evidence: {error}")
+
+
+def record_partial(directory: Path, raw: str) -> None:
+    """Keep the known cumulative amount even when a judge's final cost is unknown."""
+    try:
+        evidence = msgspec.json.decode(raw, type=CodexEvidence)
+    except msgspec.DecodeError:
+        return
+    try:
+        accounting = codex_driver.rollout_accounting(evidence.rollout, CODEX_JUDGE, False)
+    except msgspec.DecodeError, KeyError, codex_driver.CodexStreamError:
+        accounting = codex_driver.rollout_accounting("", CODEX_JUDGE, False)
+    for line in evidence.events.split("\n"):
+        try:
+            if msgspec.json.decode(line, type=codex_driver.Event).type == "turn.completed":
+                cost = codex_driver.turn_cost(
+                    CODEX_JUDGE, msgspec.json.decode(line, type=codex_driver.TurnCompleted).usage
+                )
+                if cost > accounting.main_known_cost_usd:
+                    accounting = msgspec.structs.replace(accounting, main_known_cost_usd=cost)
+        except msgspec.DecodeError:
+            continue
+    write_new(directory / "accounting.json", accounting)
+
+
+def ask_codex(prompt: str, window: processes.Window) -> Answer:
+    """Use the ordinary serialized login and settlement path. Process failures escape to the session recorder."""
+    answer = None
+    with (
+        credentials.exclusive_codex_session(Path(tempfile.gettempdir()), window),
+        credentials.isolated_home(credentials.default_source(), None, window) as home,
+        tempfile.TemporaryDirectory(prefix="pinboard-eval-judge-") as empty,
+    ):
+        (home.path / "config.toml").write_text(CODEX_CONFIG)
+        environment = {
+            key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG", "SHELL", "USER", "LOGNAME") if key in os.environ
+        }
+        environment.update(HOME=str(home.path), CODEX_HOME=str(home.path), RUST_LOG="warn")
+
+        def run(args: list[str], stdin: str | None) -> processes.Completed:
+            return processes.run_tool(
+                processes.Tool.CODEX,
+                args,
+                cwd=Path(empty),
+                environment=environment,
+                stdin=stdin,
+                timeout_seconds=SESSION_TIMEOUT_SECONDS,
+                window=window,
+            )
+
+        def clean(text: str) -> str:
+            return credentials.without_login(
+                credentials.without_login(text, home.copied), (home.path / credentials.AUTH_FILE).read_bytes()
+            )
+
+        ready = False
+        context = servers = processes.Completed(1, "", "", False)
+        try:
+            context = run(["debug", "prompt-input"], None)
+            servers = run(["mcp", "list", "--json"], None)
+            try:
+                ready = not (
+                    context.returncode
+                    or servers.returncode
+                    or context.timed_out
+                    or servers.timed_out
+                    or any(Path(empty).iterdir())
+                ) and isolated_context(context.stdout, servers.stdout)
+            except msgspec.DecodeError:
+                ready = False
+            if ready:
+                completed = run(["exec", "--strict-config", "--skip-git-repo-check", "--json"], prompt)
+                evidence = CodexEvidence(
+                    CODEX_CONFIG,
+                    clean(context.stdout),
+                    clean(servers.stdout),
+                    clean(completed.stdout),
+                    clean(codex_driver.rollout_text(home.path)),
+                )
+                answer = codex_answer(evidence, completed)
+            else:
+                answer = Answer(0.0, None, "", "Codex judge isolation preflight failed before model invocation")
+        except (processes.ProcessIncomplete, processes.CleanupUnconfirmed) as error:
+            error.stdout = (
+                msgspec.json.encode(
+                    CodexEvidence(
+                        CODEX_CONFIG,
+                        clean(context.stdout),
+                        clean(servers.stdout),
+                        clean(error.stdout),
+                        clean(codex_driver.rollout_text(home.path)),
+                    )
+                ).decode()
+                if ready
+                else ""
+            )
+            error.stderr = clean(error.stderr)
+            raise
+    if home.settlement is credentials.CredentialSettlement.REFUSED_SOURCE_CHANGED:
+        return Answer(
+            answer.cost_usd, None, answer.stdout, "Codex source login changed during judge session. Stop before retry."
+        )
+    return answer
 
 
 def is_agy_model(model: str) -> bool:
@@ -143,6 +428,10 @@ def _decode_agy_answer(completed: processes.Completed, model: str) -> Answer:
 
 
 def ask(prompt: str, model: str, window: processes.Window) -> Answer:
+    if model == CODEX_JUDGE:
+        return ask_codex(prompt, window)
+    if model.startswith("gpt-"):
+        raise codex_driver.CodexUnavailableError(f"Unsupported Codex judge {model}")
     use_agy = is_agy_model(model)
     completed: processes.Completed | None = None
     incomplete: processes.ProcessIncomplete | processes.CleanupUnconfirmed | None = None

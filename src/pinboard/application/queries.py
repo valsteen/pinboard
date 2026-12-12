@@ -440,6 +440,8 @@ def _lineage_correction_condition(brief: work_brief_models.AcceptedBrief) -> str
         "with this lineage mismatch as the reason, preserve its history_id, "
     )
     match brief:
+        case work_brief_models.CompatibilityWorkBriefV4():
+            return work_briefs.V4_RECOVERY
         case work_brief_models.WorkBrief():
             return (
                 f"{returned}obtain correction-source review, then dispatch correction work that submits a current "
@@ -558,6 +560,10 @@ def _select_review_operation(
 ) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if context.candidate_revision is None:
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        for action in actions:
+            if isinstance(action, decision_models.ReturnForCorrectionAction):
+                return query_models.ReviewActionContinuation(action, work_briefs.V4_RECOVERY)
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,
@@ -584,6 +590,11 @@ def _select_active_operation(
     actions: tuple[decision_models.ActiveAttemptLegalAction, ...],
     brief: work_brief_models.AcceptedBrief,
 ) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        for action in actions:
+            if isinstance(action, (decision_models.RebindAttemptAction, decision_models.PauseAction)):
+                return query_models.ActiveActionContinuation(action, work_briefs.V4_RECOVERY)
+        return _no_supported_continuation(context)
     if not isinstance(work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition):
         for action in actions:
             if isinstance(action, decision_models.CompleteAction):
@@ -608,7 +619,7 @@ def _select_active_operation(
                 "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
                 "its owning coordinator delivers it inline."
                 if work_briefs.takes_small_brief(context.work_item.route_facts)
-                else "Bind a current accepted pinboard-work-brief/v4 brief that matches the current definition.",
+                else "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition.",
             )
         if isinstance(action, decision_models.PauseAction):
             return query_models.ActiveActionContinuation(

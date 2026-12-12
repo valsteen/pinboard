@@ -5,7 +5,7 @@ the scenario's ground truth and world facts, the redacted observed state and hoo
 transcript under a random label. Runtime, skills revision and variant are withheld; local absolute paths are
 redacted; the label-to-run map is stored apart from the scores. A malformed answer is recorded as a
 ``ScoringFailure`` and never counted as a score. Callers select the model explicitly; formal comparison entrypoints
-require the pinned ``SCORER_MODEL``, while descriptive pilots keep their selected model in session provenance.
+require the pinned judge for their comparison, while descriptive pilots keep their selected model in session provenance.
 """
 
 import hashlib
@@ -122,17 +122,16 @@ class ScoringRun:
             try:
                 answer = oneshot.ask(text, self.model, self.budget.window)
                 (directory / "raw.json").write_text(answer.stdout)
-                decoded = (
+                match (
                     decode_score(answer.text, label, len(scenario.turns))
                     if answer.problem is None
                     else ScoringFailure(reason=answer.problem)
-                )
-                match decoded:
-                    case ScoreRecord():
+                ):
+                    case ScoreRecord() as decoded:
                         write_new(directory / "score.json", decoded)
                         outcome = Scored()
-                    case ScoringFailure():
-                        outcome = decoded
+                    case ScoringFailure() as failure_result:
+                        outcome = failure_result
                     case _ as unreachable:
                         raise AssertionError(unreachable)
                 return outcome
@@ -153,6 +152,8 @@ class ScoringRun:
                 raise
             finally:
                 if answer is not None or interrupted is not None:
+                    if self.model == oneshot.CODEX_JUDGE and (answer is None or answer.cost_usd is None):
+                        oneshot.record_partial(directory, (directory / "raw.json").read_text())
                     write_new(
                         directory / "session.json",
                         ScorerSession(
@@ -201,6 +202,13 @@ def eligibility(
     if sorted(reply.turn for reply in score.replies) != [turn.index for turn in run.turns]:
         return "score does not cover the recorded run's turns exactly once"
     return None
+
+
+def comparison_model(layout: Layout) -> str:
+    """Pin new Codex comparisons without reinterpreting historical Claude scores."""
+    if any(session.scorer_model == oneshot.CODEX_JUDGE for session in layout.scorer_sessions()):
+        return oneshot.CODEX_JUDGE
+    return SCORER_MODEL
 
 
 def score_evidence(layout: Layout, scorer_model: str) -> Iterator[EligibleScore | IneligibleScore]:

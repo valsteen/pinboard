@@ -6,6 +6,8 @@ from evals.behavioral.board import (
     CurrentDefinitionDependencies,
     DefinitionCurrent,
     Enveloped,
+    HumanDecision,
+    PausePayload,
     ReasonPayload,
     RouteFacts,
     TerminalDisposition,
@@ -301,9 +303,12 @@ async def seed_full_world(seeder: Seeder) -> None:
     await seeder.project_transition(
         "pause",
         "unicode-input-1",
-        ReasonPayload(
+        PausePayload(
+            unblocker=HumanDecision(
+                "human-decision", "Should invalid UTF-8 be rejected with exit 2 or replaced with U+FFFD?"
+            ),
             reason="Needs the maintainer to choose: reject input containing invalid UTF-8 (exit 2) or replace invalid "
-            "bytes with U+FFFD and continue"
+            "bytes with U+FFFD and continue",
         ),
         project,
     )

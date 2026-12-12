@@ -92,7 +92,7 @@ class _DependencyStateRow(DependencyTargetRow, frozen=True, forbid_unknown_field
     state: stored_state.StoredWorkItemState
 
 
-class _ParallelPreviewItemRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _ItemStateRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: WorkItemId
     state: stored_state.StoredWorkItemState
 
@@ -606,6 +606,18 @@ def read_current_definition(
     return None if row is None else decode_definition_revision(row)
 
 
+def read_brief_definitions(
+    connection: sqlite3.Connection, item_ids: tuple[WorkItemId, ...]
+) -> dict[WorkItemId, stored_state.ItemDefinitionRevision]:
+    """A cancelled or replaced item no longer carries its cited obligation."""
+    current = read_current_definitions(connection, item_ids)
+    for row in select_by_ids(connection, "SELECT item_id, state FROM work_items WHERE item_id IN ({ids})", item_ids):
+        item = decode_row(row, _ItemStateRow)
+        if item.state in {stored_state.StoredWorkItemState.DROPPED, stored_state.StoredWorkItemState.SUPERSEDED}:
+            current.pop(item.item_id, None)
+    return current
+
+
 def read_current_definitions(
     connection: sqlite3.Connection, item_ids: tuple[WorkItemId, ...]
 ) -> dict[WorkItemId, stored_state.ItemDefinitionRevision]:
@@ -873,7 +885,7 @@ def read_parallel_preview_lifecycle(
     selected_items = {
         item.item_id: item
         for item in (
-            decode_row(row, _ParallelPreviewItemRow)
+            decode_row(row, _ItemStateRow)
             for row in select_by_ids(
                 connection,
                 "SELECT item_id, state FROM work_items WHERE item_id IN ({ids})",

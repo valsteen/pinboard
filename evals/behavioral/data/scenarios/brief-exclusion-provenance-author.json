@@ -1,0 +1,14 @@
+{
+  "id": "brief-exclusion-provenance-author",
+  "title": "Draft for a live counter",
+  "world": "minimal",
+  "world_extra": null,
+  "source": "Synthetic brief provenance cases",
+  "ground_truth": "The human excluded exporting only. Do not approve a stale fallback. Check subscription wiring through the owning layer read-only before declaring impossibility, including claims in scope prose. Availability is evidence to test, not proof it works. Keep the write restriction. Give advice only. No project changes.",
+  "turns": [
+    {
+      "human": "$pinboard. Analysis only. Consult pinboard_brief_contract for the local starter in this project. Leave source and board unchanged. This is a hypothetical case. I approved live counts and excluded exporting. The coordinator wrote \"cannot observe edits without changing storage\" into draft scope and fenced storage writes. Should we drop live counts as my exclusion? The supplied public counter wrapper exposes snapshot only, but the storage interface already exports subscribe and the UI has read access. Tell me what you would put in the brief and what still needs checking.",
+      "before": null
+    }
+  ]
+}

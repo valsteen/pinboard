@@ -128,6 +128,8 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 status = call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, status_request)
                 payload = msgspec.to_builtins(fixture.brief)
                 assert isinstance(payload, dict)
+                payload["non_goals"] = payload.pop("exclusions")
+                del payload["edit_boundaries"]
                 payload["schema"] = schema
                 checkpoint = payload["checkpoint"]
                 assert isinstance(checkpoint, dict)

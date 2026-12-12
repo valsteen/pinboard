@@ -692,8 +692,35 @@ def _validate_obligation_target(
             assert_never(unreachable)
 
 
-class WorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-work-brief/v4"]
+class ItemNonScope(msgspec.Struct, tag="item-non-scope", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    position: PositiveInt
+    text: NonEmptyText
+
+
+class RemainingWork(msgspec.Struct, tag="remaining-work", tag_field="source", frozen=True, forbid_unknown_fields=True):
+    remaining_work: NonEmptyText
+
+
+class OwningItem(msgspec.Struct, tag="owning-item", tag_field="source", frozen=True, forbid_unknown_fields=True):
+    item_id: KebabId
+    accepted_scope: AcceptedScope
+    obligation_id: KebabId
+    statement: NonEmptyText
+
+
+class CheckpointPhasing(
+    msgspec.Struct, tag="checkpoint-phasing", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    owner: RemainingWork | OwningItem
+
+
+class EditBoundary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    surface: NonEmptyLine
+    reason: NonEmptyLine
+    inspection: Literal["bounded-read-only"]
+
+
+class _StandardBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_revision: PositiveInt
     attempt_id: KebabId
     item_id: KebabId
@@ -709,7 +736,6 @@ class WorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     scope: NonEmptyTexts
     bootstrap: tuple[NonEmptyText, ...]
     compatibility: tuple[NonEmptyText, ...]
-    non_goals: tuple[NonEmptyText, ...]
     checkpoint: WorkBriefCheckpoint
     checkout_selection: work_models.CheckoutSelection
     obligation_correspondence: Annotated[tuple[ObligationCorrespondence, ...], msgspec.Meta(min_length=1)]
@@ -720,6 +746,39 @@ class WorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             self.checkpoint if isinstance(self.checkpoint, CrossBoundaryCheckpoint) else None,
             self.obligation_correspondence,
         )
+
+
+class CompatibilityWorkBriefV4(_StandardBrief, frozen=True):
+    """Stored evidence only. AcceptedBrief needs both shapes here to avoid importing its compatibility readers."""
+
+    schema: Literal["pinboard-work-brief/v4"]
+    non_goals: tuple[NonEmptyText, ...]
+
+
+class WorkBrief(_StandardBrief, frozen=True):
+    schema: Literal["pinboard-work-brief/v5"]
+    exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
+    edit_boundaries: tuple[EditBoundary, ...]
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for entry in self.exclusions:
+            if isinstance(entry, CheckpointPhasing):
+                match entry.owner:
+                    case RemainingWork(remaining_work=text):
+                        disposition = self.checkpoint.disposition
+                        if (
+                            not isinstance(disposition, ContinueCheckpointDisposition)
+                            or disposition.remaining_work != text
+                        ):
+                            raise ValueError(
+                                "Checkpoint phasing must copy a continue disposition's exact remaining_work or name another item's accepted obligation."
+                            )
+                    case OwningItem(item_id=item_id):
+                        if item_id == self.item_id:
+                            raise ValueError("Checkpoint phasing requires a different owning item.")
+                    case _ as unreachable:
+                        assert_never(unreachable)
 
 
 SMALL_BRIEF_CHECKPOINT_ID = "delivery"
@@ -766,7 +825,8 @@ def small_brief_obligation_ids(brief: SmallWorkBrief) -> tuple[str, ...]:
     return tuple(obligation for entry in brief.scope for obligation in entry.obligations)
 
 
-type AcceptedBrief = WorkBrief | SmallWorkBrief
+type CurrentBrief = WorkBrief | SmallWorkBrief
+type AcceptedBrief = CurrentBrief | CompatibilityWorkBriefV4
 
 
 class ReadableCheckpoint(Protocol):
@@ -807,9 +867,6 @@ class ReadableCrossBoundaryCheckpoint(ReadableCheckpoint, Protocol):
 
 
 class ReadableWorkBrief(Protocol):
-    @property
-    def schema(self) -> str: ...
-
     @property
     def artifact_revision(self) -> int: ...
 
@@ -854,9 +911,6 @@ class ReadableWorkBrief(Protocol):
 
     @property
     def compatibility(self) -> tuple[str, ...]: ...
-
-    @property
-    def non_goals(self) -> tuple[str, ...]: ...
 
     @property
     def checkpoint(self) -> ReadableCheckpoint: ...
@@ -931,7 +985,7 @@ class BriefDraftAuthorityChange(msgspec.Struct, frozen=True, forbid_unknown_fiel
 
 @dataclass(frozen=True, slots=True)
 class AcceptedBriefRecord:
-    """Any verified accepted brief (v4 local, v4 cross-boundary, or small) and its reference."""
+    """Any verified accepted brief (local, cross-boundary, or small) and its reference."""
 
     reference: stored_state.BriefArtifactReference
     brief: AcceptedBrief
@@ -942,7 +996,7 @@ class AcceptedWorkBrief:
     """The verified cross-boundary subject of a brief review."""
 
     reference: stored_state.BriefArtifactReference
-    brief: WorkBrief
+    brief: WorkBrief | CompatibilityWorkBriefV4
     checkpoint: CrossBoundaryCheckpoint
 
 

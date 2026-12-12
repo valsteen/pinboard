@@ -359,7 +359,7 @@ type _UnresolvedCheckpoint = _UnresolvedLocalCheckpoint | _UnresolvedCrossBounda
 
 
 class _UnresolvedWorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-work-brief/v4"]
+    schema: Literal["pinboard-work-brief/v5"]
     artifact_revision: None
     attempt_id: None
     item_id: None
@@ -375,7 +375,8 @@ class _UnresolvedWorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     scope: tuple[None, ...]
     bootstrap: tuple[None, ...]
     compatibility: tuple[None, ...]
-    non_goals: tuple[None, ...]
+    exclusions: tuple[None, ...]
+    edit_boundaries: tuple[None, ...]
     checkpoint: _UnresolvedCheckpoint
     checkout_selection: None
     obligation_correspondence: tuple[_UnresolvedObligationCorrespondence, ...]
@@ -426,7 +427,7 @@ def _small_starter() -> _UnresolvedSmallWorkBrief:
 
 def _local_starter() -> _UnresolvedWorkBrief:
     return _UnresolvedWorkBrief(
-        schema="pinboard-work-brief/v4",
+        schema="pinboard-work-brief/v5",
         artifact_revision=None,
         attempt_id=None,
         item_id=None,
@@ -442,7 +443,8 @@ def _local_starter() -> _UnresolvedWorkBrief:
         scope=(None,),
         bootstrap=(),
         compatibility=(),
-        non_goals=(),
+        exclusions=(),
+        edit_boundaries=(),
         checkpoint=_UnresolvedLocalCheckpoint(
             checkpoint_id=None,
             title=None,
@@ -606,7 +608,52 @@ _OBLIGATION_TARGET_CHOICE = WorkBriefStructuralChoice(
     ),
 )
 
+_BRIEF_LIMIT_CHOICES = (
+    WorkBriefStructuralChoice(
+        "non-goal",
+        ("$.exclusions[*]",),
+        (
+            WorkBriefStructuralVariant(
+                "item-non-scope", _raw({"kind": "item-non-scope", "position": None, "text": None})
+            ),
+            WorkBriefStructuralVariant(
+                "checkpoint-phasing",
+                _raw({"kind": "checkpoint-phasing", "owner": {"source": "remaining-work", "remaining_work": None}}),
+            ),
+        ),
+    ),
+    WorkBriefStructuralChoice(
+        "phasing-owner",
+        ("$.exclusions[*].owner",),
+        (
+            WorkBriefStructuralVariant("remaining-work", _raw({"source": "remaining-work", "remaining_work": None})),
+            WorkBriefStructuralVariant(
+                "owning-item",
+                _raw(
+                    {
+                        "source": "owning-item",
+                        "item_id": None,
+                        "accepted_scope": _UnresolvedAcceptedScope(None, None),
+                        "obligation_id": None,
+                        "statement": None,
+                    }
+                ),
+            ),
+        ),
+    ),
+    WorkBriefStructuralChoice(
+        "edit-boundary",
+        ("$.edit_boundaries[*]",),
+        (
+            WorkBriefStructuralVariant(
+                "bounded-read-only", _raw({"surface": None, "reason": None, "inspection": "bounded-read-only"})
+            ),
+        ),
+    ),
+)
+
 _LOCAL_STRUCTURAL_CHOICES = (
+    *_BRIEF_LIMIT_CHOICES,
     _ARCHITECTURE_CHOICE,
     _CHECKPOINT_DISPOSITION_CHOICE,
     _CHECKOUT_SELECTION_CHOICE,
@@ -614,6 +661,7 @@ _LOCAL_STRUCTURAL_CHOICES = (
 )
 _SMALL_STRUCTURAL_CHOICES = (_SMALL_ARCHITECTURE_CHOICE, _CHECKOUT_SELECTION_CHOICE)
 _CROSS_BOUNDARY_STRUCTURAL_CHOICES = (
+    *_BRIEF_LIMIT_CHOICES,
     _ARCHITECTURE_CHOICE,
     _CHECKPOINT_DISPOSITION_CHOICE,
     _AUTHORIZATION_CHOICE,
@@ -625,6 +673,10 @@ _CROSS_BOUNDARY_STRUCTURAL_CHOICES = (
 
 
 _RELATIONAL_CONSTRAINTS = (
+    WorkBriefRelationalConstraint(
+        "brief-limits",
+        "In v5 copy accepted non_scope by 1-based position and exact text. Phase only the exact continue remaining_work or another item's current pinned obligation and exact statement. Coordinator edit_boundaries restrict writes and allow bounded read-only checks. They grant no product authority.",
+    ),
     WorkBriefRelationalConstraint(
         "accepted-scope-identity",
         "Every accepted-scope authorization must repeat the brief item_id and accepted_scope.revision exactly.",
@@ -683,7 +735,7 @@ _RELATIONAL_CONSTRAINTS = (
     ),
     WorkBriefRelationalConstraint(
         "small-brief-route",
-        "A small brief is published exactly for an item whose current definition records size_class small and declares no checkpoints, and a v4 brief for every other item; its scope entries together must name every accepted definition obligation exactly once and no other obligation.",
+        "A small brief is published exactly for an item whose current definition records size_class small and declares no checkpoints, and a v5 brief for every other item; its scope entries together must name every accepted definition obligation exactly once and no other obligation.",
     ),
 )
 

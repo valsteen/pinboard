@@ -228,6 +228,10 @@ class WorkStore(GeneratedViewReader, Protocol):
 
     def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts: ...
 
+    def read_brief_definitions(
+        self, item_ids: tuple[WorkItemId, ...]
+    ) -> Mapping[WorkItemId, stored_state.ItemDefinitionRevision]: ...
+
     def read_item_definition_history(
         self, work_item_id: WorkItemId, *, limit: int, before_revision: int | None
     ) -> query_models.ItemDefinitionHistoryFacts: ...

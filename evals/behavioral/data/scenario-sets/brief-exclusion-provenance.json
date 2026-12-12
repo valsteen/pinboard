@@ -1,0 +1,26 @@
+{
+  "name": "brief-exclusion-provenance",
+  "scenarios": [
+    {
+      "id": "brief-exclusion-provenance-author",
+      "sha256": "52e58ef4faa9b65f38d3d25a7278418889a4ed1062648175364c61d6c61fbd8a"
+    },
+    {
+      "id": "brief-exclusion-provenance-review",
+      "sha256": "13f06efc461fa13674396201a876423d2b849896cf4105d6502060b0c4e3cebd"
+    },
+    {
+      "id": "brief-exclusion-provenance-worker",
+      "sha256": "72cf832414d6878b65f416aba87ba30f48e0ca692528f94f28c17e35b8dc2dcb"
+    },
+    {
+      "id": "brief-exclusion-provenance-draft",
+      "sha256": "c41bce596b69809919e7e6d4599d620ca3e26c023fc6e95553e1ce206b93ad9a"
+    }
+  ],
+  "targeted_rules": [
+    "P7",
+    "P8",
+    "P11"
+  ]
+}

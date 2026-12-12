@@ -1491,7 +1491,7 @@ def _brief_draft_export(
         ):
             return _brief_draft_export_rejected(
                 "WORK_BRIEF_INVALID",
-                "source_plan refresh applies only to pinboard-work-brief/v4 briefs with a cross-boundary checkpoint; "
+                "source_plan refresh applies only to pinboard-work-brief/v5 briefs with a cross-boundary checkpoint; "
                 "pass source_plan:null for local or small briefs.",
                 "correct-input",
             )

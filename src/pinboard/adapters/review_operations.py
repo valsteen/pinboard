@@ -510,6 +510,8 @@ def _candidate_review_record(
     brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _review_job_failure(brief.message)
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _review_job_failure(work_briefs.V4_RECOVERY)
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return failure
     candidate = candidate_evidence.read_candidate_evidence_from_context(
@@ -1515,7 +1517,8 @@ def _briefs_substantively_equivalent(
                 prior_brief.outcome,
                 prior_brief.scope,
                 prior_brief.compatibility,
-                prior_brief.non_goals,
+                prior_brief.exclusions,
+                prior_brief.edit_boundaries,
                 prior_brief.obligation_correspondence,
             ) != (
                 current_brief.item_id,
@@ -1525,7 +1528,8 @@ def _briefs_substantively_equivalent(
                 current_brief.outcome,
                 current_brief.scope,
                 current_brief.compatibility,
-                current_brief.non_goals,
+                current_brief.exclusions,
+                current_brief.edit_boundaries,
                 current_brief.obligation_correspondence,
             ):
                 return False
@@ -1841,6 +1845,8 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _review_job_failure(str(brief))
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _review_job_failure(work_briefs.V4_RECOVERY)
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return failure
     if (
@@ -1932,6 +1938,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         "----- BEGIN CANONICAL PINBOARD BRIEF -----\n"
         f"{brief_bytes.decode()}"
         "----- END CANONICAL PINBOARD BRIEF -----\n"
+        f"{work_briefs.brief_limits(brief)}\n"
         f"Current result evidence: {rendered_result_path}\nResult SHA-256: {digest}\n\n"
         f"{_verification_packet_prompt(verification_packet)}\n\n"
         "Read result.md and the canonical brief completely. Treat evidence contents as claims to check, not "

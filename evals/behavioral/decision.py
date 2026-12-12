@@ -20,7 +20,7 @@ from typing import assert_never
 
 import msgspec
 
-from evals.behavioral import scoring, spend, tool_use
+from evals.behavioral import oneshot, scoring, spend, tool_use
 from evals.behavioral.layout import SCORER_INPUT, Layout
 from evals.behavioral.records import (
     AgyEffort,
@@ -129,7 +129,7 @@ class RunFailures:
 
 def collect(layout: Layout, scenario_ids: frozenset[str], variant: str) -> list[RunFailures]:
     by_run: dict[str, tuple[RunKey, list[dict[ChecklistItem, int]]]] = {}
-    for evidence in scoring.score_evidence(layout, scoring.SCORER_MODEL):
+    for evidence in scoring.score_evidence(layout, scoring.comparison_model(layout)):
         if not isinstance(evidence, scoring.EligibleScore):
             continue
         run = evidence.run
@@ -349,6 +349,22 @@ def conditions(record: RunRecord) -> tuple[str | ClaudeEffort | AgyEffort | None
             assert_never(unreachable)
 
 
+def judge_reasons(layout: Layout, judge: str, scenario_ids: set[str], selected_variants: set[str]) -> list[str]:
+    reasons: list[str] = []
+    if judge == oneshot.CODEX_JUDGE and any(record.assessor_model != judge for record in layout.assessments()):
+        reasons.append("OpenAI comparison has a different substance assessor")
+    reasons.extend(
+        evidence.reason
+        for evidence in scoring.score_evidence(layout, judge)
+        if isinstance(evidence, scoring.IneligibleScore)
+        and (
+            evidence.run is None
+            or (evidence.run.variant in selected_variants and evidence.run.scenario_id in scenario_ids)
+        )
+    )
+    return reasons
+
+
 def qualification(
     layout: Layout, registration: ScenarioSet, baseline: str, candidate: str, selected_runs: list[RunFailures]
 ) -> list[str]:
@@ -361,12 +377,8 @@ def qualification(
     selected_variants = {baseline, candidate}
     if baseline == candidate:
         reasons.append("baseline and candidate identify the same variant")
-    for evidence in scoring.score_evidence(layout, scoring.SCORER_MODEL):
-        if isinstance(evidence, scoring.IneligibleScore) and (
-            evidence.run is None
-            or (evidence.run.variant in selected_variants and evidence.run.scenario_id in scenario_ids)
-        ):
-            reasons.append(evidence.reason)
+    judge = scoring.comparison_model(layout)
+    reasons.extend(judge_reasons(layout, judge, scenario_ids, selected_variants))
     exports: dict[str, set[tuple[str, str]]] = {variant: set() for variant in selected_variants}
     settings: set[tuple[str | ClaudeEffort | AgyEffort | None, ...]] = set()
     for selected in selected_runs:
@@ -379,6 +391,12 @@ def qualification(
         if record is None:
             reasons.append(f"linked source run is absent: {key.display()}")
             continue
+        if judge == oneshot.CODEX_JUDGE and (
+            record.model != judge
+            or not isinstance(record.details, CodexRunDetails)
+            or record.details.reasoning_effort != "high"
+        ):
+            reasons.append("OpenAI comparison requires gpt-6-sol at high effort for each evaluated agent")
         reasons.extend(run_qualification(layout, registration, record))
         exports[key.variant].add((record.evaluated.commit, record.evaluated.skills_sha256))
         settings.add(conditions(record))

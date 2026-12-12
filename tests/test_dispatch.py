@@ -384,6 +384,8 @@ class DispatchTest(unittest.TestCase):
         def legacy_bytes(brief: work_brief_models.WorkBrief) -> bytes:
             payload = msgspec.to_builtins(brief)
             assert isinstance(payload, dict)
+            payload["non_goals"] = payload.pop("exclusions")
+            del payload["edit_boundaries"]
             payload["schema"] = "pinboard-work-brief/v2"
             checkpoint = payload["checkpoint"]
             assert isinstance(checkpoint, dict)
@@ -427,7 +429,12 @@ class DispatchTest(unittest.TestCase):
 
     def test_direct_typed_dispatch_validates_identity_sources_review_and_prompt(self) -> None:
         project = Path(tempfile.mkdtemp()).resolve()
-        value = self.committed_brief(project)
+        value = replace(
+            self.committed_brief(project),
+            edit_boundaries=(
+                work_brief_models.EditBoundary("persistence", "Inspect existing events", "bounded-read-only"),
+            ),
+        )
         path = project / "brief.json"
         path.write_bytes(canonical_work_brief_bytes(value))
         environment = self.environment(project)
@@ -452,6 +459,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn(f"Checkpoint: {CHECKPOINT_ID}", prompt)
         self.assertIn(f"Canonical brief: {path}", prompt)
         self.assertIn(canonical_work_brief_bytes(value).decode(), prompt)
+        self.assertIn("Inspect existing events", prompt.split("----- END CANONICAL PINBOARD BRIEF -----")[1])
         self.assertIn("- Fresh context: required", prompt)
         self.assertIn("- Runtime host: local", prompt)
         self.assertIn(f"- Result: {project / 'attempts' / value.attempt_id / 'result.md'}", prompt)

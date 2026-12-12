@@ -305,6 +305,8 @@ def _brief_published(
 ) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
     token.checkpoint()
     brief = raw.get("brief")
+    if isinstance(brief, dict) and brief.get("schema") == "pinboard-work-brief/v4":
+        return _brief_failure("WORK_BRIEF_INVALID", work_briefs.V4_RECOVERY)
     try:
         request = (
             msgspec.convert(raw, type=contracts.SmallBriefPublishRequest, strict=True)
@@ -360,6 +362,8 @@ def _brief_published_file(
 ) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
     token.checkpoint()
     brief = read_brief()
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _brief_failure("WORK_BRIEF_INVALID", work_briefs.V4_RECOVERY)
     if not isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.SmallWorkBrief)):
         return brief
     try:

@@ -65,6 +65,7 @@ from pinboard.adapters.sqlite.lifecycle import (
     decode_definition_revision,
     read_attempt_context,
     read_branch_owners,
+    read_brief_definitions,
     read_current_definitions,
     read_definition_histories,
     read_history_receipts_by_ids,
@@ -1293,6 +1294,16 @@ class SQLiteWorkStore:
         try:
             with read_operation(connection):
                 return read_preparation_authority_status(connection, work_item_id)
+        finally:
+            connection.close()
+
+    def read_brief_definitions(
+        self, item_ids: tuple[WorkItemId, ...]
+    ) -> dict[WorkItemId, stored_state.ItemDefinitionRevision]:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return read_brief_definitions(connection, item_ids)
         finally:
             connection.close()
 

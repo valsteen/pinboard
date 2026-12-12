@@ -24,8 +24,8 @@ from pinboard.adapters.sqlite.database import initialize_database, translate_dat
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_compatibility_models, work_brief_models
-from pinboard.application.artifact_publication import validate_transition_work_brief
-from pinboard.application.artifacts import NewArtifact
+from pinboard.application.artifact_publication import ArtifactWriteFailure, validate_transition_work_brief
+from pinboard.application.artifacts import ArtifactPublication, NewArtifact
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
     canonical_checkpoint_review_package_bytes,
@@ -142,10 +142,36 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 with self.assertRaises(msgspec.DecodeError):
                     decode_accepted_brief(msgspec.json.encode(payload))
 
+    def test_only_exact_continue_work_can_be_phased_without_another_item(self) -> None:
+        brief = example_work_brief()
+        disposition = brief.checkpoint.disposition
+        assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
+        phase = work_brief_models.CheckpointPhasing(work_brief_models.RemainingWork(disposition.remaining_work))
+        current = msgspec.structs.replace(brief, exclusions=(phase,))
+        self.assertEqual(current, decode_accepted_brief(canonical_work_brief_bytes(current)))
+        raw = msgspec.to_builtins(current)
+        assert isinstance(raw, dict)
+        for invalid in (
+            {"exclusions": ["Not a human exclusion"]},
+            {
+                "exclusions": [
+                    {"kind": "checkpoint-phasing", "owner": {"source": "remaining-work", "remaining_work": "Different"}}
+                ]
+            },
+            {"checkpoint": {**raw["checkpoint"], "disposition": {"kind": "terminal"}}},
+            {"edit_boundaries": [{"surface": "storage", "reason": "local", "inspection": "denied"}]},
+            {"edit_boundaries": [{"surface": "storage", "reason": "local"}]},
+            {"edit_boundaries": [{"surface": "storage", "reason": "", "inspection": "bounded-read-only"}]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(msgspec.DecodeError):
+                decode_accepted_brief(msgspec.json.encode(raw | invalid))
+
     def test_original_v2_facts_preserve_exact_history_without_operational_identity(self) -> None:
         current = example_work_brief()
         payload = msgspec.to_builtins(current)
         assert isinstance(payload, dict)
+        payload["non_goals"] = payload.pop("exclusions")
+        del payload["edit_boundaries"]
         payload["schema"] = "pinboard-work-brief/v2"
         checkpoint = payload["checkpoint"]
         assert isinstance(checkpoint, dict)
@@ -225,6 +251,8 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         current = example_work_brief()
         payload = msgspec.to_builtins(current)
         assert isinstance(payload, dict)
+        payload["non_goals"] = payload.pop("exclusions")
+        del payload["edit_boundaries"]
         payload["schema"] = "pinboard-work-brief/v3"
         checkpoint = payload["checkpoint"]
         assert isinstance(checkpoint, dict)
@@ -1156,7 +1184,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
         invariant = ArtifactError(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "store verification failed")
         with (
-            patch("pinboard.adapters.sqlite.artifacts.verify_reference", side_effect=invariant),
+            patch("pinboard.adapters.sqlite.persistence.read_reference", side_effect=invariant),
             self.assertRaises(UnexpectedToolError) as raised,
         ):
             self.publish(project, work, brief)
@@ -1218,7 +1246,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
                 brief = work_a_brief(project)
                 with (
-                    patch("pinboard.adapters.sqlite.artifacts.verify_reference", side_effect=error),
+                    patch("pinboard.adapters.sqlite.persistence.read_reference", side_effect=error),
                     self.assertRaises(UnexpectedToolError) as failure,
                 ):
                     self.publish(project, work, brief)
@@ -1226,6 +1254,35 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
                 self.assertEqual(canonical_work_brief_bytes(brief), (work / selector).read_bytes())
                 self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+
+    def test_cancelled_owner_between_validation_and_acceptance_rejects_the_published_reference(self) -> None:
+        project, work = self.initialized_publication()
+        definition, digest = test_definition(WorkItemId("work-c"))
+        obligation = definition.obligations[0]
+        owner = work_brief_models.OwningItem(
+            "work-c", work_brief_models.AcceptedScope(1, digest), obligation.obligation_id, obligation.statement
+        )
+        brief = replace(work_a_brief(project), exclusions=(work_brief_models.CheckpointPhasing(owner),))
+        publish = ArtifactRepository.publish
+        path = work / "state.sqlite3"
+
+        def cancel(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
+            value = publish(repository, artifact)
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
+                db.execute(
+                    "UPDATE work_items SET state = 'dropped', outcome_evidence = 'Cancelled', queue_position = NULL WHERE item_id = 'work-c'"
+                )
+            return value
+
+        with patch.object(ArtifactRepository, "publish", cancel):
+            failure = self.publish(project, work, brief)
+        self.assertEqual("rejected", failure["status"], failure)
+        self.assertEqual(["immutable-artifact"], failure["changed_surfaces"])
+        store = SQLiteWorkStore(path)
+        self.assertIsNone(
+            store.read_artifact_reference(work_models.ArtifactKind.BRIEF, brief.attempt_id, brief.artifact_revision)
+        )
+        self.assertNotIn(WorkItemId("work-c"), store.read_brief_definitions((WorkItemId("work-c"),)))
 
     def test_native_returned_rejection_reports_new_immutable_artifact(self) -> None:
         project, work = self.initialized_publication()

@@ -164,36 +164,35 @@ def validate_state(
     return 0 if validation_report.valid else 10
 
 
-def _codex_setup_recommendations() -> str | None:
+def _read_user_config_and_recommend_body_after_prefix() -> str | None:
     codex_home = Path(os.environ["CODEX_HOME"]) if "CODEX_HOME" in os.environ else Path.home() / ".codex"
     user_config = codex_home / "config.toml"
     try:
         with user_config.open("rb") as stream:
-            settings = tomllib.load(stream)
+            setting_present_in_user_config = "model_auto_compact_token_limit_scope" in tomllib.load(stream)
     except FileNotFoundError:
-        settings = None
+        setting_present_in_user_config = False
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
         return None
-    suggestions: list[str] = []
-    # Check key presence only. Codex owns the values and resolves the effective policy.
-    match settings:
-        case {"plugins": {"pinboard@pinboard": {"mcp_servers": {"pinboard": {"default_tools_approval_mode": _}}}}}:
-            pass
-        case _:
-            suggestions.append(
-                "OPTIONAL: Codex Auto-review can interrupt review and correction rounds. "
-                f'For unattended work, consider default_tools_approval_mode = "approve" in {user_config} '
-                'under [plugins."pinboard@pinboard".mcp_servers.pinboard] for the default installation. '
-                "This covers all server tools including completion unless overridden. Human decisions still apply. "
-                "See https://github.com/valsteen/pinboard/blob/main/INSTALL.md#optionally-pre-approve-pinboard-tools"
-            )
-    if settings is None or "model_auto_compact_token_limit_scope" not in settings:
-        suggestions.append(
-            'OPTIONAL: For long Codex tasks, set the user default model_auto_compact_token_limit_scope = "body_after_prefix" '
-            f"in {user_config} to count only context added after a compaction. A trusted project's .codex/config.toml "
-            "can override this user default. Reference: https://learn.chatgpt.com/docs/config-file/config-reference"
-        )
-    return "\n".join(suggestions) or None
+    if setting_present_in_user_config:
+        return None
+    return (
+        'OPTIONAL: For long Codex tasks, set the user default model_auto_compact_token_limit_scope = "body_after_prefix" '
+        f"in {user_config} to count only context added after a compaction. A trusted project's .codex/config.toml "
+        "can override this user default. Reference: https://learn.chatgpt.com/docs/config-file/config-reference"
+    )
+
+
+def _codex_setup_recommendations() -> str:
+    approvals = (
+        "OPTIONAL: Codex Auto-review can interrupt review and correction rounds. "
+        'For unattended work, consider default_tools_approval_mode = "approve" for the Pinboard server. '
+        "This covers all its tools including completion unless overridden. Human decisions still apply. "
+        "Check your existing policy and exceptions before making changes. "
+        "See https://github.com/valsteen/pinboard/blob/main/INSTALL.md#optionally-pre-approve-pinboard-tools"
+    )
+    compaction = _read_user_config_and_recommend_body_after_prefix()
+    return approvals if compaction is None else f"{approvals}\n{compaction}"
 
 
 def initialize_state(

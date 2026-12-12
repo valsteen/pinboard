@@ -361,7 +361,7 @@ Direct CLI use covers root discovery, initialization, schema migration, summary 
 
 After the first successful setup, Pinboard may point to the optional Repository Readiness, Slop Cleanup, and Maintaining Agent Guidance skills. It does not run them, create work, or change configuration.
 
-After a successful first setup, Pinboard checks your Codex user config for two independent settings. It suggests [optional tool pre-approval](#optionally-pre-approve-pinboard-tools) if the default marketplace installation has no server approval default, and `model_auto_compact_token_limit_scope` for long tasks if that key is absent. A trusted project's `.codex/config.toml` can override user defaults. The [setup command](src/pinboard/cli/work_state_commands.py) leaves both files untouched and cannot determine the effective policy from user settings alone.
+On every fresh Codex setup, Pinboard points to [optional tool pre-approval](#optionally-pre-approve-pinboard-tools), even if you already configured it. Pinboard does not check your approval settings. The [setup command](src/pinboard/cli/work_state_commands.py) reads your user config only to suggest `model_auto_compact_token_limit_scope` for long tasks when that key is absent. It leaves your configuration unchanged.
 
 ## Troubleshooting
 

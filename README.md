@@ -67,6 +67,8 @@ codex plugin marketplace add valsteen/pinboard
 codex plugin add pinboard@pinboard
 ```
 
+Codex Auto-review can interrupt an authorized review or correction round. For unattended work, see [how to pre-approve Pinboard tools and choose exceptions](INSTALL.md#optionally-pre-approve-pinboard-tools).
+
 ### Claude Code
 
 ```sh

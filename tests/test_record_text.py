@@ -17,6 +17,7 @@ from pinboard.application import (
     checkpoint_packages,
     history_archives,
     work_brief_models,
+    work_brief_views,
     work_briefs,
 )
 from pinboard.application.project_export import ProjectExport
@@ -317,7 +318,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         )
         assert isinstance(archive, history_archives.HistoryArchive)
         self.assertEqual([ACCEPT_EVIDENCE], [value.acceptance_evidence for value in archive.checkpoints])
-        rendered = history_archives.render_archive(archive).decode()
+        rendered = work_brief_views.render_archive(archive).decode()
         bullet = rendered.partition("## Original accepted checkpoints\n\n")[2].partition("\n\n## Original completion")[
             0
         ]
@@ -326,7 +327,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertTrue(all(line == "" or line.startswith(("- History ", "  ")) for line in bullet.split("\n")))
         for evidence in CR_AND_CRLF_REASONS:
             with self.subTest(evidence=evidence):
-                rendered = history_archives.render_archive(
+                rendered = work_brief_views.render_archive(
                     replace_struct(
                         archive,
                         checkpoints=tuple(

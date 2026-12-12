@@ -18,7 +18,7 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
-from pinboard.application.work_briefs import build_attempt_brief_views
+from pinboard.application.work_brief_views import build_attempt_brief_views
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId
 

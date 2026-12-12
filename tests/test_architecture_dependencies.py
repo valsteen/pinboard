@@ -53,13 +53,33 @@ def _imported_modules(tree: ast.AST, path: Path, source_root: Path) -> tuple[str
 
 def _violations(source_root: Path) -> list[str]:
     violations: list[str] = []
-    for layer, forbidden_prefixes in FORBIDDEN_DEPENDENCIES.items():
-        for path in sorted(source_root.joinpath(layer).rglob("*.py")):
-            violations.extend(
-                f"{path.relative_to(source_root)} imports {imported}"
-                for imported in _imports(path, source_root)
-                if imported.startswith(forbidden_prefixes)
-            )
+    dependencies: dict[str, tuple[str, ...]] = {}
+    for path in sorted(source_root.rglob("*.py")):
+        layer = path.relative_to(source_root).parts[0]
+        forbidden_prefixes = FORBIDDEN_DEPENDENCIES.get(layer, ())
+        module = _package(path, source_root)
+        if path.name != "__init__.py":
+            module += f".{path.stem}"
+        dependencies[module] = _imports(path, source_root)
+        violations.extend(
+            f"{path.relative_to(source_root)} imports {imported}"
+            for imported in dependencies[module]
+            if imported.startswith(forbidden_prefixes)
+        )
+    for owner in ("pinboard.application.history_archives", "pinboard.application.archive_compatibility_v1"):
+        paths: list[tuple[str, ...]] = [(owner,)]
+        visited: set[str] = set()
+        while paths:
+            chain = paths.pop()
+            current = chain[-1]
+            if current in visited:
+                continue
+            visited.add(current)
+            for imported in dependencies.get(current, ()):
+                if imported == "pinboard.application.work_brief_views":
+                    violations.append(" -> ".join((*chain, imported)))
+                elif imported in dependencies:
+                    paths.append((*chain, imported))
     return violations
 
 
@@ -146,6 +166,22 @@ class ArchitectureDependencyTest(unittest.TestCase):
         module.write_text("from ..adapters import sqlite\n", encoding="utf-8")
 
         self.assertIn("application/probe.py imports pinboard.adapters", _violations(source_root))
+
+    def test_archive_identity_cannot_depend_on_views_even_through_a_relative_import(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source_root = Path(directory) / "pinboard"
+            app = source_root / "application"
+            app.mkdir(parents=True)
+            (app / "history_archives.py").write_text("from .. import helper\n")
+            (source_root / "helper.py").write_text("from .application.work_brief_views import brief_limits\n")
+            (app / "archive_compatibility_v1.py").write_text("from pinboard.application import work_brief_views\n")
+            self.assertCountEqual(
+                _violations(source_root),
+                [
+                    "pinboard.application.history_archives -> pinboard.helper -> pinboard.application.work_brief_views",
+                    "pinboard.application.archive_compatibility_v1 -> pinboard.application.work_brief_views",
+                ],
+            )
 
     def test_relative_import_beyond_package_root_is_rejected(self) -> None:
         source_root = Path(tempfile.mkdtemp()) / "src" / "pinboard"

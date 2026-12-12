@@ -154,6 +154,8 @@ Four guarantees hold across all of these paths:
 
 The same care applies at the end. A merge alone does not close an item: the agent checks that the reviewed change reached the target branch, even after a rebase or squash merge, and records completion when you decide. A change you keep off the main branch, such as an experiment, stays on its branch, and the item says so. Cancelling an obsolete item asks for your separate confirmation, then records it as dropped while keeping its code and evidence. Pinboard checks branches as they are stored locally, so it cannot prove a remote is up to date; the agent fetches first when that matters. A negative answer is not proof that the change was left out either, because later edits to the same code can hide it.
 
+When you validate or export a board with archived attempts, Pinboard checks the original files and records, reconstructs each certificate in its original format and compares the bytes. A new heading in a view or prompt leaves that evidence intact. Current checks on snapshots, checkpoints and completion still apply. You can read the history without reopening the work.
+
 ## A functional core with ports and adapters
 
 Pinboard is about 58,000 lines of production Python, and most of it is deliberately boring. The size comes from being precise about what an agent may do and what it is told, not from clever machinery. The part worth showing off is the shape: a functional core surrounded by ports and adapters.

@@ -10,9 +10,16 @@ from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
 from pinboard.adapters.files.views import refresh_facts as refresh_file_views
-from pinboard.application import history_archives, hotspot_map, ports, queries, query_models, work_brief_models
+from pinboard.application import (
+    history_archives,
+    hotspot_map,
+    ports,
+    queries,
+    query_models,
+    work_brief_models,
+    work_brief_views,
+)
 from pinboard.application.mutation_models import CommittedEffect
-from pinboard.application.work_briefs import build_selected_attempt_brief_views
 from pinboard.domain.identifiers import AttemptId
 
 
@@ -100,7 +107,7 @@ def archive_attempt_views(
         archive = history_archives.verify_archive(reference, artifacts.read(reference), original, source_bytes)
         if isinstance(archive, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
             return archive
-        rendered[selected.attempt.attempt_id] = history_archives.render_archive(archive)
+        rendered[selected.attempt.attempt_id] = work_brief_views.render_archive(archive)
     return rendered
 
 
@@ -109,7 +116,7 @@ def read_attempt_views(
 ) -> Mapping[AttemptId, bytes] | ViewWarning:
     """Verify the selected current briefs and historical archives before either publisher renders them."""
 
-    briefs = build_selected_attempt_brief_views(facts.attempts, artifacts)
+    briefs = work_brief_views.build_selected_attempt_brief_views(facts.attempts, artifacts)
     if isinstance(briefs, work_brief_models.WorkBriefFailure):
         return ViewWarning(briefs.message, "Resolve the accepted work-brief problem and run 'pinboard views rebuild'.")
     rendered = archive_attempt_views(facts, artifacts, briefs)

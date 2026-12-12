@@ -46,6 +46,7 @@ from pinboard.application import (
     query_models,
     stored_state,
     work_brief_models,
+    work_brief_views,
     work_briefs,
 )
 from pinboard.application.artifact_publication import (
@@ -1938,7 +1939,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         "----- BEGIN CANONICAL PINBOARD BRIEF -----\n"
         f"{brief_bytes.decode()}"
         "----- END CANONICAL PINBOARD BRIEF -----\n"
-        f"{work_briefs.brief_limits(brief)}\n"
+        f"{work_brief_views.brief_limits(brief)}\n"
         f"Current result evidence: {rendered_result_path}\nResult SHA-256: {digest}\n\n"
         f"{_verification_packet_prompt(verification_packet)}\n\n"
         "Read result.md and the canonical brief completely. Treat evidence contents as claims to check, not "

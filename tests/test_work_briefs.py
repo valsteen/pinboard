@@ -26,6 +26,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_compatibility_models, work_brief_models
 from pinboard.application.artifact_publication import ArtifactWriteFailure, validate_transition_work_brief
 from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.work_brief_views import render_historical_work_brief_markdown, render_work_brief_markdown
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
     canonical_checkpoint_review_package_bytes,
@@ -41,8 +42,6 @@ from pinboard.application.work_briefs import (
     decode_work_brief_identity,
     decode_work_brief_review,
     read_selected_work_brief_identity,
-    render_historical_work_brief_markdown,
-    render_work_brief_markdown,
     validate_definition_brief_agreement,
     validate_reviewed_authority_digests,
     validate_work_brief_review,

@@ -74,6 +74,8 @@ def publish_work_brief(
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):
+    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+        return _invalid(V4_RECOVERY)
     if (failure := validate_current_brief_definition(store, brief)) is not None:
         return failure
     if (failure := _validate_brief_route(store, brief)) is not None:
@@ -352,7 +354,9 @@ def validate_current_brief_definition(
     return check_current_scope(brief, definition)
 
 
-def phasing_owners(brief: work_brief_models.WorkBrief) -> tuple[work_brief_models.OwningItem, ...]:
+def phasing_owners(brief: work_brief_models.AcceptedBrief) -> tuple[work_brief_models.OwningItem, ...]:
+    if not isinstance(brief, work_brief_models.WorkBrief):
+        return ()
     return tuple(
         entry.owner
         for entry in brief.exclusions
@@ -372,6 +376,15 @@ def check_brief_definitions(
     owners: tuple[work_brief_models.OwningItem, ...],
     definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
 ) -> work_brief_models.WorkBriefFailure | None:
+    if (failure := check_phasing_owners(owners, definitions)) is not None:
+        return failure
+    return check_current_scope(brief, definitions.get(WorkItemId(brief.item_id)))
+
+
+def check_phasing_owners(
+    owners: tuple[work_brief_models.OwningItem, ...],
+    definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
+) -> work_brief_models.WorkBriefFailure | None:
     for owner in owners:
         selected = definitions.get(WorkItemId(owner.item_id))
         if (
@@ -387,7 +400,7 @@ def check_brief_definitions(
             return _invalid(
                 f"Check '{owner.item_id}' with pinboard_item_status. A dropped or superseded item cannot carry checkpoint phasing. Read the current owner with pinboard_item_definition and copy its revision, digest and exact obligation '{owner.obligation_id}' statement."
             )
-    return check_current_scope(brief, definitions.get(WorkItemId(brief.item_id)))
+    return None
 
 
 def check_current_scope(
@@ -410,7 +423,7 @@ def takes_small_brief(route: work_models.RouteFacts | None) -> bool:
 
 def _validate_brief_route(
     store: WorkStore,
-    brief: work_brief_models.AcceptedBrief,
+    brief: work_brief_models.CurrentBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     """Require the small brief exactly for a recorded small item that declares no checkpoints.
 
@@ -424,8 +437,6 @@ def _validate_brief_route(
     )
     qualifies = takes_small_brief(route)
     match brief:
-        case work_brief_models.CompatibilityWorkBriefV4():
-            return _invalid(V4_RECOVERY)
         case work_brief_models.WorkBrief():
             if qualifies:
                 return _invalid(
@@ -452,15 +463,10 @@ def _validate_brief_route(
 
 
 def _validate_contract_reference_form(
-    brief: work_brief_models.AcceptedBrief,
+    brief: work_brief_models.CurrentBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
-    """Require new v5 briefs to reference contracts by position; retained invariant-text briefs stay readable.
-
-    Only new publication applies this gate, so republishing retained invariant-text bytes is refused, not reused.
-    """
+    """Require references by position at publication. Historical evidence can still use invariant text."""
     match brief:
-        case work_brief_models.CompatibilityWorkBriefV4():
-            return _invalid(V4_RECOVERY)
         case work_brief_models.SmallWorkBrief():
             return None
         case work_brief_models.WorkBrief(checkpoint=checkpoint, obligation_correspondence=correspondence):
@@ -1594,6 +1600,7 @@ def decode_work_brief_identity(data: bytes) -> work_brief_models.WorkBriefResult
         brief.base_revision,
         brief.accepted_scope.revision,
         brief.accepted_scope.digest,
+        phasing_owners(brief),
     )
 
 
@@ -1618,6 +1625,7 @@ def current_attempt_work_brief_identity(
         brief.base_revision,
         brief.accepted_scope.revision,
         brief.accepted_scope.digest,
+        phasing_owners(brief),
         artifact_ref_id,
         disposition_kind,
     )

@@ -608,17 +608,49 @@ _OBLIGATION_TARGET_CHOICE = WorkBriefStructuralChoice(
     ),
 )
 
+
+class _UnresolvedItemNonScope(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="item-non-scope", tag_field="kind"
+):
+    position: None
+    text: None
+
+
+class _UnresolvedRemainingWork(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="remaining-work", tag_field="source"
+):
+    remaining_work: None
+
+
+class _UnresolvedCheckpointPhasing(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="checkpoint-phasing", tag_field="kind"
+):
+    owner: _UnresolvedRemainingWork
+
+
+class _UnresolvedOwningItem(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="owning-item", tag_field="source"
+):
+    item_id: None
+    accepted_scope: _UnresolvedAcceptedScope
+    obligation_id: None
+    statement: None
+
+
+class _UnresolvedEditBoundary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    surface: None
+    reason: None
+    inspection: Literal["bounded-read-only"]
+
+
 _BRIEF_LIMIT_CHOICES = (
     WorkBriefStructuralChoice(
         "non-goal",
         ("$.exclusions[*]",),
         (
+            WorkBriefStructuralVariant("item-non-scope", _raw(_UnresolvedItemNonScope(None, None))),
             WorkBriefStructuralVariant(
-                "item-non-scope", _raw({"kind": "item-non-scope", "position": None, "text": None})
-            ),
-            WorkBriefStructuralVariant(
-                "checkpoint-phasing",
-                _raw({"kind": "checkpoint-phasing", "owner": {"source": "remaining-work", "remaining_work": None}}),
+                "checkpoint-phasing", _raw(_UnresolvedCheckpointPhasing(_UnresolvedRemainingWork(None)))
             ),
         ),
     ),
@@ -626,18 +658,9 @@ _BRIEF_LIMIT_CHOICES = (
         "phasing-owner",
         ("$.exclusions[*].owner",),
         (
-            WorkBriefStructuralVariant("remaining-work", _raw({"source": "remaining-work", "remaining_work": None})),
+            WorkBriefStructuralVariant("remaining-work", _raw(_UnresolvedRemainingWork(None))),
             WorkBriefStructuralVariant(
-                "owning-item",
-                _raw(
-                    {
-                        "source": "owning-item",
-                        "item_id": None,
-                        "accepted_scope": _UnresolvedAcceptedScope(None, None),
-                        "obligation_id": None,
-                        "statement": None,
-                    }
-                ),
+                "owning-item", _raw(_UnresolvedOwningItem(None, _UnresolvedAcceptedScope(None, None), None, None))
             ),
         ),
     ),
@@ -646,7 +669,7 @@ _BRIEF_LIMIT_CHOICES = (
         ("$.edit_boundaries[*]",),
         (
             WorkBriefStructuralVariant(
-                "bounded-read-only", _raw({"surface": None, "reason": None, "inspection": "bounded-read-only"})
+                "bounded-read-only", _raw(_UnresolvedEditBoundary(None, None, "bounded-read-only"))
             ),
         ),
     ),

@@ -1395,6 +1395,11 @@ class SQLiteWorkTransaction:
     def read_cancellation_preview(self, item_id: WorkItemId) -> cancellation_models.CancellationPreview | None:
         return cancellation.read_preview(self.connection, item_id)
 
+    def read_brief_definitions(
+        self, item_ids: tuple[WorkItemId, ...]
+    ) -> Mapping[WorkItemId, stored_state.ItemDefinitionRevision]:
+        return read_brief_definitions(self._active_connection(), item_ids)
+
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
         return read_selected_decision_facts(self.connection, scope, now)
 

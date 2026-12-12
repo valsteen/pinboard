@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
+from pinboard.application import work_brief_models
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId
 
@@ -90,6 +91,7 @@ class WorkBriefIdentity:
     base_revision: str
     accepted_scope_revision: int
     accepted_scope_digest: str
+    phasing_owners: tuple[work_brief_models.OwningItem, ...]
 
 
 @dataclass(frozen=True, slots=True)

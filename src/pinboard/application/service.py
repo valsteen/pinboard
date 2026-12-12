@@ -4,7 +4,7 @@ from typing import Literal, assert_never, overload
 
 import msgspec
 
-from pinboard.application import hotspot_map, obligation_coverage, query_models, stored_state, unblockers
+from pinboard.application import hotspot_map, obligation_coverage, query_models, stored_state, unblockers, work_briefs
 from pinboard.application.actions import action_subject_ids
 from pinboard.application.artifact_publication import validate_transition_work_brief
 from pinboard.application.artifacts import (
@@ -809,6 +809,12 @@ def _read_authorize_and_decide(
     """Read exact facts, sample fresh authority validity, and decide without committing."""
 
     facts = reader.read_decision_facts(_transition_decision_scope(command), read_authorization_time())
+    owners = transition_brief_identity.phasing_owners if transition_brief_identity is not None else ()
+    owner_definitions = (
+        reader.read_brief_definitions(tuple(dict.fromkeys(WorkItemId(owner.item_id) for owner in owners)))
+        if owners
+        else {}
+    )
     authority_observed_at = read_authorization_time()
     decision_context = facts.snapshot
     if command.action.capability.authorization == decision_models.AuthorizationKind.PROJECT and (
@@ -826,6 +832,8 @@ def _read_authorize_and_decide(
         return failure
     if (failure := validate_transition_work_brief(facts, command, transition_brief_identity)) is not None:
         return failure
+    if (invalid_owner := work_briefs.check_phasing_owners(owners, owner_definitions)) is not None:
+        return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, invalid_owner.message, None)
     if (
         isinstance(command, decision_models.ReviseWorkItemCommand)
         and (failure := obligation_coverage.validate_origins(reader, command.value.definition.obligations)) is not None
@@ -871,13 +879,14 @@ def decide_and_commit_review_submission(
     candidate_snapshot: EvidenceArtifactRef,
     candidate_snapshot_schema: str,
     *,
+    transition_brief_identity: CurrentAttemptWorkBriefIdentity,
     read_authorization_time: Callable[[], datetime],
 ) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
     """Authorize with the supplied clock under lock; retain snapshot-time receipt provenance."""
 
     with store.write() as transaction:
         decision_result = _read_authorize_and_decide(
-            transaction, command, now, None, None, None, read_authorization_time
+            transaction, command, now, transition_brief_identity, None, None, read_authorization_time
         )
         if isinstance(decision_result, DecisionFailure):
             return decision_result
@@ -896,6 +905,7 @@ def decide_and_commit_refresh_base(
     candidate_snapshot: EvidenceArtifactRef,
     candidate_snapshot_schema: str,
     *,
+    transition_brief_identity: CurrentAttemptWorkBriefIdentity,
     actor_task_id: TaskId | None,
     actor_host_id: HostId | None,
     read_authorization_time: Callable[[], datetime],
@@ -904,7 +914,7 @@ def decide_and_commit_refresh_base(
 
     with store.write() as transaction:
         decision_result = _read_authorize_and_decide(
-            transaction, command, now, None, actor_task_id, actor_host_id, read_authorization_time
+            transaction, command, now, transition_brief_identity, actor_task_id, actor_host_id, read_authorization_time
         )
         if isinstance(decision_result, DecisionFailure):
             return decision_result

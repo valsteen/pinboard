@@ -55,6 +55,10 @@ class ArtifactReferenceAcceptance:
 
 
 class WorkTransaction(Protocol):
+    def read_brief_definitions(
+        self, item_ids: tuple[WorkItemId, ...]
+    ) -> Mapping[WorkItemId, stored_state.ItemDefinitionRevision]: ...
+
     def read_membership_intent_facts(
         self, related: initiatives.RelatedDisposition
     ) -> initiatives.MembershipIntentFacts: ...

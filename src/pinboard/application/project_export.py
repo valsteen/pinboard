@@ -30,7 +30,7 @@ class ContentEncoding(Enum):
 
 class ProjectExportProject(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     application: Literal["pinboard"]
-    schema_version: Literal[17]
+    schema_version: Literal[18]
     created_at: str
     updated_at: str
 
@@ -488,7 +488,7 @@ type ProjectExportCompletionReviewPackage = (
 
 class ProjectExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-project-export/v8"]
-    authority: Literal["sqlite-v17"]
+    authority: Literal["sqlite-v18"]
     revision: int
     project: ProjectExportProject
     work_items: tuple[ProjectExportWorkItem, ...]
@@ -724,7 +724,7 @@ def project_export_from_state(
     }
     return ProjectExport(
         "pinboard-project-export/v8",
-        "sqlite-v17",
+        "sqlite-v18",
         state.lifecycle.project.revision,
         ProjectExportProject(
             state.lifecycle.project.application,

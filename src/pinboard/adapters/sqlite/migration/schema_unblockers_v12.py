@@ -121,6 +121,16 @@ def read_labels(path: Path) -> LabelInput:
     return LabelInput(content, sha256(content).hexdigest(), labels)
 
 
+def compatibility_checkpoint_unblocker(
+    work_item_id: WorkItemId, checkpoint: CheckpointId
+) -> work_models.WaitingForHumanDecision:
+    """Name the human decision a checkpoint-accepted pause waits for without new input."""
+
+    return work_models.WaitingForHumanDecision(
+        f"Checkpoint {checkpoint} is accepted; should work on {work_item_id} continue with its recorded remaining work?"
+    )
+
+
 def _receipt_at(connection: sqlite3.Connection, project_revision: int) -> _ReceiptRow | None:
     row = connection.execute(
         """SELECT action_kind, input_schema, input_json, outcome_schema, outcome_json
@@ -234,7 +244,7 @@ def classify_holds(
                     and receipt.outcome_schema == "checkpoint-acceptance/v2"
                 ):
                     outcome = msgspec.json.decode(receipt.outcome_json, type=CheckpointAcceptanceOutcome, strict=True)
-                    automatic[held.item_id] = decisions.checkpoint_unblocker(
+                    automatic[held.item_id] = compatibility_checkpoint_unblocker(
                         held.item_id, CheckpointId(outcome.checkpoint)
                     )
                     continue

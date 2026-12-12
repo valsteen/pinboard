@@ -22,6 +22,7 @@ from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
     REFRESH_BASE_HISTORY_JOIN_SQL,
+    REVIEW_BASIS_PREDICATE_SQL,
     read_amendment_facts,
     read_amendments_by_history,
     read_attempt_amendments,
@@ -63,6 +64,7 @@ from pinboard.adapters.sqlite.lifecycle import (
     TerminalAttemptContextSelection,
     current_definition_anchor,
     decode_definition_revision,
+    pending_checkpoint_rebinds,
     read_attempt_context,
     read_branch_owners,
     read_brief_definitions,
@@ -648,6 +650,7 @@ def _read_attempt_inspection_facts(
                 selected.pause_reason,
                 read_decision_batches(connection, (selected.attempt_id,)).get(selected.attempt_id),
                 read_amendment_facts(connection, selected.attempt_id, selected.work_item.work_item_id),
+                selected.attempt_id in pending_checkpoint_rebinds(connection, (selected.attempt_id,)),
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -767,9 +770,7 @@ def _read_continued_completion_submission(
             SELECT history_id FROM (
                 SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
                 WHERE subject_id = ? AND (action_kind = 'resume') = 0
-                  AND (action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                                      'accept-review-and-continue', 'accept-checkpoint')
-                       OR (action_kind = 'resume' AND input_schema != 'pinboard-same-brief-resume/v1'))
+                  AND {REVIEW_BASIS_PREDICATE_SQL}
                 UNION ALL
                 SELECT history.history_id
                 {REFRESH_BASE_HISTORY_JOIN_SQL}
@@ -785,13 +786,11 @@ def _read_continued_completion_submission(
     if any(amendment.history_id > submission_id for amendment in attempt.amendments.current):
         return None
     changed_brief = connection.execute(
-        """
+        f"""
         SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
         WHERE subject_id = ? AND (action_kind = 'resume') = 1 AND action_kind = 'resume'
           AND history_id > ?
-          AND (action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                              'accept-review-and-continue', 'accept-checkpoint')
-               OR (action_kind = 'resume' AND input_schema != 'pinboard-same-brief-resume/v1'))
+          AND {REVIEW_BASIS_PREDICATE_SQL}
         LIMIT 1
         """,
         (attempt.work_item_id, submission_id),

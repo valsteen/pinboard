@@ -194,6 +194,14 @@ def read_amendment_at_revision(
     return None if row is None else _stored(row)
 
 
+# Matches the partial index used for attempt events and item-level brief switches.
+REVIEW_BASIS_PREDICATE_SQL = f"""(
+    action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
+                    'accept-review-and-continue', 'accept-checkpoint')
+    OR (action_kind = 'resume' AND input_schema != '{decision_batches.SAME_BRIEF_RESUME_SCHEMA}')
+)"""
+
+
 REFRESH_BASE_HISTORY_JOIN_SQL = """
     FROM artifact_ownership AS ownership INDEXED BY artifact_ownership_by_attempt
     JOIN artifact_refs AS artifact ON artifact.artifact_ref_id = ownership.artifact_ref_id
@@ -224,12 +232,7 @@ def _read_later_review_actions(
                     WHERE history.subject_id = review_subjects.subject_id
                       AND (history.action_kind = 'resume') = review_subjects.is_resume
                       AND history.history_id > ?
-                      AND (
-                          history.action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                                                  'accept-review-and-continue', 'accept-checkpoint')
-                          OR (history.action_kind = 'resume' AND
-                              history.input_schema != '{decision_batches.SAME_BRIEF_RESUME_SCHEMA}')
-                      )
+                      AND {REVIEW_BASIS_PREDICATE_SQL}
                     UNION ALL
                     SELECT history.history_id, history.action_kind, history.input_schema
                     {REFRESH_BASE_HISTORY_JOIN_SQL}

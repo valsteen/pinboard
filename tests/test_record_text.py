@@ -164,8 +164,20 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual((checkpoint_id, ACCEPT_EVIDENCE), (milestone["checkpoint_id"], milestone["evidence"]))
 
         self.close_prerequisite(fixture)
-        next_brief = replace_struct(fixture.brief, artifact_revision=2)
-        self.transition(fixture, "resume:work-a", {"brief_artifact_ref_id": self.publish_brief(fixture, next_brief)})
+        next_brief = replace_struct(
+            fixture.brief,
+            artifact_revision=2,
+            checkpoint=replace_struct(fixture.brief.checkpoint, checkpoint_id="next-phase"),
+        )
+        self.transition(
+            fixture,
+            "rebind-attempt:work-a-1",
+            {
+                "branch": next_brief.branch,
+                "base_revision": next_brief.base_revision,
+                "brief_artifact_ref_id": self.publish_brief(fixture, next_brief),
+            },
+        )
         self.transition(fixture, "pause:work-a-1", {"reason": PAUSE_REASON, "unblocker": HOLD_UNBLOCKER})
         self.assertEqual(PAUSE_REASON, self.pause_reason(fixture))
         self.assertEqual(PAUSE_REASON, self.condition_text(fixture))
@@ -207,6 +219,7 @@ class RecordTextJourneyTest(RecordTextSupport):
             accepted_scope=work_brief_models.AcceptedScope(revision, digest),
             checkpoint=replace_struct(
                 checkpoint,
+                checkpoint_id="next-phase",
                 disposition=work_brief_models.TerminalCheckpointDisposition(),
                 contracts=tuple(
                     replace_struct(value, authorization_basis=authorization) for value in checkpoint.contracts

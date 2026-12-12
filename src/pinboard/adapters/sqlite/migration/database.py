@@ -108,28 +108,10 @@ def current_schema_logical_digest(path: Path) -> str:
         ) as connection:
             database._configure_connection(connection)
             version = database._read_pinboard_schema_version(connection)
-            if version == 7:
-                database._verify_v7_schema(connection)
-            elif version == 8:
-                database._verify_v8_schema(connection)
-            elif version == 9:
-                database._verify_v9_schema(connection)
-            elif version == 10:
-                database._verify_v10_schema(connection)
-            elif version == 11:
-                database._verify_v11_schema(connection)
-            elif version == 12:
-                database._verify_v12_schema(connection)
-            elif version == 13:
-                database._verify_v13_schema(connection)
-            elif version == 14:
-                database._verify_v14_schema(connection)
-            elif version == 15:
-                database._verify_v15_schema(connection)
-            elif version == 16:
-                database._verify_v16_schema(connection)
-            else:
+            if version == database.SCHEMA_VERSION:
                 database._verify_current_schema(connection)
+            else:
+                database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
             return schema_logical_digest(connection)
     except sqlite3.Error as error:
@@ -219,6 +201,13 @@ def inspect_label_free_migration(
 ) -> tuple[str, str]:
     """Predict one label-free schema step's exact logical postimage without changing the selected ledger."""
 
+    source, _, postimage = preview_label_free_migration(path, upgrade, label)
+    return source, postimage
+
+
+def preview_label_free_migration[T](
+    path: Path, upgrade: Callable[[sqlite3.Connection, str | None], T], label: str
+) -> tuple[str, T, str]:
     try:
         source = sha256(path.read_bytes()).hexdigest()
         with (
@@ -228,8 +217,8 @@ def inspect_label_free_migration(
             database._configure_connection(ledger)
             ledger.backup(simulation)
             database._configure_connection(simulation)
-            upgrade(simulation, None)
-            return source, schema_logical_digest(simulation)
+            effect = upgrade(simulation, None)
+            return source, effect, schema_logical_digest(simulation)
     except OSError as error:
         raise StorageError(StorageErrorCode.IO_ERROR, f"The {label} migration could not read the database.") from error
     except sqlite3.Error as error:

@@ -310,6 +310,7 @@ def _context(
         "Waiting for the maintainer's choice." if pause_reason else None,
         DECISION_BATCH if decision_batch else None,
         query_models.AttemptAmendmentFacts((), (), None),
+        False,
     )
 
 

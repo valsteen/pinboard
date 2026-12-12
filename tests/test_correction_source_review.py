@@ -1669,6 +1669,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         review_bytes = b"Complete favorable current candidate verdict.\n"
         (attempt_root / "result.md").write_bytes(result_bytes)
         (attempt_root / "review.md").write_bytes(review_bytes)
+        self.record_commissioned_review(fixture, corrected, "checkpoint-reviewer")
         before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         files = {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
         outcome = self.transition_result(
@@ -1703,7 +1704,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("committed", outcome["status"], outcome)
         current = fresh_store.read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(current, query_models.NonterminalAttemptContextFacts)
-        self.assertEqual(work_models.AttemptState.PAUSED, current.state)
+        self.assertEqual(work_models.AttemptState.ACTIVE, current.state)
         self.assertIsNone(current.candidate_revision)
         package_reference = fresh_store.read_artifact_reference(
             work_models.ArtifactKind.EVIDENCE,

@@ -273,6 +273,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         context.accepted_scope_digest,
         None if context.candidate_revision is None else CandidateId(context.candidate_revision),
         context.brief_artifact_ref_id,
+        checkpoint_requires_rebind=context.checkpoint_requires_rebind,
         pause_reason=context.pause_reason,
         pending_decision_batch=None
         if context.decision_batch is None
@@ -574,6 +575,15 @@ def _select_review_operation(
             actions=actions,
             brief=brief,
         )
+    if ready_review and isinstance(
+        work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition
+    ):
+        for action in actions:
+            if isinstance(action, decision_models.AcceptCheckpointAction):
+                return query_models.ReviewActionContinuation(
+                    action,
+                    "Accept the independently reviewed checkpoint under existing item authority. Whole-item completion and repository effects require separate authorization.",
+                )
     if ready_review:
         return query_models.ReconcileRepositoryContinuation(
             context.candidate_revision,
@@ -583,6 +593,17 @@ def _select_review_operation(
             "refresh, correction, cleanup, or completion.",
         )
     return _select_unreviewed_review_operation(context.attempt_id, context.candidate_revision, actions)
+
+
+def _rebind_guidance(context: query_models.NonterminalAttemptContextFacts) -> str:
+    if context.checkpoint_requires_rebind:
+        return "Checkpoint accepted. Bind the next authorized checkpoint brief before dispatching more work."
+    if work_briefs.takes_small_brief(context.work_item.route_facts):
+        return (
+            "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
+            "its owning coordinator delivers it inline."
+        )
+    return "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition."
 
 
 def _select_active_operation(
@@ -614,13 +635,7 @@ def _select_active_operation(
             return query_models.ActiveActionContinuation(action, condition)
     for action in actions:
         if isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ActiveActionContinuation(
-                action,
-                "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
-                "its owning coordinator delivers it inline."
-                if work_briefs.takes_small_brief(context.work_item.route_facts)
-                else "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition.",
-            )
+            return query_models.ActiveActionContinuation(action, _rebind_guidance(context))
         if isinstance(action, decision_models.PauseAction):
             return query_models.ActiveActionContinuation(
                 action, "Preserve the attempt before binding a revised accepted brief."
@@ -1865,7 +1880,7 @@ def project_item_status(
     )
     return query_models.ItemStatus(
         "pinboard-item-status/v7",
-        "sqlite-v17",
+        "sqlite-v18",
         str(facts.project_revision),
         str(item.work_item_id),
         facts.definition_title,
@@ -1915,7 +1930,7 @@ def project_branch_owners(reader: ports.BranchOwnerReader, branch: str) -> query
         return None
     return query_models.BranchOwners(
         "pinboard-branch-owners/v1",
-        "sqlite-v17",
+        "sqlite-v18",
         str(facts.project_revision),
         branch,
         tuple(
@@ -2048,7 +2063,7 @@ def select_item_definition(
         )
     return query_models.ItemDefinition(
         "pinboard-item-definition/v1",
-        "sqlite-v17",
+        "sqlite-v18",
         selected.project_revision,
         work_item_id,
         selected.item_subject_revision,
@@ -2085,7 +2100,7 @@ def select_item_definition_history(
     )
     return query_models.ItemDefinitionHistory(
         "pinboard-item-definition-history/v1",
-        "sqlite-v17",
+        "sqlite-v18",
         selected.project_revision,
         work_item_id,
         rows,

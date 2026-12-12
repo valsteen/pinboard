@@ -309,7 +309,7 @@ def _upgrade_v8_connection(connection: sqlite3.Connection, work_root: Path, expe
     return True
 
 
-def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:  # noqa: C901, PLR0912, PLR0915 - exact supported predecessor steps
+def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
     """Observe exact supported identities and predict the next explicit advancement without effects."""
     try:
         source = sha256(path.read_bytes()).hexdigest()
@@ -322,32 +322,10 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
                 return migration_database.inspect_schema_migration(path)
             if version == database.SCHEMA_VERSION:
                 database._verify_current_schema(connection)
-            elif version == 16:
-                database._verify_v16_schema(connection)
-            elif version == 15:
-                database._verify_v15_schema(connection)
-            elif version == 14:
-                database._verify_v14_schema(connection)
-            elif version == 13:
-                database._verify_v13_schema(connection)
-            elif version == 12:
-                database._verify_v12_schema(connection)
-            elif version == 11:
-                database._verify_v11_schema(connection)
-            elif version == 10:
-                database._verify_v10_schema(connection)
-            elif version == 9:
-                database._verify_v9_schema(connection)
-            elif version == 8:
-                database._verify_v8_schema(connection)
-            elif version == 7:
-                database._verify_v7_schema(connection)
             else:
-                raise StorageError(
-                    StorageErrorCode.SCHEMA_UNSUPPORTED, f"Schema sqlite-v{version} has no supported migration step."
-                )
+                database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, 16, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, 17, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

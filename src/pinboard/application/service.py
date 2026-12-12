@@ -184,6 +184,12 @@ def acquire_attempt_authority(
                 f"Attempt '{attempt_id}' is not current.",
                 None,
             )
+        if attempt.checkpoint_requires_rebind:
+            return DecisionFailure(
+                DecisionFailureCode.ATTEMPT_LEASE_REQUIRED,
+                f"Checkpoint accepted. Rebind '{attempt_id}' to the next checkpoint before acquiring worker authority.",
+                None,
+            )
         retained = transaction.read_attempt_authority_status(attempt_id)
         if retained is None:
             requested_change: authority_models.AttemptAuthorityOperation = (

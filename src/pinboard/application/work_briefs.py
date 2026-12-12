@@ -497,10 +497,22 @@ def validate_executable_work_brief(
     brief: work_brief_models.AcceptedBrief,
     observed_checkout: work_models.CheckoutSelection,
 ) -> work_brief_models.WorkBriefFailure | None:
-    """Require the exact current definition, current brief schema, and selected checkout."""
+    """Require the current definition, an unaccepted checkpoint and the selected checkout."""
 
     if (failure := validate_current_brief_definition(store, brief)) is not None:
         return failure
+    if isinstance(brief, work_brief_models.WorkBrief):
+        checkpoint = brief.checkpoint.checkpoint_id
+        package = artifact_identity.CheckpointAddress(
+            AttemptId(brief.attempt_id), CheckpointId(checkpoint), artifact_identity.CheckpointRole.PACKAGE, 1
+        )
+        if (
+            store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, artifact_identity.artifact_key(package), 1)
+            is not None
+        ):
+            return _invalid(
+                f"Checkpoint '{checkpoint}' is already accepted. Bind a different checkpoint for the remaining work."
+            )
     if brief.checkout_selection != observed_checkout:
         return _invalid("The selected source checkout does not match the checkout recorded by the work brief.")
     return None

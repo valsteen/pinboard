@@ -527,9 +527,14 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         }
         self.assertEqual(expected, self.source(self.presence(fixture, "main", "content-present")))
         self.close_prerequisite(fixture)
+        self.transition(
+            fixture,
+            "pause:work-a-1",
+            {"reason": "Await approval.", "unblocker": {"kind": "human-decision", "question": "Which release?"}},
+        )
         self.transition(fixture, "resume:work-a", {})
         self.assertEqual(expected, self.source(self.presence(fixture, "main", "content-present")))
-        self.rebind(fixture, fixture.brief.artifact_revision + 1)
+        self.rebind_after_checkpoint(fixture)
         self.assertEqual(expected, self.source(self.presence(fixture, "main", "content-present")))
 
         (fixture.project / "tracked.txt").write_text("second checkpoint\n", encoding="utf-8")
@@ -731,8 +736,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         base = fixture.brief.base_revision
         accepted = fixture.candidate_revision
         self.close_prerequisite(fixture)
-        self.transition(fixture, "resume:work-a", {})
-        self.rebind(fixture, fixture.brief.artifact_revision + 1)
+        self.rebind_after_checkpoint(fixture)
         self.assertEqual(accepted, git(fixture.project, "rev-parse", "HEAD"))
         observed = self.observe(fixture)
         self.assertEqual((0, accepted), (observed["diff_size_bytes"], observed["preimage_revision"]))

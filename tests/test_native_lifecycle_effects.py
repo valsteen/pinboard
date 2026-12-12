@@ -511,14 +511,14 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertIsNone(msgspec.json.decode(bytes(latest.outcome_payload)).get("evidence"))
         self.assert_pause_reason(fixture, None)
 
-    def test_checkpoint_pause_presents_remaining_work_without_a_pause_reason(self) -> None:
+    def test_active_checkpoint_presents_remaining_work_without_a_pause_reason(self) -> None:
         fixture = self.native_fixture(self.accepted_package_fixture())
         attempt = next(
             value
             for value in fixture.store.validated_snapshot().lifecycle.attempts
             if str(value.attempt_id) == "work-a-1"
         )
-        self.assertEqual(work_models.AttemptState.PAUSED, attempt.state)
+        self.assertEqual(work_models.AttemptState.ACTIVE, attempt.state)
         self.assert_pause_reason(fixture, None)
 
     def test_retained_human_close_rejects_selected_subject_change_under_shared_lock(self) -> None:

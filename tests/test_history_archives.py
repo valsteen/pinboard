@@ -86,7 +86,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                         continue
                     self.assertEqual(0, code, preview)
                     self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-                    for _step in range(8):
+                    for _step in range(9):
                         next_step = self.run_json_cli(*fixture.common, "migrate-schema")
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(next_step["plan_id"]))
                     after = SQLiteWorkStore(path).validated_snapshot()
@@ -149,6 +149,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         behavioral = schema_procedure.preview_schema(path)
         assert isinstance(behavioral, schema_procedure.PlannedSchema), behavioral
         self.assertIsInstance(schema_procedure.apply_schema(path, behavioral.plan_id), schema_procedure.AppliedSchema)
+        progression = schema_procedure.preview_schema(path)
+        assert isinstance(progression, schema_procedure.PlannedSchema)
+        self.assertIsInstance(schema_procedure.apply_schema(path, progression.plan_id), schema_procedure.AppliedSchema)
         after = SQLiteWorkStore(path).validated_snapshot()
         shared = next(
             value for value in after.artifact_references if value.artifact_ref_id == accepted.reference.artifact_ref_id
@@ -727,10 +730,11 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                     for value in facts.artifact_references
                     if int(value.artifact_ref_id) == checkpoint.package_artifact_ref_id
                 )
+                assert isinstance(checkpoint.candidate, history_archives.CompleteCandidate)
                 candidate_reference = next(
                     value
                     for value in facts.artifact_references
-                    if value.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.CANDIDATE)
+                    if value.artifact_ref_id == checkpoint.candidate.artifact_ref_id
                 )
                 patch_bytes = b"historical patch bytes"
                 patch_sha256 = hashlib.sha256(patch_bytes).hexdigest()

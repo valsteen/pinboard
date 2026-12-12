@@ -1,12 +1,13 @@
 """Advance v16 to sqlite-v17 by widening attempt_amendments to include in-scope-behavioral."""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
-from pinboard.adapters.sqlite.state import read_state
+from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
 
 
 def upgrade_v16_connection(connection: sqlite3.Connection, expected_postimage: str | None) -> bool:
@@ -15,11 +16,11 @@ def upgrade_v16_connection(connection: sqlite3.Connection, expected_postimage: s
     connection.row_factory = sqlite3.Row
     with database.write_transaction(connection):
         if database._read_pinboard_schema_version(connection) == 17:
-            database._verify_current_schema(connection)
+            database._verify_v17_schema(connection)
             return False
         database._verify_v16_schema(connection)
         database.verify_database_integrity(connection)
-        statements = {name: sql for _, name, _, sql in database._build_expected_schema_signature()}
+        statements = {name: sql for _, name, _, sql in database._build_v17_schema_signature()}
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v16")
         connection.execute("ALTER TABLE attempt_amendment_ends RENAME TO attempt_amendment_ends_v16")
         connection.execute("ALTER TABLE attempt_amendments RENAME TO attempt_amendments_v16")
@@ -58,9 +59,12 @@ def upgrade_v16_connection(connection: sqlite3.Connection, expected_postimage: s
         connection.execute("DROP TABLE attempt_amendment_ends_v16")
         connection.execute("DROP TABLE attempt_amendments_v16")
         connection.execute("DROP TABLE project_meta_v16")
-        database._verify_current_schema(connection)
+        database._verify_v17_schema(connection)
         database.verify_database_integrity(connection)
-        read_state(connection)
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as projection:
+            projection.executescript("\n".join(connection.iterdump()))
+            database._configure_connection(projection)
+            upgrade_v17_connection(projection, None)
         if (
             expected_postimage is not None
             and migration_database.schema_logical_digest(connection) != expected_postimage

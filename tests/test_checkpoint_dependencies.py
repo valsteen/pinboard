@@ -22,12 +22,14 @@ from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import CheckpointId, WorkItemId
 from pinboard.domain.ledger import LedgerSnapshot
 from pinboard.mcp import server as mcp_server
+from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
+from tests.sqlite_support import downgrade_to_v17
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 from tests.test_work_item_definitions import definition
-from tests.work_brief_support import work_c_brief
+from tests.work_brief_support import ready_review, work_c_brief
 
 
 class CheckpointDependencyContractTest(unittest.TestCase):
@@ -117,6 +119,164 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertIsNone(value["continuation"])
         return {str(row["item_id"]): row for raw in self.json_array(value["items"]) if (row := self.json_object(raw))}
 
+    def inspection_step(self, fixture: CheckpointFixture) -> str:
+        inspected = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": fixture.brief.attempt_id,
+                "reconciliation": None,
+            },
+        )
+        self.assertEqual("ok", inspected["status"], inspected)
+        continuation = self.json_object(inspected["continuation"])
+        self.assertFalse(continuation["user_input_required"])
+        step = self.json_object(continuation["next_operation"])
+        return str(self.json_object(step["action"])["action_kind"])
+
+    def test_commissioned_checkpoint_requires_next_brief_before_dispatch_and_worker_access(self) -> None:
+        fixture = self.checkpoint_fixture()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        attempt = fixture.brief.attempt_id
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
+        self.assertEqual("accept-checkpoint", self.inspection_step(fixture))
+        self.accept_checkpoint(fixture, self.project_action(fixture, "accept-checkpoint:work-a-1"), fixture.payload)
+        self.assertEqual("rebind-attempt", self.inspection_step(fixture))
+        for kind in ("continue", "dispatch", "record-amendment"):
+            unavailable = self.actions_result(
+                fixture, {"role": "project", "action_id": {"kind": kind, "subject": attempt}}
+            )
+            self.assertEqual("rejected", unavailable["status"], unavailable)
+        denied = fixture.call_native_tool(
+            mcp_server.ATTEMPT_AUTHORITY_TOOL,
+            {
+                "request": {
+                    **roots,
+                    "attempt_id": attempt,
+                    "operation": "acquire",
+                    "task_id": "too-early",
+                    "host_id": "local",
+                    "ttl_seconds": 300,
+                }
+            },
+        )
+        self.assertEqual("rejected", denied["status"], denied)
+        original = fixture.store.read_latest_artifact_reference(work_models.ArtifactKind.BRIEF, attempt)
+        assert original is not None
+        rejected = self.transition_result(
+            fixture,
+            self.project_action(fixture, "rebind-attempt:work-a-1"),
+            {
+                "branch": fixture.brief.branch,
+                "base_revision": fixture.brief.base_revision,
+                "brief_artifact_ref_id": original.artifact_ref_id,
+            },
+        )
+        self.assertEqual("rejected", rejected["status"], rejected)
+        next_fixture = self.rebind_after_checkpoint(fixture)
+        self.assertEqual("continue", self.inspection_step(next_fixture))
+        action = self.project_action(next_fixture, "dispatch:work-a-1")
+        dispatch: JsonObject = {
+            "kind": "ordinary",
+            "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+            "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
+            "environment": msgspec.to_builtins(
+                test_dispatch.DispatchTest().environment(fixture.project),
+                enc_hook=test_dispatch.dispatch_environment_enc_hook,
+            ),
+            "prompt": None,
+        }
+        stale = fixture.call_advertised_tool(mcp_server.DISPATCH_TOOL, {**roots, "dispatch": dispatch})
+        self.assertEqual("rejected", stale["status"], stale)
+        dispatch["checkpoint_id"] = next_fixture.brief.checkpoint.checkpoint_id
+        unreviewed = fixture.call_advertised_tool(mcp_server.DISPATCH_TOOL, {**roots, "dispatch": dispatch})
+        self.assertEqual("rejected", unreviewed["status"], unreviewed)
+        dispatch.update(
+            kind="reviewed",
+            brief_review=self.json_object(json.loads(ready_review(next_fixture.brief))),
+            review_id="next-phase-review",
+        )
+        launched = fixture.call_advertised_tool(mcp_server.DISPATCH_TOOL, {**roots, "dispatch": dispatch})
+        self.assertEqual("ready", launched["status"], launched)
+        lease = self.native_attempt_acquire(next_fixture, "next-worker")
+        self.native_actions(next_fixture, "continue", attempt, role="worker", lease=lease)
+
+    def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:
+        for case in ("direct", "rebound", "explicit", "ambiguous", "pending"):
+            with self.subTest(case=case):
+                fixture = self.accepted_package_fixture(local=True)
+                path = fixture.work / "state.sqlite3"
+                checkpoint = fixture.brief.checkpoint.checkpoint_id
+                question = f"Checkpoint {checkpoint} is accepted; should work on work-a continue with its recorded remaining work?"
+                hold: JsonObject = {"kind": "human-decision", "question": question}
+                if case in {"explicit", "pending"}:
+                    pause: JsonObject = {"reason": "Await a decision.", "unblocker": hold}
+                    if case == "pending":
+                        pause = {
+                            "schema": "pinboard-pause-decisions/v1",
+                            "reason": "Need a choice.",
+                            "decisions": [
+                                {
+                                    "decision_id": "choice",
+                                    "question": question,
+                                    "options": ["Yes", "No"],
+                                    "recommendation": "Yes",
+                                    "unblocks": "Proceed",
+                                    "deferral_cost": "Wait",
+                                }
+                            ],
+                        }
+                    paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause)
+                    self.assertEqual("committed", paused["status"], paused)
+                else:
+                    if case == "ambiguous":
+                        hold["question"] = "Do we need a second release?"
+                    with closing(sqlite3.connect(path)) as connection, connection:
+                        connection.execute("UPDATE work_items SET state='paused' WHERE item_id='work-a'")
+                        connection.execute("UPDATE attempts SET state='paused' WHERE attempt_id='work-a-1'")
+                        connection.execute(
+                            "INSERT INTO work_item_unblockers VALUES('work-a',?)",
+                            (msgspec.json.encode(hold, order="sorted").decode(),),
+                        )
+                        connection.execute(
+                            "UPDATE work_item_state_counts SET item_count=item_count-1 WHERE state='active'"
+                        )
+                        connection.execute(
+                            "UPDATE work_item_state_counts SET item_count=item_count+1 WHERE state='paused'"
+                        )
+                if case in {"rebound", "explicit"}:
+                    self.rebind_after_checkpoint(fixture)
+                prior = fixture.store.validated_snapshot()
+                downgrade_to_v17(path)
+                original = path.read_bytes()
+                preview = self.run_json_cli(*fixture.common, "migrate-schema")
+                self.assertEqual(original, path.read_bytes())
+                release = case in {"direct", "rebound"}
+                planned = self.json_array(self.json_object(preview["plan"])["released"])
+                self.assertEqual(
+                    ["work-a-1"] if release else [], [self.json_object(row)["attempt_id"] for row in planned]
+                )
+                plan_id = str(preview["plan_id"])
+                result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
+                self.assertEqual("sqlite-v18", result["authority"])
+                self.assertEqual(original, (path.parent / "migration" / f"{plan_id}.v17").read_bytes())
+                fresh = SQLiteWorkStore(path).validated_snapshot()
+                self.assertEqual(prior.transition_receipts, fresh.transition_receipts)
+                self.assertEqual(prior.artifact_references, fresh.artifact_references)
+                self.assertEqual(prior.lifecycle.project.revision, fresh.lifecycle.project.revision)
+                attempt = next(a for a in fresh.lifecycle.attempts if a.attempt_id == "work-a-1")
+                self.assertEqual("active" if release else "paused", attempt.state.value)
+                self.assertEqual(not release, any(u.item_id == "work-a" for u in fresh.lifecycle.unblockers))
+                if release:
+                    self.assertEqual(
+                        "continue" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
+                    )
+                self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+                reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan_id)
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
+                self.assertEqual(original, path.read_bytes())
+
     def test_saved_checkpoint_acceptance_fresh_reload_views_export_and_cancellation_agree(self) -> None:  # noqa: PLR0915 - one persisted checkpoint dependency journey
         fixture = self.checkpoint_fixture(local=True)
         checkpoint = fixture.brief.checkpoint.checkpoint_id
@@ -139,6 +299,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(1, initial["after-checkpoint"]["unsatisfied_dependency_count"])
         self.assertEqual(1, initial["after-campaign"]["unsatisfied_dependency_count"])
 
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         accepted = self.transition_result(fixture, action, self.json_object(json.loads(fixture.payload.read_bytes())))
         self.assertEqual("committed", accepted["status"], accepted)
@@ -382,6 +543,15 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                     fixture = self.active_fixture()
                 elif stage == "paused":
                     fixture = self.accepted_package_fixture(local=True)
+                    pause = self.transition_result(
+                        fixture,
+                        self.project_action(fixture, "pause:work-a-1"),
+                        {
+                            "reason": "Await a decision.",
+                            "unblocker": {"kind": "human-decision", "question": "Which release?"},
+                        },
+                    )
+                    self.assertEqual("committed", pause["status"], pause)
                 else:
                     fixture = self.checkpoint_fixture(local=True)
                 if stage == "blocked":
@@ -595,6 +765,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual("committed", held["status"], held)
         self.assertIn(f"checkpoint {checkpoint} of work-a to be accepted", self.hold_sentence(fixture, "held-child"))
 
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         accepted = self.transition_result(fixture, action, self.json_object(json.loads(fixture.payload.read_bytes())))
         self.assertEqual("committed", accepted["status"], accepted)

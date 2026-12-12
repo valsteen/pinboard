@@ -24,6 +24,7 @@ from pinboard.adapters.sqlite.lifecycle import move_item_state_count, read_all_i
 from pinboard.adapters.sqlite.migration import database as migration_database
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import upgrade_v15_connection
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
+from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.replacements import read_current_replacements
 from pinboard.application import stored_state, unblockers
@@ -194,6 +195,7 @@ def project_v14_for_current_readers(connection: sqlite3.Connection) -> None:
         database._verify_v15_schema(connection)
     upgrade_v15_connection(connection, None)
     upgrade_v16_connection(connection, None)
+    upgrade_v17_connection(connection, None)
 
 
 def upgrade_v14_connection(connection: sqlite3.Connection, expected_postimage: str | None) -> bool:

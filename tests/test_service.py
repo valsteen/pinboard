@@ -692,8 +692,8 @@ class ServiceTest(unittest.TestCase):
         item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("work-a"))
         attempt = next(value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         authority = reloaded.authority.attempt_leases[0]
-        self.assertEqual(stored_state.StoredWorkItemState.PAUSED, item.state)
-        self.assertEqual(work_models.AttemptState.PAUSED, attempt.state)
+        self.assertEqual(stored_state.StoredWorkItemState.ACTIVE, item.state)
+        self.assertEqual(work_models.AttemptState.ACTIVE, attempt.state)
         self.assertIsNone(attempt.candidate_revision)
         self.assertEqual(authority_models.AttemptLeaseStatus.REVOKED, authority.state)
         self.assertEqual(4, authority.generation)

@@ -328,7 +328,9 @@ type ActiveNextAction = (
     | decision_models.PauseAction
     | decision_models.CompleteAction
 )
-type ReviewNextAction = decision_models.CompleteAction | decision_models.ReturnForCorrectionAction
+type ReviewNextAction = (
+    decision_models.AcceptCheckpointAction | decision_models.CompleteAction | decision_models.ReturnForCorrectionAction
+)
 type HeldNextAction = decision_models.ResumeAction | decision_models.CloseAction
 
 
@@ -504,7 +506,7 @@ class PausedAttemptContinuation(
     NonterminalAttemptContinuationBase[HeldContinuationOperation, decision_models.PausedAttemptLegalAction]
 ):
     pause_reason: str | None
-    """The human reason recorded by the current pause; null for a checkpoint pause or an unrecorded reason."""
+    """The human reason recorded by the current pause, or null if no reason was recorded."""
     unblocker: unblockers.UnblockerPayload
     """What the paused attempt waits for: named items finishing, a human decision or an outside condition."""
 
@@ -593,6 +595,7 @@ class NonterminalAttemptContextFacts:
     pause_reason: str | None
     decision_batch: decision_batches.DecisionBatchView | None
     amendments: AttemptAmendmentFacts
+    checkpoint_requires_rebind: bool
 
 
 type AttemptContextFacts = TerminalAttemptContextFacts | NonterminalAttemptContextFacts
@@ -673,7 +676,7 @@ class CompletionRecoveryRequired:
 
 
 type ItemStatusSchema = Literal["pinboard-item-status/v7"]
-type ItemStatusAuthority = Literal["sqlite-v17"]
+type ItemStatusAuthority = Literal["sqlite-v18"]
 
 
 type DamagedReceiptActionKind = Literal[
@@ -1813,7 +1816,7 @@ class OverviewCursor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class DiscoveryPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-overview/v10"]
-    authority: Literal["sqlite-v17"]
+    authority: Literal["sqlite-v18"]
     revision: str
     items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=25)]
     total_items: Annotated[int, msgspec.Meta(ge=0)]
@@ -1900,7 +1903,7 @@ def project_definition(definition: stored_state.StoredDefinition) -> DefinitionV
 
 class ItemDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition/v1"]
-    authority: Literal["sqlite-v17"]
+    authority: Literal["sqlite-v18"]
     project_revision: int
     item_id: str
     item_subject_revision: int
@@ -1923,7 +1926,7 @@ class ItemDefinitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_field
 
 class ItemDefinitionHistory(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition-history/v1"]
-    authority: Literal["sqlite-v17"]
+    authority: Literal["sqlite-v18"]
     project_revision: int
     item_id: str
     revisions: tuple[ItemDefinitionHistoryRow, ...]

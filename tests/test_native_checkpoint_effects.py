@@ -1,5 +1,6 @@
 """Checkpoint publication faults and races through current native transitions."""
 
+import contextlib
 import json
 import os
 import threading
@@ -21,11 +22,64 @@ from pinboard.application.artifacts import ArtifactPublication, NewArtifact
 from pinboard.domain import work_models
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
+from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.support import JsonObject
 
 
 class NativeCheckpointEffectsTest(CheckpointPackageSupport):
+    def test_checkpoint_rejects_uncommissioned_or_changed_evidence_before_publication(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        payload = self.json_object(json.loads(fixture.payload.read_bytes()))
+        for case in ("missing", "result.md", "review.md", "missing prompt"):
+            with self.subTest(case=case):
+                if case == "result.md":
+                    self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
+                action = self.project_action(fixture, "accept-checkpoint:work-a-1")
+                before = fixture.store.validated_snapshot()
+                evidence = fixture.work / "attempts" / fixture.brief.attempt_id / case
+                original = evidence.read_bytes() if case in {"result.md", "review.md"} else None
+                if original is not None:
+                    evidence.write_bytes(b"Changed evidence.")
+                    self.addCleanup(evidence.write_bytes, original)
+                with (
+                    patch.object(
+                        ArtifactRepository, "publish", side_effect=AssertionError("Unverified checkpoint published.")
+                    ),
+                    patch("pinboard.adapters.review_operations._commissioned_prompt_reference", return_value=None)
+                    if case == "missing prompt"
+                    else contextlib.nullcontext(),
+                ):
+                    rejected = fixture.call_advertised_tool(
+                        mcp_server.TRANSITION_TOOL, self.native_transition_request(fixture, action, payload)
+                    )
+                    inspection = fixture.call_advertised_tool(
+                        mcp_server.ATTEMPT_INSPECT_TOOL,
+                        {
+                            "project_root": str(fixture.project),
+                            "work_root": str(fixture.work),
+                            "attempt_id": fixture.brief.attempt_id,
+                            "reconciliation": None,
+                        },
+                    )
+                review = self.json_object(inspection["candidate_review"])
+                if case == "missing prompt":
+                    self.assertEqual("present", review["kind"])
+                    (mismatch,) = self.json_array(rejected["mismatches"])
+                    self.assertEqual("reviewer_prompt_sha256", self.json_object(mismatch)["field"])
+                    self.assertIsNone(self.json_object(mismatch)["observed"])
+                else:
+                    self.assertEqual("absent", review["kind"])
+                    self.assertEqual([], rejected["mismatches"])
+                self.assertEqual(
+                    ("CANDIDATE_REVIEW_REQUIRED", False, []),
+                    (rejected["code"], rejected["state_changed"], rejected["changed_surfaces"]),
+                    rejected,
+                )
+                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                if original is not None:
+                    evidence.write_bytes(original)
+
     def test_cross_boundary_unready_review_rejects_before_attempt_evidence_reads(self) -> None:
         for condition in ("missing", "malformed", "stale", "wrong-owner", "original"):
             with self.subTest(condition=condition):
@@ -101,6 +155,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_package_publication_failure_preserves_exact_three_prior_publications(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         before = fixture.store.validated_snapshot()
@@ -139,6 +194,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_readonly_acceptance_preserves_publications_and_collision_recovery_uses_exact_bytes(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         before = fixture.store.validated_snapshot()
@@ -168,9 +224,8 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         review_path = fixture.work / "attempts" / "work-a-1" / "review.md"
         review = review_path.read_bytes()
         review_path.write_bytes(b"conflicting review\n")
-        with self.assertRaises(UnexpectedToolError) as evidence_collision:
-            self.transition_result(fixture, action, payload)
-        self.assertIsInstance(evidence_collision.exception.__cause__, ArtifactError)
+        mismatch = self.transition_result(fixture, action, payload)
+        self.assertEqual(("CANDIDATE_REVIEW_REQUIRED", False), (mismatch["code"], mismatch["state_changed"]))
         self.assertEqual(published, {selector: (fixture.work / selector).read_bytes() for selector in selectors})
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         review_path.write_bytes(review)
@@ -184,6 +239,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_selected_identity_and_preflight_failure_stop_before_evidence_and_publication(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         before = fixture.store.validated_snapshot()
@@ -237,6 +293,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         for failed_publication in (2, 3, 4):
             with self.subTest(failed_publication=failed_publication):
                 fixture = self.checkpoint_fixture()
+                self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
                 action = self.project_action(fixture, "accept-checkpoint:work-a-1")
                 payload = self.json_object(json.loads(fixture.payload.read_bytes()))
                 before = fixture.store.validated_snapshot()
@@ -286,6 +343,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_post_link_sync_failure_preserves_exact_published_bytes_without_ledger_commit(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         before = fixture.store.validated_snapshot()
@@ -329,6 +387,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_concurrent_loser_does_not_claim_winner_publication_as_its_own_effect(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         request = self.native_transition_request(fixture, action, payload)
@@ -389,6 +448,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
     def test_replacement_recorded_after_publication_blocks_locked_checkpoint_acceptance(self) -> None:
         fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         checkpoint_action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         replacement_action = self.project_action(fixture, "record-replacement:work-a")
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))

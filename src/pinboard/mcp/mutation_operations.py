@@ -699,6 +699,16 @@ def _transition_rejection_continuation(
                 "then discover this action through pinboard_actions."
             )
         case RetryDisposition.DO_NOT_RETRY:
+            if (
+                kind == decision_models.ActionKind.ACCEPT_CHECKPOINT
+                and code == DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED
+            ):
+                return (
+                    "Inspect this attempt with pinboard_attempt_inspect. If a ready record lacks its published "
+                    "prompt, stop and report the evidence mismatch to the owner. Only if the current review is "
+                    "absent, commission the protected candidate through pinboard_review_job, record its independent "
+                    "verdict with kind 'record-ready' when ready, then rediscover accept-checkpoint through pinboard_actions."
+                )
             return (
                 _COMMISSIONED_REVIEW_ROUTE
                 if code == DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED
@@ -1221,11 +1231,11 @@ def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
             )
         case decision_models.ActionKind.ACCEPT_CHECKPOINT:
             return (
-                "Checkpoint accepted. The item remains open. If the next checkpoint needs a human design or "
+                "Checkpoint accepted. The item and attempt are active. If the next checkpoint needs a human design or "
                 "contract decision or authorization, finish the read-only inspection and present a concrete "
                 "proposal with options and a recommendation in this turn. If progression is already authorized, "
-                "use the current item status and legal actions to rebind the next accepted brief when required "
-                "or resume the next checkpoint in this turn. Use the exact action and revision. "
+                "use fresh actions to bind the next accepted checkpoint brief, obtain its required review, "
+                "and dispatch in this turn. No separate continue approval is needed. "
             )
         case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
             return (

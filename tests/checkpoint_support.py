@@ -756,6 +756,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             committed_context=committed_context,
             checkpoint_id=checkpoint_id,
         )
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         self.accept_checkpoint(
             fixture,
             self.project_action(fixture, "accept-checkpoint:work-a-1"),
@@ -780,6 +781,33 @@ class CheckpointPackageSupport(unittest.TestCase):
             fixture.call_advertised_tool,
             package_reference,
         )
+
+    def rebind_after_checkpoint[T: CheckpointFixture](self, fixture: T) -> T:
+        brief = replace_struct(
+            fixture.brief,
+            artifact_revision=fixture.brief.artifact_revision + 1,
+            checkpoint=replace_struct(fixture.brief.checkpoint, checkpoint_id="next-phase"),
+        )
+        published = fixture.call_native_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "brief": self.json_object(msgspec.to_builtins(brief)),
+            },
+        )
+        self.assertEqual("committed", published["status"], published)
+        result = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"rebind-attempt:{brief.attempt_id}"),
+            {
+                "branch": brief.branch,
+                "base_revision": brief.base_revision,
+                "brief_artifact_ref_id": self.json_object(published["reference"])["artifact_ref_id"],
+            },
+        )
+        self.assertEqual("committed", result["status"], result)
+        return replace(fixture, brief=brief)
 
     def terminalize_brief[T: CheckpointFixture](self, fixture: T) -> T:
         checkpoint = fixture.brief.checkpoint
@@ -911,7 +939,9 @@ class CheckpointPackageSupport(unittest.TestCase):
         current = self.package(fixture)
         assert isinstance(current, work_brief_models.CheckpointReviewPackageV3)
         checkpoint = replace_struct(fixture.brief.checkpoint, checkpoint_id="historical-package")
-        brief = replace_struct(fixture.brief, artifact_revision=2, checkpoint=checkpoint)
+        brief = replace_struct(
+            fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, checkpoint=checkpoint
+        )
         roots = resolve_durable_roots(fixture.project)
 
         def accepted(
@@ -973,7 +1003,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             "accepted-brief",
             work_models.ArtifactKind.BRIEF,
             brief.attempt_id,
-            2,
+            brief.artifact_revision,
             ".json",
             canonical_work_brief_bytes(brief),
         )

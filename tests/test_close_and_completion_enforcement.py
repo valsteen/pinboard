@@ -40,7 +40,7 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, native_tools
-from tests.sqlite_support import _insert_lifecycle, sync_test_unblocker
+from tests.sqlite_support import _insert_lifecycle
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 
@@ -405,12 +405,7 @@ class SubmittedCandidateSupport(NativeFixtureSupport):
         return self.submitted_checkpoint_fixture(fixture)
 
     def submitted_checkpoint_fixture(self, fixture: AcceptedPackageFixture) -> tuple[AcceptedPackageFixture, str]:
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute("UPDATE work_items SET state = 'active' WHERE item_id = ?", (fixture.brief.item_id,))
-            sync_test_unblocker(connection, fixture.brief.item_id)
-            connection.execute("UPDATE attempts SET state = 'active' WHERE attempt_id = ?", (fixture.brief.attempt_id,))
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count - 1 WHERE state = 'paused'")
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count + 1 WHERE state = 'active'")
+        fixture = self.rebind_after_checkpoint(fixture)
         attempt_root = fixture.work / "attempts" / fixture.brief.attempt_id
         (attempt_root / "result.md").write_bytes(b"terminal result\n")
         (attempt_root / "review.md").write_bytes(b"terminal independent review\n")
@@ -543,6 +538,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         (attempt_root / "result.md").write_bytes(b"sibling checkpoint result\n")
         (attempt_root / "review.md").write_bytes(b"sibling checkpoint review\n")
         sibling = dataclasses.replace(fixture, brief=brief, candidate_revision=candidate, candidate_bytes=snapshot.diff)
+        self.record_commissioned_review(sibling, candidate, "checkpoint-reviewer")
         committed = sibling.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -1016,7 +1012,11 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertIsInstance(published, AcceptedArtifactPublication)
         payload = self.completion_payload(fixture, candidate, "commissioned-reviewer")
-        self.assert_review_required(fixture, payload, "commissioned-reviewer")
+        refused = self.assert_review_required(fixture, payload, "commissioned-reviewer")
+        self.assertEqual(
+            [{"field": "reviewer_prompt_sha256", "expected": review.reviewer_prompt_sha256, "observed": None}],
+            refused["mismatches"],
+        )
 
     def test_commissioned_review_still_requires_accounting_for_continuing_work(self) -> None:
         fixture, candidate = self.review_fixture(checkpoint_id="completion")
@@ -1044,7 +1044,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         brief = replace_struct(
             fixture.brief,
             artifact_revision=2,
-            checkpoint=replace_struct(fixture.brief.checkpoint, disposition=disposition),
+            checkpoint=replace_struct(fixture.brief.checkpoint, checkpoint_id="final", disposition=disposition),
         )
         published = fixture.call_advertised_tool(
             mcp_server.BRIEF_PUBLISH_TOOL,
@@ -1065,7 +1065,15 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             "--host-id",
             "local",
         )
-        self.transition(fixture, "resume:work-a", {"brief_artifact_ref_id": reference["artifact_ref_id"]})
+        self.transition(
+            fixture,
+            "rebind-attempt:work-a-1",
+            {
+                "branch": brief.branch,
+                "base_revision": brief.base_revision,
+                "brief_artifact_ref_id": reference["artifact_ref_id"],
+            },
+        )
         fixture = dataclasses.replace(fixture, brief=brief)
         dependent_proposal = proposal()
         dependent_proposal["proposal_id"] = "wait-for-final-steps"

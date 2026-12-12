@@ -481,8 +481,8 @@ def _portable(
 
 @dataclass(frozen=True, slots=True)
 class _CheckpointContext:
+    attempt: query_models.NonterminalAttemptContextFacts
     brief: work_brief_models.WorkBrief
-    reference: BriefArtifactRef
     review_basis: work_brief_models.ReviewBasis
     identity: CurrentAttemptWorkBriefIdentity
 
@@ -581,8 +581,8 @@ def _checkpoint_context(
                 if isinstance(review_basis, DecisionFailure):
                     return review_basis
                 return _CheckpointContext(
+                    context,
                     brief,
-                    context.brief_reference,
                     review_basis,
                     current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
                 )
@@ -608,8 +608,8 @@ def _checkpoint_context(
         case _ as unreachable:
             assert_never(unreachable)
     return _CheckpointContext(
+        context,
         brief,
-        context.brief_reference,
         review_basis,
         current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
     )
@@ -623,7 +623,9 @@ def _publish_checkpoint(
     context: _CheckpointContext,
 ) -> (
     tuple[CheckpointArtifacts, tuple[str, ...]]
-    | DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]
+    | DecisionFailure[
+        Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID, DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED]
+    ]
     | PublishedTransitionFailure
 ):
     attempt_id = str(command.action.capability.subject)
@@ -642,6 +644,38 @@ def _publish_checkpoint(
         review_bytes = (attempt_root / "review.md").read_bytes()
     except OSError as error:
         return _unchanged(f"Cannot read current checkpoint result.md and review.md: {error}", candidate=None)
+    result_digest = hashlib.sha256(result_bytes).hexdigest()
+    review_digest = hashlib.sha256(review_bytes).hexdigest()
+    subject = review_operations.ReadyRecordSubject(
+        context.brief,
+        str(command.value.candidate),
+        selected.reference,
+        context.attempt.brief_reference,
+        result_digest,
+        review_digest,
+    )
+    try:
+        ready = review_operations.read_ready_record(store, artifacts, subject)
+        if ready is not None:
+            verified = review_operations.verify_review_prompt(store, artifacts, context.attempt, ready)
+            if isinstance(verified, DecisionFailure):
+                return verified
+    except ArtifactError as error:
+        return _unchanged(
+            f"Cannot verify checkpoint review for {attempt_id}: {error}. Inspect the accepted review and commission.",
+            candidate=None,
+        )
+    if ready is None:
+        return review_operations.candidate_review_required(
+            context.attempt,
+            f"Checkpoint {checkpoint_id} requires a commissioned ready review. Inspect {attempt_id}, commission "
+            "the exact protected candidate through pinboard_review_job and record its independent ready verdict "
+            "for the current brief, snapshot, result.md and review.md before selecting accept-checkpoint again.",
+            result_digest,
+            review_digest,
+            None,
+            (),
+        )
     publications = (
         NewArtifact(
             work_models.ArtifactKind.EVIDENCE,
@@ -709,7 +743,7 @@ def _publish_checkpoint(
                 "accepted_scope": msgspec.to_builtins(context.brief.accepted_scope),
                 "checkpoint": {"id": checkpoint.checkpoint_id, "sha256": checkpoint_sha256},
                 "candidate_snapshot": msgspec.to_builtins(_portable("candidate", candidate)),
-                "accepted_brief": msgspec.to_builtins(_portable("accepted-brief", context.reference)),
+                "accepted_brief": msgspec.to_builtins(_portable("accepted-brief", context.attempt.brief_reference)),
                 "result": msgspec.to_builtins(_portable("result", result)),
                 "implementation_review": msgspec.to_builtins(_portable("implementation-review", implementation_review)),
                 "verdict": "ready",

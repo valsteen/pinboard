@@ -662,7 +662,7 @@ class ReadyRecordSubject:
 
     brief: work_brief_models.AcceptedBrief
     candidate_revision: str
-    candidate_snapshot: stored_state.ArtifactReference
+    candidate_snapshot: stored_state.ArtifactReference | stored_state.EvidenceArtifactReference
     accepted_brief: stored_state.ArtifactReference | BriefArtifactRef
     result_sha256: str
     review_sha256: str
@@ -899,7 +899,7 @@ def observe_amendment_review(
     )
 
 
-def _candidate_review_required(
+def candidate_review_required(
     attempt: query_models.NonterminalAttemptContextFacts,
     message: str,
     result_sha256: str,
@@ -957,7 +957,7 @@ def commissioned_completion_review(
         )
     )
     if snapshot is None or current is None:
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
             "Completion requires a ready review that a Pinboard commission bound to the selected candidate snapshot, "
             "accepted brief and evidence digests.",
@@ -968,7 +968,7 @@ def commissioned_completion_review(
         )
     recorded = current.review
     if recorded.reviewer_task_id != reviewer_task_id:
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
             "The completion reviewer_task_id differs from the reviewer recorded for this candidate's ready review.",
             result_sha256,
@@ -976,22 +976,34 @@ def commissioned_completion_review(
             recorded.reviewer_task_id,
             (FailureMismatch("reviewer_task_id", recorded.reviewer_task_id, reviewer_task_id),),
         )
+    return verify_review_prompt(store, artifacts, attempt, current)
+
+
+def verify_review_prompt(
+    store: ports.WorkStore,
+    artifacts: dispatch_models.DispatchArtifactPort,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    current: CurrentCandidateReview,
+) -> DecisionResult[CurrentCandidateReview, Literal[DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED]]:
+    """Verify the published commission for the exact subject bound by a validated ready record."""
+    review = current.review
     subject = dispatch_models.ReviewerPromptSubject(
-        str(attempt.attempt_id),
-        candidate,
-        snapshot.content_sha256,
-        attempt.brief_reference.content_sha256,
-        result_sha256,
+        review.attempt_id,
+        review.candidate,
+        review.candidate_snapshot.content_sha256,
+        review.accepted_brief.content_sha256,
+        review.result_sha256,
     )
-    prompt = _commissioned_prompt_reference(store, subject, recorded.reviewer_prompt_sha256)
+    prompt = _commissioned_prompt_reference(store, subject, review.reviewer_prompt_sha256)
     if prompt is None:
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
-            "The recorded ready review names no reviewer prompt that the review job published for this candidate.",
-            result_sha256,
-            review_sha256,
-            recorded.reviewer_task_id,
-            (),
+            f"Ready review {current.reference.artifact_ref_id} for {review.attempt_id} has no matching published "
+            "reviewer prompt. Stop and report the missing commission to the owner. Preserve the existing review.",
+            review.result_sha256,
+            review.review_sha256,
+            review.reviewer_task_id,
+            (FailureMismatch("reviewer_prompt_sha256", review.reviewer_prompt_sha256, None),),
         )
     artifacts.read(prompt)
     return current
@@ -1038,7 +1050,7 @@ def select_completion_review(
     elif continued is not None and continued_candidate_matches(continued, candidate):
         snapshot = continued.snapshot
     if snapshot is None:
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
             f"No current or applicable continued submission for '{candidate}' on '{attempt.attempt_id}'. "
             "Inspect the exact attempt and its accepted brief before choosing a review action.",
@@ -1061,7 +1073,7 @@ def select_completion_review(
     if isinstance(ready, DecisionFailure):
         return ready
     if continued is not None and ready.reference != continued.ready_review:
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
             f"The ready review for '{candidate}' does not match the last review recorded before acceptance "
             f"history {continued.acceptance.history_id} for '{attempt.attempt_id}'.",
@@ -1073,7 +1085,7 @@ def select_completion_review(
     if continued is None and read_attempt_evidence_digests(artifacts.work_root, attempt.attempt_id) != (
         AttemptEvidenceDigests(result_sha256, review_sha256)
     ):
-        return _candidate_review_required(
+        return candidate_review_required(
             attempt,
             f"The current result or review bytes for '{attempt.attempt_id}' changed since ready review.",
             result_sha256,
@@ -1876,6 +1888,14 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     if isinstance(continuation, DecisionFailure):
         return continuation
     operation = continuation.next_operation
+    if isinstance(operation, query_models.ReviewActionContinuation) and isinstance(
+        operation.action, decision_models.AcceptCheckpointAction
+    ):
+        return _review_job_failure(
+            f"Candidate {candidate_revision} already has a ready record. If checkpoint acceptance reported a "
+            "missing commission, preserve that record and report the mismatch to the owner. "
+            f"With a verified commission, follow the current checkpoint guidance. {operation.condition}"
+        )
     if isinstance(operation, query_models.ReconcileRepositoryContinuation):
         return _review_job_failure(
             f"Candidate {operation.candidate_revision} is already favorably reviewed and needs repository "

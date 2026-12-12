@@ -997,8 +997,10 @@ class McpJobsTest(CheckpointPackageSupport):
         before = fixture.store.validated_snapshot()
         original_fsync = os.fsync
 
+        prior = set(fixture.work.rglob("1.txt"))
+
         def fail_after_link(descriptor: int) -> None:
-            if any("-reviewer-prompt-" in path.parent.name for path in fixture.work.rglob("1.txt")):
+            if any("-reviewer-prompt-" in path.parent.name for path in set(fixture.work.rglob("1.txt")) - prior):
                 raise OSError("injected reviewer prompt sync failure")
             original_fsync(descriptor)
 

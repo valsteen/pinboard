@@ -170,7 +170,7 @@ DIAGRAM = Diagram(
             "attempt-review",
             "Review",
             "Change in review",
-            ("accept + continue → active", "accept checkpoint → paused"),
+            ("accept + continue → active", "accept checkpoint → active"),
             ("AttemptState.REVIEW",),
             650,
             470,

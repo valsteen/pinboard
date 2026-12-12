@@ -100,7 +100,6 @@ def _held_change_unblocker(decision: decision_models.Decision) -> work_models.Un
             decision_models.BlockWorkItemChange(unblocker=unblocker)
             | decision_models.BlockAttemptChange(unblocker=unblocker)
             | decision_models.AttemptStateChange(unblocker=unblocker)
-            | decision_models.CheckpointAcceptanceChange(unblocker=unblocker)
         ):
             return unblocker
         case decision_models.RebindAttemptChange(carried_unblocker=carried):
@@ -217,10 +216,8 @@ class HoldingDecisionTest(unittest.TestCase):
                 NOW,
             )
         )
-        checkpoint = _held_change_unblocker(accepted)
-        assert isinstance(checkpoint, work_models.WaitingForHumanDecision)
-        self.assertIn("routes", checkpoint.question)
-        self.assertIn("remaining work", checkpoint.question)
+        self.assertIsInstance(accepted.change, decision_models.CheckpointAcceptanceChange)
+        self.assertIsNone(_held_change_unblocker(accepted))
 
     def test_paused_rebind_copies_the_current_unblocker_forward(self) -> None:
         paused = _snapshot(

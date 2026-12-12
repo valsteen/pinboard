@@ -14,6 +14,7 @@ from pinboard.adapters.sqlite.dependencies import DependencyRow, read_accepted_c
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     current_definition_anchor,
+    pending_checkpoint_rebinds,
     read_current_definitions,
     read_item_unblockers,
     read_pause_reasons,
@@ -335,6 +336,9 @@ def _attempt_records(
     include_current_amendments: bool,
 ) -> tuple[work_models.AttemptRecord, ...]:
     selected = tuple(attempts)
+    pending = pending_checkpoint_rebinds(
+        connection, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
+    )
     batches = (
         read_decision_batches(connection, (attempt.attempt_id for attempt in selected)) if include_pause_reasons else {}
     )
@@ -359,6 +363,7 @@ def _attempt_records(
             attempt.accepted_scope_digest,
             None if attempt.candidate_revision is None else CandidateId(attempt.candidate_revision),
             attempt.brief_artifact_ref_id,
+            checkpoint_requires_rebind=attempt.attempt_id in pending,
             pause_reason=pause_reasons.get(attempt.attempt_id),
             pending_decision_batch=None
             if (batch := batches.get(attempt.attempt_id)) is None

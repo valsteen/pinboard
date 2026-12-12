@@ -213,7 +213,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             codex_hook._attempt_stop_reason("work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False)
         )
 
-    def test_only_checkpoint_acceptance_can_prompt_a_paused_attempt(self) -> None:
+    def test_no_verdict_prompts_a_paused_attempt(self) -> None:
         attempt = _sample_attempt(work_models.AttemptState.PAUSED)
         verdicts: tuple[query_models.ReviewVerdict, ...] = (
             query_models.NoReviewVerdict(),
@@ -227,10 +227,10 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 reason = codex_hook._attempt_stop_reason(
                     "work-a", attempt.branch, "a" * 40, Path("/nonexistent/checkout"), attempt, verdict, True
                 )
-                self.assertEqual(isinstance(verdict, query_models.CheckpointAcceptedVerdict), reason is not None)
+                self.assertIsNone(reason)
 
     def test_checkpoint_reminder_respects_explicit_pauses_and_known_checkpoint_identity(self) -> None:
-        attempt = _sample_attempt(work_models.AttemptState.PAUSED)
+        attempt = _sample_attempt(work_models.AttemptState.ACTIVE)
         accepted = query_models.CheckpointAcceptedVerdict("cp-1")
         unreadable = msgspec.structs.replace(
             attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
@@ -250,7 +250,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     attempt, current_checkpoint=query_models.TerminalCurrentCheckpoint("cp-2", "Checkpoint 2")
                 ),
                 accepted,
-                False,
+                True,
             ),
             ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True),
             ("unreadable current checkpoint", unreadable, accepted, False),
@@ -514,6 +514,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
 
     def test_checkpoint_acceptance_reminds_the_owning_checkout_and_session_once(self) -> None:
         fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1", candidate_form="current-head")
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
         accepted = self.transition_result(
             worktree_fixture,
@@ -592,7 +593,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", rebound["status"], rebound)
-        self.assertEqual((0, "", ""), _run_codex_stop(payload))
+        self.assertIn("active work reminder", _run_codex_stop(payload)[1])
 
         brief_path = fixture.work / str(reference["selector"])
         brief_path.rename(brief_path.with_suffix(".missing"))
@@ -602,7 +603,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual({"kind": "checkpoint-accepted", "checkpoint": "checkpoint-1"}, item["review_verdict"])
         (attempt,) = self.json_array(item["attempts"])
         status = self.json_object(attempt)
-        self.assertEqual("paused", status["state"])
+        self.assertEqual("active", status["state"])
         self.assertEqual("unreadable", self.json_object(status["current_checkpoint"])["kind"])
         self.assertEqual((0, "", ""), _run_codex_stop(payload))
 

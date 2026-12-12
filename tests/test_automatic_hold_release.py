@@ -45,7 +45,6 @@ from tests.checkpoint_support import (
 )
 from tests.domain_support import action, attempt_record, expect_success
 from tests.native_support import native_tools
-from tests.sqlite_support import sync_test_unblocker
 from tests.support import SQLITE_DIGEST as DIGEST
 from tests.support import JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -753,7 +752,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
             type=project_export.ProjectExport,
             strict=True,
         )
-        self.assertEqual(("pinboard-project-export/v8", "sqlite-v17"), (exported.schema, exported.authority))
+        self.assertEqual(("pinboard-project-export/v8", "sqlite-v18"), (exported.schema, exported.authority))
         self.assertTrue(any(row.attempt_id == "started-dep-1" for row in exported.amendments))
         self.assertTrue(
             any(
@@ -765,13 +764,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
 class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
     def _submitted_review_fixture(self) -> tuple[AcceptedPackageFixture, str]:
         fixture = self.native_fixture(self.accepted_package_fixture(local=True, candidate_form="current-head"))
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute("UPDATE work_items SET state = 'active' WHERE item_id = ?", (fixture.brief.item_id,))
-            sync_test_unblocker(connection, fixture.brief.item_id)
-            connection.execute("UPDATE attempts SET state = 'active' WHERE attempt_id = ?", (fixture.brief.attempt_id,))
-            move_item_state_count(
-                connection, stored_state.StoredWorkItemState.PAUSED, stored_state.StoredWorkItemState.ACTIVE
-            )
+        fixture = self.rebind_after_checkpoint(fixture)
         attempt_root = fixture.work / "attempts" / fixture.brief.attempt_id
         (attempt_root / "result.md").write_bytes(b"terminal result\n")
         (attempt_root / "review.md").write_bytes(b"terminal independent review\n")
@@ -991,6 +984,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
                 "committed",
                 self.block_unstarted(fixture, "whole-unstarted", {"kind": "items", "items": ["work-a"]})["status"],
             )
+            self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
             accepted = self.transition_result(
                 fixture,
                 self.project_action(fixture, "accept-checkpoint:work-a-1"),
@@ -1493,7 +1487,7 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
                 mcp_server.OVERVIEW_TOOL,
                 {**self.roots(fixture), "max_items": 3, "continuation": continuation},
             )
-            self.assertEqual(("pinboard-overview/v10", "sqlite-v17"), (page["schema"], page["authority"]))
+            self.assertEqual(("pinboard-overview/v10", "sqlite-v18"), (page["schema"], page["authority"]))
             self.assertLessEqual(len(msgspec.json.encode(page)), 8000)
             for raw in self.json_array(page["items"]):
                 row = self.json_object(raw)

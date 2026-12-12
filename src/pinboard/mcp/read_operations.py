@@ -1635,7 +1635,7 @@ def _read_overview(
         last = after if not items else items[-1].position
         page = query_models.DiscoveryPage(
             "pinboard-overview/v10",
-            "sqlite-v17",
+            "sqlite-v18",
             facts.revision,
             items,
             facts.total_items,
@@ -2601,6 +2601,8 @@ def _recoverable_status(status: query_models.RecoverableEffectStatus) -> Literal
 
 def _review_next_action(action: query_models.ReviewNextAction) -> contracts.ReviewNextAction:
     match action:
+        case decision_models.AcceptCheckpointAction():
+            return contracts.ReviewNextAction("accept-checkpoint")
         case decision_models.CompleteAction():
             return contracts.ReviewNextAction("complete")
         case decision_models.ReturnForCorrectionAction():

@@ -872,6 +872,7 @@ class AttemptRecord:
     pause_reason: str | None = field(kw_only=True)
     pending_decision_batch: PendingDecisionBatch | None = field(kw_only=True)
     current_amendment_ids: tuple[HistoryId, ...] = field(kw_only=True)
+    checkpoint_requires_rebind: bool = field(kw_only=True)
     """The human reason recorded by the latest pause, or its rebind carry-forward, while the attempt is paused."""
 
 

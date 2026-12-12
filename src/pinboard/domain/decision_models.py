@@ -256,7 +256,7 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
                 (Role.PROJECT,),
                 ActionSubjectKind.ATTEMPT,
                 ActionLifecyclePrecondition.REVIEW_ATTEMPT,
-                "Archive the checkpoint evidence, pause the retained attempt, and fence its worker authority.",
+                "Archive the checkpoint evidence and fence the worker. Rebind the active attempt to the next checkpoint.",
                 requires_recorded_route=True,
             )
         case ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
@@ -1203,8 +1203,6 @@ class CheckpointAcceptanceChange:
     attempt: AttemptId
     candidate: CandidateId
     authority_change: AttemptAuthorityChange
-    unblocker: work_models.WaitingForHumanDecision
-    """The derived question the retained pause waits on: whether to continue with the recorded remaining work."""
     evidence: str
 
 

@@ -2065,7 +2065,7 @@ class ActiveNextAction(msgspec.Struct, tag="attempt", tag_field="target", frozen
 
 
 class ReviewNextAction(msgspec.Struct, tag="attempt", tag_field="target", frozen=True, forbid_unknown_fields=True):
-    action_kind: Literal["complete", "return-for-correction"]
+    action_kind: Literal["accept-checkpoint", "complete", "return-for-correction"]
 
 
 class HeldNextAction(msgspec.Struct, tag="item", tag_field="target", frozen=True, forbid_unknown_fields=True):

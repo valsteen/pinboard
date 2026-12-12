@@ -370,8 +370,11 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         )
         self.assertIsNone(self.json_object(self.json_array(self.item_leaf(fixture)["attempts"])[0])["pause_reason"])
         continuation = self.json_object(self.inspection(fixture)["continuation"])
-        self.assertEqual("paused", continuation["state"])
-        self.assertIsNone(continuation["pause_reason"])
+        self.assertEqual("active", continuation["state"])
+        self.assertEqual(
+            "rebind-attempt",
+            self.json_object(self.json_object(continuation["next_operation"])["action"])["action_kind"],
+        )
         self.assert_valid(fixture)
 
     def test_attempt_inspection_preserves_whitespace_only_pause_reason(self) -> None:

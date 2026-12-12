@@ -101,7 +101,7 @@ Consolidation carries every source obligation into the campaign, preserving its 
 
 Prerequisites between absorbed items become work to order inside the campaign. Outside prerequisites remain, and other items waiting on an absorbed source now wait on the campaign. You can instead approve a wait on a named checkpoint when it covers all the prerequisite work that item needs. Merely declaring a checkpoint neither enforces an execution order nor makes the waiting work ready.
 
-Consolidation alone starts no agent and authorizes no merge. Once you start the campaign, its brief sets the checkpoint order and the work to deliver. Each checkpoint goes through implementation and separate review; accepted progress and the remaining work stay recorded so the campaign can continue under your instructions. Decisions that need you can be gathered together while independent work proceeds. [The conversation guide](GUIDE.md#combine-items-into-one-campaign) shows how to request and start one.
+Consolidation alone starts no agent and authorizes no merge. Once you start the campaign, its brief sets the checkpoint order and the work to deliver. After independent review, the coordinator records the accepted checkpoint and remaining work, then starts the next authorized checkpoint without asking you to confirm each step. Decisions that need you can be gathered together while independent work proceeds. [The conversation guide](GUIDE.md#combine-items-into-one-campaign) shows how to request and start one.
 
 ## Agree, build, and have someone else check
 

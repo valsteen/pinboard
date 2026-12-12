@@ -23,7 +23,6 @@ from pinboard.domain.errors import (
 from pinboard.domain.identifiers import (
     ArtifactRefId,
     AttemptId,
-    CheckpointId,
     HistoryId,
     LedgerId,
     ProposalId,
@@ -197,7 +196,13 @@ def _worker_actions(snapshot: LedgerSnapshot, factory: ActionCapabilityFactory) 
                 factory.make(attempt, f"Pause {item.work_item_id} for human decisions", revision, command_authority)
             )
         )
-        if not _definition_stale(snapshot, item) and _replacement_resolved(snapshot, item.work_item_id):
+        record = snapshot.attempt(attempt)
+        if (
+            record is not None
+            and not record.checkpoint_requires_rebind
+            and not _definition_stale(snapshot, item)
+            and _replacement_resolved(snapshot, item.work_item_id)
+        ):
             result.extend(
                 (
                     decision_models.ContinueAction(
@@ -350,6 +355,7 @@ def _active_attempt_actions(
     context: work_models.ProjectAttemptActionContext, factory: ActionCapabilityFactory, *, current: bool
 ) -> tuple[decision_models.ActiveAttemptLegalAction, ...]:
     item = context.work_item_id
+    pending_rebind = context.attempt_record is not None and context.attempt_record.checkpoint_requires_rebind
     current_actions: tuple[decision_models.ActiveAttemptLegalAction, ...] = (
         (
             _attempt_action(decision_models.ContinueAction, context, factory, f"Continue {item}"),
@@ -361,7 +367,7 @@ def _active_attempt_actions(
                 f"Record a human-approved amendment for {item}",
             ),
         )
-        if current
+        if current and not pending_rebind
         else ()
     )
     return (
@@ -1118,14 +1124,6 @@ def decision_batch_unblocker(decisions: tuple[work_models.PauseDecision, ...]) -
     noun = "decision" if len(decisions) == 1 else "decisions"
     return work_models.WaitingForHumanDecision(
         f"What does a human answer for the pending {noun} {identities} recorded with this pause?"
-    )
-
-
-def checkpoint_unblocker(work_item_id: WorkItemId, checkpoint: CheckpointId) -> work_models.WaitingForHumanDecision:
-    """Name the human decision a checkpoint-accepted pause waits for without new input."""
-
-    return work_models.WaitingForHumanDecision(
-        f"Checkpoint {checkpoint} is accepted; should work on {work_item_id} continue with its recorded remaining work?"
     )
 
 
@@ -2140,7 +2138,6 @@ def _accept_checkpoint(
             attempt_id,
             value.candidate,
             authority_change,
-            checkpoint_unblocker(item.work_item_id, value.checkpoint),
             value.evidence,
         ),
         work_item_id=item.work_item_id,

@@ -322,6 +322,14 @@ An agent prepares the file with the human, and the label file is the only artifa
 
 Any helper the agent writes for this walk stays in its own scratch space, runs only through `uv run --locked` against the private copy, and is discarded once the ledger is labelled; Pinboard ships no labelling command.
 
+### Upgrade shared boards to v18
+
+Stop all clients using the board and update them together before opening it with v18. Use the label-free preview and apply commands for each step. A v16 board first advances to v17 with plan v11, which adds support for behavioral amendments.
+
+On v17, inspect the `released` entries in `pinboard-schema-plan/v12`. Each identifies a generated checkpoint hold by item, attempt, checkpoint and receipt revisions. Apply saves the exact `.v17` backup and returns those attempts and items to active, including holds carried through a paused rebind. A later explicit pause, pending decision or uncertain origin leaves the hold in place. Checkpoint evidence and history stay unchanged.
+
+Use the reverse preview and apply commands before any later writes if you need to restore the predecessor. Ordinary reads never upgrade a board.
+
 ### Advance v15 ledgers to v16 attempt-scoped approvals
 
 Use the label-free preview and apply commands above. Preview returns a `pinboard-schema-plan/v10` plan. Apply keeps the exact `.v15` backup and preserves the approval set as it stood before migration. Approvals already historical stay in history. Active approvals follow their attempt through later brief replacements. An older resume without a recorded brief identity can require a full review.

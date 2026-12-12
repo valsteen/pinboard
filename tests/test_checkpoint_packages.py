@@ -51,7 +51,6 @@ from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_native_tool, native_tools
-from tests.sqlite_support import sync_test_unblocker
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 
 
@@ -462,6 +461,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual(fixture.candidate_revision, project_export.checkpoint_packages[0].candidate)
 
     def accept_checkpoint_from_immutable_snapshot(self, fixture: CheckpointFixture) -> None:
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         self.transition_json(fixture, action, fixture.payload)
         reference = next(
@@ -1164,15 +1164,10 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
     def test_nonterminal_v2_cannot_authorize_review_or_completion(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
+        fixture = self.rebind_after_checkpoint(fixture)
         retained = self.retain_v2_checkpoint(fixture)
         self.assertNotEqual(0, self.run_cli(*fixture.common, "validate", "--json")[0])
         self.assertNotEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute("UPDATE work_items SET state = 'active' WHERE item_id = 'work-a'")
-            sync_test_unblocker(connection, "work-a")
-            connection.execute("UPDATE attempts SET state = 'active' WHERE attempt_id = 'work-a-1'")
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count - 1 WHERE state = 'paused'")
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count + 1 WHERE state = 'active'")
         candidate = self.submit_review(fixture, "terminal candidate", "worker")
         state = fixture.store.validated_snapshot()
         receipts = tuple(
@@ -1235,17 +1230,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self,
     ) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
-        connection = sqlite3.connect(fixture.work / "state.sqlite3")
-        try:
-            connection.execute("UPDATE work_items SET state = 'active' WHERE item_id = 'work-a'")
-            sync_test_unblocker(connection, "work-a")
-            connection.execute("UPDATE attempts SET state = 'active' WHERE attempt_id = 'work-a-1'")
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count - 1 WHERE state = 'paused'")
-            connection.execute("UPDATE work_item_state_counts SET item_count = item_count + 1 WHERE state = 'active'")
-            connection.commit()
-        finally:
-            connection.close()
-        fixture = self.terminalize_brief(fixture)
+        fixture = self.terminalize_brief(self.rebind_after_checkpoint(fixture))
         attempt_root = fixture.work / "attempts" / "work-a-1"
         result_bytes = b"terminal result\n"
         review_bytes = b"terminal independent review\n"

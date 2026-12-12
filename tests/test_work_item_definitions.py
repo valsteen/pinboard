@@ -500,6 +500,7 @@ class WorkItemDefinitionRevisionDecisionTest(unittest.TestCase):
             pause_reason=None,
             pending_decision_batch=None,
             current_amendment_ids=(),
+            checkpoint_requires_rebind=False,
         )
         authority = work_models.AttemptAuthority(attempt_id, item.work_item_id, LeaseId("worker-lease"), 1)
         snapshot = LedgerSnapshot(

@@ -954,10 +954,10 @@ def _persist_checkpoint_acceptance(
             connection,
             facts.work_item(change.work_item_id),
             work_models.WorkState.REVIEW,
-            stored_state.StoredWorkItemState.PAUSED,
+            stored_state.StoredWorkItemState.ACTIVE,
             revision,
             now,
-            unblocker=change.unblocker,
+            unblocker=None,
         )
     ) is not None:
         return failure
@@ -966,7 +966,7 @@ def _persist_checkpoint_acceptance(
             connection,
             facts.attempt(change.attempt),
             work_models.AttemptState.REVIEW,
-            work_models.AttemptState.PAUSED,
+            work_models.AttemptState.ACTIVE,
             revision,
             now,
             result_artifact_ref_id=artifacts.result_id,

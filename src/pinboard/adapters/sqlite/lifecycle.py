@@ -15,7 +15,7 @@ from typing import Annotated, Literal, NoReturn, assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite.amendments import read_all_amendments, read_attempt_amendments
+from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL, read_all_amendments, read_attempt_amendments
 from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
 from pinboard.adapters.sqlite.database import (
     decode_row,
@@ -309,6 +309,36 @@ def read_recorded_pause_reasons(
             receipt.outcome_json.encode("utf-8"),
         )
     return reasons
+
+
+class _PendingCheckpoint(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    attempt_id: AttemptId
+
+
+def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterable[AttemptId]) -> frozenset[AttemptId]:
+    """A later brief switch ends the pending rebind. A pause and same-brief resume do not."""
+    return frozenset(
+        decode_row(row, _PendingCheckpoint).attempt_id
+        for row in select_by_ids(
+            connection,
+            f"""SELECT a.attempt_id FROM attempts a
+               JOIN artifact_refs result ON result.artifact_ref_id = a.result_artifact_ref_id
+               JOIN transition_history accepted ON accepted.project_revision = result.accepted_revision
+               WHERE a.attempt_id IN ({{ids}}) AND a.state = 'active'
+                 AND accepted.subject_id = a.attempt_id AND accepted.action_kind = 'accept-checkpoint'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM transition_history INDEXED BY review_basis_history_by_subject
+                     WHERE subject_id = a.attempt_id AND (action_kind = 'resume') = 0
+                       AND history_id > accepted.history_id AND {REVIEW_BASIS_PREDICATE_SQL}
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM transition_history INDEXED BY review_basis_history_by_subject
+                     WHERE subject_id = a.item_id AND (action_kind = 'resume') = 1
+                       AND history_id > accepted.history_id AND {REVIEW_BASIS_PREDICATE_SQL}
+                 )""",
+            attempts,
+        )
+    )
 
 
 def read_pause_reasons(

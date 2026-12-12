@@ -30,7 +30,7 @@ class _DependencyRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     dependency_id: WorkItemId
 
 
-# Work-items v17 guarantees a queue position for every live item and only live items.
+# Work-items v18 guarantees a queue position for every live item and only live items.
 # Keep displayed sources outermost when reading dependency rows so SQLite searches the edge index by item.
 _DISPLAYED = """
 SELECT item_id, state = 'done' AS delivered

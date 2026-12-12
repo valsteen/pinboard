@@ -643,7 +643,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual(len(state.artifact_references) + 4, len(reloaded.artifact_references))
         self.assertEqual(len(state.transition_receipts) + 1, len(reloaded.transition_receipts))
         attempt = next(value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
-        self.assertEqual(work_models.AttemptState.PAUSED, attempt.state)
+        self.assertEqual(work_models.AttemptState.ACTIVE, attempt.state)
         self.assertIsNotNone(attempt.result_artifact_ref_id)
         self.assertIsNotNone(reloaded.transition_receipts[-1].artifact_ref_id)
         self.assertEqual("checkpoint-acceptance/v2", reloaded.transition_receipts[-1].outcome_schema)

@@ -3998,7 +3998,7 @@ class McpTransportTest(unittest.TestCase):
         overview_content = overview.structured_content
         assert isinstance(overview_content, dict)
         self.assertEqual("pinboard-overview/v10", overview_content["schema"])
-        self.assertEqual("sqlite-v17", overview_content["authority"])
+        self.assertEqual("sqlite-v18", overview_content["authority"])
         self.assertEqual(
             ["work-a-1"], [row["attempt_id"] for row in overview_content["items"] if row["state"] == "active"]
         )
@@ -6079,7 +6079,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         self.assertEqual(original_snapshot, (fixture.work / snapshot.reference.selector).read_bytes())
 
     def test_recorded_ready_review_resumes_at_git_metadata_recovery_without_launch(self) -> None:  # noqa: PLR0915 - exercises the complete resumed-review sequence
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        fixture = self.native_fixture(self.terminalize_brief(self.checkpoint_fixture(candidate_form="current-head")))
         snapshot = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         attempt = fixture.store.read_attempt_context(AttemptId("work-a-1"))
         assert snapshot is not None and isinstance(attempt, query_models.NonterminalAttemptContextFacts)
@@ -6368,9 +6368,10 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
 
 
 class ContinuationCueTest(CheckpointPackageSupport):
-    def test_accept_checkpoint_commits_a_pause_with_a_rebind_action(self) -> None:
+    def test_accept_checkpoint_keeps_work_active_with_a_rebind_action(self) -> None:
         fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1")
 
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
         accepted = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -6386,10 +6387,10 @@ class ContinuationCueTest(CheckpointPackageSupport):
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertEqual("do-not-retry", accepted["retry"])
         item = self.json_object(accepted["item_status"])
-        self.assertEqual("paused", item["state"])
+        self.assertEqual("active", item["state"])
         self.assertEqual({"kind": "checkpoint-accepted", "checkpoint": "checkpoint-1"}, item["review_verdict"])
         attempt = self.json_object(self.json_array(item["attempts"])[0])
-        self.assertEqual("paused", attempt["state"])
+        self.assertEqual("active", attempt["state"])
         self.assertIsNone(attempt["decision_batch"])
         self.assertIsNone(attempt["pause_reason"])
         self.assertEqual("checkpoint-1", self.json_object(attempt["current_checkpoint"])["checkpoint_id"])

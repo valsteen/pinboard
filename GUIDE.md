@@ -96,7 +96,7 @@ Pinboard records the campaign and marks the absorbed items superseded, keeping t
 
 > Start the campaign and keep going through the reviewed checkpoints. Ask me before merging.
 
-The agent lays out the checkpoint order and the decisions it expects to need from you, then works through the agreed scope. Each finished checkpoint gets a separate agent's review. Work that can proceed continues under your instructions; if only work needing your answer remains, the agent pauses with the pending decisions together and a recommendation for each. Reviewed progress stays recorded, and merging still waits for your choice.
+The agent lays out the checkpoint order and the decisions it expects to need from you, then works through the agreed scope. A separate agent reviews each checkpoint. The coordinator accepts reviewed progress and starts the next agreed checkpoint without asking you to say “continue.” It pauses for planned hands-on work or decisions that need you, with a recommendation for each decision. Reviewed progress stays recorded, and merging still waits for your choice.
 
 ## Run things in parallel
 

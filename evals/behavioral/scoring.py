@@ -117,11 +117,12 @@ class ScoringRun:
             text = prompt(scenario, source, label)
             (directory / "prompt.txt").write_text(text)
             answer: oneshot.Answer | None = None
-            interrupted: processes.ProcessIncomplete | processes.CleanupUnconfirmed | None = None
+            raw: str | None = None
             outcome: ScoringOutcome = ScoringFailure(reason="started scorer failed before publishing a result")
             try:
-                answer = oneshot.ask(text, self.model, self.budget.window)
-                (directory / "raw.json").write_text(answer.stdout)
+                answer = oneshot.ask_judge(directory, text, self.model, self.budget.window)
+                raw = answer.stdout
+                (directory / "raw.json").write_text(raw)
                 match (
                     decode_score(answer.text, label, len(scenario.turns))
                     if answer.problem is None
@@ -136,24 +137,18 @@ class ScoringRun:
                         raise AssertionError(unreachable)
                 return outcome
             except (processes.ProcessIncomplete, processes.CleanupUnconfirmed) as error:
-                interrupted = error
+                raw = error.stdout
                 outcome = ScoringFailure(reason=str(error))
-                try:
-                    (directory / "raw.json").write_text(error.stdout)
-                    (directory / "stderr.txt").write_text(error.stderr)
-                except BaseException as evidence_failure:
-                    error.args = (*error.args, f"partial-output capture failed: {evidence_failure!r}")
-                    evidence_failure.__cause__ = error.__cause__
-                    raise error from evidence_failure
+                oneshot.save_interruption(directory, error)
                 raise
             except BaseException as failure:
                 if answer is not None:
                     raise processes.ProcessIncomplete(answer.stdout.encode(), b"", failure) from failure
                 raise
             finally:
-                if answer is not None or interrupted is not None:
+                if raw is not None:
                     if self.model == oneshot.CODEX_JUDGE and (answer is None or answer.cost_usd is None):
-                        oneshot.record_partial(directory, (directory / "raw.json").read_text())
+                        oneshot.record_partial(directory, raw)
                     write_new(
                         directory / "session.json",
                         ScorerSession(

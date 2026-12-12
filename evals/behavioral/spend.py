@@ -37,6 +37,7 @@ DEFAULT_PROJECTION_USD = {
     Category.PROBE: 1.00,
 }
 COMPARISON_CAP_USD = 120.0
+JUDGE_START = "codex.started"
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,9 @@ def items(layout: Layout) -> list[Item]:
 
 
 def main_usage_unknown(layout: Layout) -> bool:
+    for pattern, final in (("scores/*", "session.json"), ("assessments/*/*", "assessment.json")):
+        if any(not (marker.parent / final).is_file() for marker in layout.root.glob(f"{pattern}/{JUDGE_START}")):
+            return True
     return any(item.unknown for item in items(layout)) or any(
         not accounting.main_usage_complete for _, accounting in layout.codex_accounting()
     )

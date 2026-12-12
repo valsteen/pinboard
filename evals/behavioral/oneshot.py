@@ -7,6 +7,7 @@ Keychain-linked ``HOME`` with ``permissions.allow: []`` and no installed plugins
 pricing token usage via ``agy_driver.turn_cost``.
 """
 
+import hashlib
 import os
 import re
 import tempfile
@@ -18,7 +19,8 @@ from pathlib import Path
 import msgspec
 
 from evals.behavioral import agy_driver, codex_driver, credentials, processes
-from evals.behavioral.records import write_new
+from evals.behavioral.records import CodexAccounting, write_new
+from evals.behavioral.spend import JUDGE_START
 
 SESSION_TIMEOUT_SECONDS = 1800
 AGY_TIMEOUT_SECONDS = 330
@@ -222,21 +224,42 @@ def codex_answer(evidence: CodexEvidence, completed: processes.Completed) -> Ans
         return Answer(None, None, raw, f"invalid Codex judge evidence: {error}")
 
 
+def save_interruption(directory: Path, error: processes.ProcessIncomplete | processes.CleanupUnconfirmed) -> None:
+    """Keep the original process failure even when saving the captured evidence also fails."""
+    try:
+        (directory / "raw.json").write_text(error.stdout)
+        (directory / "stderr.txt").write_text(error.stderr)
+    except BaseException as evidence_failure:
+        error.args = (*error.args, f"partial-output capture failed: {evidence_failure!r}")
+        evidence_failure.__cause__ = error.__cause__
+        raise error from evidence_failure
+
+
 def record_partial(directory: Path, raw: str) -> None:
     """Keep the known cumulative amount even when a judge's final cost is unknown."""
     try:
         evidence = msgspec.json.decode(raw, type=CodexEvidence)
     except msgspec.DecodeError:
-        return
+        try:
+            accounting = msgspec.json.decode(raw, type=CodexAccounting)
+        except msgspec.DecodeError:
+            return
+    else:
+        accounting = _partial_accounting(evidence.events, evidence.rollout)
+    write_new(directory / "accounting.json", accounting)
+
+
+def _partial_accounting(events: str, rollout: str) -> CodexAccounting:
+    """The stream and rollout describe overlapping cumulative usage for one judge."""
     try:
-        accounting = codex_driver.rollout_accounting(evidence.rollout, CODEX_JUDGE, False)
+        accounting = codex_driver.rollout_accounting(rollout, CODEX_JUDGE, False)
     except msgspec.DecodeError, KeyError, codex_driver.CodexStreamError:
         accounting = codex_driver.rollout_accounting("", CODEX_JUDGE, False)
-    for usage in _completed_usage(evidence.events):
+    for usage in _completed_usage(events):
         cost = codex_driver.turn_cost(CODEX_JUDGE, usage)
         if cost > accounting.main_known_cost_usd:
             accounting = msgspec.structs.replace(accounting, main_known_cost_usd=cost)
-    write_new(directory / "accounting.json", accounting)
+    return accounting
 
 
 def _completed_usage(events: str) -> Iterator[codex_driver.Usage]:
@@ -248,12 +271,28 @@ def _completed_usage(events: str) -> Iterator[codex_driver.Usage]:
             continue
 
 
-def _usage_only(events: str) -> bytes:
-    """When login filtering cannot finish, only validated numeric counts may leave the disposable home."""
-    counts = "\n".join(
-        msgspec.json.encode({"type": "turn.completed", "usage": usage}).decode() for usage in _completed_usage(events)
-    )
-    return msgspec.json.encode(CodexEvidence(CODEX_CONFIG, "", "", counts, ""))
+def _usage_only(events: str, rollout: str) -> bytes:
+    """When login filtering fails, never export raw text or unsanitized reviewer identifiers."""
+    accounting = _partial_accounting(events, rollout)
+    reviewers = [
+        msgspec.structs.replace(entry, thread_id=hashlib.sha256(entry.thread_id.encode()).hexdigest())
+        for entry in accounting.reviewer_usage
+    ]
+    return msgspec.json.encode(msgspec.structs.replace(accounting, reviewer_usage=reviewers))
+
+
+def ask_judge(directory: Path, prompt: str, model: str, window: processes.Window) -> Answer:
+    """Mark a possible paid launch before invocation so missing final records stop later admission."""
+    if model != CODEX_JUDGE:
+        return ask(prompt, model, window)
+    marker = directory / JUDGE_START
+    marker.touch(exist_ok=False)
+    try:
+        return ask(prompt, model, window)
+    except TimeoutError:
+        # A pre-start deadline refusal is distinct from a started ProcessIncomplete.
+        marker.unlink()
+        raise
 
 
 def ask_codex(prompt: str, window: processes.Window) -> Answer:
@@ -273,11 +312,11 @@ def ask_codex(prompt: str, window: processes.Window) -> Answer:
                 raise
     except OSError as failure:
         if interrupted is not None:
-            raise interrupted from failure
+            raise interrupted from None
         if answer is None:
             raise
         reason = OSError(failure.errno, "Codex judge session cleanup or login settlement failed")
-        raise processes.ProcessIncomplete(answer.stdout.encode(), b"", reason) from failure
+        raise processes.ProcessIncomplete(answer.stdout.encode(), b"", reason) from None
     if home.settlement is credentials.CredentialSettlement.REFUSED_SOURCE_CHANGED:
         return Answer(
             answer.cost_usd, None, answer.stdout, "Codex source login changed during judge session. Stop before retry."
@@ -304,6 +343,8 @@ def _run_codex_judge(prompt: str, window: processes.Window, home: credentials.Is
         )
 
     def capture(events: str, stderr: str) -> tuple[CodexEvidence, str]:
+        nonlocal rollout
+        rollout = codex_driver.rollout_text(home.path)
         refreshed = (home.path / credentials.AUTH_FILE).read_bytes()
 
         def clean(text: str) -> str:
@@ -314,9 +355,10 @@ def _run_codex_judge(prompt: str, window: processes.Window, home: credentials.Is
             clean(context.stdout),
             clean(servers.stdout),
             clean(events),
-            clean(codex_driver.rollout_text(home.path)),
+            clean(rollout),
         ), clean(stderr)
 
+    rollout = ""
     ready = False
     context = servers = processes.Completed(1, "", "", False)
     try:
@@ -347,14 +389,14 @@ def _run_codex_judge(prompt: str, window: processes.Window, home: credentials.Is
                     (home.path / credentials.AUTH_FILE).read_bytes(),
                 )
         except OSError, UnicodeError:
-            error.stdout = _usage_only(error.stdout).decode() if ready else ""
+            error.stdout = _usage_only(error.stdout, rollout).decode() if ready else ""
             error.stderr = ""
         raise
     try:
         evidence, _ = capture(completed.stdout, "")
-    except (OSError, UnicodeError) as failure:
+    except OSError, UnicodeError:
         reason = OSError("Codex judge evidence capture failed after execution")
-        raise processes.ProcessIncomplete(_usage_only(completed.stdout), b"", reason) from failure
+        raise processes.ProcessIncomplete(_usage_only(completed.stdout, rollout), b"", reason) from None
     return codex_answer(evidence, completed)
 
 

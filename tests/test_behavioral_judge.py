@@ -10,7 +10,7 @@ import msgspec
 
 from evals.behavioral import cli, codex_driver, credentials, oneshot, processes, scoring, spend, substance
 from evals.behavioral.layout import Layout
-from evals.behavioral.records import AssessmentFailure, RunKey, ScoringFailure
+from evals.behavioral.records import AssessmentFailure, CodexAccounting, RunKey, ScoringFailure
 from tests.test_behavioral_spend import record_run
 
 CONTEXT = msgspec.json.encode(
@@ -154,8 +154,18 @@ class CodexJudgeTests(unittest.TestCase):
             ("scorer", "login", False),
             ("assessor", "rollout", False),
             ("assessor", "login", True),
+            ("scorer", "raw", False),
+            ("assessor", "raw", False),
+            ("scorer", "rollout-only", True),
+            ("assessor", "rollout-only", True),
         )
         read_bytes = Path.read_bytes
+        write_text = Path.write_text
+
+        def unwritable_raw(path: Path, text: str) -> int:
+            if path.name == "raw.json":
+                raise OSError("raw evidence unavailable")
+            return write_text(path, text)
 
         def unreadable_login(path: Path) -> bytes:
             if path.name == credentials.AUTH_FILE:
@@ -173,15 +183,19 @@ class CodexJudgeTests(unittest.TestCase):
                 key = RunKey(scenario_id="s14-motivating-replay", variant="candidate", index=1)
                 record_run(layout, key, [0.0])
                 budget = spend.Budget(layout, 120, processes.Window(None), True)
-                events = EVENTS.replace("verdict", secret)
+                events = "" if failure == "rollout-only" else EVENTS.replace("verdict", secret)
+                rollout = ROLLOUT.replace('"thread"', f'"{secret}"')
                 with (
                     patch.object(tempfile, "gettempdir", return_value=root),
                     patch.object(credentials, "default_source", return_value=login),
-                    patch.object(Path, "read_bytes", unreadable_login if failure == "login" else read_bytes),
+                    patch.object(
+                        Path, "read_bytes", unreadable_login if failure in ("login", "rollout-only") else read_bytes
+                    ),
+                    patch.object(Path, "write_text", unwritable_raw if failure == "raw" else write_text),
                     patch.object(
                         credentials,
                         "settle",
-                        side_effect=OSError(secret) if failure == "settle" else credentials.settle,
+                        side_effect=OSError(secret) if failure in ("settle", "raw") else credentials.settle,
                     ),
                     patch.object(
                         processes,
@@ -197,7 +211,7 @@ class CodexJudgeTests(unittest.TestCase):
                     patch.object(
                         codex_driver,
                         "rollout_text",
-                        return_value=ROLLOUT,
+                        return_value=rollout,
                         side_effect=OSError(secret) if failure == "rollout" else None,
                     ),
                     self.assertRaises(processes.ProcessIncomplete) as caught,
@@ -215,17 +229,51 @@ class CodexJudgeTests(unittest.TestCase):
                     self.assertFalse(list(saved.root.rglob("score.json")))
                 else:
                     self.assertIsInstance(next(saved.assessments()).outcome, AssessmentFailure)
-                raw = next(saved.root.rglob("raw.json")).read_text()
+                self.assertNotIn(secret, caught.exception.stdout)
+                if failure == "raw":
+                    self.assertFalse(list(saved.root.rglob("raw.json")))
+                    raw = caught.exception.stdout
+                else:
+                    raw = next(saved.root.rglob("raw.json")).read_text()
                 self.assertNotIn(secret, raw)
-                if failure == "settle":
+                if failure in ("settle", "raw"):
                     self.assertIn(credentials.LOGIN_PLACEHOLDER, raw)
                 else:
-                    evidence = msgspec.json.decode(raw, type=oneshot.CodexEvidence)
-                    self.assertEqual("", evidence.rollout)
-                    self.assertNotIn("agent_message", evidence.events)
+                    evidence = msgspec.json.decode(raw, type=CodexAccounting)
+                    self.assertFalse(evidence.main_usage_complete)
+                    self.assertEqual([], evidence.reviewer_usage)
+                    self.assertNotIn("agent_message", raw)
+                    self.assertNotIn("rollout", raw)
                 self.assertEqual(codex_driver.turn_cost(model, USAGE), spend.total(spend.items(saved)))
                 self.assertTrue(spend.main_usage_unknown(saved))
                 self.assertIsNone(budget.reserve(spend.Category.SCORER))
+
+    def test_missing_final_judge_record_stops_admission_after_restart(self) -> None:
+        for owner in ("scorer", "assessor"):
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as root:
+                layout = Layout(Path(root))
+                key = RunKey("s14-motivating-replay", "candidate", 1)
+                record_run(layout, key, [0.0])
+                budget = spend.Budget(layout, 120, processes.Window(None), True)
+                with (
+                    patch.object(oneshot, "ask", side_effect=processes.ProcessIncomplete(b"", b"", OSError())),
+                    patch.object(
+                        scoring if owner == "scorer" else substance, "write_new", side_effect=OSError("disk full")
+                    ),
+                    self.assertRaisesRegex(OSError, "disk full"),
+                ):
+                    if owner == "scorer":
+                        scoring.ScoringRun(layout, budget, oneshot.CODEX_JUDGE).score(next(layout.scorer_inputs()))
+                    else:
+                        substance.assess_run(
+                            next(layout.run_records()),
+                            layout.assessment_directory(key),
+                            budget.window,
+                            oneshot.CODEX_JUDGE,
+                        )
+                fresh = spend.Budget(Layout(layout.root), 120, processes.Window(None), True)
+                self.assertTrue(spend.main_usage_unknown(fresh.layout))
+                self.assertIsNone(fresh.reserve(spend.Category.SCORER))
 
     def test_missing_usage_is_never_free_or_scored(self) -> None:
         answer = oneshot.codex_answer(

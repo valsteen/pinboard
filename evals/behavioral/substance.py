@@ -104,19 +104,13 @@ def assess_run(record: RunRecord, directory: Path, window: processes.Window, mod
     (directory / "prompt.txt").write_text(text)
     outcome: AssessmentOutcome = AssessmentFailure(reason="started assessor failed before publishing a result")
     try:
-        answer = oneshot.ask(text, model, window)
+        answer = oneshot.ask_judge(directory, text, model, window)
     except (processes.ProcessIncomplete, processes.CleanupUnconfirmed) as error:
         outcome = AssessmentFailure(reason=str(error))
         try:
-            try:
-                (directory / "raw.json").write_text(error.stdout)
-                (directory / "stderr.txt").write_text(error.stderr)
-            except BaseException as evidence_failure:
-                error.args = (*error.args, f"partial-output capture failed: {evidence_failure!r}")
-                evidence_failure.__cause__ = error.__cause__
-                raise error from evidence_failure
+            oneshot.save_interruption(directory, error)
         finally:
-            _write_assessment(record, directory, model, None, outcome)
+            _write_assessment(record, directory, model, None, outcome, error.stdout)
         raise
     else:
         try:
@@ -130,15 +124,15 @@ def assess_run(record: RunRecord, directory: Path, window: processes.Window, mod
         except BaseException as failure:
             raise processes.ProcessIncomplete(answer.stdout.encode(), b"", failure) from failure
         finally:
-            _write_assessment(record, directory, model, answer.cost_usd, outcome)
+            _write_assessment(record, directory, model, answer.cost_usd, outcome, answer.stdout)
         return outcome
 
 
 def _write_assessment(
-    record: RunRecord, directory: Path, model: str, cost_usd: float | None, outcome: AssessmentOutcome
+    record: RunRecord, directory: Path, model: str, cost_usd: float | None, outcome: AssessmentOutcome, raw: str
 ) -> None:
     if model == oneshot.CODEX_JUDGE and cost_usd is None:
-        oneshot.record_partial(directory, (directory / "raw.json").read_text())
+        oneshot.record_partial(directory, raw)
     write_new(
         directory / "assessment.json",
         AssessmentRecord(

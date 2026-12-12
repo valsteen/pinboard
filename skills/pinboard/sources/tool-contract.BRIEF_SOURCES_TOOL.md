@@ -1,1 +1,1 @@
-Read a selected-checkout source plan or one complete bounded verified inline/saved-plan batch; never writes output or work state. Put all fields inside request.
+Plan checkout sources with plan or Git sources with plan-revision and a full commit revision. Read verified batches with emit or emit-file. Never substitute checkout reads for Git plans. Read only. Put all fields inside request.

@@ -95,6 +95,7 @@ class BriefSourcesTest(unittest.TestCase):
 
         plan = expect_brief_source_success(
             plan_brief_sources(
+                None,
                 select_source,
                 self.manifest(BriefSourceRequest("authority", "authority.md", ("contract",))),
                 500,
@@ -141,6 +142,7 @@ class BriefSourcesTest(unittest.TestCase):
             (project / "acceptance.txt").write_bytes(b"first line\nsecond line\n")
             plan = expect_brief_source_success(
                 plan_brief_sources(
+                    None,
                     source_selector(project),
                     self.manifest(
                         BriefSourceRequest("architecture", "architecture.md#Contract", ("contract",)),
@@ -334,13 +336,14 @@ class BriefSourcesTest(unittest.TestCase):
                 BriefSourceRequest("section", "source.md#Contract", ("acceptance",)),
             )
             expect_brief_source_failure(
-                plan_brief_sources(source_selector(project), overlapping, max_batch_bytes=500),
+                plan_brief_sources(None, source_selector(project), overlapping, max_batch_bytes=500),
                 BriefSourceErrorCode.SELECTOR_OVERLAP,
             )
 
             (project / "binary.dat").write_bytes(b"\xff\xfe")
             expect_brief_source_failure(
                 plan_brief_sources(
+                    None,
                     source_selector(project),
                     self.manifest(BriefSourceRequest("binary", "binary.dat", ("contract",))),
                     max_batch_bytes=500,
@@ -350,6 +353,7 @@ class BriefSourcesTest(unittest.TestCase):
 
             expect_brief_source_failure(
                 plan_brief_sources(
+                    None,
                     source_selector(project),
                     self.manifest(BriefSourceRequest("source", "source.md", ("contract",))),
                     max_batch_bytes=8,
@@ -359,6 +363,7 @@ class BriefSourcesTest(unittest.TestCase):
 
             plan = expect_brief_source_success(
                 plan_brief_sources(
+                    None,
                     source_selector(project),
                     self.manifest(BriefSourceRequest("source", "source.md", ("contract",))),
                     max_batch_bytes=500,
@@ -524,6 +529,7 @@ class BriefSourcesTest(unittest.TestCase):
             second.write_bytes(b"second\n")
             plan = expect_brief_source_success(
                 plan_brief_sources(
+                    None,
                     source_selector(project),
                     self.manifest(
                         BriefSourceRequest("first", first.name, ("contract",)),

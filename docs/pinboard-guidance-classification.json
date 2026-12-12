@@ -1075,6 +1075,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_SOURCES_TOOL.md",
       "implementing_tests": [
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
         "tests/test_brief_sources.py::BriefSourcesTest.test_native_saved_emit_reads_only_the_plan_and_selected_batch_without_mutation"
       ]
     },
@@ -1113,6 +1114,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_SOURCE_PLAN_OUTPUT_TOOL.md",
       "implementing_tests": [
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
         "tests/test_mcp_brief_preparation.py::McpBriefPreparationTest.test_selected_output_create_reuse_collision_and_sync_failure"
       ]
     },
@@ -1200,6 +1202,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_PUBLISH_FILE_TOOL.md",
       "implementing_tests": [
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_large_pretty_brief_file_publishes_same_canonical_bytes_and_reloads",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases"
       ]
@@ -1213,6 +1216,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_DRAFT_EXPORT_TOOL.md",
       "implementing_tests": [
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_draft_export_projects_editable_rev_next_and_reports_authority_changes"
       ]
     },

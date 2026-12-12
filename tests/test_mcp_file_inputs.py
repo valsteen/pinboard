@@ -602,6 +602,124 @@ class McpFileInputsTest(CheckpointPackageSupport):
         self.assertEqual(str(settings), refused["resource"])
         self.assertEqual(before, fixture.store.validated_snapshot())
 
+    def test_revision_plan_rejects_directory_without_publishing_a_plan(self) -> None:
+        fixture = self.checkpoint_fixture(base_files=(("docs/authority.md", "Reviewed.\n"),))
+        destination = fixture.work / "directory-plan.json"
+        request: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "manifest": {
+                "schema": "pinboard-brief-sources/v1",
+                "sources": [{"authority_id": "docs", "selector": "docs", "families": ["contract"]}],
+            },
+            "max_batch_bytes": 1000,
+            "revision": fixture.brief.base_revision,
+        }
+        for tool, options in (
+            (server.BRIEF_SOURCES_TOOL, {"operation": "plan-revision"}),
+            (
+                server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+                {"operation": "plan-revision-to-file", "destination": str(destination)},
+            ),
+        ):
+            with self.subTest(tool=tool):
+                refused = call_advertised_tool(tool, {"request": request | options})
+                self.assertEqual("BRIEF_SOURCE_UNREADABLE", refused["code"], refused)
+                self.assertEqual("unchanged", refused["effect"])
+                self.assertFalse(destination.exists())
+
+    def test_revision_plan_reads_commit_and_binds_only_the_effective_base(self) -> None:
+        fixture = self.checkpoint_fixture()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        accepted = fixture.store.read_artifact_reference(
+            work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id, fixture.brief.artifact_revision
+        )
+        assert accepted is not None
+        base = fixture.brief.base_revision
+        source = fixture.project / "architecture.md"
+        source.write_text("# Architecture\n\n## Contract\n\nNew base.\n")
+        revision = self.commit_all(fixture.project, "change authority")
+        source.write_text("# Architecture\n\n## Contract\n\nLive candidate.\n")
+        plan_path = fixture.work / "revision-plan.json"
+        draft = fixture.work / "revision-draft.json"
+        selection: JsonObject = roots | {
+            "manifest": {
+                "schema": "pinboard-brief-sources/v1",
+                "sources": [
+                    {"authority_id": "architecture", "selector": "architecture.md#Contract", "families": ["contract"]}
+                ],
+            },
+            "max_batch_bytes": 1000,
+        }
+
+        def sources(request: JsonObject) -> JsonObject:
+            return call_advertised_tool(server.BRIEF_SOURCES_TOOL, {"request": roots | request})
+
+        checkout = sources(selection | {"operation": "plan"})
+        self.assertIn(
+            "Live candidate.", str(sources({"operation": "emit", "plan": checkout, "batch_index": 0})["text"])
+        )
+        committed = selection | {"operation": "plan-revision", "revision": revision}
+        self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", sources(committed | {"revision": "f" * 40})["code"])
+        plan = sources(committed)
+        self.assertEqual(revision, plan["revision"], plan)
+        inline = sources({"operation": "emit", "plan": plan, "batch_index": 0})
+        self.assertIn("New base.", str(inline["text"]))
+        receipt = call_advertised_tool(
+            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+            {"request": committed | {"operation": "plan-revision-to-file", "destination": str(plan_path)}},
+        )
+        self.assertEqual(plan, json.loads(plan_path.read_bytes()))
+        for malformed in ({k: v for k, v in plan.items() if k != "revision"}, checkout | {"revision": revision}):
+            with self.subTest(schema=malformed["schema"]):
+                invalid = fixture.work / "invalid-plan.json"
+                invalid.write_text(json.dumps(malformed))
+                refused = sources({"operation": "emit-file", "plan_path": str(invalid), "batch_index": 0})
+                self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", refused["code"], refused)
+        saved = sources({"operation": "emit-file", "plan_path": str(plan_path), "batch_index": 0})
+        self.assertEqual(inline, saved)
+        verified: JsonObject = {"path": str(plan_path), "sha256": receipt["plan_sha256"]}
+        export: JsonObject = roots | {
+            "brief_artifact_ref_id": int(accepted.artifact_ref_id),
+            "destination": str(draft),
+            "source_plan": verified,
+            "base_revision": None,
+        }
+        before = fixture.store.validated_snapshot()
+        for override in (None, base):
+            with self.subTest(override=override):
+                failure = call_advertised_tool(
+                    server.BRIEF_DRAFT_EXPORT_TOOL, {"request": export | {"base_revision": override}}
+                )
+                self.assertIn(revision, str(failure["message"]))
+                self.assertIn(base, str(failure["message"]))
+                self.assertFalse(draft.exists())
+        exported = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL, {"request": export | {"base_revision": revision}}
+        )
+        self.assertEqual("exported", exported["status"], exported)
+
+        def publish() -> JsonObject:
+            return call_advertised_tool(
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                roots
+                | {
+                    "brief_path": str(draft),
+                    "brief_sha256": hashlib.sha256(draft.read_bytes()).hexdigest(),
+                    "source_plan": verified,
+                },
+            )
+
+        original = draft.read_bytes()
+        draft.write_bytes(original.replace(revision.encode(), base.encode()))
+        rejected = publish()
+        self.assertIn(revision, str(rejected["message"]))
+        self.assertFalse(rejected["state_changed"])
+        self.assertEqual(before, fixture.store.validated_snapshot())
+        draft.write_bytes(original)
+        published = publish()
+        self.assertEqual("committed", published["status"], published)
+
     def test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases(  # noqa: PLR0915 - end-to-end hydration and rejection matrix
         self,
     ) -> None:

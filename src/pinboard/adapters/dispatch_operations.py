@@ -21,7 +21,11 @@ from typing import Literal, assert_never, override
 import msgspec
 
 from pinboard.adapters.files import root
-from pinboard.adapters.files.brief_sources import select_base_brief_source, select_checkout_brief_source
+from pinboard.adapters.files.brief_sources import (
+    observe_base_brief_source,
+    select_base_brief_source,
+    select_checkout_brief_source,
+)
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.application import (
     candidate_snapshots,
@@ -45,6 +49,7 @@ from pinboard.application.brief_source_models import (
     BriefSourceFailure,
     authority_selector,
 )
+from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.candidate_identity import (
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
@@ -318,18 +323,33 @@ class CorrectionContext:
     reuse_blockers: tuple[str, ...]
 
 
-class CorrectionCheckout(Enum):
-    """Whether the caller verified that the checkout equals the returned candidate's accepted snapshot."""
+@dataclass(frozen=True, slots=True)
+class VerifiedReturnedCandidate:
+    snapshot: candidate_snapshots.CandidateSnapshot
 
-    RETURNED_CANDIDATE = "returned-candidate"
-    UNVERIFIED = "unverified"
+
+@dataclass(frozen=True, slots=True)
+class VerifiedReplacementCandidate:
+    candidate: str
+    base_revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class UnverifiedCheckoutDrift:
+    snapshot: candidate_snapshots.CandidateSnapshot
+    mismatches: tuple[FailureMismatch, ...]
+
+
+type CorrectionCheckoutWitness = VerifiedReturnedCandidate | UnverifiedCheckoutDrift
+type CheckoutWitness = CorrectionCheckoutWitness | VerifiedReplacementCandidate
 
 
 @dataclass(frozen=True, slots=True)
 class CorrectionSources:
     brief: work_brief_models.WorkBrief
     removed_selectors: tuple[str, ...]
-    checkout: CorrectionCheckout
+    base_failures: tuple[FailureFact, ...]
+    mismatches: tuple[FailureMismatch, ...]
 
     @property
     def reviewed_authorities(self) -> tuple[work_brief_models.ReviewedAuthority, ...]:
@@ -1008,17 +1028,6 @@ def _replacement_readiness_context(
         failure := validate_executable_work_brief(store, brief, root.classify_checkout(source_checkout_root))
     ) is not None:
         return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, None)
-    current_sources = _observe_correction_sources(
-        source_checkout_root, brief, allow_deleted=False, checkout=CorrectionCheckout.UNVERIFIED
-    )
-    if isinstance(current_sources, CorrectionReadFailure):
-        return current_sources.dispatch_failure()
-    if current_sources.brief != brief:
-        return DispatchFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            "Current sources differ from the canonical replacement brief. Review and bind the exact current authorities.",
-            _fresh_review_details((), ()),
-        )
     if (failure := validate_work_brief_review(review.contract_review, brief)) is not None:
         return _review_validation_failure(
             failure,
@@ -1032,10 +1041,18 @@ def _replacement_readiness_context(
     if isinstance(returned, CorrectionReadFailure):
         return returned.dispatch_failure()
     snapshot = returned.snapshot
-    if (
-        failure := _validate_replacement_candidate(source_checkout_root, brief, snapshot, current_candidate)
-    ) is not None:
-        return failure
+    checkout = _validate_replacement_candidate(source_checkout_root, brief, snapshot, current_candidate)
+    if isinstance(checkout, DispatchFailure):
+        return checkout
+    current_sources = _observe_correction_sources(source_checkout_root, brief, allow_deleted=False, checkout=checkout)
+    if isinstance(current_sources, CorrectionReadFailure):
+        return current_sources.dispatch_failure()
+    if current_sources.base_failures or current_sources.mismatches:
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+            "Cannot confirm replacement source pins. Review and bind the exact current authorities.",
+            _fresh_review_details(current_sources.base_failures, current_sources.mismatches),
+        )
     return brief, snapshot
 
 
@@ -1286,7 +1303,7 @@ def _validate_replacement_candidate(
     brief: work_brief_models.WorkBrief,
     historical_snapshot: candidate_snapshots.CandidateSnapshot,
     current_candidate: str,
-) -> DispatchFailure | None:
+) -> DispatchFailure | VerifiedReplacementCandidate:
     """Recheck the assessed current candidate on the replacement binding without restoring historical code."""
     branch, _ = root.observe_checkout_identity(source_checkout_root)
     mismatches = [FailureMismatch("checkout_branch", brief.branch, branch)]
@@ -1297,7 +1314,7 @@ def _validate_replacement_candidate(
             return stale
         match working_tree_submission(brief.base_revision, current.preimage_revision, current.diff):
             case WorkingTreeSubmittable():
-                return None
+                return VerifiedReplacementCandidate(current_candidate, brief.base_revision)
             case WorkingTreeCommitRequired() as required:
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
@@ -1332,7 +1349,9 @@ def _validate_replacement_candidate(
             mismatches.append(FailureMismatch("checkout_state", "clean", "dirty"))
         case _ as unreachable:
             assert_never(unreachable)
-    return _stale_replacement_candidate(mismatches)
+    if (stale := _stale_replacement_candidate(mismatches)) is not None:
+        return stale
+    return VerifiedReplacementCandidate(current_candidate, brief.base_revision)
 
 
 def _stale_replacement_candidate(mismatches: list[FailureMismatch]) -> DispatchFailure | None:
@@ -1356,44 +1375,26 @@ def _read_correction_snapshot(
     correction_history_id: HistoryId,
     identity: work_brief_models.PortableArtifactIdentity,
     reason: str,
-) -> DispatchResult[candidate_snapshots.CandidateSnapshot]:
+) -> DispatchResult[VerifiedReturnedCandidate]:
     """Verify selected historical bytes and require the exact current correction starting checkout; no effects."""
     returned = _read_matching_returned_evidence(store, artifacts, brief, correction_history_id, identity, reason)
     if isinstance(returned, CorrectionReadFailure):
         return returned.dispatch_failure()
-    snapshot = returned.snapshot
-    if mismatches := _returned_checkout_mismatches(source_checkout_root, brief, snapshot):
+    checkout = _verify_returned_checkout(source_checkout_root, brief, returned.snapshot)
+    if isinstance(checkout, UnverifiedCheckoutDrift):
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
             "Correction review does not identify the exact returned candidate, reason and starting checkout.",
-            _fresh_review_details((), mismatches),
+            _fresh_review_details((), checkout.mismatches),
         )
-    return snapshot
+    return checkout
 
 
-def _returned_checkout(
-    store: WorkStore,
-    artifacts: DispatchArtifactPort,
-    source_checkout_root: Path,
-    brief: work_brief_models.WorkBrief,
-    correction_history_id: HistoryId,
-    identity: work_brief_models.PortableArtifactIdentity,
-    reason: str,
-) -> CorrectionCheckout:
-    """Classify the checkout against the returned snapshot without failing; the caller's own checks still report."""
-    returned = _read_matching_returned_evidence(store, artifacts, brief, correction_history_id, identity, reason)
-    if isinstance(returned, CorrectionReadFailure) or _returned_checkout_mismatches(
-        source_checkout_root, brief, returned.snapshot
-    ):
-        return CorrectionCheckout.UNVERIFIED
-    return CorrectionCheckout.RETURNED_CANDIDATE
-
-
-def _returned_checkout_mismatches(
+def _verify_returned_checkout(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     snapshot: candidate_snapshots.CandidateSnapshot,
-) -> tuple[FailureMismatch, ...]:
+) -> CorrectionCheckoutWitness:
     """Name every way the snapshot or current checkout differs from the exact returned candidate; no effects."""
     mismatches = tuple(
         value
@@ -1456,7 +1457,10 @@ def _returned_checkout_mismatches(
                     assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
-    return (*mismatches, *(value for value in checkout_mismatches if value.expected != value.observed))
+    differences = (*mismatches, *(value for value in checkout_mismatches if value.expected != value.observed))
+    if differences:
+        return UnverifiedCheckoutDrift(snapshot, differences)
+    return VerifiedReturnedCandidate(snapshot)
 
 
 def _read_correction_start(
@@ -1465,7 +1469,7 @@ def _read_correction_start(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     choice: CorrectionPreparation,
-) -> DispatchResult[candidate_snapshots.CandidateSnapshot]:
+) -> DispatchResult[CorrectionCheckoutWitness]:
     match choice:
         case CorrectionDispatch():
             return _read_correction_snapshot(
@@ -1493,7 +1497,7 @@ def _read_correction_start(
                 failure := _validate_current_correction_candidate(source_checkout_root, brief, snapshot, binding)
             ) is not None:
                 return failure.dispatch_failure()
-            return snapshot
+            return _verify_returned_checkout(source_checkout_root, brief, snapshot)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1657,25 +1661,20 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
     reference = returned.reference
     snapshot = returned.snapshot
     # Source refresh and snapshot checks read only identity, branch and base, which refresh never changes.
+    checkout = _verify_returned_checkout(source_checkout_root, brief, snapshot)
     match start:
         case ReturnedCorrectionStart():
-            if mismatches := _returned_checkout_mismatches(source_checkout_root, brief, snapshot):
+            if isinstance(checkout, UnverifiedCheckoutDrift):
                 return CorrectionReadFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
                     "Correction review does not identify the exact returned candidate, reason and starting checkout.",
-                    _correction_read_details((), mismatches),
+                    _correction_read_details((), checkout.mismatches),
                 )
-            checkout = CorrectionCheckout.RETURNED_CANDIDATE
         case ReviewedCurrentCorrectionStart(binding=binding):
             if (
                 failure := _validate_current_correction_candidate(source_checkout_root, brief, snapshot, binding)
             ) is not None:
                 return failure
-            checkout = (
-                CorrectionCheckout.UNVERIFIED
-                if _returned_checkout_mismatches(source_checkout_root, brief, snapshot)
-                else CorrectionCheckout.RETURNED_CANDIDATE
-            )
         case _ as unreachable:
             assert_never(unreachable)
     sources = _observe_correction_sources(source_checkout_root, brief, allow_deleted=True, checkout=checkout)
@@ -1787,21 +1786,32 @@ def _verify_removed_authorities(
     return None
 
 
+def _verified_candidate_base(checkout: CheckoutWitness) -> str | None:
+    match checkout:
+        case VerifiedReturnedCandidate(snapshot=snapshot):
+            return snapshot.accepted_base_revision
+        case VerifiedReplacementCandidate(base_revision=base):
+            return base
+        case UnverifiedCheckoutDrift():
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _observe_correction_sources(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     *,
     allow_deleted: bool,
-    checkout: CorrectionCheckout,
+    checkout: CheckoutWitness,
 ) -> CorrectionSources | CorrectionReadFailure:
-    """Pin each reviewed authority to its current bytes, keeping its reviewed digest for the candidate's own edit.
-
-    On a checkout verified equal to the returned candidate, an authority whose accepted-base bytes still match its
-    reviewed digest differs only by that candidate's edit, which the candidate reviewer reviews; it is not drift.
-    """
+    """Read structural candidate bytes, reserving base-pin credit for verified candidates."""
     checkpoint = brief.checkpoint
     if isinstance(checkpoint, work_brief_models.LocalCheckpoint):
-        return CorrectionSources(brief, (), checkout)
+        return CorrectionSources(brief, (), (), ())
+    base = _verified_candidate_base(checkout)
+    mismatches: list[FailureMismatch] = []
+    base_failures: list[FailureFact] = []
     refreshed: list[work_brief_models.ReviewedAuthority] = []
     missing: list[tuple[work_brief_models.ReviewedAuthority, AuthoritySelector]] = []
     for authority in checkpoint.reviewed_authorities:
@@ -1818,14 +1828,29 @@ def _observe_correction_sources(
             refreshed.append(authority)
         else:
             current_sha256 = hashlib.sha256(selected.content).hexdigest()
-            own_edit = (
-                current_sha256 != authority.reviewed_sha256
-                and checkout == CorrectionCheckout.RETURNED_CANDIDATE
-                and _base_matches_review(source_checkout_root, brief.base_revision, selector, authority)
-            )
-            refreshed.append(
-                authority if own_edit else msgspec.structs.replace(authority, reviewed_sha256=current_sha256)
-            )
+            reviewed = authority.reviewed_sha256
+            base_source = observe_base_brief_source(source_checkout_root, base or brief.base_revision, selector, True)
+            # A fresh assessment can use candidate bytes even when base proof fails.
+            # Only proven structural absence allows those bytes alone to support reuse.
+            if isinstance(base_source, BriefSourceFailure):
+                base_failures.append(
+                    FailureFact(f"reviewed_authorities.{authority.authority_id}.base", base_source.message)
+                )
+                observed = current_sha256
+            elif isinstance(base_source, AbsentBriefSource):
+                observed = current_sha256
+            else:
+                base_digest = hashlib.sha256(base_source.content).hexdigest()
+                observed = current_sha256 if base is None and base_digest == reviewed else base_digest
+            if observed != reviewed:
+                mismatches.append(
+                    FailureMismatch(
+                        f"reviewed_authorities.{authority.authority_id}.reviewed_sha256", reviewed, observed
+                    )
+                )
+                refreshed.append(msgspec.structs.replace(authority, reviewed_sha256=current_sha256))
+            else:
+                refreshed.append(authority)
     if (
         missing
         and (failure := _verify_removed_authorities(source_checkout_root, brief.base_revision, missing)) is not None
@@ -1835,21 +1860,8 @@ def _observe_correction_sources(
     return CorrectionSources(
         msgspec.structs.replace(brief, checkpoint=effective_checkpoint),
         tuple(dict.fromkeys(authority.selector for authority, _ in missing)),
-        checkout,
-    )
-
-
-def _base_matches_review(
-    source_checkout_root: Path,
-    base_revision: str,
-    selector: AuthoritySelector,
-    authority: work_brief_models.ReviewedAuthority,
-) -> bool:
-    """Whether the authority's accepted-base bytes still carry its reviewed digest; an unreadable base does not."""
-    base_source = select_base_brief_source(source_checkout_root, base_revision, selector, True)
-    return (
-        not isinstance(base_source, BriefSourceFailure)
-        and hashlib.sha256(base_source.content).hexdigest() == authority.reviewed_sha256
+        tuple(base_failures),
+        tuple(mismatches),
     )
 
 
@@ -1865,14 +1877,16 @@ def _read_reusable_ready_review(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
             f"Candidate removed reviewed sources ({removed}). Their accepted-base bytes were verified. "
             "Use the full cross-boundary correction review to assess the removals against this candidate.",
-            _fresh_review_details((FailureFact("removed_authority_selectors", removed),), ()),
+            _fresh_review_details(
+                (FailureFact("removed_authority_selectors", removed), *sources.base_failures), sources.mismatches
+            ),
         )
     effective_brief = sources.brief
-    if canonical_work_brief_bytes(accepted_brief) != canonical_work_brief_bytes(effective_brief):
+    if sources.base_failures or sources.mismatches:
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            "Reviewed sources changed; use the full cross-boundary correction review.",
-            _fresh_review_details((), ()),
+            "Cannot confirm reviewed source pins. Use the full cross-boundary correction review.",
+            _fresh_review_details(sources.base_failures, sources.mismatches),
         )
     reference = find_dispatch_review(
         store, AttemptId(accepted_brief.attempt_id), ready_review_key_sha256(accepted_brief)
@@ -1910,10 +1924,9 @@ def _recheck_correction_sources(
     source_checkout_root: Path,
     accepted_brief: work_brief_models.WorkBrief,
     expected: CorrectionSources,
+    checkout: CorrectionCheckoutWitness,
 ) -> DispatchFailure | None:
-    current = _observe_correction_sources(
-        source_checkout_root, accepted_brief, allow_deleted=True, checkout=expected.checkout
-    )
+    current = _observe_correction_sources(source_checkout_root, accepted_brief, allow_deleted=True, checkout=checkout)
     if isinstance(current, CorrectionReadFailure):
         return current.dispatch_failure()
     if current.removed_selectors != expected.removed_selectors:
@@ -1932,7 +1945,12 @@ def _recheck_correction_sources(
                 ),
             ),
         )
-    # Both observations use the same accepted brief, so only the source digests can differ here.
+    if current.base_failures != expected.base_failures:
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_AUTHORITY_STALE,
+            "Base source availability changed during correction dispatch. Recheck the accepted base and sources.",
+            _fresh_review_details(current.base_failures, current.mismatches),
+        )
     for before, after in zip(expected.reviewed_authorities, current.reviewed_authorities, strict=True):
         if before.reviewed_sha256 != after.reviewed_sha256:
             return _stale_authority_failure(
@@ -2154,6 +2172,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     reusable_ready_bytes: bytes | None = None
     accepted_source_brief = validated_brief
     correction_sources: CorrectionSources | None = None
+    correction_subject: str | None = None
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
         if (
             failure := _validate_correction_history(
@@ -2164,19 +2183,13 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             )
         ) is not None:
             return failure.dispatch_failure()
+        starting_checkout = _read_correction_start(
+            store, artifacts, source_checkout_root, accepted_source_brief, choice
+        )
+        if isinstance(starting_checkout, DispatchFailure):
+            return starting_checkout
         observed = _observe_correction_sources(
-            source_checkout_root,
-            accepted_source_brief,
-            allow_deleted=True,
-            checkout=_returned_checkout(
-                store,
-                artifacts,
-                source_checkout_root,
-                accepted_source_brief,
-                choice.correction_history_id,
-                choice.review.starting_candidate,
-                choice.review.correction_input.reason,
-            ),
+            source_checkout_root, accepted_source_brief, allow_deleted=True, checkout=starting_checkout
         )
         if isinstance(observed, CorrectionReadFailure):
             return observed.dispatch_failure()
@@ -2187,6 +2200,9 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             if isinstance(reusable, DispatchFailure):
                 return reusable
             reusable_ready_bytes = reusable
+        correction_subject = _correction_review_subject(choice.review, starting_checkout.snapshot)
+        if isinstance(choice, CurrentCandidateCorrectionDispatch):
+            correction_subject = hashlib.sha256(msgspec.json.encode((correction_subject, choice.binding))).hexdigest()
     review_choice: DispatchReviewChoice | None
     if isinstance(choice, OrdinaryDispatch):
         review_choice = (
@@ -2200,14 +2216,9 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         if isinstance(supplied, DispatchFailure):
             return supplied
         if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
-            starting_snapshot = _read_correction_start(store, artifacts, source_checkout_root, validated_brief, choice)
-            if isinstance(starting_snapshot, DispatchFailure):
-                return starting_snapshot
-            review_subject = _correction_review_subject(choice.review, starting_snapshot)
-            if isinstance(choice, CurrentCandidateCorrectionDispatch):
-                review_subject = hashlib.sha256(msgspec.json.encode((review_subject, choice.binding))).hexdigest()
+            assert correction_subject is not None
             supplied = dataclass_replace(
-                supplied, review_key_sha256=review_subject, candidate=_correction_review_bytes(choice)
+                supplied, review_key_sha256=correction_subject, candidate=_correction_review_bytes(choice)
             )
         review_choice = supplied
     accepted_review_bytes: bytes | None = None
@@ -2313,7 +2324,9 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             assert accepted_review_bytes is not None
             assert correction_sources is not None
             if (
-                failure := _recheck_correction_sources(source_checkout_root, accepted_source_brief, correction_sources)
+                failure := _recheck_correction_sources(
+                    source_checkout_root, accepted_source_brief, correction_sources, checked_start
+                )
             ) is not None:
                 return _after_publication_failure(
                     failure.code,
@@ -2457,18 +2470,6 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 _fresh_review_details((), ()),
                 invocation_selector_facts,
             )
-        assert correction_sources is not None
-        if (
-            failure := _recheck_correction_sources(source_checkout_root, accepted_source_brief, correction_sources)
-        ) is not None:
-            return _after_publication_failure(
-                failure.code,
-                failure.message,
-                invocation_surfaces,
-                invocation_scope,
-                failure.details,
-                invocation_selector_facts,
-            )
         checked_start = _read_correction_start(store, artifacts, source_checkout_root, validated_brief, choice)
         if isinstance(checked_start, DispatchFailure):
             return _after_publication_failure(
@@ -2477,6 +2478,20 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 invocation_surfaces,
                 invocation_scope,
                 checked_start.details,
+                invocation_selector_facts,
+            )
+        assert correction_sources is not None
+        if (
+            failure := _recheck_correction_sources(
+                source_checkout_root, accepted_source_brief, correction_sources, checked_start
+            )
+        ) is not None:
+            return _after_publication_failure(
+                failure.code,
+                failure.message,
+                invocation_surfaces,
+                invocation_scope,
+                failure.details,
                 invocation_selector_facts,
             )
     return PublishedAgentPrompt(

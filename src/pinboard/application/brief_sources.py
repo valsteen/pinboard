@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final, Literal, Protocol, TypedDict
 
@@ -38,18 +39,27 @@ class BriefSourceSelector(Protocol):
     ) -> BriefSourceResult[SelectedBriefSource]: ...
 
 
+@dataclass(frozen=True, slots=True)
+class AbsentBriefSource:
+    """A missing path or literal heading, distinct from a failed or ambiguous selection."""
+
+    failure: BriefSourceFailure
+
+
 def _find_heading_range(
     lines: tuple[str, ...], heading: str, relative_path: PurePosixPath
-) -> BriefSourceResult[tuple[int, int]]:
+) -> BriefSourceResult[tuple[int, int]] | AbsentBriefSource:
     matches: list[tuple[int, int]] = []
     for index, line in enumerate(lines):
         match = MARKDOWN_HEADING.fullmatch(line)
         if match is not None and match.group(2) == heading:
             matches.append((index, len(match.group(1))))
     if not matches:
-        return BriefSourceFailure(
-            BriefSourceErrorCode.SELECTOR_INVALID,
-            f"Heading '{heading}' is not in '{relative_path}'.",
+        return AbsentBriefSource(
+            BriefSourceFailure(
+                BriefSourceErrorCode.SELECTOR_INVALID,
+                f"Heading '{heading}' is not in '{relative_path}'.",
+            )
         )
     if len(matches) != 1:
         return BriefSourceFailure(
@@ -71,6 +81,15 @@ def select_brief_source_bytes(
     raw: bytes,
     require_utf8: bool,
 ) -> BriefSourceResult[SelectedBriefSource]:
+    selected = observe_brief_source_bytes(selector, raw, require_utf8)
+    return selected.failure if isinstance(selected, AbsentBriefSource) else selected
+
+
+def observe_brief_source_bytes(
+    selector: AuthoritySelector,
+    raw: bytes,
+    require_utf8: bool,
+) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource:
     if selector.heading is None:
         if require_utf8:
             try:
@@ -93,7 +112,7 @@ def select_brief_source_bytes(
         )
     text_lines = tuple(text.splitlines())
     heading_range = _find_heading_range(text_lines, selector.heading, selector.relative_path)
-    if isinstance(heading_range, BriefSourceFailure):
+    if isinstance(heading_range, (BriefSourceFailure, AbsentBriefSource)):
         return heading_range
     start, end = heading_range
     selected_lines = tuple(BriefSourceLine(index + 1, f"{text_lines[index]}\n".encode()) for index in range(start, end))
@@ -258,6 +277,7 @@ def _compose_batch(index: int, segments: tuple[BriefSourceSegment, ...]) -> Brie
 
 
 def plan_brief_sources(
+    revision: str | None,
     select_source: BriefSourceSelector,
     manifest: BriefSourceManifest,
     max_batch_bytes: int,
@@ -296,7 +316,7 @@ def plan_brief_sources(
     if current_batch:
         batches.append(_compose_batch(len(batches), tuple(segment for segment, _ in current_batch)))
     return BriefSourcePlan(
-        "pinboard-brief-source-plan/v1",
+        revision,
         hashlib.sha256(canonical_manifest).hexdigest(),
         max_batch_bytes,
         tuple(planned_sources),

@@ -840,6 +840,15 @@ def diff_reviewed_authorities(
     return tuple(changes)
 
 
+def _source_plan_base_error(plan: BriefSourcePlan, base_revision: str) -> work_brief_models.WorkBriefFailure | None:
+    if plan.revision is not None and plan.revision != base_revision:
+        return _invalid(
+            f"source_plan revision '{plan.revision}' differs from brief base_revision '{base_revision}'. "
+            "Plan and review sources at the exact base before binding."
+        )
+    return None
+
+
 def bind_source_plan_to_brief_bytes(
     data: bytes,
     plan: BriefSourcePlan,
@@ -874,9 +883,10 @@ def bind_source_plan_to_brief_bytes(
     raw_brief["checkpoint"] = msgspec.Raw(msgspec.json.encode(raw_checkpoint, order="sorted"))
     bound_bytes = msgspec.json.encode(raw_brief, order="sorted")
     try:
-        return msgspec.json.decode(bound_bytes, type=work_brief_models.WorkBrief)
+        brief = msgspec.json.decode(bound_bytes, type=work_brief_models.WorkBrief)
     except (msgspec.DecodeError, ValueError) as error:
         return _invalid(f"Cannot decode work brief after binding source_plan: {error}")
+    return _source_plan_base_error(plan, brief.base_revision) or brief
 
 
 def export_work_brief_draft(
@@ -907,6 +917,8 @@ def export_work_brief_draft(
         and isinstance(brief, work_brief_models.WorkBrief)
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
     ):
+        if (error := _source_plan_base_error(source_plan, effective_base)) is not None:
+            return error
         new_authorities = reviewed_authorities_from_source_plan(source_plan)
         changed_authorities = diff_reviewed_authorities(brief.checkpoint.reviewed_authorities, new_authorities)
         raw_checkpoint = msgspec.json.decode(raw_brief["checkpoint"], type=dict[str, msgspec.Raw])

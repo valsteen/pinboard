@@ -45,7 +45,7 @@ class BriefSourceFailure:
 type BriefSourceResult[T] = T | BriefSourceFailure
 
 type BriefSourceManifestSchema = Literal["pinboard-brief-sources/v1"]
-type BriefSourcePlanSchema = Literal["pinboard-brief-source-plan/v1"]
+type SourceRevision = Annotated[str, msgspec.Meta(pattern=r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z")]
 type BriefSourceIdentity = Annotated[str, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type BriefSourceSelector = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\n]+\z")]
 type BriefSourceSha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
@@ -159,7 +159,7 @@ class BriefSourceBatch:
 
 @dataclass(frozen=True, slots=True)
 class BriefSourcePlan:
-    schema: BriefSourcePlanSchema
+    revision: str | None
     manifest_sha256: str
     max_batch_bytes: int
     sources: tuple[PlannedBriefSource, ...]
@@ -232,8 +232,7 @@ class BriefSourceBatchView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
             raise ValueError("batch segment sizes must equal the batch content size")
 
 
-class BriefSourcePlanView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: BriefSourcePlanSchema
+class _PlanFields(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     manifest_sha256: BriefSourceSha256
     max_batch_bytes: PositiveInt
     sources: tuple[BriefSourceView, ...]
@@ -251,6 +250,17 @@ class BriefSourcePlanView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
         batch_segments = tuple(segment for batch in self.batches for segment in batch.segments)
         if source_segments != batch_segments:
             raise ValueError("source batches must contain every planned segment exactly once in source order")
+
+
+class CheckoutPlanView(_PlanFields, tag="pinboard-brief-source-plan/v1", tag_field="schema", frozen=True):
+    pass
+
+
+class RevisionPlanView(_PlanFields, tag="pinboard-brief-source-plan/v2", tag_field="schema", frozen=True):
+    revision: SourceRevision
+
+
+type BriefSourcePlanView = CheckoutPlanView | RevisionPlanView
 
 
 class BriefSourcePlanOutputReceipt(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

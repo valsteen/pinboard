@@ -396,22 +396,29 @@ class BriefContractEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     request: BriefContractFullRequest | BriefContractStarterRequest
 
 
-class BriefSourcesPlanRequest(
-    msgspec.Struct, tag="plan", tag_field="operation", frozen=True, forbid_unknown_fields=True
-):
+class _SourceSelection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_root: RootPath
     work_root: RootPath
     manifest: brief_source_models.BriefSourceManifest
     max_batch_bytes: PositiveInt
 
 
-class BriefSourcesPlanToFileRequest(
-    msgspec.Struct, tag="plan-to-file", tag_field="operation", frozen=True, forbid_unknown_fields=True
+class BriefSourcesPlanRequest(_SourceSelection, tag="plan", tag_field="operation", frozen=True):
+    pass
+
+
+class BriefSourcesPlanToFileRequest(_SourceSelection, tag="plan-to-file", tag_field="operation", frozen=True):
+    destination: RootPath
+
+
+class BriefSourcesRevisionRequest(_SourceSelection, tag="plan-revision", tag_field="operation", frozen=True):
+    revision: brief_source_models.SourceRevision
+
+
+class BriefSourcesRevisionToFileRequest(
+    _SourceSelection, tag="plan-revision-to-file", tag_field="operation", frozen=True
 ):
-    project_root: RootPath
-    work_root: RootPath
-    manifest: brief_source_models.BriefSourceManifest
-    max_batch_bytes: PositiveInt
+    revision: brief_source_models.SourceRevision
     destination: RootPath
 
 
@@ -434,11 +441,13 @@ class BriefSourcesEmitFileRequest(
 
 
 class BriefSourcesEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    request: BriefSourcesPlanRequest | BriefSourcesEmitRequest | BriefSourcesEmitFileRequest
+    request: (
+        BriefSourcesPlanRequest | BriefSourcesRevisionRequest | BriefSourcesEmitRequest | BriefSourcesEmitFileRequest
+    )
 
 
 class BriefSourcePlanOutputEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    request: BriefSourcesPlanToFileRequest
+    request: BriefSourcesPlanToFileRequest | BriefSourcesRevisionToFileRequest
 
 
 class EvidenceReadArtifactSource(

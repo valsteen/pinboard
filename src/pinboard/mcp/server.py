@@ -189,7 +189,7 @@ BRIEF_PUBLISH_FILE: execution.ToolContract[
     contracts.BriefPublishFileRequest, contracts.BriefPublicationResult, Callable[[], mutation_operations.SelectedBrief]
 ] = execution.ToolContract(
     name=BRIEF_PUBLISH_FILE_TOOL,
-    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path, brief_sha256 and optional source_plan (no request wrapper). Verify the bytes once, optionally bind checkpoint.reviewed_authorities for a cross-boundary v5 brief from verified source_plan {path, sha256} without re-hashing live files, decode the strict current brief, then canonicalize and publish. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported.",
+    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path, brief_sha256 and optional source_plan (no request wrapper). Verify the bytes once, optionally bind checkpoint.reviewed_authorities for a cross-boundary v5 brief from verified source_plan {path, sha256} without re-hashing live files, decode the strict current brief, then canonicalize and publish. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported. A Git plan must match the decoded brief base_revision.",
     request=contracts.BriefPublishFileRequest,
     results=contracts.BriefPublicationResult,
     operate=mutation_operations._brief_published_file,
@@ -199,7 +199,7 @@ BRIEF_PUBLISH_FILE: execution.ToolContract[
 BRIEF_DRAFT_EXPORT: execution.ToolContract[contracts.BriefDraftExportEnvelope, contracts.BriefDraftExportResult] = (
     execution.ToolContract(
         name=BRIEF_DRAFT_EXPORT_TOOL,
-        description="Export one accepted Pinboard brief (revision N) as deterministic 2-space-indented sorted JSON for revision N+1 at an explicit destination without overwriting differing bytes. Put all fields inside request (project_root, work_root, brief_artifact_ref_id, destination, base_revision or null, source_plan or null). Supports v5 cross-boundary, v5 local and small briefs; optional verified source_plan {path, sha256} refreshes cross-boundary reviewed_authorities and reports exact changed_authorities (digest-changed, metadata-changed, added, removed). Never publishes or mutates ledger state; edit the draft and publish via pinboard_brief_publish_file.",
+        description="Export one accepted Pinboard brief (revision N) as deterministic 2-space-indented sorted JSON for revision N+1 at an explicit destination without overwriting differing bytes. Put all fields inside request (project_root, work_root, brief_artifact_ref_id, destination, base_revision or null, source_plan or null). Supports v5 cross-boundary, v5 local and small briefs; optional verified source_plan {path, sha256} refreshes cross-boundary reviewed_authorities and reports exact changed_authorities (digest-changed, metadata-changed, added, removed). Never publishes or mutates ledger state; edit the draft and publish via pinboard_brief_publish_file. A Git plan must match the effective base_revision including any override.",
         request=contracts.BriefDraftExportEnvelope,
         results=contracts.BriefDraftExportResult,
         operate=read_operations._brief_draft_export,
@@ -298,7 +298,7 @@ OBLIGATION_COVERAGE: execution.ToolContract[
 BRIEF_SOURCES: execution.ToolContract[contracts.BriefSourcesEnvelope, contracts.BriefSourcesResult] = (
     execution.ToolContract(
         name=BRIEF_SOURCES_TOOL,
-        description="Read a selected-checkout source plan or one complete bounded verified inline/saved-plan batch; never writes output or work state. Put all fields inside request.",
+        description="Plan checkout sources with plan or Git sources with plan-revision and a full commit revision. Read verified batches with emit or emit-file. Never substitute checkout reads for Git plans. Read only. Put all fields inside request.",
         request=contracts.BriefSourcesEnvelope,
         results=contracts.BriefSourcesResult,
         operate=read_operations._brief_sources,
@@ -339,7 +339,7 @@ BRIEF_SOURCE_PLAN_OUTPUT: execution.ToolContract[
     contracts.BriefSourcePlanOutputEnvelope, contracts.BriefSourcePlanOutputMcpResult
 ] = execution.ToolContract(
     name=BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
-    description="Publish one immutable source plan to an explicit destination; writes only that destination. Put all fields inside request.",
+    description="Write one immutable plan at destination using plan-to-file for checkout or plan-revision-to-file with a full commit revision for Git. Read Git plans via emit-file. Put all fields inside request.",
     request=contracts.BriefSourcePlanOutputEnvelope,
     results=contracts.BriefSourcePlanOutputMcpResult,
     operate=read_operations._brief_source_plan_output,

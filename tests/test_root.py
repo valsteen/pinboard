@@ -50,7 +50,7 @@ class RootResolutionTest(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_linked_worktree_owns_sources_while_the_repository_owns_the_default_ledger(self) -> None:
-        temporary = Path(tempfile.mkdtemp())
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repository = temporary / "repository"
         linked = temporary / "linked"
         repository.mkdir()
@@ -111,7 +111,7 @@ class RootResolutionTest(unittest.TestCase):
         self.assertEqual("?? .codex/config.toml\n", self.run_git(linked, "status", "--short", "--untracked-files=all"))
 
     def test_rejects_non_git_directory(self) -> None:
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with self.assertRaisesRegex(RootError, "PROJECT_GIT_ROOT_UNAVAILABLE"):
             resolve_source_checkout_root(directory)
@@ -121,7 +121,7 @@ class RootResolutionTest(unittest.TestCase):
             observe_checkout_identity(directory)
 
     def test_current_head_candidate_reads_the_exact_base_diff(self) -> None:
-        repository = Path(tempfile.mkdtemp()).resolve()
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(repository, "init", "-b", "main")
         tracked = repository / "tracked.txt"
         tracked.write_text("base\n", encoding="utf-8")
@@ -148,7 +148,7 @@ class RootResolutionTest(unittest.TestCase):
         self.assertEqual(original_index, index.read_bytes())
 
     def test_returning_initialization_reads_an_existing_exclusion_without_write_access(self) -> None:
-        repository = Path(tempfile.mkdtemp()).resolve()
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(repository, "init", "-b", "main")
         exclude = repository / ".git" / "info" / "exclude"
         exclude.write_bytes(b"/.pinboard/\n")
@@ -159,7 +159,7 @@ class RootResolutionTest(unittest.TestCase):
             exclude.chmod(0o600)
 
     def test_concurrent_initialization_appends_the_shared_exclusion_once(self) -> None:
-        temporary = Path(tempfile.mkdtemp())
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repository = (temporary / "repository").resolve()
         linked = (temporary / "linked").resolve()
         repository.mkdir()
@@ -200,7 +200,7 @@ class RootResolutionTest(unittest.TestCase):
         self.assertEqual(1, exclude.read_text(encoding="utf-8").splitlines().count("/.pinboard/"))
 
     def test_store_free_routes_do_not_validate_an_unused_external_work_root(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         source = project / "source.txt"
         source.write_text("selected authority\n", encoding="utf-8")
         unused_work_root = project / "missing-parent" / "work"
@@ -233,7 +233,7 @@ class RootResolutionTest(unittest.TestCase):
     def test_symlinked_checkout_and_work_roots_resolve_canonically_and_broken_links_name_target_and_repair(
         self,
     ) -> None:
-        base = Path(tempfile.mkdtemp()).resolve()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         repository = base / "repository"
         repository.mkdir()
         self.run_git(repository, "init", "-b", "main")

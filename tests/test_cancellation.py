@@ -478,7 +478,7 @@ class CancellationTest(CheckpointPackageSupport):
     def test_binding_cannot_be_reused_on_an_identical_other_board(self) -> None:
         first = self.checkpoint_fixture(local=True)
         first_preview = self.preview(first, "work-a")
-        copied = Path(tempfile.mkdtemp()).resolve() / "identical-project"
+        copied = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "identical-project"
         self.addCleanup(shutil.rmtree, copied.parent)
         shutil.copytree(first.project, copied)
         second = replace(

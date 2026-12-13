@@ -160,7 +160,7 @@ class ArchitectureDependencyTest(unittest.TestCase):
         self.assertNotIn("mcp", dependency_names(metadata["dependency-groups"]["dev"]))
 
     def test_outward_relative_import_cannot_bypass_dependency_direction(self) -> None:
-        source_root = Path(tempfile.mkdtemp()) / "src" / "pinboard"
+        source_root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "src" / "pinboard"
         module = source_root / "application" / "probe.py"
         module.parent.mkdir(parents=True)
         module.write_text("from ..adapters import sqlite\n", encoding="utf-8")
@@ -184,7 +184,7 @@ class ArchitectureDependencyTest(unittest.TestCase):
             )
 
     def test_relative_import_beyond_package_root_is_rejected(self) -> None:
-        source_root = Path(tempfile.mkdtemp()) / "src" / "pinboard"
+        source_root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "src" / "pinboard"
         module = source_root / "application" / "probe.py"
         module.parent.mkdir(parents=True)
         module.write_text("from ...adapters import sqlite\n", encoding="utf-8")

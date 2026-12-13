@@ -82,7 +82,7 @@ def _publish_to_readonly_store(
 
 class ArtifactPersistenceTest(unittest.TestCase):
     def test_persisted_state_invariant_after_publication_retains_traceback(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -107,7 +107,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
                 )
 
     def test_concurrent_reuse_is_not_attributed_to_the_losing_publisher(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         repository = ArtifactRepository(roots)
@@ -141,7 +141,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(before, store.validated_snapshot())
 
     def test_accepting_transaction_verifies_bytes_and_fresh_reload_contains_reference(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -161,7 +161,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(13, reloaded.lifecycle.project.revision)
 
     def test_latest_artifact_reference_is_selected_by_exact_kind_and_key(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -186,7 +186,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertIsNone(store.read_latest_artifact_reference(work_models.ArtifactKind.EVIDENCE, "other"))
 
     def test_revision_is_published_immutably_and_identical_retry_is_reused(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         artifact = NewArtifact(work_models.ArtifactKind.BRIEF, "attempt-a", 1, ".json", b"{}\n")
 
@@ -208,7 +208,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(b"{}\n", path.read_bytes())
 
     def test_prelink_failure_does_not_claim_an_existing_artifact(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         artifact = NewArtifact(work_models.ArtifactKind.BRIEF, "attempt-a", 1, ".json", b"{}\n")
         repository = ArtifactRepository(roots)
@@ -226,7 +226,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(b"{}\n", (roots.work_root / publication.reference.selector).read_bytes())
 
     def test_post_publication_sync_failure_reports_the_created_artifact(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -254,7 +254,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertFalse(create_immutable(path, b"result\n"))
 
     def test_reference_verification_rejects_escape_size_and_digest(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         reference = write_revision(
             roots,
@@ -270,7 +270,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
                 verify_reference(roots.work_root, changed)
 
     def test_artifact_identity_and_publication_failure_matrix_is_stable(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         invalid = (
             NewArtifact(work_models.ArtifactKind.BRIEF, "../escape", 1, ".json", b"x"),
@@ -291,7 +291,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             with self.subTest(selector=selector), self.assertRaises(ArtifactError):
                 verify_reference(roots.work_root, replace(published, selector=selector))
 
-        failing_project = Path(tempfile.mkdtemp()).resolve()
+        failing_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         failing_roots = resolve_durable_roots(failing_project)
         with (
             patch(
@@ -304,7 +304,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(ArtifactErrorCode.STORAGE_IO_ERROR, io_error.exception.code)
 
     def test_artifact_acceptance_reuses_identical_reference_without_mutation(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -323,7 +323,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(before_retry, store.validated_snapshot())
 
     def test_expected_stale_artifact_acceptance_returns_failure_and_rolls_back(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)

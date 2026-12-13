@@ -67,7 +67,7 @@ def decide(
 
 class MutationPersistenceTest(unittest.TestCase):
     def _store(self) -> SQLiteWorkStore:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -75,7 +75,7 @@ class MutationPersistenceTest(unittest.TestCase):
         return store
 
     def _store_at(self) -> tuple[SQLiteWorkStore, Path]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -83,7 +83,7 @@ class MutationPersistenceTest(unittest.TestCase):
         return store, roots.database_path
 
     def _store_pair(self) -> tuple[SQLiteWorkStore, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         first = SQLiteWorkStore(roots.database_path)
@@ -91,7 +91,7 @@ class MutationPersistenceTest(unittest.TestCase):
         return first, SQLiteWorkStore(roots.database_path)
 
     def _store_with_state(self, state: stored_state.StoredWorkState) -> SQLiteWorkStore:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -705,7 +705,7 @@ class MutationPersistenceTest(unittest.TestCase):
         )
         for action_type, payload, trigger in scenarios:
             with self.subTest(action_type=action_type.__name__, trigger=trigger):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 roots = resolve_durable_roots(project)
                 initialize_database(roots, SQLITE_NOW)
                 store = SQLiteWorkStore(roots.database_path)

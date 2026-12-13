@@ -281,7 +281,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.clock = clock
 
     def initialized_state(self, state: stored_state.StoredWorkState) -> tuple[Path, Path, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         subprocess.run(["git", "init", "-q"], cwd=project, check=True, capture_output=True)
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
@@ -293,7 +293,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self,
         state: stored_state.StoredWorkState,
     ) -> tuple[Path, Path, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         subprocess.run(["git", "init", "-q"], cwd=project, check=True, capture_output=True)
         brief_bytes = canonical_work_brief_bytes(work_a_brief(project))
         selected_reference = replace(

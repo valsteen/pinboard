@@ -29,7 +29,7 @@ def expect_work_brief_success[T](result: work_brief_models.WorkBriefResult[T]) -
 
 class GeneratedViewsTest(unittest.TestCase):
     def _state(self) -> tuple[Path, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -160,7 +160,7 @@ class GeneratedViewsTest(unittest.TestCase):
         )
 
     def test_live_v2_attempt_view_is_a_complete_rebuildable_projection(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         value = work_a_brief(project)
@@ -206,7 +206,7 @@ class GeneratedViewsTest(unittest.TestCase):
         self.assertEqual(text, path.read_text(encoding="utf-8"))
 
     def test_live_attempt_rejects_a_non_json_accepted_brief(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
 
         failure = build_attempt_brief_views(complete_sqlite_state(), ArtifactRepository(roots))

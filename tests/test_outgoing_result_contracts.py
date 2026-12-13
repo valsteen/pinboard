@@ -330,7 +330,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         recorded_again = fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, record)
         restore = roots | {"attempt_id": fixture.brief.attempt_id, "candidate": candidate}
         restored_unchanged = fixture.call_native_tool(mcp_server.CANDIDATE_RESTORE_TOOL, restore)
-        target = Path(tempfile.mkdtemp()).resolve() / "checkout"
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "checkout"
         _git(fixture.project, "clone", "-q", str(fixture.project), str(target))
         self.run_json_cli("--project-root", str(target), "init")
         elsewhere = restore | {"project_root": str(target)}
@@ -543,7 +543,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
 
     def trace_preflight_rejection(self, fixture: CheckpointFixture) -> JsonObject:
         """Resolve capture for a linked worktree whose board names an invalid item trace mode."""
-        worktree = Path(tempfile.mkdtemp()).resolve() / "trace-worktree"
+        worktree = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "trace-worktree"
         _git(fixture.project, "worktree", "add", "-q", "-b", "trace-worktree", str(worktree))
         settings = fixture.work / contributor_traces.SETTINGS_NAME
         settings.write_text(
@@ -722,7 +722,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         recorded = self.record_commissioned_review(fixture, fixture.candidate_revision, "landing-candidate-reviewer")
         reference = self.json_object(recorded["candidate_review"])
         base = fixture.brief.base_revision
-        target = Path(tempfile.mkdtemp()).resolve() / "target"
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "target"
         _git(fixture.project, "worktree", "add", "--quiet", "-b", "main", str(target), base)
         (target / "tracked.txt").write_text("candidate\n", encoding="utf-8")
         (target / "extra.txt").write_text("Not part of the reviewed candidate.\n", encoding="utf-8")

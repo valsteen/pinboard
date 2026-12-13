@@ -324,7 +324,7 @@ class DispatchTest(unittest.TestCase):
         DispatchEnvironment,
     ]:
         if project is None:
-            project = Path(tempfile.mkdtemp()).resolve()
+            project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         if not (project / ".git").exists():
             self.run_git(project, "init", "-q")
         roots = resolve_durable_roots(project) if roots is None else roots
@@ -428,7 +428,7 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(before, store.validated_snapshot())
 
     def test_direct_typed_dispatch_validates_identity_sources_review_and_prompt(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         value = replace(
             self.committed_brief(project),
             edit_boundaries=(
@@ -574,7 +574,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(4, clock.now.call_count)
 
     def test_identity_review_and_environment_failure_matrix_is_stable(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         value = self.committed_brief(project)
         path = project / "brief.json"
         path.write_bytes(canonical_work_brief_bytes(value))
@@ -608,7 +608,7 @@ class DispatchTest(unittest.TestCase):
             ),
             (
                 "checkout-mismatch",
-                {"source_checkout_root": Path(tempfile.mkdtemp()).resolve()},
+                {"source_checkout_root": Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()},
                 DispatchErrorCode.DISPATCH_CHECKOUT_MISMATCH,
             ),
         )
@@ -680,7 +680,7 @@ class DispatchTest(unittest.TestCase):
                 expect_dispatch_failure(failure, code)
 
     def test_base_mismatch_reports_each_stale_source(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         value = self.committed_brief(project)
         path = project / "brief.json"
         path.write_bytes(canonical_work_brief_bytes(value))
@@ -713,7 +713,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("environment-base", observed["environment_base_revision"])
 
     def test_needs_correction_review_remains_invalid_as_ready_dispatch_evidence(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         value = self.committed_brief(project)
         path = project / "brief.json"
         path.write_bytes(canonical_work_brief_bytes(value))
@@ -734,7 +734,7 @@ class DispatchTest(unittest.TestCase):
         expect_dispatch_failure(failure, DispatchErrorCode.DISPATCH_BRIEF_REVIEW_INVALID)
 
     def test_local_checkpoint_rejects_review_arguments(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         value = self.committed_brief(project)
         cross = value.checkpoint
         assert isinstance(cross, work_brief_models.CrossBoundaryCheckpoint)

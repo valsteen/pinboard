@@ -295,7 +295,7 @@ class ProjectExportTest(unittest.TestCase):
     def initialized_project(
         self,
     ) -> tuple[Path, Path, SQLiteWorkStore, tuple[stored_state.ArtifactReference, ...]]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         published = (

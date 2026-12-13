@@ -138,7 +138,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         self.assertEqual(committed.definition_digest, after.authority.preparation_leases[0].definition_digest)
 
     def _store(self, state: stored_state.StoredWorkState | None = None) -> tuple[SQLiteWorkStore, Path]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)

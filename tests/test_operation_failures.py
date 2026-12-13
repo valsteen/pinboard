@@ -44,7 +44,7 @@ class OperationFailureTest(unittest.TestCase):
         self,
         state: stored_state.StoredWorkState | None,
     ) -> tuple[SQLiteWorkStore, cli_commands.ResolvedRoots]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         subprocess.run(["git", "init", "-q"], cwd=project, check=True, capture_output=True)
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)

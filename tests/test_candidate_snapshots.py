@@ -236,7 +236,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         return subprocess.run(["git", *arguments], cwd=cwd, check=True, text=True, capture_output=True).stdout.strip()
 
     def repository(self) -> tuple[Path, str]:
-        root = Path(tempfile.mkdtemp()).resolve()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(root, "init", "-b", "main")
         (root / "tracked.txt").write_text("base\n", encoding="utf-8")
         self.git(root, "add", "tracked.txt")
@@ -244,7 +244,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         return root, self.git(root, "rev-parse", "HEAD")
 
     def initialized_store(self) -> SQLiteWorkStore:
-        root = Path(tempfile.mkdtemp()).resolve()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         durable = resolve_durable_roots(root)
         initialize_database(durable, SQLITE_NOW)
         store = SQLiteWorkStore(durable.database_path)
@@ -252,7 +252,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         return store
 
     def clone(self, source: Path) -> Path:
-        target = Path(tempfile.mkdtemp()).resolve()
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(target.parent, "clone", "--quiet", str(source), str(target))
         return target
 
@@ -623,7 +623,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         self.assertEqual(snapshot, decode_candidate_snapshot(encoded))
         self.assertIn("attempt-1-candidate-snapshot-", candidate_snapshot_key(snapshot))
 
-        target = Path(tempfile.mkdtemp()).resolve()
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(target.parent, "clone", "--quiet", str(source), str(target))
         restored = restore_working_tree_candidate(
             target,
@@ -812,7 +812,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         (source / "tracked.txt").write_text("candidate\n", encoding="utf-8")
 
-        target = Path(tempfile.mkdtemp()).resolve()
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(source, "worktree", "add", "--detach", str(target), base)
         self.git(target, "switch", "-c", "restore-main")
         rejected = restore_commit_candidate(
@@ -851,7 +851,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         diff = subprocess.run(
             ["git", "diff", "--binary", base, candidate, "--"], cwd=source, check=True, capture_output=True
         ).stdout
-        target = Path(tempfile.mkdtemp()).resolve()
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(source, "worktree", "add", "--detach", str(target), base)
         self.git(target, "switch", "-c", "restore-matrix")
 
@@ -916,7 +916,7 @@ class CandidateSnapshotTest(unittest.TestCase):
 
     def test_review_candidate_observation_covers_supported_candidate_shapes(self) -> None:
         store = self.initialized_store()
-        checkout = Path(tempfile.mkdtemp()).resolve()
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         attempt_id = AttemptId("work-a-1")
         root_error = RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, "unavailable")
 
@@ -1028,7 +1028,7 @@ class CandidateSnapshotTest(unittest.TestCase):
 
     def test_candidate_restore_reports_every_supported_outcome(self) -> None:
         store = self.initialized_store()
-        checkout = Path(tempfile.mkdtemp()).resolve()
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work_root = checkout
         snapshot, context, _encoded = self.snapshot_context()
         evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
@@ -1103,7 +1103,7 @@ class CandidateSnapshotTest(unittest.TestCase):
     @patch.object(lifecycle_artifacts, "_read_current_attempt_brief", return_value=object())
     def test_review_snapshot_publication_preserves_partial_effects(self, *_brief_mocks: object) -> None:
         store = self.initialized_store()
-        checkout = Path(tempfile.mkdtemp()).resolve()
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         artifacts = ArtifactRepository(resolve_durable_roots(checkout))
         command = decision_models.SubmitReviewCommand(
             action(decision_models.SubmitReviewAction, AttemptId("work-a-1")),

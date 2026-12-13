@@ -94,7 +94,7 @@ class CliTest(unittest.TestCase):
         state: stored_state.StoredWorkState | None = None,
         accepted_brief: work_brief_models.WorkBrief | None = None,
     ) -> tuple[Path, Path, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -162,7 +162,7 @@ class CliTest(unittest.TestCase):
         )
 
     def test_fresh_init_has_one_structured_json_receipt(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work = project / ".codex" / "work"
         work.parent.mkdir(exist_ok=True)
 
@@ -270,7 +270,7 @@ class CliTest(unittest.TestCase):
 
     def test_readonly_mutation_from_linked_worktree_reports_exact_shared_permission(self) -> None:
         repository, work, store = self.initialized_state(complete_sqlite_state())
-        linked = repository.parent / f"{repository.name}-linked"
+        linked = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "linked"
         self.run_git(repository, "init", "-b", "main")
         (repository / "tracked.txt").write_text("initial\n", encoding="utf-8")
         self.run_git(repository, "add", "tracked.txt")
@@ -291,10 +291,10 @@ class CliTest(unittest.TestCase):
     def test_first_init_recommends_body_after_prefix_once_when_user_setting_is_absent(self) -> None:
         for label, config_contents in (("missing-config", None), ("other-setting", 'model = "gpt-5"\n')):
             with self.subTest(label=label):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 work = project / ".codex" / "work"
                 work.parent.mkdir(exist_ok=True)
-                codex_home = Path(tempfile.mkdtemp()).resolve()
+                codex_home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 config = codex_home / "config.toml"
                 if config_contents is not None:
                     config.write_text(config_contents, encoding="utf-8")
@@ -348,10 +348,10 @@ class CliTest(unittest.TestCase):
     def test_explicit_non_codex_runtime_omits_only_codex_configuration_advice(self) -> None:
         for runtime in ("claude", "antigravity"):
             with self.subTest(runtime=runtime):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 work = project / ".codex" / "work"
                 work.parent.mkdir(exist_ok=True)
-                codex_home = Path(tempfile.mkdtemp()).resolve()
+                codex_home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
                 with patch.dict(os.environ, {"CODEX_HOME": str(codex_home), "PINBOARD_RUNTIME": runtime}):
                     result, stdout, stderr = self.run_cli(
@@ -369,14 +369,14 @@ class CliTest(unittest.TestCase):
                 self.assertTrue((work / "state.sqlite3").is_file())
 
     def test_first_init_config_recommendation_is_only_about_the_user_default(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         project_config = project / ".codex" / "config.toml"
         project_config.parent.mkdir()
         project_contents = 'model_auto_compact_token_limit_scope = "total"\n'
         project_config.write_text(project_contents, encoding="utf-8")
         work = project / ".codex" / "work"
         work.parent.mkdir(exist_ok=True)
-        codex_home = Path(tempfile.mkdtemp()).resolve()
+        codex_home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}):
             result, stdout, stderr = self.run_cli(
@@ -394,10 +394,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual(project_contents, project_config.read_text(encoding="utf-8"))
 
     def test_failed_init_does_not_print_optional_guidance(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         invalid_parent = project / "not-a-directory"
         invalid_parent.write_text("occupied", encoding="utf-8")
-        codex_home = Path(tempfile.mkdtemp()).resolve()
+        codex_home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}):
             result, stdout, stderr = self.run_cli(
@@ -423,10 +423,10 @@ class CliTest(unittest.TestCase):
             ("unreadable", None),
         ):
             with self.subTest(label=label):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 work = project / ".codex" / "work"
                 work.parent.mkdir(exist_ok=True)
-                codex_home = Path(tempfile.mkdtemp()).resolve()
+                codex_home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 config = codex_home / "config.toml"
                 if config_contents is None:
                     config.mkdir()
@@ -450,7 +450,7 @@ class CliTest(unittest.TestCase):
                 self.assertTrue((work / "state.sqlite3").is_file())
 
     def test_installed_initialization_samples_its_operation_time_once(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work = project / ".codex" / "work"
         work.parent.mkdir(exist_ok=True)
         initialized_at = datetime.now(UTC)
@@ -499,7 +499,7 @@ class CliTest(unittest.TestCase):
                 )
 
     def test_validate_uses_one_snapshot_for_authority_and_projection_diagnostics(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work = project / ".codex" / "work"
         work.parent.mkdir(exist_ok=True)
         common = ("--project-root", str(project), "--work-root", str(work))
@@ -521,7 +521,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(1, calls)
 
     def test_initialization_and_view_rebuild_read_only_declared_projection_facts(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work = project / ".codex" / "work"
         work.parent.mkdir(exist_ok=True)
         common = ("--project-root", str(project), "--work-root", str(work))
@@ -573,7 +573,7 @@ class CliTest(unittest.TestCase):
 
     def test_diagnose_reports_linked_roots_unfinished_work_recent_receipts_and_read_effects(self) -> None:
         repository, work, _store = self.initialized_state(complete_sqlite_state())
-        linked = repository.parent / f"{repository.name}-diagnostic-linked"
+        linked = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "diagnostic-linked"
         self.run_git(repository, "init", "-b", "main")
         (repository / "tracked.txt").write_text("initial\n", encoding="utf-8")
         self.run_git(repository, "add", "tracked.txt")

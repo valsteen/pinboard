@@ -207,7 +207,7 @@ fieldset input { accent-color: var(--up); }
 .name { font: 650 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .name.minor { font-weight: 400; }
 .name.beside, .title.beside { paint-order: stroke; stroke: var(--page); stroke-width: 3px; stroke-linejoin: round; }
-.leader { stroke: var(--muted); stroke-width: .8; }
+.leader { stroke: var(--muted); stroke-width: .8; pointer-events: none; }
 .title { font: 10.5px system-ui, -apple-system, sans-serif; }
 #canvas .title { fill: var(--muted); }
 #canvas .name.upstream { fill: var(--up); }
@@ -278,8 +278,8 @@ _SCRIPT = r"""</script>
 <script>
 'use strict';
 const ZOOM_MAX = 12;
-// Live tiles are sized to be read: as wide as their name and one text line tall at fit zoom.
-const LIVE_HEIGHT = 17;
+const LIVE_WIDTH = 22;
+const LIVE_HEIGHT = 12;
 
 const data = JSON.parse(document.getElementById('map-data').textContent);
 const svg = document.getElementById('canvas');
@@ -369,7 +369,7 @@ function layout(width, height, sized) {
   for (const item of data.items) {
     const delivered = item.status === 'delivered';
     const area = sized.areas.get(item.item_id);
-    const w = delivered ? 10 * Math.sqrt(area) : textWidth(item.item_id, 'name') + 10;
+    const w = delivered ? 10 * Math.sqrt(area) : LIVE_WIDTH;
     const h = delivered ? 5.6 * Math.sqrt(area) : LIVE_HEIGHT;
     sizes.set(item.item_id, {w, h});
     columns[item.column] = Math.max(columns[item.column] ?? 0, w);
@@ -394,9 +394,8 @@ function layout(width, height, sized) {
   const gap = Math.min(4, (width - left) / (3 * columns.length));
   const division = split ? 4 * gap : 0;
   const availableWidth = Math.max(1, width - left - padding - division - (columns.length - (split ? 2 : 1)) * gap);
-  // Live columns take the width their names need, up to 40 percent of the map; delivered work gets the rest.
-  const liveNeed = live.reduce((sum, value) => sum + value, 0);
-  const liveWidth = !live.length ? 0 : Math.min(liveNeed, split ? availableWidth * .4 : availableWidth);
+  // Give each live depth an equal slot with space on both sides for branching links.
+  const liveWidth = split ? Math.min(live.length * 112, availableWidth * .4) : availableWidth;
   const bounds = new Map();
   function placeColumns(demand, offset, x, budget, limit) {
     const summed = demand.reduce((sum, value) => sum + value, 0);
@@ -417,13 +416,13 @@ function layout(width, height, sized) {
   // scale is solved so the lanes fill the height, which leaves no padding inside the busy lanes.
   const floor = Math.min(26, availableHeight * .6 / lanes.length);
   const inset = Math.min(10, floor / 3);
-  // Live stacks keep their height; only delivered tiles scale, so a lane of live work does not shrink the dots.
   const tallest = (lane, pick) => Math.max(0, ...[...lane.cells.entries()].filter(([column]) => pick(column))
     .map(([, cell]) => cell.reduce((sum, id) => sum + sizes.get(id).h + 2, 0)));
   const demand = lanes.map(lane => tallest(lane, column => column < data.delivered_columns));
   const fixed = lanes.map(lane => tallest(lane, column => column >= data.delivered_columns));
-  // On a short map the live tiles give height back in step with the delivered ones.
-  const liveScale = scale => Math.min(1, scale / .9);
+  // A deep graph keeps at least half of each slot clear. Shrink both dimensions together.
+  const liveLimit = live.length ? Math.min(1, liveWidth / (2 * LIVE_WIDTH * live.length)) : 0;
+  const liveScale = scale => Math.min(liveLimit, scale / .9);
   const laneHeight = (index, scale) =>
     Math.max(floor, fixed[index] * liveScale(scale) + inset, demand[index] * scale + inset);
   const filled = scale => lanes.reduce((sum, _, index) => sum + laneHeight(index, scale), 0);
@@ -447,11 +446,9 @@ function layout(width, height, sized) {
     let y = lane.y + (lane.height - stack) / 2;
     for (const id of cell) {
       const box = bounds.get(column);
-      // A live column fits its longest name when space permits.
-      const tileWidth = delivered ? sizes.get(id).w * deliveredScale
-        : Math.min(sizes.get(id).w, box.width);
+      const tileWidth = sizes.get(id).w * (delivered ? deliveredScale : scale);
       const tileHeight = sizes.get(id).h * scale;
-      const center = delivered ? (box.width - tileWidth) / 2 : 0;
+      const center = (box.width - tileWidth) / 2;
       positions.set(id, {x: box.x + center, y, width: tileWidth, height: tileHeight});
       y += tileHeight + 2 * scale;
     }
@@ -525,7 +522,7 @@ function draw() {
     const mid = (x1 + x2) / 2;
     const path = element('path', {class: 'edge', d: ['M', x1, y1, 'C', mid, y1, mid, y2, x2, y2].join(' ')});
     edgeGroup.append(path);
-    edges.push({child, parent, path});
+    edges.push({child, parent, path, x1, y1, x2, y2});
   }
   world.append(edgeGroup);
 
@@ -563,9 +560,10 @@ function draw() {
   } else {
     const basis = lens.value === 'documents' ? 'documents and their bytes' :
       lens.value === 'iterations' ? 'lease generations' : 'documents, their bytes and lease generations';
-    legend.append('Tile area follows each item\u2019s share of recorded effort: ' + basis + '. The ' + named +
-      ' delivered items named in bold hold at least half of it. ');
+    legend.append('Delivered tile area reflects recorded effort from ' + basis + '. The top ' + named +
+      ' account for at least half (bold where space permits). ');
   }
+  if (deliveredCount < data.items.length) legend.append('Live tiles have equal size. Color shows status. ');
   if (data.items.some(item => item.without_attempts)) legend.append('Dashed tiles have no recorded attempts. ');
   legend.append('Hover or focus to trace ');
   legend.append(Object.assign(document.createElement('span'), {className: 'up', textContent: 'built on'}), ' and ');
@@ -690,6 +688,31 @@ function traced() {
   };
 }
 
+function overlaps(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+function span(x1, y1, x2, y2) {
+  return {x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2)};
+}
+
+// Each dependency curve is monotone in both axes. Check its full bounds first, then short
+// sections of the midpoint cubic so names can still sit between branches.
+function crossesEdge(rect, {x1, y1, x2, y2}) {
+  const {k, x, y} = view;
+  let px = x1 * k + x, py = y1 * k + y;
+  if (!overlaps(rect, span(px, py, x2 * k + x, y2 * k + y))) return false;
+  for (let step = 1; step <= 16; step++) {
+    const t = step / 16;
+    const nx = (x1 + (x2 - x1) * t * (1.5 - 1.5 * t + t * t)) * k + x;
+    const ny = (y1 + (y2 - y1) * t * t * (3 - 2 * t)) * k + y;
+    if (overlaps(rect, span(px, py, nx, ny))) return true;
+    px = nx;
+    py = ny;
+  }
+  return false;
+}
+
 function drawOverlay() {
   if (!scene) return;
   const {k, x: tx, y: ty} = view;
@@ -698,9 +721,7 @@ function drawOverlay() {
   const {active, upstream, downstream} = traced();
   overlay.replaceChildren();
 
-  // Item names. A tile is named inside when the whole name fits; otherwise beside it, where no
-  // other tile or name is in the way. Candidates are placed in priority order, so zooming in frees
-  // room for more names and the fit view keeps the live items and the landmarks only.
+  // Try the full ID inside first, then beside the tile where it clears other names, tiles and links.
   const boxes = [];
   for (const item of data.items) {
     const box = positions.get(item.item_id);
@@ -716,10 +737,13 @@ function drawOverlay() {
     : (items.get(id).status !== 'delivered' ? 0 : landmarks.has(id) ? 1 : 2);
   wanted.sort((a, b) => rank(a.id) - rank(b.id) || shares.get(b.id) - shares.get(a.id) || (a.id < b.id ? -1 : 1));
   const taken = [];
-  const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-  const free = (rect, self) => rect.x >= left + 2 && rect.x + rect.w <= width - 2 &&
-    rect.y >= top + 1 && rect.y + rect.h <= height - 1 &&
-    !taken.some(other => hit(rect, other)) && !boxes.some(box => box.id !== self && hit(rect, box));
+  const routes = edges.filter(edge => !edge.path.classList.contains('inactive'));
+  function free(rect, self) {
+    if (rect.x < left + 2 || rect.x + rect.w > width - 2 || rect.y < top + 1 || rect.y + rect.h > height - 1) return false;
+    if (taken.some(other => overlaps(rect, other)) || boxes.some(box => box.id !== self && overlaps(rect, box))) return false;
+    const clearance = {x: rect.x - 3, y: rect.y - 3, w: rect.w + 6, h: rect.h + 6};
+    return !routes.some(route => crossesEdge(clearance, route));
+  }
   const names = element('g', {'aria-hidden': 'true'});
   function write(text, className, x, y, item) {
     const tone = item.item_id === active ? '' : upstream.has(item.item_id) ? ' upstream' :
@@ -754,16 +778,27 @@ function drawOverlay() {
     for (const shift of [-12, 12, -24, 24, -36, 36]) {
       spots.push({x: right + 9, y: mid - 6 + shift, leader: true}, {x: box.x - 9 - nameWidth, y: mid - 6 + shift, leader: true});
     }
-    const spot = spots.find(candidate => free({...candidate, w: nameWidth, h: 12}, box.id));
+    let spot;
+    for (const candidate of spots) {
+      if (!free({...candidate, w: nameWidth, h: 12}, box.id)) continue;
+      if (!candidate.leader) {
+        spot = candidate;
+        break;
+      }
+      // Check the route to a distant name too, so its leader cannot run through another tile.
+      const x1 = Math.min(candidate.x + nameWidth, Math.max(candidate.x, box.x + box.w / 2));
+      const y1 = Math.min(candidate.y + 11, Math.max(candidate.y + 1, mid));
+      const x2 = Math.min(right, Math.max(box.x, x1));
+      const y2 = Math.min(box.y + box.h, Math.max(box.y, y1));
+      const route = span(x1, y1, x2, y2);
+      if (!free(route, box.id)) continue;
+      taken.push(route);
+      names.append(element('line', {class: 'leader', x1, y1, x2, y2}));
+      spot = candidate;
+      break;
+    }
     if (!spot) continue;
     taken.push({x: spot.x - 2, y: spot.y, w: nameWidth + 4, h: 12});
-    if (spot.leader) {
-      // A name that could not sit against its tile is tied to it by a short line.
-      const nearX = Math.min(spot.x + nameWidth, Math.max(spot.x, box.x + box.w / 2));
-      const nearY = spot.y + 6 < box.y ? spot.y + 11 : spot.y + 6 > box.y + box.h ? spot.y + 1 : spot.y + 6;
-      names.append(element('line', {class: 'leader', x1: nearX, y1: nearY,
-        x2: Math.min(right, Math.max(box.x, nearX)), y2: Math.min(box.y + box.h, Math.max(box.y, nearY))}));
-    }
     write(box.id, 'name beside', spot.x, spot.y + 6, item);
     if (k < 2.5 || spot.side !== 'right') continue;
     for (const limit of [72, 44, 26]) {

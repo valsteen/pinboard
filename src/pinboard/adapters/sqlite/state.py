@@ -722,11 +722,19 @@ def _validate_brief_lineage(
     derivation_by_brief = _validate_brief_derivations(lifecycle, receipts, error_code)
     for binding in lifecycle.brief_review_bindings:
         match binding.binding_kind:
-            case work_models.BriefReviewBindingKind.DIRECT | work_models.BriefReviewBindingKind.MIGRATED_CORRECTION:
+            case work_models.BriefReviewBindingKind.DIRECT:
                 if binding.brief_artifact_ref_id != binding.reviewed_brief_artifact_ref_id:
                     raise StorageError(
                         error_code,
                         f"Brief review binding ({binding.binding_kind.value}) for artifact {int(binding.brief_artifact_ref_id)} must review the same brief artifact.",
+                    )
+            case work_models.BriefReviewBindingKind.MIGRATED_CORRECTION:
+                if binding.brief_artifact_ref_id != binding.reviewed_brief_artifact_ref_id and not _derivation_reaches(
+                    derivation_by_brief, binding
+                ):
+                    raise StorageError(
+                        error_code,
+                        f"Migrated correction brief review binding for artifact {int(binding.brief_artifact_ref_id)} does not reach reviewed brief {int(binding.reviewed_brief_artifact_ref_id)} through brief_derivations.",
                     )
             case work_models.BriefReviewBindingKind.CARRIED:
                 if binding.brief_artifact_ref_id == binding.reviewed_brief_artifact_ref_id:

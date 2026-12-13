@@ -243,6 +243,7 @@ def project_decision_snapshot(state: stored_state.StoredWorkState, now: datetime
                 pending_decision_batch=None,
                 current_amendment_ids=(),
                 checkpoint_requires_rebind=False,
+                requires_brief_review=False,
             )
             for attempt in state.lifecycle.attempts
         ),

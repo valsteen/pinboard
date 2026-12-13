@@ -86,7 +86,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                         continue
                     self.assertEqual(0, code, preview)
                     self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-                    for _step in range(9):
+                    for _step in range(10):
                         next_step = self.run_json_cli(*fixture.common, "migrate-schema")
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(next_step["plan_id"]))
                     after = SQLiteWorkStore(path).validated_snapshot()
@@ -121,37 +121,10 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         contents = {value.artifact_ref_id: artifacts.read(value) for value in before.artifact_references}
         path = fixture.work / "state.sqlite3"
         StorageMigrationTests().downgrade_v8(path)
-        preview = schema_procedure.preview_schema(path)
-        assert isinstance(preview, schema_procedure.PlannedSchema), preview
-        applied = schema_procedure.apply_schema(path, preview.plan_id)
-        self.assertIsInstance(applied, schema_procedure.AppliedSchema, applied)
-        dependencies = schema_procedure.preview_schema(path)
-        assert isinstance(dependencies, schema_procedure.PlannedSchema), dependencies
-        self.assertIsInstance(schema_procedure.apply_schema(path, dependencies.plan_id), schema_procedure.AppliedSchema)
-        decisions = schema_procedure.preview_schema(path)
-        assert isinstance(decisions, schema_procedure.PlannedSchema), decisions
-        self.assertIsInstance(schema_procedure.apply_schema(path, decisions.plan_id), schema_procedure.AppliedSchema)
-        membership = schema_procedure.preview_schema(path)
-        assert isinstance(membership, schema_procedure.PlannedSchema), membership
-        self.assertIsInstance(schema_procedure.apply_schema(path, membership.plan_id), schema_procedure.AppliedSchema)
-        unblockers = schema_procedure.preview_schema(path)
-        assert isinstance(unblockers, schema_procedure.PlannedSchema), unblockers
-        self.assertIsInstance(schema_procedure.apply_schema(path, unblockers.plan_id), schema_procedure.AppliedSchema)
-        amendments = schema_procedure.preview_schema(path)
-        assert isinstance(amendments, schema_procedure.PlannedSchema), amendments
-        self.assertIsInstance(schema_procedure.apply_schema(path, amendments.plan_id), schema_procedure.AppliedSchema)
-        holds = schema_procedure.preview_schema(path)
-        assert isinstance(holds, schema_procedure.PlannedSchema), holds
-        self.assertIsInstance(schema_procedure.apply_schema(path, holds.plan_id), schema_procedure.AppliedSchema)
-        lifetime = schema_procedure.preview_schema(path)
-        assert isinstance(lifetime, schema_procedure.PlannedSchema), lifetime
-        self.assertIsInstance(schema_procedure.apply_schema(path, lifetime.plan_id), schema_procedure.AppliedSchema)
-        behavioral = schema_procedure.preview_schema(path)
-        assert isinstance(behavioral, schema_procedure.PlannedSchema), behavioral
-        self.assertIsInstance(schema_procedure.apply_schema(path, behavioral.plan_id), schema_procedure.AppliedSchema)
-        progression = schema_procedure.preview_schema(path)
-        assert isinstance(progression, schema_procedure.PlannedSchema)
-        self.assertIsInstance(schema_procedure.apply_schema(path, progression.plan_id), schema_procedure.AppliedSchema)
+        for _step in range(11):
+            step = schema_procedure.preview_schema(path)
+            assert isinstance(step, schema_procedure.PlannedSchema), step
+            self.assertIsInstance(schema_procedure.apply_schema(path, step.plan_id), schema_procedure.AppliedSchema)
         after = SQLiteWorkStore(path).validated_snapshot()
         shared = next(
             value for value in after.artifact_references if value.artifact_ref_id == accepted.reference.artifact_ref_id

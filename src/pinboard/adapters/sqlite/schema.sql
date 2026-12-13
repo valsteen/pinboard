@@ -1,10 +1,10 @@
--- SQLite authority schema version 18.
+-- SQLite authority schema version 19.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE project_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     application TEXT NOT NULL CHECK (application = 'pinboard'),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 18),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 19),
     revision INTEGER NOT NULL CHECK (revision >= 0),
     host_epoch INTEGER NOT NULL CHECK (host_epoch >= 1),
     created_at TEXT NOT NULL,
@@ -318,8 +318,50 @@ WHERE outcome_schema = 'checkpoint-acceptance/v2';
 CREATE INDEX review_basis_history_by_subject
 ON transition_history(subject_id, (action_kind = 'resume'), history_id)
 WHERE action_kind IN ('submit-review', 'return-for-correction', 'rebind-attempt',
-                      'accept-review-and-continue', 'accept-checkpoint')
+                      'accept-review-and-continue', 'accept-checkpoint', 'refresh-base')
     OR (action_kind = 'resume' AND input_schema != 'pinboard-same-brief-resume/v1');
+
+CREATE TABLE brief_derivations (
+    brief_artifact_ref_id INTEGER PRIMARY KEY,
+    brief_artifact_kind TEXT NOT NULL CHECK (brief_artifact_kind = 'brief'),
+    parent_brief_artifact_ref_id INTEGER NOT NULL,
+    parent_brief_artifact_kind TEXT NOT NULL CHECK (parent_brief_artifact_kind = 'brief'),
+    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+    history_id INTEGER NOT NULL UNIQUE REFERENCES transition_history(history_id),
+    FOREIGN KEY (brief_artifact_ref_id, brief_artifact_kind)
+        REFERENCES artifact_refs(artifact_ref_id, kind),
+    FOREIGN KEY (parent_brief_artifact_ref_id, parent_brief_artifact_kind)
+        REFERENCES artifact_refs(artifact_ref_id, kind),
+    CHECK (brief_artifact_ref_id <> parent_brief_artifact_ref_id)
+) STRICT;
+
+CREATE INDEX brief_derivations_by_attempt
+ON brief_derivations(attempt_id, brief_artifact_ref_id);
+
+CREATE TABLE brief_review_bindings (
+    brief_artifact_ref_id INTEGER PRIMARY KEY,
+    brief_artifact_kind TEXT NOT NULL CHECK (brief_artifact_kind = 'brief'),
+    attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+    review_artifact_ref_id INTEGER NOT NULL,
+    review_artifact_kind TEXT NOT NULL CHECK (review_artifact_kind = 'evidence'),
+    reviewed_brief_artifact_ref_id INTEGER NOT NULL,
+    reviewed_brief_artifact_kind TEXT NOT NULL CHECK (reviewed_brief_artifact_kind = 'brief'),
+    binding_kind TEXT NOT NULL CHECK (binding_kind IN ('direct', 'carried', 'migrated-correction')),
+    FOREIGN KEY (brief_artifact_ref_id, brief_artifact_kind)
+        REFERENCES artifact_refs(artifact_ref_id, kind),
+    FOREIGN KEY (review_artifact_ref_id, review_artifact_kind)
+        REFERENCES artifact_refs(artifact_ref_id, kind),
+    FOREIGN KEY (reviewed_brief_artifact_ref_id, reviewed_brief_artifact_kind)
+        REFERENCES artifact_refs(artifact_ref_id, kind),
+    CHECK (
+        (binding_kind = 'direct' AND brief_artifact_ref_id = reviewed_brief_artifact_ref_id)
+        OR (binding_kind = 'carried' AND brief_artifact_ref_id <> reviewed_brief_artifact_ref_id)
+        OR (binding_kind = 'migrated-correction')
+    )
+) STRICT;
+
+CREATE INDEX brief_review_bindings_by_attempt
+ON brief_review_bindings(attempt_id, brief_artifact_ref_id);
 
 CREATE TABLE attempt_amendments (
     history_id INTEGER PRIMARY KEY REFERENCES transition_history(history_id),

@@ -36,6 +36,7 @@ from pinboard.adapters.sqlite.authority import (
     write_attempt_authority,
     write_preparation_authority,
 )
+from pinboard.adapters.sqlite.brief_lineage import insert_brief_derivation, upsert_brief_review_binding
 from pinboard.adapters.sqlite.database import (
     decode_row,
     open_database,
@@ -662,16 +663,40 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
             insert_supersessions(connection, mutation.receipt.history_id, change.supersessions)
-        case decision_models.RefreshBaseChange(authority_change=authority):
+        case decision_models.RefreshBaseChange(authority_change=authority, carried_brief_review=carried_binding):
             assert refreshed_brief_id is not None
+            prior_attempt = facts.attempt(change.attempt)
             if (failure := advance_item_revision(change.work_item_id)) is not None:
                 return failure
             if (
-                failure := refresh_base_attempt(
-                    connection, facts.attempt(change.attempt), change, refreshed_brief_id, revision, now
-                )
+                failure := refresh_base_attempt(connection, prior_attempt, change, refreshed_brief_id, revision, now)
             ) is not None:
                 return failure
+            insert_brief_derivation(
+                connection,
+                work_models.BriefDerivation(
+                    refreshed_brief_id,
+                    prior_attempt.brief_artifact_ref_id,
+                    change.attempt,
+                    mutation.receipt.history_id,
+                ),
+            )
+            if carried_binding is not None:
+                carried_kind = (
+                    work_models.BriefReviewBindingKind.MIGRATED_CORRECTION
+                    if carried_binding.binding_kind == work_models.BriefReviewBindingKind.MIGRATED_CORRECTION
+                    else work_models.BriefReviewBindingKind.CARRIED
+                )
+                upsert_brief_review_binding(
+                    connection,
+                    work_models.BriefReviewBinding(
+                        refreshed_brief_id,
+                        change.attempt,
+                        carried_binding.review_artifact_ref_id,
+                        carried_binding.reviewed_brief_artifact_ref_id,
+                        carried_kind,
+                    ),
+                )
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
         case decision_models.ResumeAttemptChange(

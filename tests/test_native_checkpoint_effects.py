@@ -84,8 +84,6 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         for condition in ("missing", "malformed", "stale", "wrong-owner", "original"):
             with self.subTest(condition=condition):
                 fixture = self.checkpoint_fixture(review_condition=condition)
-                action = self.project_action(fixture, "accept-checkpoint:work-a-1")
-                payload = self.json_object(json.loads(fixture.payload.read_bytes()))
                 before = fixture.store.validated_snapshot()
                 files = {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
                 original_read = Path.read_bytes
@@ -95,6 +93,20 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
                         raise AssertionError("Unready brief review reached implementation evidence reads.")
                     return original_read(path)  # noqa: B023 - used synchronously inside this subtest
 
+                if condition == "missing":
+                    with patch.object(Path, "read_bytes", forbid_evidence):
+                        withheld = self.actions_result(
+                            fixture,
+                            {"role": "project", "action_id": {"kind": "accept-checkpoint", "subject": "work-a-1"}},
+                        )
+                    self.assertEqual(
+                        ("rejected", "ACTION_NOT_AVAILABLE", False, []),
+                        (withheld["status"], withheld["code"], withheld["state_changed"], withheld["changed_surfaces"]),
+                    )
+                    self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                    continue
+                action = self.project_action(fixture, "accept-checkpoint:work-a-1")
+                payload = self.json_object(json.loads(fixture.payload.read_bytes()))
                 with patch.object(Path, "read_bytes", forbid_evidence):
                     failure = self.transition_result(fixture, action, payload)
                 self.assertEqual(

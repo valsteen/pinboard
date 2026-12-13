@@ -1093,6 +1093,7 @@ class RefreshBaseChange:
     prior_candidate_review_ref_id: ArtifactRefId
     candidate_observed_at: datetime
     authority_change: AttemptAuthorityChange | None
+    carried_brief_review: work_models.BriefReviewBinding | None
 
 
 @dataclass(frozen=True, slots=True)

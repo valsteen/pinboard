@@ -1410,3 +1410,88 @@ def decode_attempt_brief(
     if observed != expected:
         return _invalid(f"Live attempt '{attempt.attempt_id}' brief identity does not match SQLite.")
     return brief
+
+
+def decode_bound_work_brief_review(
+    review_bytes: bytes,
+    binding_kind: work_models.BriefReviewBindingKind,
+) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBriefReview]:
+    """Decode the WorkBriefReview carried by a direct, carried, or migrated-correction binding."""
+    match binding_kind:
+        case work_models.BriefReviewBindingKind.DIRECT | work_models.BriefReviewBindingKind.CARRIED:
+            return decode_canonical_work_brief_review(review_bytes)
+        case work_models.BriefReviewBindingKind.MIGRATED_CORRECTION:
+            try:
+                envelope = msgspec.json.decode(review_bytes, type=dict[str, msgspec.Raw])
+                raw_schema = envelope.get("schema")
+                schema = None if raw_schema is None else msgspec.json.decode(raw_schema, type=str)
+            except msgspec.DecodeError as error:
+                return work_brief_models.WorkBriefFailure(
+                    work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
+                    f"Cannot decode migrated correction review: {error}",
+                )
+            if schema == "pinboard-correction-source-review/v1":
+                try:
+                    review = msgspec.json.decode(
+                        review_bytes, type=work_brief_models.CorrectionSourceReview, strict=True
+                    )
+                except (msgspec.DecodeError, ValueError) as error:
+                    return work_brief_models.WorkBriefFailure(
+                        work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
+                        f"Cannot decode migrated correction source review: {error}",
+                    )
+                return review.contract_review
+            if schema == "pinboard-current-correction-source-review/v1":
+                try:
+                    current = msgspec.json.decode(
+                        review_bytes, type=work_brief_models.CurrentCorrectionReview, strict=True
+                    )
+                except (msgspec.DecodeError, ValueError) as error:
+                    return work_brief_models.WorkBriefFailure(
+                        work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
+                        f"Cannot decode migrated current correction review: {error}",
+                    )
+                if isinstance(current, work_brief_models.CurrentCrossBoundaryCorrectionReview):
+                    return current.source_review.contract_review
+            return work_brief_models.WorkBriefFailure(
+                work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
+                "Migrated correction binding does not reference a cross-boundary correction review.",
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def validate_bound_work_brief_review(
+    review: work_brief_models.WorkBriefReview,
+    brief: work_brief_models.WorkBrief
+    | work_brief_models.CompatibilityWorkBriefV4
+    | work_brief_compatibility_models.HistoricalWorkBriefV3,
+    reviewed_brief: work_brief_models.WorkBrief
+    | work_brief_models.CompatibilityWorkBriefV4
+    | work_brief_compatibility_models.HistoricalWorkBriefV3,
+) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
+    """Validate a bound WorkBriefReview against its reviewed_brief and require checkpoint/authority equivalence."""
+    if (failure := validate_work_brief_review(review, reviewed_brief)) is not None:
+        return failure
+    if brief == reviewed_brief:
+        return None
+    if not isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint) or not isinstance(
+        reviewed_brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint
+    ):
+        return work_brief_models.WorkBriefFailure(
+            work_brief_models.WorkBriefErrorCode.REVIEW_STALE,
+            "Carried brief review requires cross-boundary checkpoints on both briefs.",
+        )
+    if (
+        hashlib.sha256(canonical_checkpoint_bytes(brief.checkpoint)).hexdigest()
+        != hashlib.sha256(canonical_checkpoint_bytes(reviewed_brief.checkpoint)).hexdigest()
+        or hashlib.sha256(canonical_reviewed_authority_set_bytes(brief.checkpoint.reviewed_authorities)).hexdigest()
+        != hashlib.sha256(
+            canonical_reviewed_authority_set_bytes(reviewed_brief.checkpoint.reviewed_authorities)
+        ).hexdigest()
+    ):
+        return work_brief_models.WorkBriefFailure(
+            work_brief_models.WorkBriefErrorCode.REVIEW_STALE,
+            "Carried brief review no longer matches the refreshed brief's checkpoint or reviewed authorities.",
+        )
+    return None

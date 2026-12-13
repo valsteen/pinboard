@@ -393,26 +393,31 @@ def _review_attempt_actions(
     ]
     if current:
         record = context.attempt_record
+        review_ready = record is None or not record.requires_brief_review or context.brief_review_bound
         if record is not None and record.protected_candidate_revision is not None:
-            actions.extend(
-                (
-                    _attempt_action(
-                        decision_models.ReviewCandidateAction,
-                        context,
-                        factory,
-                        f"Read candidate-review instructions for {item}",
-                    ),
+            actions.append(
+                _attempt_action(
+                    decision_models.ReviewCandidateAction,
+                    context,
+                    factory,
+                    f"Read candidate-review instructions for {item}",
+                )
+            )
+            if review_ready:
+                actions.append(
                     _attempt_action(
                         decision_models.RefreshBaseAction,
                         context,
                         factory,
                         f"Refresh base revision and candidate for {item}",
-                    ),
+                    )
+                )
+        if review_ready:
+            actions.append(
+                _attempt_action(
+                    decision_models.AcceptCheckpointAction, context, factory, f"Accept a checkpoint for {item}"
                 )
             )
-        actions.append(
-            _attempt_action(decision_models.AcceptCheckpointAction, context, factory, f"Accept a checkpoint for {item}")
-        )
         if record is not None and record.state == work_models.AttemptState.REVIEW:
             actions.append(
                 _attempt_action(
@@ -506,19 +511,21 @@ def _project_attempt_context(
             assert_never(unreachable)
     definition = snapshot.definition(item.work_item_id)
     replacement = snapshot.current_replacement(item.work_item_id)
+    attempt_record = snapshot.attempt(item.attempt)
     return work_models.ProjectAttemptActionContext(
         item.work_item_id,
         _subject_revision(snapshot, item.work_item_id),
         item_state,
         item.attempt,
         _subject_revision(snapshot, item.attempt),
-        snapshot.attempt(item.attempt),
+        attempt_record,
         None if definition is None else definition.revision,
         None if definition is None else definition.digest,
         snapshot.unsatisfied_dependencies(item.depends_on),
         revision_available,
         None if replacement is None else replacement.relation_revision,
         _replacement_resolved(snapshot, item.work_item_id),
+        brief_review_bound=True if attempt_record is None else snapshot.attempt_brief_review_ready(attempt_record),
     )
 
 
@@ -1275,7 +1282,6 @@ def _complete(
             ) or (
                 attempt is not None
                 and attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.PAUSED}
-                and isinstance(value.accounting, work_models.ContinuingWorkAccounting)
             )
             if (
                 tuple(row.history_id for row in value.packages) != snapshot.checkpoint_history_ids
@@ -1878,6 +1884,15 @@ def _refresh_base(
             "Base refresh requires an exact current protected candidate.",
             None,
         )
+    carried_brief_review = (
+        None if attempt.brief_artifact_ref_id is None else snapshot.brief_review_binding(attempt.brief_artifact_ref_id)
+    )
+    if attempt.requires_brief_review and carried_brief_review is None:
+        return DecisionFailure(
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            "Base refresh requires an accepted ready brief review binding for this cross-boundary brief.",
+            None,
+        )
     authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
     if len(authorities) > 1:
         return DecisionFailure(
@@ -1906,6 +1921,7 @@ def _refresh_base(
             value.prior_candidate_review_ref_id,
             now,
             authority_change,
+            carried_brief_review,
         ),
         work_item_id=item.work_item_id,
         outcome=None,
@@ -2116,6 +2132,13 @@ def _accept_checkpoint(
         )
     if (failure := validate_checkpoint_candidate(snapshot, command)) is not None:
         return failure
+    attempt = snapshot.attempt(attempt_id)
+    if attempt is not None and not snapshot.attempt_brief_review_ready(attempt):
+        return DecisionFailure(
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            "Checkpoint acceptance requires the exact ready brief review.",
+            None,
+        )
     authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
     if len(authorities) != 1:
         return DecisionFailure(

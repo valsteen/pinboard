@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 import msgspec
 
+from pinboard.adapters.sqlite.brief_lineage import read_brief_derivation_chain
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
@@ -75,11 +76,14 @@ def read_decision_batches(
 def read_landing_decisions(
     connection: sqlite3.Connection, attempt: query_models.NonterminalAttemptContextFacts
 ) -> landing_decisions.LandingDecisionBasis | None:
+    chain = read_brief_derivation_chain(connection, attempt.brief_artifact_ref_id)
+    root_brief_ref_id = chain[-1]
     bounds_row = connection.execute(
-        """SELECT artifact_refs.accepted_revision, attempts.subject_revision
-           FROM attempts JOIN artifact_refs ON artifact_refs.artifact_ref_id = attempts.brief_artifact_ref_id
+        """SELECT root_ref.accepted_revision, attempts.subject_revision
+           FROM attempts
+           JOIN artifact_refs AS root_ref ON root_ref.artifact_ref_id = ?
            WHERE attempts.attempt_id = ? AND attempts.subject_revision = ? AND attempts.brief_artifact_ref_id = ?""",
-        (attempt.attempt_id, attempt.subject_revision, attempt.brief_artifact_ref_id),
+        (root_brief_ref_id, attempt.attempt_id, attempt.subject_revision, attempt.brief_artifact_ref_id),
     ).fetchone()
     if bounds_row is None:
         return None
@@ -103,7 +107,7 @@ def read_landing_decisions(
     try:
         resumes = landing_decisions.select_bound_resolutions(
             (stored_receipt_from_row(decode_row(row, TransitionHistoryRow)) for row in rows),
-            attempt.brief_artifact_ref_id,
+            frozenset(chain),
         )
         pauses = read_history_receipts_by_ids(
             connection, tuple(HistoryId(resolution.pause_history_id) for _, resolution in resumes)

@@ -1245,9 +1245,7 @@ def review_for_landing(
         artifacts,
         attempt,
         brief,
-        context.continued_submission
-        if isinstance(work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition)
-        else None,
+        context.continued_submission,
         candidate=ready.candidate,
         result_sha256=ready.result_sha256,
         review_sha256=ready.review_sha256,
@@ -1562,6 +1560,8 @@ def _briefs_substantively_equivalent(
                         prior_cp.architecture_impact,
                         prior_cp.deferrals,
                         prior_cp.contracts,
+                        prior_cp.coverage,
+                        prior_cp.reviewed_authorities,
                         prior_cp.verification,
                         prior_cp.lifecycle_partition,
                     ) == (
@@ -1574,6 +1574,8 @@ def _briefs_substantively_equivalent(
                         current_cp.architecture_impact,
                         current_cp.deferrals,
                         current_cp.contracts,
+                        current_cp.coverage,
+                        current_cp.reviewed_authorities,
                         current_cp.verification,
                         current_cp.lifecycle_partition,
                     )

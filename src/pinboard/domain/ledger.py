@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from pinboard.domain import work_models
-from pinboard.domain.identifiers import AttemptId, HistoryId, LeaseId, ProposalId, WorkItemId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, LeaseId, ProposalId, WorkItemId
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +27,8 @@ class LedgerSnapshot:
     checkpoint_history_ids: tuple[HistoryId, ...] = ()
     planned_replacements: tuple[work_models.PlannedReplacement, ...] = ()
     replacement_dispositions: tuple[work_models.ReplacementDisposition, ...] = ()
+    brief_derivations: tuple[work_models.BriefDerivation, ...] = ()
+    brief_review_bindings: tuple[work_models.BriefReviewBinding, ...] = ()
 
     @property
     def unsatisfied_dependency_ids(self) -> frozenset[WorkItemId]:
@@ -169,3 +171,35 @@ class LedgerSnapshot:
         ):
             return item.unblocker
         return None
+
+    def brief_derivation(self, brief_artifact_ref_id: ArtifactRefId) -> work_models.BriefDerivation | None:
+        return next(
+            (value for value in self.brief_derivations if value.brief_artifact_ref_id == brief_artifact_ref_id),
+            None,
+        )
+
+    def brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
+        """Return brief_artifact_ref_id followed by its refresh-base ancestors, newest first."""
+        parents = {value.brief_artifact_ref_id: value.parent_brief_artifact_ref_id for value in self.brief_derivations}
+        chain: list[ArtifactRefId] = []
+        seen: set[ArtifactRefId] = set()
+        current: ArtifactRefId | None = brief_artifact_ref_id
+        while current is not None and current not in seen:
+            seen.add(current)
+            chain.append(current)
+            current = parents.get(current)
+        return tuple(chain)
+
+    def brief_review_binding(self, brief_artifact_ref_id: ArtifactRefId) -> work_models.BriefReviewBinding | None:
+        return next(
+            (value for value in self.brief_review_bindings if value.brief_artifact_ref_id == brief_artifact_ref_id),
+            None,
+        )
+
+    def attempt_brief_review_ready(self, attempt: work_models.AttemptRecord) -> bool:
+        """Whether this attempt satisfies its current brief's cross-boundary brief-review requirement."""
+        if not attempt.requires_brief_review:
+            return True
+        if attempt.brief_artifact_ref_id is None:
+            return False
+        return self.brief_review_binding(attempt.brief_artifact_ref_id) is not None

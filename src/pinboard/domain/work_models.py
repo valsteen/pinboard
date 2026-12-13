@@ -860,6 +860,29 @@ class ProposalRecord:
     freshness: tuple[str, ...] = ()
 
 
+class BriefReviewBindingKind(Enum):
+    DIRECT = "direct"
+    CARRIED = "carried"
+    MIGRATED_CORRECTION = "migrated-correction"
+
+
+@dataclass(frozen=True, slots=True)
+class BriefDerivation:
+    brief_artifact_ref_id: ArtifactRefId
+    parent_brief_artifact_ref_id: ArtifactRefId
+    attempt_id: AttemptId
+    history_id: HistoryId
+
+
+@dataclass(frozen=True, slots=True)
+class BriefReviewBinding:
+    brief_artifact_ref_id: ArtifactRefId
+    attempt_id: AttemptId
+    review_artifact_ref_id: ArtifactRefId
+    reviewed_brief_artifact_ref_id: ArtifactRefId
+    binding_kind: BriefReviewBindingKind
+
+
 @dataclass(frozen=True, slots=True)
 class AttemptRecord:
     attempt: AttemptId
@@ -873,6 +896,7 @@ class AttemptRecord:
     pending_decision_batch: PendingDecisionBatch | None = field(kw_only=True)
     current_amendment_ids: tuple[HistoryId, ...] = field(kw_only=True)
     checkpoint_requires_rebind: bool = field(kw_only=True)
+    requires_brief_review: bool = field(kw_only=True)
     """The human reason recorded by the latest pause, or its rebind carry-forward, while the attempt is paused."""
 
 
@@ -890,6 +914,7 @@ class ProjectAttemptActionContext:
     revision_available: bool
     current_replacement_revision: int | None
     replacement_resolved: bool
+    brief_review_bound: bool = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)

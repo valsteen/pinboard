@@ -17,6 +17,7 @@ import msgspec
 
 from pinboard.adapters.sqlite.amendments import read_all_amendments, read_attempt_amendments
 from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
+from pinboard.adapters.sqlite.brief_lineage import read_all_brief_derivations, read_all_brief_review_bindings
 from pinboard.adapters.sqlite.database import (
     decode_row,
     require_one_changed_row,
@@ -1244,6 +1245,8 @@ def read_lifecycle(
         ),
         amendments=read_all_amendments(connection),
         released_holds=read_all_released_holds(connection),
+        brief_derivations=read_all_brief_derivations(connection),
+        brief_review_bindings=read_all_brief_review_bindings(connection),
     )
 
 

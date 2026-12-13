@@ -97,7 +97,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_reviewed_authority_validation_returns_exact_expected_failures(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         brief = work_a_brief(project)
         checkpoint = brief.checkpoint
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
@@ -440,7 +440,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
             self.assertIsInstance(decode_canonical_historical_work_brief(invalid), work_brief_models.WorkBriefFailure)
 
     def test_definition_agreement_requires_complete_ids_and_permitted_checkout_and_deferral(self) -> None:
-        brief = work_a_brief(Path(tempfile.mkdtemp()).resolve())
+        brief = work_a_brief(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         checkpoint = brief.checkpoint
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         definition, _digest = test_definition(WorkItemId("work-a"))
@@ -907,7 +907,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
     def test_activation_and_resume_reject_mismatched_typed_brief_identity(self) -> None:
         for name in ("activate", "resume"):
             with self.subTest(name=name):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 roots = resolve_durable_roots(project)
                 if name == "activate":
                     value = work_c_brief()

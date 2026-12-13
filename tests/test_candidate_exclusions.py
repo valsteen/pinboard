@@ -129,7 +129,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                     candidate_evidence.observe_candidate_lineage(fixture.project, evidence),
                 )
                 self.git(fixture.project, "reset", "--hard", "HEAD")
-                target = Path(tempfile.mkdtemp()).resolve()
+                target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 self.git(target, "clone", "--quiet", str(fixture.project), ".")
                 self.git(target, "reset", "--hard", snapshot.preimage_revision)
                 excluded = target / ".DS_Store"
@@ -183,7 +183,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
         new.write_text("candidate output\n", encoding="utf-8")
         self.git(fixture.project, "add", "local.txt")
         observed = root.read_working_tree_candidate(fixture.project)
-        target = Path(tempfile.mkdtemp()).resolve()
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.git(target, "clone", "--quiet", str(fixture.project), ".")
         excluded = target / "local.txt"
         excluded.write_bytes(b"preserve on collision")

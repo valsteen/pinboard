@@ -87,7 +87,7 @@ def checkpoint_command(
 
 class ServiceTest(unittest.TestCase):
     def _store(self) -> SQLiteWorkStore:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -95,7 +95,7 @@ class ServiceTest(unittest.TestCase):
         return store
 
     def _store_with_state(self, state: stored_state.StoredWorkState) -> tuple[SQLiteWorkStore, Path]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -509,7 +509,7 @@ class ServiceTest(unittest.TestCase):
     def test_checkpoint_acceptance_requires_protected_candidate_and_reloads_from_fresh_store(  # noqa: PLR0915 - one preflight and locked acceptance scenario
         self,
     ) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)

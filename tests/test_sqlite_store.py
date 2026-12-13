@@ -70,7 +70,7 @@ def decide(
 
 class SQLiteStoreTest(unittest.TestCase):
     def _store(self, *, populated: bool = True) -> tuple[Path, SQLiteWorkStore]:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -231,7 +231,7 @@ class SQLiteStoreTest(unittest.TestCase):
         directory_flag = os.O_DIRECTORY
         del os.O_DIRECTORY
         try:
-            parent = Path(tempfile.mkdtemp()).resolve()
+            parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
             with self.assertRaises(FileIOError) as file_error:
                 ensure_child_directory(parent, "child")
             self.assertEqual(FileIOErrorCode.DIRECTORY_SYNC_FAILED, file_error.exception.code)
@@ -427,7 +427,7 @@ class SQLiteStoreTest(unittest.TestCase):
             read_schema_bytes()
         self.assertEqual(StorageErrorCode.IO_ERROR, schema_error.exception.code)
 
-        interrupted_project = Path(tempfile.mkdtemp()).resolve()
+        interrupted_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         interrupted_roots = resolve_durable_roots(interrupted_project)
         with (
             patch("pinboard.adapters.sqlite.database.read_schema_bytes", return_value=b"\xff"),
@@ -438,7 +438,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertFalse(interrupted_roots.database_path.exists())
 
     def test_database_publication_failures_leave_no_accepted_file(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         with (
             patch(
@@ -452,7 +452,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertFalse(roots.database_path.exists())
 
     def test_database_cleanup_failures_preserve_typed_errors_and_resume(self) -> None:
-        prepublication_project = Path(tempfile.mkdtemp()).resolve()
+        prepublication_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         prepublication_roots = resolve_durable_roots(prepublication_project)
         with (
             patch("pinboard.adapters.sqlite.database.read_schema_bytes", return_value=b"\xff"),
@@ -467,7 +467,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertFalse(prepublication_roots.database_path.exists())
         initialize_database(prepublication_roots, SQLITE_NOW)
 
-        synchronization_project = Path(tempfile.mkdtemp()).resolve()
+        synchronization_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         synchronization_roots = resolve_durable_roots(synchronization_project)
         synchronization_failure = StorageError(
             StorageErrorCode.IO_ERROR,
@@ -528,7 +528,7 @@ class SQLiteStoreTest(unittest.TestCase):
 
     def test_durable_root_and_single_file_interruption_contract(self) -> None:
         for failure in range(1, 3):
-            project = Path(tempfile.mkdtemp()).resolve()
+            project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
             roots = resolve_durable_roots(project)
             calls = 0
 
@@ -552,7 +552,7 @@ class SQLiteStoreTest(unittest.TestCase):
             initialize_database(roots, SQLITE_NOW)
             self.assertTrue(roots.artifacts_root.is_dir())
 
-        external_parent = Path(tempfile.mkdtemp()).resolve()
+        external_parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         external = resolve_durable_roots(external_parent, external_parent / "external-work")
         initialize_database(external, SQLITE_NOW)
         self.assertTrue(external.database_path.exists())
@@ -608,11 +608,11 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertEqual(".pinboard-stage-replace-token", Path(replaced_path.call_args.args[0]).name)
 
     def test_file_boundary_translates_root_and_publication_failures(self) -> None:
-        missing_project = Path(tempfile.mkdtemp()).resolve() / "missing-project"
+        missing_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "missing-project"
         with self.assertRaises(FileIOError):
             resolve_durable_roots(missing_project)
 
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         with (
             patch("pinboard.adapters.files.file_io.Path.mkdir", side_effect=OSError("injected mkdir failure")),
@@ -652,7 +652,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertEqual(b"durable evidence", cleanup_tolerant.read_bytes())
 
     def test_immutable_publication_reports_post_link_sync_failure_and_reuses_exact_bytes(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         publication = roots.artifacts_root / "post-link.md"
@@ -675,7 +675,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertFalse(create_immutable(publication, b"published bytes"))
 
     def test_immutable_publication_rejects_non_regular_destinations_and_reuses_linked_files(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         ensure_directory_chain(roots)
         immutable_directory = roots.artifacts_root / "immutable-directory"
@@ -698,7 +698,7 @@ class SQLiteStoreTest(unittest.TestCase):
             self.assertEqual(FileIOErrorCode.FILE_ALREADY_EXISTS, collision.exception.code)
 
     def test_symlinked_durable_directories_resolve_canonically_and_publish(self) -> None:
-        base = Path(tempfile.mkdtemp()).resolve()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         real_repo = base / "real-repo"
         real_repo.mkdir()
         repo_link = base / "repo-link"
@@ -744,7 +744,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertEqual(b"view v2", (child_target / "view.txt").read_bytes())
 
     def test_broken_durable_directory_links_name_target_and_repair(self) -> None:
-        base = Path(tempfile.mkdtemp()).resolve()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         real_repo = base / "real-repo"
         real_repo.mkdir()
         roots = resolve_durable_roots(real_repo)

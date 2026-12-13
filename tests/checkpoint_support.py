@@ -591,7 +591,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                 ),
             ),
         )
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         brief = self.local_brief(project) if local else work_a_brief(project)
         if checkpoint_id is not None:
             brief = replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, checkpoint_id=checkpoint_id))

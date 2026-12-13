@@ -84,7 +84,7 @@ class SQLiteValidationTest(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_fresh_current_state_is_valid_and_stale_views_are_warnings(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         state = complete_sqlite_state()
@@ -128,7 +128,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertIn("pinboard views rebuild", stale_stdout)
 
     def test_missing_database_and_missing_accepted_artifacts_are_errors(self) -> None:
-        missing = Path(tempfile.mkdtemp()).resolve() / ".codex" / "pinboard"
+        missing = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / ".codex" / "pinboard"
         missing.parent.mkdir()
         result, stdout, _stderr = self.run_cli(
             "--project-root", str(missing.parent.parent), "--work-root", str(missing), "validate"
@@ -136,7 +136,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(10, result)
         self.assertIn("STORAGE_IO_ERROR", stdout)
 
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         initialize_store(SQLiteWorkStore(roots.database_path), complete_sqlite_state())
@@ -147,7 +147,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertIn("STORAGE_INVARIANT_VIOLATION", invalid_stdout)
 
     def test_initialization_resumes_current_state(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         first = expect_work_brief_success(self.initialize_work_state(project))
         second = expect_work_brief_success(self.initialize_work_state(project))
         self.assertFalse(first.resumed)
@@ -155,7 +155,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(first.database_path, second.database_path)
 
     def test_initialization_reconciles_owned_publication_residue(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         first = expect_work_brief_success(self.initialize_work_state(project))
         roots = resolve_durable_roots(project)
         brief = work_a_brief(project)
@@ -198,7 +198,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(render_work_brief_markdown(brief), attempt_view.read_bytes())
 
     def test_initialization_rejects_conflicting_publication_residue_without_mutation(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         receipt = expect_work_brief_success(self.initialize_work_state(project))
         staging = receipt.database_path.with_name(f".{receipt.database_path.name}.pinboard-stage")
         staging.write_bytes(b"different file")
@@ -213,7 +213,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(staging_before, staging.read_bytes())
 
     def test_initialization_rejects_malformed_database_before_residue_cleanup(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         receipt = expect_work_brief_success(self.initialize_work_state(project))
         staging = receipt.database_path.with_name(f".{receipt.database_path.name}.pinboard-stage")
         staging.hardlink_to(receipt.database_path)
@@ -228,7 +228,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(database_before, staging.read_bytes())
 
     def test_default_initialization_uses_private_root_and_exact_local_git_exclusion(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(project, "init", "-b", "main")
         gitignore = project / ".gitignore"
         gitignore.write_text("*.user-cache\n", encoding="utf-8")
@@ -261,7 +261,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual("", self.run_git(project, "status", "--short", "--untracked-files=all"))
 
     def test_default_initialization_preserves_exclusion_when_later_database_publication_fails(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(project, "init", "-b", "main")
         exclude = project / ".git" / "info" / "exclude"
         original_exclude = exclude.read_bytes()
@@ -297,7 +297,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertEqual(1, exclude.read_text(encoding="utf-8").splitlines().count("/.pinboard/"))
 
     def test_default_initialization_reports_committed_exclusion_when_database_publication_fails(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(project, "init", "-b", "main")
         exclude = project / ".git" / "info" / "exclude"
         original_exclude = exclude.read_bytes()
@@ -344,7 +344,7 @@ class SQLiteValidationTest(unittest.TestCase):
         self.assertFalse(database.exists())
 
     def test_default_initialization_reports_every_surface_before_view_refresh_failure(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(project, "init", "-b", "main")
         exclude = project / ".git" / "info" / "exclude"
         original_exclude = exclude.read_bytes()
@@ -438,11 +438,11 @@ class SQLiteValidationTest(unittest.TestCase):
                 self.assertEqual(exclude_before, exclude.read_bytes())
 
     def test_explicit_work_root_preserves_its_path_without_changing_git_excludes(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.run_git(project, "init", "-b", "main")
         exclude = project / ".git" / "info" / "exclude"
         original_exclude = exclude.read_bytes()
-        destination = Path(tempfile.mkdtemp()).resolve() / "selected-work-root"
+        destination = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "selected-work-root"
 
         receipt = expect_work_brief_success(self.initialize_work_state(project, destination))
 
@@ -455,7 +455,7 @@ class SQLiteValidationTest(unittest.TestCase):
             ("mismatched", _mismatched_brief),
         ):
             with self.subTest(name=name):
-                project = Path(tempfile.mkdtemp()).resolve()
+                project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
                 roots = resolve_durable_roots(project)
                 initialize_database(roots, SQLITE_NOW)
                 content = content_factory(project)

@@ -371,7 +371,7 @@ def _activate_same_prepared_item(
 
 class SQLiteConcurrencyTest(unittest.TestCase):
     def test_concurrent_activation_consumes_preparation_and_creates_one_attempt(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -430,7 +430,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual(1, sum(value.attempt_id == AttemptId("work-c-1") for value in after.lifecycle.attempts))
 
     def test_preparation_acquisition_and_prerequisite_proposal_serialize_to_one_winner(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -464,7 +464,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertNotEqual(preparation_won, proposal_won)
 
     def test_concurrent_initial_preparation_acquisition_has_one_winner(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -495,7 +495,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual(1, after.authority.preparation_counters[0].generation_high_water)
 
     def test_concurrent_same_action_commits_once_and_rejects_stale_writer(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -520,7 +520,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual(13, store.validated_snapshot().lifecycle.project.revision)
 
     def test_concurrent_rebind_commits_lineage_and_fence_once(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -589,7 +589,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual(authority_models.AttemptLeaseStatus.REVOKED, rebound.authority.attempt_leases[0].state)
 
     def test_concurrent_checkpoint_acceptance_commits_both_references_once(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
@@ -649,7 +649,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         self.assertEqual("checkpoint-acceptance/v2", reloaded.transition_receipts[-1].outcome_schema)
 
     def test_concurrent_definition_revision_commits_one_history_and_dependency_replacement(self) -> None:
-        project = Path(tempfile.mkdtemp()).resolve()
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)

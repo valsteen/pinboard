@@ -82,7 +82,7 @@ class FixedGitIdentity(unittest.TestCase):
 
 class TargetContentReadTest(FixedGitIdentity):
     def repository(self) -> tuple[Path, str]:
-        repository = Path(tempfile.mkdtemp()).resolve()
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         git(repository, "init", "--quiet", "-b", "main")
         (repository / "notes.txt").write_text(NOTES, encoding="utf-8")
         (repository / "moved-from.txt").write_text("renamed content\n" * 4, encoding="utf-8")
@@ -136,7 +136,7 @@ class TargetContentReadTest(FixedGitIdentity):
                 self.assertEqual(
                     root.TargetUnresolved(target), root.observe_reviewed_diff_at_target(repository, target, diff)
                 )
-        outside = Path(tempfile.mkdtemp()).resolve()
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         with self.assertRaises(RootError) as raised:
             root.observe_reviewed_diff_at_target(outside, "main", diff)
         self.assertEqual(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, raised.exception.code)
@@ -146,7 +146,7 @@ class TargetContentReadTest(FixedGitIdentity):
         with self.assertRaises(RootError) as corrupt:
             root.observe_reviewed_diff_at_target(repository, "main", b"not a patch\n")
         self.assertEqual(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, corrupt.exception.code)
-        missing_temporary = Path(tempfile.mkdtemp()).resolve() / "missing"
+        missing_temporary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "missing"
         with patch.object(tempfile, "tempdir", str(missing_temporary)), self.assertRaises(RootError) as denied:
             root.observe_reviewed_diff_at_target(repository, "main", self.reviewed_diff(repository, base))
         self.assertIn("private temporary index", str(denied.exception))
@@ -174,7 +174,7 @@ class TargetContentReadTest(FixedGitIdentity):
         git(repository, "config", "core.splitIndex", "true")
         git(repository, "update-index", "--split-index")
         before = self.git_state(repository)
-        private_temporary = Path(tempfile.mkdtemp()).resolve()
+        private_temporary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         git_paths = [repository / ".git", *(repository / ".git").rglob("*")]
         modes = {path: path.stat().st_mode for path in git_paths}
         for path in git_paths:
@@ -229,7 +229,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         return self.json_object(result["source"])
 
     def target_worktree(self, fixture: CheckpointFixture, start: str) -> Path:
-        target = Path(tempfile.mkdtemp()).resolve() / "target"
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "target"
         git(fixture.project, "worktree", "add", "--quiet", "-b", "main", str(target), start)
         return target
 
@@ -1229,7 +1229,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         missing = self.integration(fixture, "main", "never-proposed")
         self.assertEqual(("ITEM_NOT_FOUND", "pinboard-mcp-item-status-result/v3"), (missing["code"], missing["schema"]))
 
-        outside = Path(tempfile.mkdtemp()).resolve()
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         not_git = call_advertised_tool(
             mcp_server.ITEM_STATUS_TOOL,
             {
@@ -1263,7 +1263,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def test_unwritable_temporary_directory_is_a_typed_git_checkout_rejection(self) -> None:
         fixture = self.checkpoint_fixture()
         git(fixture.project, "branch", "main", fixture.brief.base_revision)
-        missing_temporary = Path(tempfile.mkdtemp()).resolve() / "missing"
+        missing_temporary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "missing"
         with patch.object(tempfile, "tempdir", str(missing_temporary)):
             result = self.integration(fixture, "main")
         observed = self.rejection(result, "PROJECT_GIT_CHECKOUT_UNAVAILABLE")

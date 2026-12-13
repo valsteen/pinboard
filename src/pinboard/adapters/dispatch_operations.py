@@ -719,8 +719,6 @@ def _dispatch_failure(failure: ApplicationDispatchFailure) -> DispatchFailure:
             code = DispatchErrorCode.DISPATCH_BRIEF_MISSING
         case DispatchRejectionCode.REVIEW_COLLISION:
             code = DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION
-        case DispatchRejectionCode.REVIEW_MISSING:
-            code = DispatchErrorCode.DISPATCH_BRIEF_REVIEW_MISSING
         case DispatchRejectionCode.STALE_ACTION:
             code = DispatchErrorCode.STALE_ACTION
         case _ as unreachable:

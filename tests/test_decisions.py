@@ -283,6 +283,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                         True,
                         None,
                         True,
+                        brief_review_bound=True,
                     ),
                     factory,
                 )

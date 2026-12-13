@@ -21,7 +21,6 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
-    REFRESH_BASE_HISTORY_JOIN_SQL,
     REVIEW_BASIS_PREDICATE_SQL,
     read_amendment_facts,
     read_amendments_by_history,
@@ -44,12 +43,20 @@ from pinboard.adapters.sqlite.authority import (
     read_preparation_authority_status,
     read_preparation_authority_statuses,
 )
+from pinboard.adapters.sqlite.brief_lineage import (
+    read_brief_derivation_chain,
+    read_brief_derivations_for_attempts,
+    read_brief_review_binding,
+    read_brief_review_bindings_for_attempts,
+    upsert_brief_review_binding,
+)
 from pinboard.adapters.sqlite.database import (
     decode_row,
     open_database,
     read_operation,
     select_by_ids,
     verify_database_integrity,
+    write_transaction,
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
 from pinboard.adapters.sqlite.decision_reads import (
@@ -655,6 +662,7 @@ def _read_attempt_inspection_facts(
                 read_decision_batches(connection, (selected.attempt_id,)).get(selected.attempt_id),
                 read_amendment_facts(connection, selected.attempt_id, selected.work_item.work_item_id),
                 selected.attempt_id in pending_checkpoint_rebinds(connection, work_root, (selected.attempt_id,)),
+                brief_review_binding=read_brief_review_binding(connection, selected.brief_artifact_ref_id),
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -772,17 +780,12 @@ def _read_continued_completion_submission(
         decode_row(row, HistoryIdRow).history_id
         for row in connection.execute(
             f"""
-            SELECT history_id FROM (
-                SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
-                WHERE subject_id = ? AND (action_kind = 'resume') = 0
-                  AND {REVIEW_BASIS_PREDICATE_SQL}
-                UNION ALL
-                SELECT history.history_id
-                {REFRESH_BASE_HISTORY_JOIN_SQL}
-            )
+            SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+            WHERE subject_id = ? AND (action_kind = 'resume') = 0
+              AND {REVIEW_BASIS_PREDICATE_SQL}
             ORDER BY history_id DESC LIMIT 2
             """,
-            (attempt.attempt_id, attempt.attempt_id, attempt.attempt_id),
+            (attempt.attempt_id,),
         )
     )
     if len(receipts) != 2:
@@ -1548,6 +1551,43 @@ class SQLiteWorkStore:
         try:
             with read_operation(connection):
                 return read_landing_decisions(connection, attempt)
+        finally:
+            connection.close()
+
+    def read_brief_review_binding(self, brief_artifact_ref_id: ArtifactRefId) -> work_models.BriefReviewBinding | None:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return read_brief_review_binding(connection, brief_artifact_ref_id)
+        finally:
+            connection.close()
+
+    def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return read_brief_derivation_chain(connection, brief_artifact_ref_id)
+        finally:
+            connection.close()
+
+    def read_brief_lineage_for_attempt(
+        self, attempt_id: AttemptId
+    ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return (
+                    read_brief_derivations_for_attempts(connection, (attempt_id,)),
+                    read_brief_review_bindings_for_attempts(connection, (attempt_id,)),
+                )
+        finally:
+            connection.close()
+
+    def record_brief_review_binding(self, binding: work_models.BriefReviewBinding) -> None:
+        connection = open_database(self._path, OpenMode.READ_WRITE)
+        try:
+            with write_transaction(connection):
+                upsert_brief_review_binding(connection, binding)
         finally:
             connection.close()
 

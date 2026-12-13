@@ -311,6 +311,15 @@ def _context(
         DECISION_BATCH if decision_batch else None,
         query_models.AttemptAmendmentFacts((), (), None),
         False,
+        work_models.BriefReviewBinding(
+            ArtifactRefId(1),
+            AttemptId("attempt-1"),
+            ArtifactRefId(99),
+            ArtifactRefId(1),
+            work_models.BriefReviewBindingKind.DIRECT,
+        )
+        if not small
+        else None,
     )
 
 

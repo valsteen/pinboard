@@ -156,7 +156,7 @@ def stored_close_outcome(value: work_models.CloseOutcome) -> StoredWorkItemState
 @dataclass(frozen=True, slots=True)
 class ProjectRecord:
     application: Literal["pinboard"]
-    schema_version: Literal[18]
+    schema_version: Literal[19]
     revision: int
     host_epoch: int
     created_at: datetime
@@ -484,6 +484,8 @@ class LifecycleRecords:
     unblockers: tuple[StoredUnblocker, ...] = field(kw_only=True)
     amendments: tuple[StoredAttemptAmendment, ...] = field(kw_only=True)
     released_holds: tuple[StoredReleasedHold, ...] = field(kw_only=True)
+    brief_derivations: tuple[work_models.BriefDerivation, ...] = field(kw_only=True)
+    brief_review_bindings: tuple[work_models.BriefReviewBinding, ...] = field(kw_only=True)
     work_items: tuple[StoredWorkItem, ...] = ()
     dependencies: tuple[ItemDependency, ...] = ()
     attempts: tuple[StoredAttempt, ...] = ()

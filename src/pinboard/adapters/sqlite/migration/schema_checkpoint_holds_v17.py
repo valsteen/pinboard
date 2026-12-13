@@ -1,6 +1,7 @@
 """Advance v17 only where the current pause traces to a generated checkpoint hold."""
 
 import sqlite3
+from contextlib import closing
 from itertools import groupby
 from pathlib import Path
 
@@ -10,8 +11,8 @@ from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import move_item_state_count, read_all_item_unblockers
 from pinboard.adapters.sqlite.migration import database as migration_database
+from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_unblockers_v12 import compatibility_checkpoint_unblocker
-from pinboard.adapters.sqlite.state import read_state
 from pinboard.application import stored_state
 from pinboard.domain.history import CheckpointAcceptanceOutcome, TransitionReceiptOutcome
 from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
@@ -88,9 +89,7 @@ def upgrade_v17_connection(
         database._verify_v17_schema(connection)
         database.verify_database_integrity(connection)
         released = _releases(connection)
-        statement = next(
-            sql for _, name, _, sql in database._build_expected_schema_signature() if name == "project_meta"
-        )
+        statement = next(sql for _, name, _, sql in database._build_v18_schema_signature() if name == "project_meta")
         assert statement is not None
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v17")
         connection.execute(statement)
@@ -105,9 +104,12 @@ def upgrade_v17_connection(
             move_item_state_count(
                 connection, stored_state.StoredWorkItemState.PAUSED, stored_state.StoredWorkItemState.ACTIVE
             )
-        database._verify_current_schema(connection)
+        database._verify_v18_schema(connection)
         database.verify_database_integrity(connection)
-        read_state(connection)
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as projection:
+            projection.executescript("\n".join(connection.iterdump()))
+            database._configure_connection(projection)
+            upgrade_v18_connection(projection, None)
         if (
             expected_postimage is not None
             and migration_database.schema_logical_digest(connection) != expected_postimage
@@ -126,7 +128,7 @@ def inspect_v17_migration(path: Path) -> tuple[str, tuple[CheckpointHoldRelease,
 def migrate_v17_database(path: Path, expected_postimage: str) -> bool:
     with migration_database.migration_connection(path) as connection:
         if database._read_pinboard_schema_version(connection) == 18:
-            database._verify_current_schema(connection)
+            database._verify_v18_schema(connection)
             return False
         upgrade_v17_connection(connection, expected_postimage)
         return True

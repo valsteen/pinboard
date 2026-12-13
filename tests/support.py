@@ -439,6 +439,8 @@ def complete_sqlite_state() -> stored_state.StoredWorkState:
         unblockers=(),
         amendments=(),
         released_holds=(),
+        brief_derivations=(),
+        brief_review_bindings=(),
     )
     proposal_id = ProposalId(proposal_item)
     proposals = stored_state.ProposalRecords(

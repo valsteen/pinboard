@@ -451,6 +451,8 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                     unblockers=(),
                     amendments=(),
                     released_holds=(),
+                    brief_derivations=(),
+                    brief_review_bindings=(),
                 ),
             )
             connection.execute("UPDATE work_item_state_counts SET item_count = item_count + 1 WHERE state = 'ready'")
@@ -500,6 +502,8 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                     unblockers=(),
                     amendments=(),
                     released_holds=(),
+                    brief_derivations=(),
+                    brief_review_bindings=(),
                 ),
             )
             connection.execute("UPDATE work_items SET state = 'review' WHERE item_id = ?", (str(item_id),))

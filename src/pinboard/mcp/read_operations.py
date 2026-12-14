@@ -1635,7 +1635,7 @@ def _read_overview(
         last = after if not items else items[-1].position
         page = query_models.DiscoveryPage(
             "pinboard-overview/v10",
-            "sqlite-v19",
+            "sqlite-v18",
             facts.revision,
             items,
             facts.total_items,

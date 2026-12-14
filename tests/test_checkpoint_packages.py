@@ -210,13 +210,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
         assert not isinstance(original_review, work_brief_models.WorkBriefFailure)
         self.assertIsNone(
-            checkpoint_packages.validate_checkpoint_package_closure(
-                package,
-                state.artifact_references,
-                data,
-                brief_derivations=state.lifecycle.brief_derivations,
-                brief_review_bindings=state.lifecycle.brief_review_bindings,
-            )
+            checkpoint_packages.validate_checkpoint_package_closure(package, state.artifact_references, data)
         )
         for changed in (
             {"attempt_id": "foreign-attempt"},
@@ -247,11 +241,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 )
                 self.assertIsInstance(
                     checkpoint_packages.validate_checkpoint_package_closure(
-                        changed_package,
-                        references,
-                        {**data, reference.artifact_ref_id: raw},
-                        brief_derivations=state.lifecycle.brief_derivations,
-                        brief_review_bindings=state.lifecycle.brief_review_bindings,
+                        changed_package, references, {**data, reference.artifact_ref_id: raw}
                     ),
                     work_brief_models.ReviewEvidenceFailure,
                 )
@@ -1064,7 +1054,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
         project_export = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
-        self.assertEqual("pinboard-project-export/v9", project_export.schema)
+        self.assertEqual("pinboard-project-export/v8", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual(1, len(project_export.checkpoint_packages))
         exported = project_export.checkpoint_packages[0]

@@ -41,8 +41,6 @@ def _validate_one_checkpoint_package(
     definition_digests: Mapping[tuple[str, int], str],
     references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-    brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceResult[project_export.ProjectExportCheckpointPackageV3]:
     selected = checkpoint_packages.validate_selected_checkpoint_review_package(
         receipt,
@@ -64,11 +62,7 @@ def _validate_one_checkpoint_package(
         return _package_provenance_failure("Checkpoint package does not match its accepted scope or package identity.")
     if (
         failure := checkpoint_packages.validate_checkpoint_package_closure(
-            package,
-            tuple(references.values()),
-            artifact_bytes,
-            brief_derivations=brief_derivations,
-            brief_review_bindings=brief_review_bindings,
+            package, tuple(references.values()), artifact_bytes
         )
     ) is not None:
         return failure
@@ -135,8 +129,6 @@ def validate_checkpoint_review_packages(
             definition_digests,
             references,
             artifact_bytes,
-            lifecycle.brief_derivations,
-            lifecycle.brief_review_bindings,
         )
         if isinstance(validated, work_brief_models.ReviewEvidenceFailure):
             return validated
@@ -431,9 +423,7 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
     archives: Mapping[AttemptId, history_archives.HistoryArchive],
 ) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
     references_by_id = {value.artifact_ref_id: value for value in artifact_references}
-    decision_history = landing_decisions.index_historical_decisions(
-        transition_receipts, lifecycle.amendments, lifecycle.brief_derivations, artifact_references
-    )
+    decision_history = landing_decisions.index_historical_decisions(transition_receipts, lifecycle.amendments)
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
     attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
     definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}

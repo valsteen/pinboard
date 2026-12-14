@@ -1,6 +1,6 @@
 """Select the recorded human decisions that qualify an exact landing review."""
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 import msgspec
@@ -28,12 +28,12 @@ type BoundResolution = tuple[stored_state.StoredTransitionReceipt, decision_batc
 
 
 def select_bound_resolutions(
-    receipts: Iterable[stored_state.StoredTransitionReceipt], brief_ref_ids: Collection[ArtifactRefId]
+    receipts: Iterable[stored_state.StoredTransitionReceipt], brief_ref_id: ArtifactRefId
 ) -> tuple[BoundResolution, ...]:
     selected: list[BoundResolution] = []
     for receipt in receipts:
         bound = decision_batches.read_bound_resume(receipt)
-        if bound.brief_artifact_ref_id in brief_ref_ids and bound.pause_resolution is not None:
+        if bound.brief_artifact_ref_id == brief_ref_id and bound.pause_resolution is not None:
             selected.append((receipt, bound.pause_resolution))
     return tuple(selected)
 
@@ -79,18 +79,6 @@ class HistoricalLandingDecisions:
     receipts_by_id: Mapping[HistoryId, stored_state.StoredTransitionReceipt]
     resumes_by_item: Mapping[WorkItemId, list[stored_state.StoredTransitionReceipt]]
     approvals_by_attempt: Mapping[AttemptId, list[stored_state.StoredAttemptAmendment]]
-    parent_by_brief: Mapping[ArtifactRefId, ArtifactRefId]
-    brief_accepted_revisions: Mapping[ArtifactRefId, int]
-
-    def _derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
-        chain: list[ArtifactRefId] = []
-        seen: set[ArtifactRefId] = set()
-        current: ArtifactRefId | None = brief_artifact_ref_id
-        while current is not None and current not in seen:
-            seen.add(current)
-            chain.append(current)
-            current = self.parent_by_brief.get(current)
-        return tuple(chain)
 
     def at_completion(
         self,
@@ -98,8 +86,6 @@ class HistoricalLandingDecisions:
         brief: stored_state.ArtifactReference,
         completion: stored_state.StoredTransitionReceipt,
     ) -> LandingDecisionBasis:
-        chain = self._derivation_chain(brief.artifact_ref_id)
-        root_accepted_revision = self.brief_accepted_revisions.get(chain[-1], brief.accepted_revision)
         return decision_basis(
             attempt.attempt_id,
             attempt.item_id,
@@ -107,9 +93,9 @@ class HistoricalLandingDecisions:
                 (
                     resume
                     for resume in self.resumes_by_item.get(attempt.item_id, [])
-                    if root_accepted_revision < resume.project_revision < completion.project_revision
+                    if brief.accepted_revision < resume.project_revision < completion.project_revision
                 ),
-                frozenset(chain),
+                brief.artifact_ref_id,
             ),
             self.receipts_by_id,
             (
@@ -130,8 +116,6 @@ class HistoricalLandingDecisions:
 def index_historical_decisions(
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
     amendments: tuple[stored_state.StoredAttemptAmendment, ...],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-    artifact_references: tuple[stored_state.ArtifactReference, ...],
 ) -> HistoricalLandingDecisions:
     resumes_by_item: dict[WorkItemId, list[stored_state.StoredTransitionReceipt]] = {}
     for receipt in receipts:
@@ -141,13 +125,5 @@ def index_historical_decisions(
     for approval in amendments:
         approvals_by_attempt.setdefault(approval.attempt_id, []).append(approval)
     return HistoricalLandingDecisions(
-        {receipt.history_id: receipt for receipt in receipts},
-        resumes_by_item,
-        approvals_by_attempt,
-        {value.brief_artifact_ref_id: value.parent_brief_artifact_ref_id for value in brief_derivations},
-        {
-            value.artifact_ref_id: value.accepted_revision
-            for value in artifact_references
-            if value.kind == work_models.ArtifactKind.BRIEF
-        },
+        {receipt.history_id: receipt for receipt in receipts}, resumes_by_item, approvals_by_attempt
     )

@@ -18,12 +18,10 @@ from pinboard.application import (
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
     canonical_reviewed_authority_set_bytes,
-    decode_bound_work_brief_review,
     decode_canonical_checkpoint_review_package,
     decode_canonical_historical_work_brief,
     decode_canonical_work_brief_review,
     ready_review_key_sha256,
-    validate_bound_work_brief_review,
     validate_work_brief_review,
 )
 from pinboard.domain import decision_models, history, work_models
@@ -160,113 +158,11 @@ def _brief(
     return brief
 
 
-def _derives_from(
-    brief_ref_id: ArtifactRefId,
-    ancestor_ref_id: ArtifactRefId,
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-) -> bool:
-    if brief_ref_id == ancestor_ref_id:
-        return True
-    parents = {value.brief_artifact_ref_id: value.parent_brief_artifact_ref_id for value in brief_derivations}
-    seen: set[ArtifactRefId] = set()
-    current: ArtifactRefId | None = brief_ref_id
-    while current is not None and current not in seen:
-        if current == ancestor_ref_id:
-            return True
-        seen.add(current)
-        current = parents.get(current)
-    return False
-
-
-def _validate_bound_package_review(
-    package: work_brief_models.CheckpointReviewPackageV3,
-    accepted_brief: stored_state.ArtifactReference,
-    brief: (
-        work_brief_models.WorkBrief
-        | work_brief_models.CompatibilityWorkBriefV4
-        | work_brief_compatibility_models.HistoricalWorkBriefV3
-    ),
-    review_reference: stored_state.ArtifactReference,
-    binding: work_models.BriefReviewBinding,
-    references_by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-) -> work_brief_models.ReviewEvidenceFailure | None:
-    if binding.attempt_id != package.attempt_id or binding.review_artifact_ref_id != review_reference.artifact_ref_id:
-        return _invalid("The cross-boundary review basis does not match its explicit brief-review binding.")
-    if binding.reviewed_brief_artifact_ref_id == accepted_brief.artifact_ref_id:
-        reviewed_brief: (
-            work_brief_models.WorkBrief
-            | work_brief_models.CompatibilityWorkBriefV4
-            | work_brief_compatibility_models.HistoricalWorkBriefV3
-        ) = brief
-    else:
-        if not _derives_from(accepted_brief.artifact_ref_id, binding.reviewed_brief_artifact_ref_id, brief_derivations):
-            return _invalid("The carried brief-review binding lacks valid refresh-base derivation lineage.")
-        reviewed_brief_ref = references_by_id.get(binding.reviewed_brief_artifact_ref_id)
-        if reviewed_brief_ref is None or reviewed_brief_ref.artifact_ref_id not in artifact_bytes:
-            return _invalid("The reviewed ancestor brief for this carried brief review is missing.")
-        decoded_ancestor = decode_canonical_historical_work_brief(artifact_bytes[reviewed_brief_ref.artifact_ref_id])
-        if isinstance(
-            decoded_ancestor,
-            (
-                work_brief_models.WorkBriefFailure,
-                work_brief_models.SmallWorkBrief,
-                work_brief_compatibility_models.HistoricalWorkBriefV2,
-            ),
-        ):
-            return _invalid("The reviewed ancestor brief for this carried brief review is invalid.")
-        reviewed_brief = decoded_ancestor
-    review = decode_bound_work_brief_review(artifact_bytes[review_reference.artifact_ref_id], binding.binding_kind)
-    if isinstance(review, work_brief_models.WorkBriefFailure):
-        return _invalid(f"The package brief review is invalid: {review.message}")
-    if (failure := validate_bound_work_brief_review(review, brief, reviewed_brief)) is not None:
-        return _invalid(f"The package brief review is not ready: {failure.message}")
-    return None
-
-
-def _validate_historical_v2_review(
-    package: work_brief_models.CheckpointReviewPackageV3,
-    brief: work_brief_compatibility_models.HistoricalWorkBriefV2,
-    checkpoint: work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint,
-    review_identity: work_brief_models.PortableArtifactIdentity,
-    review_reference: stored_state.ArtifactReference,
-    checkpoint_sha256: str,
-    authority_set_sha256: str,
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
-) -> work_brief_models.ReviewEvidenceFailure | None:
-    if (review_identity.kind, review_identity.key) != (
-        work_models.ArtifactKind.EVIDENCE.value,
-        f"{package.attempt_id}-brief-review-{package.checkpoint.sha256}",
-    ):
-        return _invalid("The cross-boundary review basis has a stale identity or digest.")
-    original_review = work_brief_compatibility_models.decode_canonical_historical_work_brief_review(
-        artifact_bytes[review_reference.artifact_ref_id]
-    )
-    if isinstance(original_review, work_brief_models.WorkBriefFailure):
-        return _invalid(f"The historical package brief review is invalid: {original_review.message}")
-    if (
-        original_review.attempt_id != brief.attempt_id
-        or original_review.checkpoint_id != checkpoint.checkpoint_id
-        or original_review.checkpoint_sha256 != checkpoint_sha256
-        or original_review.reviewed_authority_set_sha256 != authority_set_sha256
-        or original_review.reviewer_task_id == brief.owner_task_id
-        or {(row.authority_id, row.family, row.owner) for row in original_review.coverage}
-        != {(row.authority_id, row.family, row.owner) for row in checkpoint.coverage}
-    ):
-        return _invalid("The historical package brief review does not match its original binding.")
-    return None
-
-
 def _review_basis(
     package: work_brief_models.CheckpointReviewPackageV3,
-    accepted_brief: stored_state.ArtifactReference,
     brief: work_briefs.CheckpointWorkBriefValue,
     references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
-    references_by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-    brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     match brief.checkpoint, package.review_basis:
         case work_brief_models.CrossBoundaryCheckpoint(), work_brief_models.SmallWorkReviewBasis():
@@ -290,48 +186,39 @@ def _review_basis(
             review_reference = _portable_reference(review_identity, references, artifact_bytes)
             if isinstance(review_reference, work_brief_models.ReviewEvidenceFailure):
                 return review_reference
+            review_key_sha256 = (
+                package.checkpoint.sha256
+                if isinstance(brief, work_brief_compatibility_models.HistoricalWorkBriefV2)
+                else ready_review_key_sha256(brief)
+            )
             if (
-                checkpoint_sha256 != package.checkpoint.sha256
+                (review_identity.kind, review_identity.key)
+                != (
+                    work_models.ArtifactKind.EVIDENCE.value,
+                    f"{package.attempt_id}-brief-review-{review_key_sha256}",
+                )
+                or checkpoint_sha256 != package.checkpoint.sha256
                 or authority_set_sha256
                 != hashlib.sha256(canonical_reviewed_authority_set_bytes(authorities)).hexdigest()
             ):
                 return _invalid("The cross-boundary review basis has a stale identity or digest.")
             if isinstance(brief, work_brief_compatibility_models.HistoricalWorkBriefV2):
-                assert isinstance(checkpoint, work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint)
-                return _validate_historical_v2_review(
-                    package,
-                    brief,
-                    checkpoint,
-                    review_identity,
-                    review_reference,
-                    checkpoint_sha256,
-                    authority_set_sha256,
-                    artifact_bytes,
+                original_review = work_brief_compatibility_models.decode_canonical_historical_work_brief_review(
+                    artifact_bytes[review_reference.artifact_ref_id]
                 )
-            binding = next(
-                (
-                    value
-                    for value in brief_review_bindings
-                    if value.brief_artifact_ref_id == accepted_brief.artifact_ref_id
-                ),
-                None,
-            )
-            if binding is not None:
-                return _validate_bound_package_review(
-                    package,
-                    accepted_brief,
-                    brief,
-                    review_reference,
-                    binding,
-                    references_by_id,
-                    artifact_bytes,
-                    brief_derivations,
-                )
-            if (review_identity.kind, review_identity.key) != (
-                work_models.ArtifactKind.EVIDENCE.value,
-                f"{package.attempt_id}-brief-review-{ready_review_key_sha256(brief)}",
-            ):
-                return _invalid("The cross-boundary review basis has a stale identity or digest.")
+                if isinstance(original_review, work_brief_models.WorkBriefFailure):
+                    return _invalid(f"The historical package brief review is invalid: {original_review.message}")
+                if (
+                    original_review.attempt_id != brief.attempt_id
+                    or original_review.checkpoint_id != checkpoint.checkpoint_id
+                    or original_review.checkpoint_sha256 != checkpoint_sha256
+                    or original_review.reviewed_authority_set_sha256 != authority_set_sha256
+                    or original_review.reviewer_task_id == brief.owner_task_id
+                    or {(row.authority_id, row.family, row.owner) for row in original_review.coverage}
+                    != {(row.authority_id, row.family, row.owner) for row in checkpoint.coverage}
+                ):
+                    return _invalid("The historical package brief review does not match its original binding.")
+                return None
             review = decode_canonical_work_brief_review(artifact_bytes[review_reference.artifact_ref_id])
             if isinstance(review, work_brief_models.WorkBriefFailure):
                 return _invalid(f"The package brief review is invalid: {review.message}")
@@ -394,12 +281,8 @@ def validate_checkpoint_package_closure(
     package: work_brief_models.CheckpointReviewPackageV3,
     artifact_references: tuple[stored_state.ArtifactReference, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    *,
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-    brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
-    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
     accepted_brief = _artifact_identities(package, references, artifact_bytes)
     if isinstance(accepted_brief, work_brief_models.ReviewEvidenceFailure):
         return accepted_brief
@@ -421,16 +304,7 @@ def validate_checkpoint_package_closure(
         snapshot.accepted_base_revision,
     ) != (package.attempt_id, package.item_id, package.candidate, brief.branch, brief.base_revision):
         return _invalid("The portable candidate snapshot does not match its package and accepted brief.")
-    return _review_basis(
-        package,
-        accepted_brief,
-        brief,
-        references,
-        references_by_id,
-        artifact_bytes,
-        brief_derivations,
-        brief_review_bindings,
-    )
+    return _review_basis(package, brief, references, artifact_bytes)
 
 
 def _correction_failure(message: str) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:

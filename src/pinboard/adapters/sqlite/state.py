@@ -12,7 +12,6 @@ from collections import Counter
 from collections.abc import Mapping, Set
 from itertools import pairwise
 from types import MappingProxyType
-from typing import assert_never
 
 import msgspec
 
@@ -39,7 +38,6 @@ from pinboard.application import (
 )
 from pinboard.domain import authority_models, decision_models, history, work_models
 from pinboard.domain.identifiers import (
-    ArtifactRefId,
     AttemptId,
     CheckpointId,
     HistoryId,
@@ -616,7 +614,6 @@ def _validate_current_state(state: stored_state.StoredWorkState, error_code: Sto
     _validate_released_holds_and_unstarted_holds(
         state.lifecycle, state.replacements, state.transition_receipts, error_code
     )
-    _validate_brief_lineage(state.lifecycle, state.transition_receipts, error_code)
     try:
         decision_batches.validate_batch_history(state.lifecycle, state.transition_receipts)
     except (ValueError, KeyError) as error:
@@ -660,87 +657,6 @@ def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
     validate_review_history(connection, None)
     _validate_item_state_counts(connection, state.lifecycle.work_items)
     return state
-
-
-def _validate_brief_derivations(
-    lifecycle: stored_state.LifecycleRecords,
-    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
-    error_code: StorageErrorCode,
-) -> dict[ArtifactRefId, work_models.BriefDerivation]:
-    receipt_by_id = {value.history_id: value for value in receipts}
-    derivation_by_brief = {value.brief_artifact_ref_id: value for value in lifecycle.brief_derivations}
-    for derivation in lifecycle.brief_derivations:
-        receipt = receipt_by_id.get(derivation.history_id)
-        if (
-            receipt is None
-            or receipt.action_kind != decision_models.ActionKind.REFRESH_BASE
-            or receipt.subject_id != derivation.attempt_id
-        ):
-            raise StorageError(
-                error_code,
-                f"Brief derivation for artifact {int(derivation.brief_artifact_ref_id)} must reference a refresh-base receipt for attempt '{derivation.attempt_id}'.",
-            )
-        seen = {derivation.brief_artifact_ref_id}
-        cursor = derivation.parent_brief_artifact_ref_id
-        while (parent := derivation_by_brief.get(cursor)) is not None:
-            if parent.attempt_id != derivation.attempt_id:
-                raise StorageError(
-                    error_code,
-                    f"Brief derivation chain for attempt '{derivation.attempt_id}' crosses attempt '{parent.attempt_id}'.",
-                )
-            if cursor in seen:
-                raise StorageError(
-                    error_code,
-                    f"Brief derivation chain for artifact {int(derivation.brief_artifact_ref_id)} contains a cycle.",
-                )
-            seen.add(cursor)
-            cursor = parent.parent_brief_artifact_ref_id
-    return derivation_by_brief
-
-
-def _derivation_reaches(
-    derivation_by_brief: Mapping[ArtifactRefId, work_models.BriefDerivation],
-    binding: work_models.BriefReviewBinding,
-) -> bool:
-    cursor = binding.brief_artifact_ref_id
-    seen: set[ArtifactRefId] = set()
-    while (step := derivation_by_brief.get(cursor)) is not None and cursor not in seen:
-        if step.attempt_id != binding.attempt_id:
-            return False
-        seen.add(cursor)
-        cursor = step.parent_brief_artifact_ref_id
-        if cursor == binding.reviewed_brief_artifact_ref_id:
-            return True
-    return False
-
-
-def _validate_brief_lineage(
-    lifecycle: stored_state.LifecycleRecords,
-    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
-    error_code: StorageErrorCode,
-) -> None:
-    derivation_by_brief = _validate_brief_derivations(lifecycle, receipts, error_code)
-    for binding in lifecycle.brief_review_bindings:
-        match binding.binding_kind:
-            case work_models.BriefReviewBindingKind.DIRECT | work_models.BriefReviewBindingKind.MIGRATED_CORRECTION:
-                if binding.brief_artifact_ref_id != binding.reviewed_brief_artifact_ref_id:
-                    raise StorageError(
-                        error_code,
-                        f"Brief review binding ({binding.binding_kind.value}) for artifact {int(binding.brief_artifact_ref_id)} must review the same brief artifact.",
-                    )
-            case work_models.BriefReviewBindingKind.CARRIED:
-                if binding.brief_artifact_ref_id == binding.reviewed_brief_artifact_ref_id:
-                    raise StorageError(
-                        error_code,
-                        f"Carried brief review binding for artifact {int(binding.brief_artifact_ref_id)} must reference an ancestor reviewed brief.",
-                    )
-                if not _derivation_reaches(derivation_by_brief, binding):
-                    raise StorageError(
-                        error_code,
-                        f"Carried brief review binding for artifact {int(binding.brief_artifact_ref_id)} does not reach reviewed brief {int(binding.reviewed_brief_artifact_ref_id)} through brief_derivations.",
-                    )
-            case _ as unreachable:
-                assert_never(unreachable)
 
 
 def _validate_consolidation_history(

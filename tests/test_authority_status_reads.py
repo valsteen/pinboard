@@ -1166,7 +1166,6 @@ class AuthorityStatusReadTest(unittest.TestCase):
                 "attempt_amendments",
                 "attempt_amendment_ends",
                 "attempt_decision_batches",
-                "brief_review_bindings",
                 "item_dependencies",
                 "project_meta",
                 "planned_replacements",

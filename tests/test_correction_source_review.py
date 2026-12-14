@@ -1646,12 +1646,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual(fresh_verdict, (fixture.work / "attempts" / "work-a-1" / "review.md").read_bytes())
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
-        stored_ready = reloaded.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, ready_key, 1)
-        if publish_ready:
-            self.assertEqual(ready_reference, stored_ready)
-        else:
-            self.assertIsNotNone(stored_ready)
-            ready_reference = stored_ready
+        self.assertEqual(
+            ready_reference,
+            reloaded.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, ready_key, 1),
+        )
         (fixture.project / "tests" / "test_only.py").write_text("assert 'corrected'\n", encoding="utf-8")
         corrected = self.commit_all(fixture.project, "corrected replacement candidate")
         worker_lease = self.native_attempt_acquire(fixture, "replacement-correction-worker")
@@ -1672,6 +1670,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         (attempt_root / "result.md").write_bytes(result_bytes)
         (attempt_root / "review.md").write_bytes(review_bytes)
         self.record_commissioned_review(fixture, corrected, "checkpoint-reviewer")
+        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        files = {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
         outcome = self.transition_result(
             fixture,
             self.project_action(fixture, "accept-checkpoint:work-a-1"),
@@ -1682,6 +1682,25 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             },
         )
         fresh_store = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        if not publish_ready:
+            self.assertEqual(
+                ("rejected", "TRANSITION_INPUT_INVALID", False, "unchanged", []),
+                (
+                    outcome["status"],
+                    outcome["code"],
+                    outcome["state_changed"],
+                    outcome["effect"],
+                    outcome["changed_surfaces"],
+                ),
+            )
+            message = outcome["message"]
+            assert isinstance(message, str)
+            self.assertIn("exact ready brief review", message)
+            self.assertEqual(before, fresh_store.validated_snapshot())
+            self.assertEqual(
+                files, {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
+            )
+            return
         self.assertEqual("committed", outcome["status"], outcome)
         current = fresh_store.read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(current, query_models.NonterminalAttemptContextFacts)

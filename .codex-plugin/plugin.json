@@ -21,7 +21,7 @@
   "interface": {
     "displayName": "Pinboard",
     "shortDescription": "Coordinate one validated repository work ledger.",
-    "longDescription": "Keep repository work aligned with accepted decisions, shape substantial project documents, improve human-facing delivery artifacts, assess unfamiliar change paths, remove unsupported residue, and place durable agent guidance at the right owner.",
+    "longDescription": "Keep repository work aligned with accepted decisions, run evidence-led engineering and UX investigations, architecture planning, and continuing inquiries, shape substantial project documents, improve human-facing delivery artifacts, assess unfamiliar change paths, remove unsupported residue, and place durable agent guidance at the right owner.",
     "developerName": "Vincent Alsteen",
     "category": "Productivity",
     "websiteURL": "https://github.com/valsteen/pinboard",

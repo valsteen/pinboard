@@ -49,26 +49,20 @@ The report's “How to act on this report” section must tell any agent:
 
 ## Convert selected actions to proposals
 
-Inspect the connected tool's current proposal contract before conversion. `pinboard-proposal/v2` has the following required fields. Every text value must be a single line, contain no `|`, and have no leading or trailing whitespace. Condense prose without deleting decisions; deduplicate evidence, freshness assumptions, and obligation identities while retaining their order.
+For live-board inspection, anti-micro-item routing, bidirectional dependency rules (`follow-up` vs. `prerequisite`), initiative placement, and Pinboard authority boundaries, follow [Pinboard routing](../../investigate-and-plan/references/pinboard-routing.md) (if unavailable, save only human-selected actions through `$pinboard-intake`, save prerequisites before dependents, and never invent or mutate board state without confirmation). Always inspect the connected tool's current proposal schema before conversion rather than hardcoding a historical schema version.
 
-| Proposal field | Source and meaning |
+Map readiness-report `F1`/`A1` identities into the current proposal fields as follows (keeping every text field single-line, deduplicating evidence, freshness assumptions, and obligation identities in order):
+
+| Proposal concept | Readiness-report source |
 | --- | --- |
-| `schema` | `pinboard-proposal/v2` |
-| `proposal_id` | Unique kebab-case identity chosen at authorized intake |
-| `created_at` | Actual intake timestamp with timezone, not the assessment date |
-| `source_task_id` | Trusted identity of the task performing intake, not the report author or an invented historical task |
-| `user_label` | Action title |
-| `trigger` | Human's actual selected-action request and report/action identity; distinguish intake request from assessment origin |
-| `evidence` | First the resolvable report-bundle locator and action/finding selectors, then cited repository-relative evidence; preserve report origin truthfully |
-| `why_it_matters` | Cited findings' consequences and affected capability |
-| `relation` | Execution dependency mapping below; never encode an unanswered decision as a dependency item |
-| `effect` | Action's Change |
-| `unlock` | Action's observable Done when |
-| `urgency_evidence` | Observed urgency; explicitly say when no failure or timing evidence was observed |
-| `freshness_assumptions` | Assessed commit, dirty-evidence qualification, findings, and action Recheck |
-| `checkout_policy` | Action's selected policy, otherwise `coordinator-selected` |
-| `obligations` | At least one Done-when obligation with unique kebab-case `obligation_id`, single-line `statement`, and `deferral_policy` `allowed` or `forbidden` |
+| Proposal label / title | Action `A1` imperative title |
+| Trigger | Human's actual selected-action request and report/`A1` identity (distinguishing intake request from assessment origin) |
+| Provenance (`created_at`, `source_task_id`) | Actual intake timestamp and trusted identity of the task performing intake, not the assessment date or report author |
+| Evidence | First the resolvable report-bundle locator and `A1`/`F1` selectors, then cited repository-relative evidence |
+| Why it matters | Cited `F1` findings' consequences and affected capability |
+| Effect & unlock | Action `Change` and observable `Done when` |
+| Urgency & freshness | Action `Urgency` (explicitly noting when none was observed), plus assessed commit, dirty-evidence qualification, `F1` findings, and action `Recheck` |
+| Checkout policy & obligations | Action `Checkout policy` (defaulting to `coordinator-selected`), and at least one `Done when` obligation with unique kebab-case `obligation_id`, single-line statement, and `allowed`/`forbidden` deferral policy |
+| Execution dependencies | Map only execution dependencies between `A1` actions through the current intake relation and accepted-definition workflow; never encode an unanswered `D1` decision as a dependency item |
 
-`position` is optional and one-based; omit it unless queue placement was requested. Do not invent a report path if the report exists only in conversation. Before intake, either preserve the report at the human's chosen location or use a genuine retrievable conversation selector; identify that provenance separately from repository evidence. The current intake task remains `source_task_id` in either case.
-
-For an authorized selection, save dependency actions first. If A2 depends on A1 and A1 already exists as an item, A2 uses `follow-up` with A1's actual item identity. If a new A1 must block an existing live A2 item, A1 uses `prerequisite` with A2's actual identity. Without a related item, use `independent` with JSON `null`; unresolved required dependencies must be settled before saving the dependent action as executable work. The proposal relation names one item: do not silently discard additional dependencies or place an action identity in `relation.item`. Resolve the remaining dependency graph through the existing accepted-definition workflow or ask its owner before persistence. Other relation kinds retain their current intake semantics.
+Do not invent a report path if the report exists only in conversation: either save the report at the human's chosen location first or cite a genuine retrievable conversation selector separately from repository evidence.

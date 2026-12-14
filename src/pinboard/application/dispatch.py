@@ -152,6 +152,17 @@ def _find_ready_review_reference(
     return store.read_evidence_reference(key, 1)
 
 
+def find_dispatch_review(
+    store: WorkStore,
+    attempt_id: AttemptId,
+    review_key_sha256: str,
+) -> DispatchResult[stored_state.EvidenceArtifactReference]:
+    existing = _find_ready_review_reference(store, attempt_id, review_key_sha256)
+    if existing is None:
+        return DispatchFailure(DispatchRejectionCode.REVIEW_MISSING, "The exact ready brief review is absent.", None)
+    return existing
+
+
 def publish_dispatch_review(
     store: WorkStore,
     artifacts: DispatchArtifactPort,

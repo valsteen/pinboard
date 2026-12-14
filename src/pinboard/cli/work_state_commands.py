@@ -220,7 +220,9 @@ def initialize_state(
     ):
         return receipt
     optional_next_skills = (
-        () if receipt.resumed else ("repository-readiness", "slop-cleanup", "maintaining-agent-guidance")
+        ()
+        if receipt.resumed
+        else ("investigate-and-plan", "repository-readiness", "slop-cleanup", "maintaining-agent-guidance")
     )
     recommendation = (
         None
@@ -240,8 +242,9 @@ def initialize_state(
     print(f"OK WORK_STATE_INITIALIZED {view.work_root}")
     if view.optional_next_skills:
         print(
-            "Optional next steps: $repository-readiness maps safe change paths; $slop-cleanup removes unsupported "
-            "residue; $maintaining-agent-guidance places durable AI guidance."
+            "Optional next steps: $investigate-and-plan audits clues and plans architecture or open inquiries; "
+            "$repository-readiness maps safe change paths; $slop-cleanup removes unsupported residue; "
+            "$maintaining-agent-guidance places durable AI guidance."
         )
         if view.configuration_recommendation is not None:
             print(view.configuration_recommendation)

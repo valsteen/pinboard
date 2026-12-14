@@ -1,0 +1,4 @@
+interface:
+  display_name: "Investigate and Plan"
+  short_description: "Audit engineering, UX, or open clues read-only and plan coherent next steps"
+  default_prompt: "Use $investigate-and-plan to audit my clues read-only, clarify scope and tradeoffs with me, and produce a clear handover or follow-up plan."

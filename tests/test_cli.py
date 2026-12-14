@@ -58,7 +58,12 @@ class CliTest(unittest.TestCase):
 
     def assert_repository_care_pointer(self, output: str, *, present: bool) -> None:
         expected_count = 1 if present else 0
-        for skill in ("$repository-readiness", "$slop-cleanup", "$maintaining-agent-guidance"):
+        for skill in (
+            "$investigate-and-plan",
+            "$repository-readiness",
+            "$slop-cleanup",
+            "$maintaining-agent-guidance",
+        ):
             self.assertEqual(expected_count, output.count(skill), skill)
 
     def run_cli(self, *arguments: str) -> tuple[int, str, str]:
@@ -178,7 +183,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(str(work), created["work_root"])
         self.assertFalse(created["resumed"])
         self.assertEqual(
-            ["repository-readiness", "slop-cleanup", "maintaining-agent-guidance"],
+            ["investigate-and-plan", "repository-readiness", "slop-cleanup", "maintaining-agent-guidance"],
             created["optional_next_skills"],
         )
 

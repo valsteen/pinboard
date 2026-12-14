@@ -46,7 +46,7 @@ Use runtime observations and real stores when they cheaply distinguish a require
 
 ## Audit semantic maintenance cost
 
-When auditing semantic ownership, copied settings or evidence, or unexplained change amplification, read [references/semantic-audit.md](references/semantic-audit.md). It owns candidate categories, dispositions, canonical inputs versus independent expectations, the representative evidence trace, sibling-change simulation and semantic stopping conditions. Use it in the production-root inventory for a broad cleanup; a known local deletion needs only its relevant residue checks.
+When auditing semantic ownership, copied settings or evidence, or unexplained change amplification, read [structural consolidation and semantic ownership](../investigate-and-plan/references/structural-consolidation.md) and [evidence and tracing](../investigate-and-plan/references/evidence-and-tracing.md). They own candidate categories, dispositions, canonical inputs versus independent expectations, the representative evidence trace, sibling-change simulation and semantic stopping conditions. Use them in the production-root inventory for a broad cleanup; a known local deletion needs only its relevant residue checks.
 
 Apply the target project's current design authority when one exists. The reference remains self-contained when it does not; Slop Cleanup requires neither a project design guide nor Pinboard.
 
@@ -113,7 +113,7 @@ Order checkpoints around semantic dependencies, not file count:
 
 Do not freeze the initial candidate list as the whole scope: recursive discovery is part of the accepted outcome. Keep newly exposed work inside the cleanup objective only when it is a direct dependent of an approved removal. Preserve materially different product decisions as separate concerns.
 
-Use the project’s existing planning system when it has one; otherwise keep a proportionate repository plan with the same decisions, dependencies, evidence, and stopping condition. If the user chooses Pinboard, read [references/pinboard-planning.md](references/pinboard-planning.md) and translate the plan and recursive dispositions into the canonical typed JSON brief; treat its generated Markdown view as read-only output. Do not require Pinboard or read that reference for a standalone cleanup.
+Use the project’s existing planning system when it has one; otherwise keep a proportionate repository plan with the same decisions, dependencies, evidence, and stopping condition. If the user chooses Pinboard, read [Pinboard routing](../investigate-and-plan/references/pinboard-routing.md) and translate the plan and recursive dispositions into the canonical typed JSON brief; treat its generated Markdown view as read-only output. Do not require Pinboard or read that reference for a standalone cleanup.
 
 ## Remove one coherent family at a time
 
@@ -133,7 +133,7 @@ Treat CI as executable product support. Every job, matrix entry, service, secret
 
 ## Collapse the structure left behind
 
-After removal changes the graph, inspect the surviving alternatives, wrappers, boundary representations, parameters and thematic ownership. When those structures need consolidation, read [references/structural-consolidation.md](references/structural-consolidation.md) for the complete residue inventory and repeatable folding procedure.
+After removal changes the graph, inspect the surviving alternatives, wrappers, boundary representations, parameters and thematic ownership. When those structures need consolidation, read [structural consolidation](../investigate-and-plan/references/structural-consolidation.md) for the complete residue inventory and repeatable folding procedure.
 
 Regroup around current concepts, remove archaeological names and explanations, and rerun affected inventories after each fold. Preserve distinctions with independent consumers and required external or persisted shapes. Stop when another fold would erase a product distinction or add more conversion machinery than it removes.
 
@@ -150,7 +150,7 @@ After the last change, rerun the complete inventory from the production roots. F
 - every production definition is accounted for by a supported root, a verified dynamic mechanism, supported persisted data or protocol compatibility, or one exact retained exception;
 - every closed variant and branch has a real producer and consumer or an explicit boundary reason;
 - routes affected by removal contain no pass-through owner, duplicated decision, or obsolete alternative that existed only for the deleted family;
-- no unsupported fixture-only product behavior remains, and no advertised entry point can only reject; preserve ordinary dependency substitution under [the test-seam distinction](references/structural-consolidation.md#choose-explicit-test-seams), including when only tests supply alternatives;
+- no unsupported fixture-only product behavior remains, and no advertised entry point can only reject; preserve ordinary dependency substitution under [the test-seam distinction](../investigate-and-plan/references/structural-consolidation.md#choose-explicit-test-seams), including when only tests supply alternatives;
 - surviving files and tests have meaningful, preferably symmetric conceptual ownership;
 - names, comments, docs, examples, diagrams, schema labels, and suppressions affected by the cleanup describe only current behavior;
 - every direct dependency and CI path has a named surviving consumer or assurance role, and regenerated lockfiles contain no packages retained solely by removed direct dependencies;

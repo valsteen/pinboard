@@ -99,13 +99,13 @@ Pinboard brings specialized skills into the work when it calls for them. Invoke 
 
 | Skill | Use it to |
 | --- | --- |
-| `investigation-focus` | Investigate a question and produce an evidence-based result. |
+| `investigate-and-plan` | Audit clues read-only, plan architecture or UX changes, or run continuing inquiries. |
 | `technical-writing` | Shape substantial technical documents. |
 | `repository-readiness` | Understand an unfamiliar repository before changing it. |
 | `slop-cleanup` | Remove abandoned code and its residue. |
 | `maintaining-agent-guidance` | Keep durable instructions at the right owner. |
 
-For investigation setup and continuity across sessions, see [Use Investigation Focus](INSTALL.md#use-investigation-focus).
+For investigation setup and continuity across sessions, see [Use Investigate and Plan](INSTALL.md#use-investigate-and-plan).
 
 ## Local data
 

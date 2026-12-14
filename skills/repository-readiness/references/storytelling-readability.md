@@ -129,7 +129,7 @@ Function length, lint smell categories, duplication reports, and split-by-defaul
 
 ## Stress-test the family, not one polished example
 
-Trace at least one sibling operation that shares the same responsibilities. It should use the same verb grammar and provenance distinctions without duplicating a routing fact in every layer. When the flow is a command or closed family, use [developer navigation](developer-navigation.md) at the selected representative or whole-repository depth.
+Trace at least one sibling operation that shares the same responsibilities. It should use the same verb grammar and provenance distinctions without duplicating a routing fact in every layer. When the flow is a command or closed family, use [evidence and tracing](../../investigate-and-plan/references/evidence-and-tracing.md) at the selected representative or whole-repository depth.
 
 Simulate adding one sibling. Count the owners a developer must discover and edit. Keep a site when it owns input decoding, validation, policy, representation conversion, an effect, or presentation. Recommend folding a site when it only repeats a fact already selected elsewhere. A low edit count is evidence of navigation cost, not proof of readable responsibility. In whole-repository mode, repeat this simulation for every distinct narrative shape.
 
@@ -143,14 +143,14 @@ For a whole-repository pass, complete the readability repairs, then run a fresh 
 
 ## Close whole-repository semantics separately
 
-A whole-repository result includes one separate disposition receipt for each semantic category required by the developer-navigation reference. Do not combine categories even when one analyzer or search supports several:
+A whole-repository result includes one separate disposition receipt for each semantic category required by [evidence and tracing](../../investigate-and-plan/references/evidence-and-tracing.md). Do not combine categories even when one analyzer or search supports several:
 
 1. Same-meaning remaps and pass-through delegation.
 2. Repeated traversal and projection scans.
 3. Duplicated mode, route, effect, or presentation selection.
 4. Equivalent closed-family branches.
 5. Defaults, fallbacks, optional handlers, and inherited behavior.
-6. Fixture-only production behavior and test coupling, using [the test-seam distinction](../../slop-cleanup/references/structural-consolidation.md#choose-explicit-test-seams) to preserve ordinary explicit substitution and inspect indirect access.
+6. Fixture-only production behavior and test coupling, using [the test-seam distinction](../../investigate-and-plan/references/structural-consolidation.md#choose-explicit-test-seams) to preserve ordinary explicit substitution and inspect indirect access.
 7. Base and composite protocol overlap.
 8. Archaeological names, defaults, versions, and capability labels.
 

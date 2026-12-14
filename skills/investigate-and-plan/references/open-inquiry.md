@@ -1,0 +1,21 @@
+# Open and multi-session inquiry
+
+Use this workflow for diffuse questions, non-code research, cross-source synthesis, or continuing multi-session inquiries that may produce independently revised audience outputs. Deliver the human's requested result through a bounded investigation while keeping the inquiry broad enough to test that result against varied available sources. The human owns the direction, any inquiry home, and any action beyond investigation.
+
+## Start or resume
+
+When the request already fixes a tangible result, audience or format, and usable sources, begin the investigation directly. Deliver the complete requested artifact at the authorized destination. Do not make selection of another outcome or inquiry home a prerequisite. Ask only for a choice that materially changes the result or is needed to proceed. Keep the first pass bounded by the request and available evidence; explain before expanding into materially different research or outputs.
+
+For a continuing inquiry, use the caller's selected local inquiry home separate from repositories and other evidence sources. Ask the caller to select one only when durable multi-session state is needed and no authorized home is available. Git is optional. Before resuming, read the existing note there, including the last agreed direction, source windows, corrections, dismissed leads, gaps, and output relationships. For a new continuing inquiry, create a human-readable note with a stable inquiry ID, purpose, and first pass. Do not use chat as the only continuity record or write into a source repository merely because it can be read.
+
+When the request genuinely branches into different results, present a few concrete outcomes grounded in what is known and ask the human to choose. Record that choice and a pass bound (time, effort, sources, or a stopping observation) when using a continuing note. A correction changes the next direction; keep the previous agreement and observations intact with their dates or revisions. Use [the inquiry note example](inquiry-note.md) when a concrete continuity shape helps; adapt it to the inquiry rather than filling empty sections mechanically.
+
+## Investigate and report
+
+Check varied relevant source types that the caller permits. For each consequential observation, save the original source locator, revision or time window, and a short checkable excerpt when useful. Keep observations, inferences, proposals, human agreements, disputed claims, and unknowns clearly separated. A link or temporal sequence alone does not establish cause. Record inaccessible and unsearched sources as coverage gaps, not negative evidence. Keep dismissed leads and why they were dismissed so a fresh session does not reopen them silently.
+
+Make a bounded pass useful even when evidence is incomplete. Stop at the agreed bound, a supported answer with stated limits, diminishing returns, a necessary unavailable source, or an urgent finding that needs human attention. Put consequential findings, their checkable sources, uncertainty, and the human acknowledgement or decision needed before research detail. Surface urgent evidence promptly without changing production state, sending messages, or starting delivery work on that basis alone.
+
+When using an inquiry note, save each pass with its stop reason and next useful question. Append new source windows and corrections rather than replacing earlier ones. For each audience output, record its own ID, revision, audience, purpose, and the observations and human decisions it uses. Revise one output deliberately without implying another changed.
+
+Use [Technical Writing](../../technical-writing/SKILL.md) to shape substantial prose after the evidence and decision context is clear (if unavailable, lead with the claim and decision, separate evidence from inference, and keep caveats beside the conclusions they bound). Return the complete requested output in its requested format; keep optional follow-up work behind it. When a stopping reply leaves a consequential human decision unresolved, end with a concise reminder of the important unresolved facts and the decisions to take, pairing each decision with a recommendation. Omit settled choices, routine agent-owned steps, and anything the requested result already makes clear.

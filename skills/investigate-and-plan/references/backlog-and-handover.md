@@ -1,0 +1,28 @@
+# Backlog specification and active-session handover
+
+Use this reference at Stage 3 of an architecture, UX, or bug investigation to produce coordinated handovers and follow-up specifications. It is completely tracker-agnostic: it works for Jira, Linear, GitHub Issues, local Markdown plans, or standalone agent prompts without requiring `.pinboard` or Pinboard MCP tools.
+
+## Active-session unblocking handover
+
+When an active coding session, branch, or pull request is already running while the audit discovers adjacent structural issues, give that active session a crisp unblocking handover instead of letting it absorb detours:
+
+- **Stay in scope (finish and unblock):** name the exact remaining work the active session still owns and should complete.
+- **Newly owned out-of-scope concerns:** list each discovered issue that is explicitly carved out, naming its follow-up ticket, prompt, or owner so the active session does not silently widen or patch around it.
+- **Boundaries to preserve:** list exact files, symbols, schemas, or invariants the active session must leave intact (or avoid hardening in a way that conflicts with the follow-up).
+- **Cheapest verification before closing the active step:** name the exact checks the active session needs to run for its own scope.
+
+## Architecture-rich follow-up specification
+
+Write each follow-up ticket, issue, or standalone agent prompt so a fresh session can execute it without repeating the investigation:
+
+- **Problem and root cause:** concise statement of the observed symptom, where it originates, and why existing checks caught it late or missed it.
+- **Code anchors:** exact repository-relative file paths, symbols, line ranges, and commit or branch reference where the evidence was observed.
+- **Target model and invariants:** the structural driver—what data shape, ownership boundary, or contract makes the desired UX or behavior hold by construction.
+- **Guardrails and durable owners:** where each recurring rule lands (code/types, tests/linters, canonical docs, scoped `AGENTS.md`, or on-demand skill), keeping each rule at its earliest durable owner.
+- **Scope and explicit non-scope:** what is in bounds, what is intentionally excluded, and any explicit tagged exceptions or fallbacks agreed during clarification.
+- **Bidirectional dependency notes:** state both directions clearly—which existing tickets or active work this item **depends on**, and which existing or planned items **depend on this item** (or need their description/links updated once this item exists).
+- **Verification:** the cheapest falsifying checks, regression tests, or interactive checks that prove the outcome.
+
+## Optional Pinboard routing
+
+If the repository already uses Pinboard and the human wants to inspect live board state, avoid duplicate micro-items, or save proposals/updates on Pinboard, load [pinboard-routing.md](pinboard-routing.md). Do not load it or initialize Pinboard when working with Jira, Linear, GitHub Issues, or standalone prompts.

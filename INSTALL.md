@@ -32,11 +32,11 @@ Because the Codex plugin bundles `hooks/codex-hooks.json`, Codex may show a plug
 
 Codex starts [runtime preparation](#the-launcher-says-runtime-preparation-is-required) through that MCP connection. If tools stay unavailable, see [reconnecting](#reconnect-when-pinboard-stays-unavailable).
 
-### Use Investigation Focus
+### Use Investigate and Plan
 
-In a Codex task, invoke `$investigation-focus` for a substantial investigation. For a clear bounded request, name the result, sources, audience and output format; the skill begins without requiring an inquiry home or a different outcome. For a diffuse question, it offers a few evidence-grounded results so you can choose the direction.
+In a Codex task, invoke `$investigate-and-plan` for a read-only engineering, UX, bug, or architecture investigation and planning pass, or for a diffuse or multi-session open inquiry. For codebase, branch, session, or UX clues, the skill audits primary evidence, clarifies scope and tradeoffs, and produces an active-session handover and follow-up specifications usable with Pinboard or off-Pinboard trackers such as Jira, Linear, or GitHub Issues. For a clear bounded open inquiry, name the result, sources, audience, and output format; the skill begins without requiring an inquiry home or a different outcome, and for a diffuse question it offers a few evidence-grounded results so you can choose the direction.
 
-For an inquiry that needs later sessions, choose a local home outside the evidence-source repositories. The skill maintains a human-readable note there, and a later task reads it before revising direction or producing another audience output. The note is optional for a bounded request. Keep original sources and private locators under your control.
+For an open inquiry that needs later sessions, choose a local home outside the evidence-source repositories. The skill maintains a human-readable note there, and a later task reads it before revising direction or producing another audience output. The note is optional for a bounded request. Keep original sources and private locators under your control.
 
 ### Optionally pre-approve Pinboard tools
 
@@ -359,7 +359,7 @@ Direct CLI use covers root discovery, initialization, schema migration, summary 
 
 ## After setup
 
-After the first successful setup, Pinboard may point to the optional Repository Readiness, Slop Cleanup, and Maintaining Agent Guidance skills. It does not run them, create work, or change configuration.
+After the first successful setup, Pinboard may point to the optional Investigate and Plan, Repository Readiness, Slop Cleanup, and Maintaining Agent Guidance skills. It does not run them, create work, or change configuration.
 
 On every fresh Codex setup, Pinboard points to [optional tool pre-approval](#optionally-pre-approve-pinboard-tools), even if you already configured it. Pinboard does not check your approval settings. The [setup command](src/pinboard/cli/work_state_commands.py) reads your user config only to suggest `model_auto_compact_token_limit_scope` for long tasks when that key is absent. It leaves your configuration unchanged.
 

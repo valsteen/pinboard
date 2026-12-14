@@ -48,7 +48,7 @@ Use runtime observations and real stores when they cheaply distinguish a require
 
 When auditing semantic ownership, copied settings or evidence, or unexplained change amplification, read [structural consolidation and semantic ownership](../investigate-and-plan/references/structural-consolidation.md) and [evidence and tracing](../investigate-and-plan/references/evidence-and-tracing.md). They own candidate categories, dispositions, canonical inputs versus independent expectations, the representative evidence trace, sibling-change simulation and semantic stopping conditions. Use them in the production-root inventory for a broad cleanup; a known local deletion needs only its relevant residue checks.
 
-Apply the target project's current design authority when one exists. The reference remains self-contained when it does not; Slop Cleanup requires neither a project design guide nor Pinboard.
+Apply the target project's current design authority when one exists. These references remain self-contained when it does not; Slop Cleanup requires neither a project design guide nor Pinboard.
 
 Before consolidating apparently duplicate response paths, compare their reachable conditions, caller knowledge, effects and safe continuation at the installed boundary. A shared code or result shape does not establish that those decisions are equivalent. Preserve cause, repair and argument provenance through surviving projections, and check the actual consumer result when an inner helper already contains the missing fact. Keep this trace within the approved cleanup; it grants no new recovery or hardening scope.
 

@@ -1,6 +1,6 @@
 ---
 name: maintaining-agent-guidance
-description: Use when establishing or evaluating a project's durable AI-facing guidance, recommending what guidance it needs, resolving unclear ownership, or untangling duplicated or conflicting instructions. Do not use for routine wording, link, or metadata corrections when the authoritative owner is already settled.
+description: Use when establishing or evaluating a project's durable AI-facing guidance, recommending what guidance it needs, resolving unclear ownership, or untangling duplicated or conflicting instructions. Do not use for routine wording, link, or metadata corrections when the authoritative owner is already settled, or for broader codebase/UX defect diagnosis and backlog planning (use investigate-and-plan instead).
 ---
 
 # Maintaining Agent Guidance

@@ -4,12 +4,13 @@ Use this reference at Stage 3 of an architecture, UX, or bug investigation to pr
 
 ## Active-session unblocking handover
 
-When an active coding session, branch, or pull request is already running while the audit discovers adjacent structural issues, give that active session a crisp unblocking handover instead of letting it absorb detours:
+When an active coding session, branch, or pull request is already running while the audit discovers adjacent structural issues, give that active session a crisp handover selecting the exact action it should take next:
 
-- **Stay in scope (finish and unblock):** name the exact remaining work the active session still owns and should complete.
+- **Active-session action:** state clearly whether the session should **continue with bounded alignment** (finish its remaining scope plus any approved in-contract fix), **pause pending a prerequisite** (hold until an upstream dependency lands), **rebase or merge base first before validating** (sync with moved target/foundation changes before re-testing), or **stop and archive a premature experiment** (preserve useful evidence without shipping dead machinery).
 - **Newly owned out-of-scope concerns:** list each discovered issue that is explicitly carved out, naming its follow-up ticket, prompt, or owner so the active session does not silently widen or patch around it.
 - **Boundaries to preserve:** list exact files, symbols, schemas, or invariants the active session must leave intact (or avoid hardening in a way that conflicts with the follow-up).
 - **Cheapest verification before closing the active step:** name the exact checks the active session needs to run for its own scope.
+- **Affected sibling in-flight sessions:** when parallel branches or sessions touch the same boundary, contract, or moved surface, produce a short alignment handover for each affected sibling session so it does not build on stale assumptions.
 
 ## Architecture-rich follow-up specification
 

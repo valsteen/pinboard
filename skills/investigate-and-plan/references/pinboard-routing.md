@@ -13,20 +13,20 @@ Load this reference only when the repository already uses Pinboard and the human
 
 Before proposing a new Pinboard item, classify each discovered concern against the live board:
 
-- **Absorb:** attach the finding or obligation to an existing unstarted item whose objective already owns the same structural boundary.
-- **Fold:** keep a direct orphan or dependent inside an existing cleanup or refactoring campaign when it belongs to that same outcome.
-- **Extract-merge:** when overlapping concerns are split awkwardly across two or more live items, recommend consolidating them into one coherent item with clear checkpoints.
-- **Create:** propose a new standalone item only for an independently valuable product decision, a persisted-data migration with distinct authority or recovery evidence, or a deliverable that genuinely completes on its own.
-- **Drop:** explicitly recommend dropping speculative, low-value, or superseded ideas rather than parking noise on the board.
+1. **Keep in active session:** keep a bounded in-contract alignment fix on the active branch or attempt (via amendment or rebind if needed) rather than splitting out a micro-item.
+2. **Fold:** attach the finding or obligation to an existing unstarted item or cleanup/refactoring campaign that already owns the same structural boundary.
+3. **Extract-merge:** consolidate overlapping concerns split awkwardly across two or more live items into one coherent item.
+4. **Create:** propose a new standalone item only for an independently valuable product decision, distinct-authority migration, or self-contained deliverable.
+5. **Drop:** drop speculative, low-value, or superseded ideas rather than parking noise on the board.
 
 ## Bidirectional dependencies and initiative placement
 
 - **Dependencies in both directions:** check both what the proposed item depends on (`follow-up` on an existing item) and which existing live items should wait on it (`prerequisite` blocking an existing item). When multiple dependencies exist beyond a single intake relation, record the full dependency graph explicitly for the outcome owner to apply through item revision.
-- **Initiative placement:** check whether the work belongs inside an existing initiative's goal or stands outside initiatives, and include that recommendation for human confirmation.
+- **Initiative placement:** check whether the work belongs inside an existing initiative's goal or stands outside initiatives, and include that recommendation for human confirmation. Prefer the owning product initiative when the change shapes a user-facing capability; reserve generic upkeep or infrastructure initiatives for genuinely cross-cutting hygiene or tooling.
 
 ## Authority boundary and brief shaping
 
-Routing recommendations authorize no board writes, item revisions, reordering, or implementation starts. Present the proposed dispositions (absorb, fold, extract-merge, create, or drop), bidirectional dependencies, and initiative placement to the human first; invoke `$pinboard-intake` (or `$pinboard` revision/consolidation) only after explicit human confirmation.
+Routing recommendations authorize no board writes, item revisions, reordering, or implementation starts. Present the proposed dispositions (keep in active session, fold, extract-merge, create, or drop), bidirectional dependencies, and initiative placement to the human first; invoke `$pinboard-intake` (or `$pinboard` revision/consolidation) only after explicit human confirmation.
 
 When shaping a Pinboard item or brief for a recursive cleanup or multi-stage refactor, include:
 

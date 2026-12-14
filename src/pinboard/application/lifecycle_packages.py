@@ -1,6 +1,7 @@
 """Validate checkpoint and terminal packages from verified accepted facts without effects."""
 
 from collections.abc import Mapping
+from typing import assert_never
 
 import msgspec
 
@@ -215,7 +216,13 @@ def _completion_input_matches_package(
         and value.evidence == package.outcome_evidence
         and value.reviewer_task_id == package.reviewer_task_id
         and (
-            isinstance(package, work_brief_models.VerifiedCompletionReviewPackage)
+            isinstance(
+                package,
+                (
+                    work_brief_models.VerifiedCompletionReviewPackage,
+                    work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
+                ),
+            )
             or (
                 value.result_sha256 == package.terminal_result.content_sha256
                 and value.review_sha256 == package.final_review.content_sha256
@@ -261,7 +268,10 @@ def _completion_reference(
 
 
 def _completion_evidence_reference(
-    proof: work_brief_models.AcceptedCompletionEvidence,
+    proof: (
+        work_brief_models.AcceptedCompletionEvidence
+        | work_brief_compatibility_models.HistoricalAcceptedCompletionEvidence
+    ),
     references: Mapping[ArtifactRefId, stored_state.ArtifactReference],
     before_revision: int,
 ) -> stored_state.ArtifactReference | None:
@@ -277,7 +287,10 @@ def _completion_evidence_reference(
 
 
 def _validate_landing_difference(
-    package: work_brief_models.VerifiedCompletionReviewPackage,
+    package: (
+        work_brief_models.VerifiedCompletionReviewPackage
+        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+    ),
     receipt: stored_state.StoredTransitionReceipt,
     brief_owner: str,
     references: Mapping[ArtifactRefId, stored_state.ArtifactReference],
@@ -327,8 +340,44 @@ def _validate_landing_difference(
     return None
 
 
+def _validate_completion_landing_decisions(
+    package: (
+        work_brief_models.VerifiedCompletionReviewPackage
+        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+    ),
+    attempt: stored_state.StoredAttempt,
+    accepted_brief: stored_state.ArtifactReference,
+    receipt: stored_state.StoredTransitionReceipt,
+    decision_history: landing_decisions.HistoricalLandingDecisions,
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    if package.landing is None:
+        return None
+    match package:
+        case work_brief_models.VerifiedCompletionReviewPackage():
+            traverse_refresh_base_chain = True
+        case work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3():
+            traverse_refresh_base_chain = False
+        case _ as unreachable:
+            assert_never(unreachable)
+    try:
+        decision_basis = decision_history.at_completion(
+            attempt,
+            accepted_brief,
+            receipt,
+            traverse_refresh_base_chain=traverse_refresh_base_chain,
+        )
+    except (ValueError, KeyError) as error:
+        return _package_provenance_failure(f"Completion's landing decision history is invalid: {error}")
+    if package.landing.decisions != decision_basis:
+        return _package_provenance_failure("Completion's landing decisions do not match its accepted receipt history.")
+    return None
+
+
 def _validate_verified_completion(
-    package: work_brief_models.VerifiedCompletionReviewPackage,
+    package: (
+        work_brief_models.VerifiedCompletionReviewPackage
+        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+    ),
     completion_input: action_models.ReviewedCompletionReceiptPayload,
     receipt: stored_state.StoredTransitionReceipt,
     attempt: stored_state.StoredAttempt,
@@ -410,15 +459,12 @@ def _validate_verified_completion(
             )
     if package.accounting is not None and package.accounting.brief_sha256 != accepted_brief.content_sha256:
         return _package_provenance_failure("Verified completion's accounting does not name its accepted brief.")
-    if package.landing is not None:
-        try:
-            decision_basis = decision_history.at_completion(attempt, accepted_brief, receipt)
-        except (ValueError, KeyError) as error:
-            return _package_provenance_failure(f"Completion's landing decision history is invalid: {error}")
-        if package.landing.decisions != decision_basis:
-            return _package_provenance_failure(
-                "Completion's landing decisions do not match its accepted receipt history."
-            )
+    if (
+        landing_failure := _validate_completion_landing_decisions(
+            package, attempt, accepted_brief, receipt, decision_history
+        )
+    ) is not None:
+        return landing_failure
     return _validate_landing_difference(package, receipt, brief.owner_task_id, references, by_key, artifact_bytes)
 
 
@@ -530,7 +576,13 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
             or attempt.brief_artifact_ref_id != accepted_brief.artifact_ref_id
         ):
             return _package_provenance_failure("Completion package artifact identities are not canonical.")
-        if isinstance(package, work_brief_models.VerifiedCompletionReviewPackage):
+        if isinstance(
+            package,
+            (
+                work_brief_models.VerifiedCompletionReviewPackage,
+                work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
+            ),
+        ):
             if not isinstance(completion_input, action_models.ReviewedCompletionReceiptPayload):
                 return _package_provenance_failure("Verified completion needs its current decision receipt.")
             failure = _validate_verified_completion(

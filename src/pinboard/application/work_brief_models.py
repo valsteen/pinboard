@@ -1314,6 +1314,20 @@ class AcceptedCompletionEvidence(msgspec.Struct, frozen=True, forbid_unknown_fie
     sha256: Sha256
 
 
+def validate_landing_range(
+    target_revision: str,
+    target_depths: action_models.LandingTargetDepthsPayload,
+    pre_landing_revision: str,
+    landed_revision: str,
+) -> None:
+    if (
+        target_depths.pre_landing <= target_depths.landed
+        or pre_landing_revision == landed_revision
+        or (target_depths.landed == 0) != (target_revision == landed_revision)
+    ):
+        raise ValueError("Completion landing evidence must describe an ordered first-parent range.")
+
+
 class CompletionLandingEvidence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     target: action_models.IntegrationTarget
     target_revision: action_models.FullGitCommit
@@ -1325,12 +1339,9 @@ class CompletionLandingEvidence(msgspec.Struct, frozen=True, forbid_unknown_fiel
     difference_review: AcceptedCompletionEvidence | None
 
     def __post_init__(self) -> None:
-        if (
-            self.target_depths.pre_landing <= self.target_depths.landed
-            or self.pre_landing_revision == self.landed_revision
-            or (self.target_depths.landed == 0) != (self.target_revision == self.landed_revision)
-        ):
-            raise ValueError("Completion landing evidence must describe an ordered first-parent range.")
+        validate_landing_range(
+            self.target_revision, self.target_depths, self.pre_landing_revision, self.landed_revision
+        )
 
 
 class LandingDifferenceSubject(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -1375,7 +1386,7 @@ class LandingDifferenceReview(msgspec.Struct, frozen=True, forbid_unknown_fields
 
 class VerifiedCompletionReviewPackage(
     msgspec.Struct,
-    tag="pinboard-completion-review-package/v3",
+    tag="pinboard-completion-review-package/v4",
     tag_field="schema",
     frozen=True,
     forbid_unknown_fields=True,

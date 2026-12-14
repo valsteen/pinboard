@@ -113,6 +113,17 @@ def _backfill_brief_derivations(connection: sqlite3.Connection) -> dict[Artifact
     return parent_by_brief
 
 
+def _nested_schema_tag(raw: msgspec.Raw | None) -> str | None:
+    if raw is None:
+        return None
+    try:
+        nested = msgspec.json.decode(raw, type=dict[str, msgspec.Raw])
+        raw_schema = nested.get("schema")
+        return None if raw_schema is None else msgspec.json.decode(raw_schema, type=str)
+    except msgspec.DecodeError:
+        return None
+
+
 def _extract_correction_contract_review(data: bytes, relative_path: str) -> work_brief_models.WorkBriefReview | None:
     try:
         envelope = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
@@ -129,6 +140,17 @@ def _extract_correction_contract_review(data: bytes, relative_path: str) -> work
     except msgspec.DecodeError:
         return None
     if schema == "pinboard-correction-source-review/v1":
+        if _nested_schema_tag(envelope.get("contract_review")) == "pinboard-work-brief-review/v2":
+            decoded_historical = work_brief_compatibility_models.decode_canonical_historical_correction_source_review(
+                data
+            )
+            if isinstance(decoded_historical, work_brief_models.WorkBriefFailure):
+                raise StorageError(
+                    StorageErrorCode.INVALID_STATE,
+                    f"Historical correction source review artifact '{relative_path}' is invalid: "
+                    f"{decoded_historical.message}",
+                )
+            return None
         try:
             review = msgspec.json.decode(data, type=work_brief_models.CorrectionSourceReview, strict=True)
         except (msgspec.DecodeError, ValueError) as error:

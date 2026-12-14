@@ -53,7 +53,6 @@ def snapshot(
                 pending_decision_batch=None,
                 current_amendment_ids=(),
                 checkpoint_requires_rebind=False,
-                requires_brief_review=False,
             ),
         ),
         artifacts=(work_models.ArtifactRecord(BRIEF, work_models.ArtifactKind.BRIEF),),

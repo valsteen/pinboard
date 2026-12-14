@@ -714,15 +714,6 @@ class CheckpointPackageSupport(unittest.TestCase):
             )
             if isinstance(accepted_review, DecisionFailure):
                 self.fail(str(accepted_review))
-            store.record_brief_review_binding(
-                work_models.BriefReviewBinding(
-                    attempt.brief_artifact_ref_id,
-                    AttemptId(brief.attempt_id),
-                    accepted_review.reference.artifact_ref_id,
-                    attempt.brief_artifact_ref_id,
-                    work_models.BriefReviewBindingKind.DIRECT,
-                )
-            )
         attempt_root = roots.work_root / "attempts" / "work-a-1"
         attempt_root.mkdir(parents=True)
         (attempt_root / "result.md").write_text("candidate result\n", encoding="utf-8")

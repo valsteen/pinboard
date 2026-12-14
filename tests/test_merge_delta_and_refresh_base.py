@@ -287,7 +287,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertIn("matches_candidate=true", prompt_text)
 
     def test_refresh_base_persists_reloads_and_powers_disjoint_and_diverged_merge_delta_reviews(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         old_base = fixture.brief.base_revision
         old_candidate = fixture.candidate_revision
 
@@ -388,7 +388,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(["manual_followup.txt"], round_view_2["interdiff_files"])
 
     def test_refresh_base_rejects_illegal_siblings(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         new_base, new_candidate = _advance_target_and_merge(
             fixture, base_revision=fixture.brief.base_revision, target_file="t1.txt", target_content="t1\n"
         )
@@ -400,7 +400,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", unreviewed["status"])
 
-        fixture_2 = self.checkpoint_fixture(candidate_form="current-head")
+        fixture_2 = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         _, recorded = _record_commissioned_ready(
             self, fixture_2, {"kind": "initial", "candidate_revision": fixture_2.candidate_revision}
         )
@@ -477,7 +477,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("rejected", active_actions["status"])
 
     def test_refresh_base_fences_amendment_delta_and_supports_continued_completion(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         old_base = fixture.brief.base_revision
 
         # Record an amendment before the initial ready review, then refresh-base and verify SQLite

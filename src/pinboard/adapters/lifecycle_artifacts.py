@@ -10,7 +10,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
@@ -18,7 +17,6 @@ import msgspec
 
 from pinboard.adapters import candidate_evidence, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
@@ -75,11 +73,11 @@ from pinboard.application.work_briefs import (
     canonical_reviewed_authority_set_bytes,
     canonical_work_brief_bytes,
     current_attempt_work_brief_identity,
-    decode_bound_work_brief_review,
     decode_canonical_accepted_brief,
-    validate_bound_work_brief_review,
+    decode_canonical_work_brief_review,
+    ready_review_key_sha256,
     validate_current_brief_definition,
-    validate_reviewed_authority_digests,
+    validate_work_brief_review,
 )
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
@@ -554,44 +552,6 @@ def _small_work_review_basis(
     return work_brief_models.SmallWorkReviewBasis(definition)
 
 
-def _verify_bound_cross_boundary_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
-    context: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
-    *,
-    candidate: str | None,
-    missing_message: str,
-    invalid_prefix: str,
-) -> DecisionResult[stored_state.ArtifactReference, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    binding = context.brief_review_binding
-    if binding is None:
-        return _unchanged(missing_message, candidate=candidate)
-    stored_review = store.read_artifact_reference_by_id(binding.review_artifact_ref_id)
-    if stored_review is None or stored_review.kind != work_models.ArtifactKind.EVIDENCE:
-        return _unchanged(missing_message, candidate=candidate)
-    if binding.reviewed_brief_artifact_ref_id == context.brief_artifact_ref_id:
-        reviewed_brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4 = brief
-    else:
-        reviewed_brief_ref = store.read_artifact_reference_by_id(binding.reviewed_brief_artifact_ref_id)
-        if reviewed_brief_ref is None or reviewed_brief_ref.kind != work_models.ArtifactKind.BRIEF:
-            return _unchanged(
-                "The reviewed ancestor brief for this carried brief review is missing.", candidate=candidate
-            )
-        decoded_ancestor = decode_canonical_accepted_brief(artifacts.read(reviewed_brief_ref))
-        if isinstance(decoded_ancestor, (work_brief_models.WorkBriefFailure, work_brief_models.SmallWorkBrief)):
-            return _unchanged(
-                "The reviewed ancestor brief for this carried brief review is invalid.", candidate=candidate
-            )
-        reviewed_brief = decoded_ancestor
-    review = decode_bound_work_brief_review(artifacts.read(stored_review), binding.binding_kind)
-    if isinstance(review, work_brief_models.WorkBriefFailure):
-        return _unchanged(f"{invalid_prefix}: {review.message}", candidate=candidate)
-    if (failure := validate_bound_work_brief_review(review, brief, reviewed_brief)) is not None:
-        return _unchanged(f"{invalid_prefix}: {failure.message}", candidate=candidate)
-    return stored_review
-
-
 def _checkpoint_context(
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
@@ -620,25 +580,31 @@ def _checkpoint_context(
                 )
                 if isinstance(review_basis, DecisionFailure):
                     return review_basis
-            else:
-                stored_review = _verify_bound_cross_boundary_review(
-                    store,
-                    artifacts,
+                return _CheckpointContext(
                     context,
                     brief,
-                    candidate=None,
-                    missing_message="Checkpoint acceptance requires the exact ready brief review.",
-                    invalid_prefix="The accepted ready brief review is invalid",
+                    review_basis,
+                    current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
                 )
-                if isinstance(stored_review, DecisionFailure):
-                    return stored_review
-                review_basis = work_brief_models.CrossBoundaryReviewBasis(
-                    _portable("brief-review", _evidence_reference(stored_review)),
-                    hashlib.sha256(canonical_checkpoint_bytes(brief.checkpoint)).hexdigest(),
-                    hashlib.sha256(
-                        canonical_reviewed_authority_set_bytes(brief.checkpoint.reviewed_authorities)
-                    ).hexdigest(),
-                )
+            stored_review = store.read_artifact_reference(
+                work_models.ArtifactKind.EVIDENCE,
+                f"{brief.attempt_id}-brief-review-{ready_review_key_sha256(brief)}",
+                1,
+            )
+            if stored_review is None:
+                return _unchanged("Checkpoint acceptance requires the exact ready brief review.", candidate=None)
+            review = decode_canonical_work_brief_review(artifacts.read(stored_review))
+            if isinstance(review, work_brief_models.WorkBriefFailure):
+                return _unchanged(f"The accepted ready brief review is invalid: {review.message}", candidate=None)
+            if (failure := validate_work_brief_review(review, brief)) is not None:
+                return _unchanged(f"The accepted ready brief review is invalid: {failure.message}", candidate=None)
+            review_basis = work_brief_models.CrossBoundaryReviewBasis(
+                _portable("brief-review", _evidence_reference(stored_review)),
+                hashlib.sha256(canonical_checkpoint_bytes(brief.checkpoint)).hexdigest(),
+                hashlib.sha256(
+                    canonical_reviewed_authority_set_bytes(brief.checkpoint.reviewed_authorities)
+                ).hexdigest(),
+            )
         case _ as unreachable:
             assert_never(unreachable)
     return _CheckpointContext(
@@ -967,8 +933,6 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
         return _unchanged("The completion reviewer must be independent from the attempt owner.", candidate=None)
     if len(selected.checkpoints) != len(command.value.packages):
         return _unchanged("Covered completion must name the complete authoritative checkpoint set.", candidate=None)
-    brief_derivations, brief_review_bindings = store.read_brief_lineage_for_attempt(attempt.attempt_id)
-    bindings_by_brief = {value.brief_artifact_ref_id: value for value in brief_review_bindings}
     coverage: list[work_brief_models.CompletionCheckpointCoverage] = []
     for facts, supplied in zip(selected.checkpoints, command.value.packages, strict=True):
         reference = facts.package_reference
@@ -1003,20 +967,11 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
                 return _unchanged("A covered checkpoint artifact identity is no longer accepted.", candidate=None)
             references.append(accepted)
             artifact_bytes[accepted.artifact_ref_id] = artifacts.read(accepted)
-        package_brief_ref = references[0]
-        package_binding = bindings_by_brief.get(package_brief_ref.artifact_ref_id)
-        if package_binding is not None and package_binding.reviewed_brief_artifact_ref_id not in artifact_bytes:
-            reviewed_brief_ref = store.read_artifact_reference_by_id(package_binding.reviewed_brief_artifact_ref_id)
-            if reviewed_brief_ref is not None:
-                references.append(reviewed_brief_ref)
-                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = artifacts.read(reviewed_brief_ref)
         if (
             failure := checkpoint_packages.validate_checkpoint_package_closure(
                 package,
                 tuple(references),
                 artifact_bytes,
-                brief_derivations=brief_derivations,
-                brief_review_bindings=brief_review_bindings,
             )
         ) is not None:
             return _unchanged(failure.message, candidate=None)
@@ -1042,7 +997,9 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
         artifacts,
         attempt,
         brief,
-        selected.continued_submission,
+        selected.continued_submission
+        if isinstance(command.value.accounting, work_models.ContinuingWorkAccounting)
+        else None,
         candidate=attempt.candidate_revision or str(command.value.candidate),
         result_sha256=command.value.result_sha256,
         review_sha256=command.value.review_sha256,
@@ -1457,109 +1414,6 @@ def _validate_refresh_base_checkout(
             assert_never(unreachable)
 
 
-def _validate_refresh_base_cross_boundary(
-    source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
-    context: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.WorkBrief,
-    new_base_revision: str,
-    candidate: str,
-) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
-    if not isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint):
-        return None
-    authority_failure = validate_reviewed_authority_digests(
-        partial(select_base_brief_source, source_checkout, new_base_revision),
-        brief.checkpoint.reviewed_authorities,
-    )
-    match authority_failure:
-        case None:
-            pass
-        case work_brief_models.ReviewedAuthoritySelectionFailure(
-            authority_id=authority_id,
-            selector=selector,
-            reason=reason,
-        ):
-            return _unchanged(
-                f"Cannot read reviewed authority '{authority_id}' ('{selector}') at new base "
-                f"'{new_base_revision}': {reason} "
-                "Re-review the changed authority and publish a revised brief instead of refreshing base.",
-                candidate=candidate,
-            )
-        case work_brief_models.ReviewedAuthorityDigestMismatch(
-            authority_id=authority_id,
-            selector=selector,
-            expected_sha256=expected_sha256,
-            observed_sha256=observed_sha256,
-        ):
-            return DecisionFailure(
-                DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Reviewed authority '{authority_id}' ('{selector}') changed at new base "
-                f"'{new_base_revision}'. "
-                "Re-review the altered authority and publish a revised brief instead of refreshing base.",
-                FailureDetails(
-                    observed=(
-                        FailureFact("candidate", candidate),
-                        FailureFact("new_base_revision", new_base_revision),
-                        FailureFact("authority_id", authority_id),
-                        FailureFact("selector", selector),
-                    ),
-                    mismatches=(
-                        FailureMismatch(f"reviewed_authority:{authority_id}", expected_sha256, observed_sha256),
-                    ),
-                    retry=RetryDisposition.CORRECT_INPUT,
-                    effect=EffectDisposition.UNCHANGED,
-                    changed_surfaces=(),
-                    alternatives=(),
-                ),
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-    if (
-        context.work_item.route_facts is None
-        or context.work_item.route_facts.size_class.requires_cross_boundary_brief_review
-    ):
-        verified = _verify_bound_cross_boundary_review(
-            store,
-            artifacts,
-            context,
-            brief,
-            candidate=candidate,
-            missing_message="Base refresh requires an accepted ready brief review binding for this cross-boundary brief.",
-            invalid_prefix="The prior ready brief review is invalid",
-        )
-        if isinstance(verified, DecisionFailure):
-            return verified
-    return None
-
-
-def _verify_refresh_prior_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
-    context: query_models.NonterminalAttemptContextFacts,
-    prior_candidate_review_ref_id: ArtifactRefId,
-    candidate: str,
-) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
-    verified_review = review_operations.verify_commissioned_ready_review_by_id(
-        store, artifacts, attempt_id=context.attempt_id, review_ref_id=prior_candidate_review_ref_id
-    )
-    if isinstance(verified_review, DecisionFailure):
-        return _unchanged(verified_review.message, candidate=candidate)
-    current_snapshot = store.read_candidate_snapshot_context(context.attempt_id)
-    if (
-        verified_review.review.candidate != context.candidate_revision
-        or verified_review.brief_reference.content_sha256 != context.brief_reference.content_sha256
-        or current_snapshot is None
-        or verified_review.snapshot_reference.content_sha256 != current_snapshot.reference.content_sha256
-    ):
-        return _unchanged(
-            f"Prior candidate review {prior_candidate_review_ref_id} does not cover the current protected "
-            f"candidate '{context.candidate_revision}' and accepted brief.",
-            candidate=candidate,
-        )
-    return None
-
-
 def _refresh_base(
     source_checkout: Path,
     store: ports.WorkStore,
@@ -1584,28 +1438,29 @@ def _refresh_base(
     brief = _read_current_attempt_brief(artifacts, context)
     if isinstance(brief, DecisionFailure):
         return brief
+    verified_review = review_operations.verify_commissioned_ready_review_by_id(
+        store, artifacts, attempt_id=attempt_id, review_ref_id=value.prior_candidate_review_ref_id
+    )
+    if isinstance(verified_review, DecisionFailure):
+        return _unchanged(verified_review.message, candidate=candidate)
+    current_snapshot = store.read_candidate_snapshot_context(attempt_id)
     if (
-        prior_failure := _verify_refresh_prior_review(
-            store, artifacts, context, value.prior_candidate_review_ref_id, candidate
+        verified_review.review.candidate != context.candidate_revision
+        or verified_review.brief_reference.content_sha256 != context.brief_reference.content_sha256
+        or current_snapshot is None
+        or verified_review.snapshot_reference.content_sha256 != current_snapshot.reference.content_sha256
+    ):
+        return _unchanged(
+            f"Prior candidate review {value.prior_candidate_review_ref_id} does not cover the current protected "
+            f"candidate '{context.candidate_revision}' and accepted brief.",
+            candidate=candidate,
         )
-    ) is not None:
-        return prior_failure
     checked = _validate_refresh_base_checkout(source_checkout, context, value.new_base_revision, candidate)
     if isinstance(checked, DecisionFailure):
         return checked
     branch, observed_commit = checked
     if (failure := validate_current_brief_definition(store, brief)) is not None:
         return _unchanged(failure.message, candidate=candidate)
-    if (
-        isinstance(brief, work_brief_models.WorkBrief)
-        and (
-            cb_failure := _validate_refresh_base_cross_boundary(
-                source_checkout, store, artifacts, context, brief, value.new_base_revision, candidate
-            )
-        )
-        is not None
-    ):
-        return cb_failure
     refreshed_brief = msgspec.structs.replace(
         brief, artifact_revision=brief.artifact_revision + 1, base_revision=value.new_base_revision
     )

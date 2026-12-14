@@ -432,11 +432,17 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             rejected = fixture.call_native_tool(tool, arguments)
             self.assertEqual("rejected", rejected["status"], rejected)
             self.assertIn("pinboard-work-brief/v5", str(rejected["message"]))
-        withheld = self.actions_result(
-            fixture, {"role": "project", "action_id": {"kind": "refresh-base", "subject": "work-a-1"}}
+        refresh = self.transition_result(
+            fixture,
+            self.project_action(fixture, "refresh-base:work-a-1"),
+            {
+                "new_base_revision": "e" * 40,
+                "candidate": fixture.candidate_revision,
+                "prior_candidate_review_ref_id": 999999,
+            },
         )
-        self.assertEqual("rejected", withheld["status"], withheld)
-        self.assertEqual("ACTION_NOT_AVAILABLE", withheld["code"], withheld)
+        self.assertEqual("rejected", refresh["status"], refresh)
+        self.assertIn("pinboard-work-brief/v4", str(refresh["message"]))
         self.assertEqual(before, fixture.store.validated_snapshot())
         self.assertIn("return-for-correction", str(self.json_object(first["continuation"])["next_operation"]))
         status = fixture.call_advertised_tool(

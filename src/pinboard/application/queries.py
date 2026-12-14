@@ -265,11 +265,6 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
     accepted scope still determine whether the task must ask.
     """
     item = context.work_item
-    requires_brief_review = (
-        isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV4))
-        and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-        and (item.route_facts is None or item.route_facts.size_class.requires_cross_boundary_brief_review)
-    )
     attempt_record = work_models.AttemptRecord(
         context.attempt_id,
         context.work_item_id,
@@ -284,7 +279,6 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         if context.decision_batch is None
         else decision_batches.pending_batch(context.attempt_id, context.decision_batch),
         current_amendment_ids=tuple(value.history_id for value in context.amendments.current),
-        requires_brief_review=requires_brief_review,
     )
     groups = project_attempt_action_groups(
         work_models.ProjectAttemptActionContext(
@@ -300,7 +294,6 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
             True,
             item.current_replacement_revision,
             item.replacement_resolved,
-            brief_review_bound=not requires_brief_review or context.brief_review_binding is not None,
         ),
         ActionCapabilityFactory(
             decision_models.ActorAuthority(
@@ -1887,7 +1880,7 @@ def project_item_status(
     )
     return query_models.ItemStatus(
         "pinboard-item-status/v7",
-        "sqlite-v19",
+        "sqlite-v18",
         str(facts.project_revision),
         str(item.work_item_id),
         facts.definition_title,
@@ -1937,7 +1930,7 @@ def project_branch_owners(reader: ports.BranchOwnerReader, branch: str) -> query
         return None
     return query_models.BranchOwners(
         "pinboard-branch-owners/v1",
-        "sqlite-v19",
+        "sqlite-v18",
         str(facts.project_revision),
         branch,
         tuple(
@@ -2070,7 +2063,7 @@ def select_item_definition(
         )
     return query_models.ItemDefinition(
         "pinboard-item-definition/v1",
-        "sqlite-v19",
+        "sqlite-v18",
         selected.project_revision,
         work_item_id,
         selected.item_subject_revision,
@@ -2107,7 +2100,7 @@ def select_item_definition_history(
     )
     return query_models.ItemDefinitionHistory(
         "pinboard-item-definition-history/v1",
-        "sqlite-v19",
+        "sqlite-v18",
         selected.project_revision,
         work_item_id,
         rows,

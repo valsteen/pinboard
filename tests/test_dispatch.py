@@ -123,7 +123,6 @@ def prepare_dispatch_from_artifact(
         return brief
     return _render_dispatch_prompt(
         brief,
-        brief,
         attempt_path.read_bytes(),
         attempt_path.parent,
         attempt_path,
@@ -210,19 +209,7 @@ class DispatchTest(unittest.TestCase):
                 msgspec.json.encode(payload, order="sorted") + b"\n",
             ),
         )
-        accepted = expect_success(
-            store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
-        )
-        brief_ref_id = store.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id
-        store.record_brief_review_binding(
-            work_models.BriefReviewBinding(
-                brief_ref_id,
-                AttemptId(brief.attempt_id),
-                accepted.reference.artifact_ref_id,
-                brief_ref_id,
-                work_models.BriefReviewBindingKind.DIRECT,
-            )
-        )
+        expect_success(store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None))
         before = store.validated_snapshot()
         rejected = self.native_dispatch(
             project, roots, self.dispatch_choice(action(), environment, None, "unused", None)
@@ -1050,7 +1037,6 @@ class DispatchTest(unittest.TestCase):
 
         def render_then_accept_unrelated_revision(
             brief: work_brief_models.WorkBrief,
-            reviewed_brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
             accepted_brief_bytes: bytes,
             work_root: Path,
             attempt_path: Path,
@@ -1064,7 +1050,6 @@ class DispatchTest(unittest.TestCase):
         ) -> DispatchResult[str]:
             rendered = render_prompt(
                 brief,
-                reviewed_brief,
                 accepted_brief_bytes,
                 work_root,
                 attempt_path,
@@ -1298,7 +1283,6 @@ class DispatchTest(unittest.TestCase):
             prompts[label] = expect_dispatch_success(
                 _render_dispatch_prompt(
                     value,
-                    value,
                     canonical_work_brief_bytes(value),
                     roots.work_root,
                     roots.work_root / reference.selector,
@@ -1329,7 +1313,6 @@ class DispatchTest(unittest.TestCase):
         reference = store.validated_snapshot().artifact_references[0]
         rendered = expect_dispatch_success(
             _render_dispatch_prompt(
-                value,
                 value,
                 canonical_work_brief_bytes(value),
                 roots.work_root,
@@ -1402,7 +1385,6 @@ class DispatchTest(unittest.TestCase):
         reference = store.validated_snapshot().artifact_references[0]
         rendered = expect_dispatch_success(
             _render_dispatch_prompt(
-                value,
                 value,
                 canonical_work_brief_bytes(value),
                 roots.work_root,

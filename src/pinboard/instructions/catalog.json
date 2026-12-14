@@ -9,7 +9,7 @@
   "documents": {
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "25148d7ae4cdf82218e93687143e479e5454088a6a1616f5fe6e4814c762609a",
+      "sha256": "11a214821a0cfe249dbd407a8b1834117799f4a69de7f53c5b4fa2cab8167ebe",
       "size_bytes": 31372,
       "owners": [
         "role.worker",
@@ -54,7 +54,7 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "8d30f5ff8ead07724889d029f97e28ee0cb769ecef70fd68dd7c9e57e4b379d8",
+      "sha256": "042c181cb8690fa48c480411c6a5e35e64453668b8d9c1df13596da9f1fd4df9",
       "size_bytes": 35712,
       "owners": [
         "role.worker",
@@ -104,7 +104,7 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "bd4bae386d7a863a3704802392b6d06c7780dae5d7615d58abe2a2a6bea45eef",
+      "sha256": "0e0d4816ae9aa9f560ce6b7f67bafaf8fb0b027c6a586a29932de3bc42be21d8",
       "size_bytes": 34633,
       "owners": [
         "role.worker",

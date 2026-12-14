@@ -2,7 +2,7 @@
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -12,10 +12,6 @@ from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite.amendments import read_attempt_amendments
 from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
-from pinboard.adapters.sqlite.brief_lineage import (
-    read_brief_derivations_for_attempts,
-    read_brief_review_bindings_for_attempts,
-)
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches
 from pinboard.adapters.sqlite.dependencies import DependencyRow, read_accepted_checkpoints
@@ -394,52 +390,10 @@ def pending_checkpoint_rebinds(
     return frozenset(pending)
 
 
-def _attempts_requiring_brief_review(
-    connection: sqlite3.Connection,
-    work_root: Path,
-    selected: tuple[_AttemptRow | _AttemptLineageRow, ...],
-    definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
-) -> frozenset[AttemptId]:
-    """Identify attempts whose current brief is a standard cross-boundary brief requiring a brief review."""
-    candidates: list[_AttemptRow | _AttemptLineageRow] = []
-    for attempt in selected:
-        if attempt.state != work_models.AttemptState.REVIEW:
-            continue
-        definition = definitions.get(attempt.item_id)
-        route_facts = (
-            definition.definition.route_facts
-            if definition is not None and isinstance(definition.definition, work_models.WorkItemDefinition)
-            else None
-        )
-        if route_facts is not None and not route_facts.size_class.requires_cross_boundary_brief_review:
-            continue
-        candidates.append(attempt)
-    if not candidates:
-        return frozenset()
-    references = read_artifact_references_by_ids(
-        connection, tuple(attempt.brief_artifact_ref_id for attempt in candidates)
-    )
-    required: set[AttemptId] = set()
-    for attempt in candidates:
-        reference = references.get(attempt.brief_artifact_ref_id)
-        if reference is None:
-            continue
-        try:
-            brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, reference))
-        except ArtifactError:
-            continue
-        if isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV4)) and isinstance(
-            brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint
-        ):
-            required.add(attempt.attempt_id)
-    return frozenset(required)
-
-
 def _attempt_records(
     connection: sqlite3.Connection,
     work_root: Path,
     attempts: Iterable[_AttemptRow | _AttemptLineageRow],
-    definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
     *,
     include_pause_reasons: bool,
     include_current_amendments: bool,
@@ -448,7 +402,6 @@ def _attempt_records(
     pending = pending_checkpoint_rebinds(
         connection, work_root, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
     )
-    requires_review = _attempts_requiring_brief_review(connection, work_root, selected, definitions)
     batches = (
         read_decision_batches(connection, (attempt.attempt_id for attempt in selected)) if include_pause_reasons else {}
     )
@@ -479,7 +432,6 @@ def _attempt_records(
             if (batch := batches.get(attempt.attempt_id)) is None
             else decision_batches.pending_batch(attempt.attempt_id, batch),
             current_amendment_ids=tuple(value.history_id for value in approvals.get(attempt.attempt_id, ())),
-            requires_brief_review=attempt.attempt_id in requires_review,
         )
         for attempt in selected
     )
@@ -687,7 +639,6 @@ def read_current_snapshot(
             connection,
             work_root,
             attempt_rows,
-            {value.item_id: value for value in definitions},
             include_pause_reasons=include_pause_reasons,
             include_current_amendments=False,
         ),
@@ -719,12 +670,6 @@ def read_current_snapshot(
         host_epoch=project.host_epoch,
         planned_replacements=planned_replacements,
         replacement_dispositions=replacement_dispositions,
-        brief_derivations=read_brief_derivations_for_attempts(
-            connection, (attempt.attempt_id for attempt in attempt_rows)
-        ),
-        brief_review_bindings=read_brief_review_bindings_for_attempts(
-            connection, (attempt.attempt_id for attempt in attempt_rows)
-        ),
         accepted_checkpoints=read_accepted_checkpoints(
             connection, (target for targets in dependencies.values() for target in targets)
         ),
@@ -1063,7 +1008,6 @@ def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
             connection,
             work_root,
             attempts.values(),
-            definitions,
             include_pause_reasons=True,
             include_current_amendments=scope.read_current_amendments,
         ),
@@ -1092,8 +1036,6 @@ def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
         checkpoint_history_ids=checkpoint_history_ids,
         planned_replacements=planned_replacements,
         replacement_dispositions=replacement_dispositions,
-        brief_derivations=read_brief_derivations_for_attempts(connection, attempts.keys()),
-        brief_review_bindings=read_brief_review_bindings_for_attempts(connection, attempts.keys()),
         accepted_checkpoints=read_accepted_checkpoints(
             connection,
             tuple(target for targets in dependencies.values() for target in targets),

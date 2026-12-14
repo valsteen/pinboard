@@ -63,7 +63,6 @@ class PlannedReplacementTests(unittest.TestCase):
                     pending_decision_batch=None,
                     current_amendment_ids=(),
                     checkpoint_requires_rebind=False,
-                    requires_brief_review=False,
                 ),
             )
         )

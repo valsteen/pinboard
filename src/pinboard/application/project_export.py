@@ -30,7 +30,7 @@ class ContentEncoding(Enum):
 
 class ProjectExportProject(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     application: Literal["pinboard"]
-    schema_version: Literal[19]
+    schema_version: Literal[18]
     created_at: str
     updated_at: str
 
@@ -486,24 +486,9 @@ type ProjectExportCompletionReviewPackage = (
 )
 
 
-class ProjectExportBriefDerivation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    brief_artifact_ref_id: int
-    parent_brief_artifact_ref_id: int
-    attempt_id: str
-    history_id: int
-
-
-class ProjectExportBriefReviewBinding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    brief_artifact_ref_id: int
-    attempt_id: str
-    review_artifact_ref_id: int
-    reviewed_brief_artifact_ref_id: int
-    binding_kind: work_models.BriefReviewBindingKind
-
-
 class ProjectExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-project-export/v9"]
-    authority: Literal["sqlite-v19"]
+    schema: Literal["pinboard-project-export/v8"]
+    authority: Literal["sqlite-v18"]
     revision: int
     project: ProjectExportProject
     work_items: tuple[ProjectExportWorkItem, ...]
@@ -513,8 +498,6 @@ class ProjectExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     dependencies: tuple[ProjectExportDependency, ...]
     attempts: tuple[ProjectExportAttempt, ...]
     amendments: tuple[ProjectExportAmendment, ...]
-    brief_derivations: tuple[ProjectExportBriefDerivation, ...]
-    brief_review_bindings: tuple[ProjectExportBriefReviewBinding, ...]
     proposals: tuple[ProjectExportProposal, ...]
     proposal_relations: tuple[ProjectExportProposalRelation, ...]
     planned_replacements: tuple[ProjectExportPlannedReplacement, ...]
@@ -550,7 +533,9 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
         first = next(iterator)
     except StopIteration:
         raise ValueError("Project export requires one project batch.") from None
-    lifecycle, proposals, replacements = first.lifecycle, first.proposals, first.replacements
+    lifecycle = first.lifecycle
+    proposals = first.proposals
+    replacements = first.replacements
     artifact_references = list(first.artifact_references)
     transition_receipts = list(first.transition_receipts)
     initiatives = list(first.initiatives)
@@ -564,8 +549,6 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
     held = list(lifecycle.unblockers)
     recorded_amendments = list(lifecycle.amendments)
     released_holds = list(lifecycle.released_holds)
-    brief_derivations = list(lifecycle.brief_derivations)
-    brief_review_bindings = list(lifecycle.brief_review_bindings)
     proposal_values = list(proposals.proposals)
     evidence = list(proposals.evidence)
     freshness = list(proposals.freshness)
@@ -583,8 +566,6 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
         held.extend(batch.lifecycle.unblockers)
         recorded_amendments.extend(batch.lifecycle.amendments)
         released_holds.extend(batch.lifecycle.released_holds)
-        brief_derivations.extend(batch.lifecycle.brief_derivations)
-        brief_review_bindings.extend(batch.lifecycle.brief_review_bindings)
         proposal_values.extend(batch.proposals.proposals)
         evidence.extend(batch.proposals.evidence)
         freshness.extend(batch.proposals.freshness)
@@ -606,8 +587,6 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
             unblockers=tuple(held),
             amendments=tuple(recorded_amendments),
             released_holds=tuple(released_holds),
-            brief_derivations=tuple(brief_derivations),
-            brief_review_bindings=tuple(brief_review_bindings),
         ),
         stored_state.ProposalRecords(tuple(proposal_values), tuple(evidence), tuple(freshness)),
         stored_state.ReplacementRecords(tuple(planned_replacements), tuple(replacement_dispositions)),
@@ -744,8 +723,8 @@ def project_export_from_state(
         proposal_id: tuple(assumptions) for proposal_id, assumptions in proposal_freshness_groups.items()
     }
     return ProjectExport(
-        "pinboard-project-export/v9",
-        "sqlite-v19",
+        "pinboard-project-export/v8",
+        "sqlite-v18",
         state.lifecycle.project.revision,
         ProjectExportProject(
             state.lifecycle.project.application,
@@ -823,25 +802,6 @@ def project_export_from_state(
             for value in state.lifecycle.attempts
         ),
         tuple(_project_amendment(value) for value in state.lifecycle.amendments),
-        tuple(
-            ProjectExportBriefDerivation(
-                int(value.brief_artifact_ref_id),
-                int(value.parent_brief_artifact_ref_id),
-                str(value.attempt_id),
-                int(value.history_id),
-            )
-            for value in state.lifecycle.brief_derivations
-        ),
-        tuple(
-            ProjectExportBriefReviewBinding(
-                int(value.brief_artifact_ref_id),
-                str(value.attempt_id),
-                int(value.review_artifact_ref_id),
-                int(value.reviewed_brief_artifact_ref_id),
-                value.binding_kind,
-            )
-            for value in state.lifecycle.brief_review_bindings
-        ),
         tuple(
             ProjectExportProposal(
                 str(value.proposal_id),

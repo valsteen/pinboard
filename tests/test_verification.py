@@ -26,6 +26,7 @@ class VerificationTest(unittest.TestCase):
                 patch.object(verify, "run_command", return_value=0),
                 patch.object(verify, "check_production_tree", return_value=()),
                 patch.object(verify.check_contract_post_init, "check_production_tree", return_value=()),
+                patch.object(verify.check_persisted_schemas, "check_production_tree", return_value=()),
                 contextlib.redirect_stdout(output),
             ):
                 status = verify.main(["verify-repo"])
@@ -293,6 +294,29 @@ class VerificationTest(unittest.TestCase):
                 self.assertEqual(0, verify.verify_group(verify.Group.PACKAGE, root, io.StringIO(), False, None))
             self.assertEqual(4, smoke_count)
             self.assertTrue(stale_wheel.is_file())
+
+    def test_repo_verification_fails_on_persisted_schema_violation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in verify.GUIDE_FILENAMES:
+                (root / name).write_text("# Guide\n", encoding="utf-8")
+            output = io.StringIO()
+            with (
+                patch.object(verify, "__file__", str(root / "scripts/verify.py")),
+                patch.object(verify.tempfile, "mkdtemp", return_value=directory),
+                patch.object(verify, "run_command", return_value=0),
+                patch.object(verify, "check_production_tree", return_value=()),
+                patch.object(verify.check_contract_post_init, "check_production_tree", return_value=()),
+                patch.object(
+                    verify.check_persisted_schemas,
+                    "check_production_tree",
+                    return_value=("Persisted schema 'pinboard-example/v1' mutated without bumping",),
+                ),
+                contextlib.redirect_stdout(output),
+            ):
+                status = verify.main(["verify-repo"])
+            self.assertEqual(1, status, output.getvalue())
+            self.assertIn("Persisted schema 'pinboard-example/v1' mutated", output.getvalue())
 
     def test_log_write_failure_stops_child_and_fails_group(self) -> None:
         class BrokenLog(io.StringIO):

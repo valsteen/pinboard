@@ -97,9 +97,16 @@ class HistoricalLandingDecisions:
         attempt: stored_state.StoredAttempt,
         brief: stored_state.ArtifactReference,
         completion: stored_state.StoredTransitionReceipt,
+        *,
+        traverse_refresh_base_chain: bool,
     ) -> LandingDecisionBasis:
-        chain = self._derivation_chain(brief.artifact_ref_id)
-        root_accepted_revision = self.brief_accepted_revisions.get(chain[-1], brief.accepted_revision)
+        if traverse_refresh_base_chain:
+            chain = self._derivation_chain(brief.artifact_ref_id)
+            root_accepted_revision = self.brief_accepted_revisions.get(chain[-1], brief.accepted_revision)
+            brief_ref_ids = frozenset(chain)
+        else:
+            root_accepted_revision = brief.accepted_revision
+            brief_ref_ids = frozenset((brief.artifact_ref_id,))
         return decision_basis(
             attempt.attempt_id,
             attempt.item_id,
@@ -109,7 +116,7 @@ class HistoricalLandingDecisions:
                     for resume in self.resumes_by_item.get(attempt.item_id, [])
                     if root_accepted_revision < resume.project_revision < completion.project_revision
                 ),
-                frozenset(chain),
+                brief_ref_ids,
             ),
             self.receipts_by_id,
             (

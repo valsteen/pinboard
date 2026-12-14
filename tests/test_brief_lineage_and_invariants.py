@@ -580,8 +580,14 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         final_brief_ref = next(
             r for r in state.artifact_references if r.artifact_ref_id == final_attempt.brief_artifact_ref_id
         )
-        historical_basis = hist.at_completion(final_attempt, final_brief_ref, comp_receipt)
+        historical_basis = hist.at_completion(
+            final_attempt, final_brief_ref, comp_receipt, traverse_refresh_base_chain=True
+        )
         self.assertEqual(live_decisions, historical_basis)
+        historical_v3_basis = hist.at_completion(
+            final_attempt, final_brief_ref, comp_receipt, traverse_refresh_base_chain=False
+        )
+        self.assertEqual((), historical_v3_basis.resolutions)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
 

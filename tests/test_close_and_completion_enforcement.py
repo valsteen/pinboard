@@ -1181,7 +1181,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         exported = self.run_json_cli(*fixture.common, "export")
         package = self.json_object(self.json_array(exported["completion_packages"])[0])
         self.assertEqual(accounting, package["accounting"])
-        self.assertEqual("pinboard-completion-review-package/v3", package["schema"])
+        self.assertEqual("pinboard-completion-review-package/v4", package["schema"])
 
     def test_continuing_completion_uses_historical_review_and_rechecks_live_carrier(self) -> None:
         fixture, candidate = self.review_fixture()

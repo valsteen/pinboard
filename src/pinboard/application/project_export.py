@@ -469,9 +469,7 @@ class ProjectExportCompletionReviewPackageV2(
     pass
 
 
-class ProjectExportCompletionReviewPackageV3(
-    _ProjectExportCompletionReviewPackage, tag="pinboard-completion-review-package/v3", tag_field="schema", frozen=True
-):
+class _ProjectExportVerifiedCompletionReviewPackage(_ProjectExportCompletionReviewPackage, frozen=True):
     snapshot: work_brief_models.AcceptedCompletionEvidence
     ready_review: work_brief_models.AcceptedCompletionEvidence
     continued_acceptance_history_id: int | None
@@ -479,10 +477,29 @@ class ProjectExportCompletionReviewPackageV3(
     landing: work_brief_models.CompletionLandingEvidence | None
 
 
+class ProjectExportCompletionReviewPackageV3(
+    _ProjectExportVerifiedCompletionReviewPackage,
+    tag="pinboard-completion-review-package/v3",
+    tag_field="schema",
+    frozen=True,
+):
+    pass
+
+
+class ProjectExportCompletionReviewPackageV4(
+    _ProjectExportVerifiedCompletionReviewPackage,
+    tag="pinboard-completion-review-package/v4",
+    tag_field="schema",
+    frozen=True,
+):
+    pass
+
+
 type ProjectExportCompletionReviewPackage = (
     ProjectExportCompletionReviewPackageV1
     | ProjectExportCompletionReviewPackageV2
     | ProjectExportCompletionReviewPackageV3
+    | ProjectExportCompletionReviewPackageV4
 )
 
 

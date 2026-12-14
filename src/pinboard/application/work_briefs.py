@@ -1140,7 +1140,11 @@ def decode_completion_review_package(
 
 
 def canonical_completion_review_package_bytes(
-    package: work_brief_models.CompletionReviewPackage | work_brief_models.VerifiedCompletionReviewPackage,
+    package: (
+        work_brief_models.CompletionReviewPackage
+        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+        | work_brief_models.VerifiedCompletionReviewPackage
+    ),
 ) -> bytes:
     return _canonical_bytes(package) + b"\n"
 
@@ -1159,6 +1163,7 @@ def landing_review_key(review: work_brief_models.LandingDifferenceReview) -> str
 
 type CompletionHistoryPackage = (
     work_brief_compatibility_models.HistoricalCompletionReviewPackage
+    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
     | work_brief_models.VerifiedCompletionReviewPackage
 )
 
@@ -1210,15 +1215,29 @@ def decode_completion_history_package(data: bytes) -> work_brief_models.ReviewEv
     schema = _completion_package_schema(data)
     if isinstance(schema, work_brief_models.ReviewEvidenceFailure):
         return schema
-    if schema != "pinboard-completion-review-package/v3":
+    if schema == "pinboard-completion-review-package/v4":
+        try:
+            package: (
+                work_brief_models.VerifiedCompletionReviewPackage
+                | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+            ) = msgspec.json.decode(data, type=work_brief_models.VerifiedCompletionReviewPackage)
+        except msgspec.DecodeError as error:
+            return work_brief_models.ReviewEvidenceFailure(
+                work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
+                f"Cannot decode completion review package: {error}",
+            )
+    elif schema == "pinboard-completion-review-package/v3":
+        try:
+            package = msgspec.json.decode(
+                data, type=work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+            )
+        except msgspec.DecodeError as error:
+            return work_brief_models.ReviewEvidenceFailure(
+                work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
+                f"Cannot decode historical completion review package: {error}",
+            )
+    else:
         return _decode_report_completion_package(data, schema)
-    try:
-        package = msgspec.json.decode(data, type=work_brief_models.VerifiedCompletionReviewPackage)
-    except msgspec.DecodeError as error:
-        return work_brief_models.ReviewEvidenceFailure(
-            work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
-            f"Cannot decode completion review package: {error}",
-        )
     if data != canonical_completion_review_package_bytes(package):
         return work_brief_models.ReviewEvidenceFailure(
             work_brief_models.ReviewEvidenceErrorCode.PACKAGE_NOT_CANONICAL,

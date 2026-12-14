@@ -46,6 +46,7 @@ class DispatchRejectionCode(DescribedCode):
     ATTEMPT_NOT_ACTIVE = ("attempt-not-active", "The attempt is no longer active for worker dispatch.")
     BRIEF_MISSING = ("brief-missing", "The active attempt has no accepted brief for worker dispatch.")
     REVIEW_COLLISION = ("review-collision", "A different dispatch brief review is already bound to this attempt.")
+    REVIEW_MISSING = ("review-missing", "The dispatch brief has no independent review record.")
     STALE_ACTION = ("stale-action", "The selected dispatch action receipt no longer matches current attempt facts.")
 
 

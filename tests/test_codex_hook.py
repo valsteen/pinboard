@@ -140,6 +140,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     _sample_attempt(state, candidate_revision=head),
                     no_verdict,
                     True,
+                    False,
                 )
                 if state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
                     self.assertIsNotNone(reason)
@@ -162,6 +163,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 ),
                 no_verdict,
                 True,
+                False,
             )
         )
 
@@ -180,7 +182,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
                 reason = codex_hook._attempt_stop_reason(
-                    "work-a", "feature/work-a", head, checkout, attempt, verdict, True
+                    "work-a", "feature/work-a", head, checkout, attempt, verdict, True, False
                 )
                 self.assertIsNotNone(reason)
                 assert reason is not None
@@ -189,19 +191,21 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         # ReadyReviewVerdict covering current candidate and HEAD stays silent.
         matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
         self.assertIsNone(
-            codex_hook._attempt_stop_reason("work-a", "feature/work-a", head, checkout, attempt, matching_ready, True)
+            codex_hook._attempt_stop_reason(
+                "work-a", "feature/work-a", head, checkout, attempt, matching_ready, True, False
+            )
         )
 
         # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
         stale_head_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, True
+            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, True, False
         )
         self.assertIsNotNone(stale_head_reason)
 
         # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
         mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
         mismatched_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, True
+            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, True, False
         )
         self.assertIsNotNone(mismatched_reason)
 
@@ -210,7 +214,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         wt_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=wt_candidate)
         wt_ready = query_models.ReadyReviewVerdict(wt_candidate, _sample_review_artifact())
         self.assertIsNone(
-            codex_hook._attempt_stop_reason("work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False)
+            codex_hook._attempt_stop_reason(
+                "work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False, False
+            )
         )
 
     def test_no_verdict_prompts_a_paused_attempt(self) -> None:
@@ -225,7 +231,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         for verdict in verdicts:
             with self.subTest(verdict=type(verdict).__name__):
                 reason = codex_hook._attempt_stop_reason(
-                    "work-a", attempt.branch, "a" * 40, Path("/nonexistent/checkout"), attempt, verdict, True
+                    "work-a", attempt.branch, "a" * 40, Path("/nonexistent/checkout"), attempt, verdict, True, False
                 )
                 self.assertIsNone(reason)
 
@@ -235,15 +241,22 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         unreadable = msgspec.structs.replace(
             attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
         )
-        for label, status, verdict, blocks in (
-            ("matching", attempt, accepted, True),
+        for label, status, verdict, blocks_on_status, blocks_on_question in (
+            ("matching", attempt, accepted, True, True),
             (
                 "decision batch",
                 msgspec.structs.replace(attempt, decision_batch=_sample_decision_batch()),
                 accepted,
                 False,
+                False,
             ),
-            ("plain pause", msgspec.structs.replace(attempt, pause_reason="Wait for approval."), accepted, False),
+            (
+                "plain pause",
+                msgspec.structs.replace(attempt, pause_reason="Wait for approval."),
+                accepted,
+                False,
+                False,
+            ),
             (
                 "rebound",
                 msgspec.structs.replace(
@@ -251,21 +264,31 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 ),
                 accepted,
                 True,
+                False,
             ),
-            ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True),
-            ("unreadable current checkpoint", unreadable, accepted, False),
+            ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True, False),
+            ("unreadable current checkpoint", unreadable, accepted, False, False),
             (
                 "unreadable current checkpoint and missing accepted identity",
                 unreadable,
                 query_models.CheckpointAcceptedVerdict(None),
                 False,
+                False,
             ),
         ):
             with self.subTest(case=label):
-                reason = codex_hook._attempt_stop_reason(
-                    "work-a", status.branch, "a" * 40, Path("/nonexistent/checkout"), status, verdict, True
-                )
-                self.assertEqual(blocks, reason is not None)
+                for reply_requests_input, blocks in ((False, blocks_on_status), (True, blocks_on_question)):
+                    reason = codex_hook._attempt_stop_reason(
+                        "work-a",
+                        status.branch,
+                        "a" * 40,
+                        Path("/nonexistent/checkout"),
+                        status,
+                        verdict,
+                        True,
+                        reply_requests_input,
+                    )
+                    self.assertEqual(blocks, reason is not None, f"{reply_requests_input=}")
 
 
 class CodexStopHookTest(CheckpointPackageSupport):
@@ -330,6 +353,8 @@ class CodexStopHookTest(CheckpointPackageSupport):
         decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
         self.assertEqual("block", decoded.decision)
         self.assertIn("active", decoded.reason)
+        for message in ("Should I continue?", "Waiting for your go-ahead."):
+            self.assertEqual((0, "", ""), _run_codex_stop(_codex_stop_payload(fixture.project, message)))
 
     def test_review_with_ready_verdict_stays_silent_on_conversational_handover_summary_and_draft_pr_replies(
         self,
@@ -531,27 +556,23 @@ class CodexStopHookTest(CheckpointPackageSupport):
         status_message = "Checkpoint 1 is accepted. Checkpoint 2 is next."
 
         for checkout, session_id in ((worktree_dir, None), (fixture.project, owner_session)):
-            with self.subTest(checkout=checkout):
-                code, stdout, stderr = _run_codex_stop(
-                    _codex_stop_payload(checkout, status_message, session_id=session_id)
-                )
-                self.assertEqual((0, ""), (code, stderr))
-                self.assertTrue(stdout, "A status-only stop after checkpoint acceptance needs a reminder.")
-                output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
-                self.assertEqual("block", output.decision)
-                self.assertIn(fixture.brief.attempt_id, output.reason)
-                self.assertIn(fixture.brief.branch, output.reason)
-
-                for message, hook_active in (
-                    (status_message, True),
-                    ("Which design should we use for Checkpoint 2?", False),
-                    ("Waiting for your decision on the next checkpoint.", False),
-                ):
-                    with self.subTest(message=message, hook_active=hook_active):
-                        payload = _codex_stop_payload(
-                            checkout, message, stop_hook_active=hook_active, session_id=session_id
-                        )
-                        self.assertEqual((0, "", ""), _run_codex_stop(payload))
+            for message in (
+                status_message,
+                "Should I start Checkpoint 2?",
+                "Waiting for your go-ahead on the next checkpoint.",
+            ):
+                with self.subTest(checkout=checkout, message=message):
+                    code, stdout, stderr = _run_codex_stop(
+                        _codex_stop_payload(checkout, message, session_id=session_id)
+                    )
+                    self.assertEqual((0, ""), (code, stderr))
+                    output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+                    self.assertEqual("block", output.decision)
+                    self.assertIn(fixture.brief.attempt_id, output.reason)
+                    self.assertIn(fixture.brief.branch, output.reason)
+                    self.assertIn("next declared brief", output.reason)
+                    capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
+                    self.assertEqual((0, "", ""), _run_codex_stop(capped))
 
         for session_id in ("unrelated-codex-session", None):
             with self.subTest(unowned_session=session_id):
@@ -594,6 +615,8 @@ class CodexStopHookTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebound["status"], rebound)
         self.assertIn("active work reminder", _run_codex_stop(payload)[1])
+        for message in ("What is the next step?", "Waiting for your answer."):
+            self.assertEqual((0, "", ""), _run_codex_stop(_codex_stop_payload(worktree_dir, message, session_id=None)))
 
         brief_path = fixture.work / str(reference["selector"])
         brief_path.rename(brief_path.with_suffix(".missing"))

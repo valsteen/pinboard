@@ -84,6 +84,7 @@ def _attempt_stop_reason(
     attempt: query_models.ItemStatusAttempt,
     verdict: query_models.ReviewVerdict,
     is_attempt_checkout: bool,
+    reply_requests_input: bool,
 ) -> str | None:
     match attempt.state:
         case work_models.AttemptState.ACTIVE:
@@ -96,9 +97,13 @@ def _attempt_stop_reason(
                 if verdict.checkpoint == checkpoint.checkpoint_id:
                     return (
                         f"Pinboard checkpoint accepted ({item_id} / {attempt.attempt_id} on {branch}). "
-                        "Rebind the next authorized checkpoint in this turn. If a real decision or permission "
-                        "is missing, finish read-only inspection and ask a concrete question with a recommendation."
+                        "Item authority covers binding the next declared brief, obtaining required review and "
+                        "launching its worker in this turn. An explicit hold, unresolved product or contract "
+                        "decision, or missing resource permission stops that step. Finish read-only inspection "
+                        "and surface the specific blocker."
                     )
+            if reply_requests_input:
+                return None
             return (
                 f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {branch}, "
                 f"state '{attempt.state.value}'): no user decision is pending. Continue the next authorized step "
@@ -106,7 +111,7 @@ def _attempt_stop_reason(
                 "explicit question or state what you are waiting for."
             )
         case work_models.AttemptState.REVIEW:
-            if _review_covers_current_candidate_and_head(
+            if reply_requests_input or _review_covers_current_candidate_and_head(
                 verdict,
                 attempt.candidate_revision,
                 head_revision,
@@ -126,7 +131,9 @@ def _attempt_stop_reason(
             assert_never(unreachable)
 
 
-def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_id: str) -> str | None:
+def _session_attempt_stop_reason(
+    opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
+) -> str | None:
     """Fall back to live attempts whose accepted brief records owner_task_id == session_id."""
     snapshot = opened.store.read_current_action_snapshot(datetime.now(UTC))
     artifact_reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
@@ -157,13 +164,14 @@ def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_i
             attempt,
             status.review_verdict,
             False,
+            reply_requests_input,
         )
         if reason is not None:
             return reason
     return None
 
 
-def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None) -> str | None:
+def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, reply_requests_input: bool) -> str | None:
     """Perform a read-only local .pinboard and local Git lookup; return a block reason only when the agent owns next."""
     opened = hook_reminders.open_checkout_store(checkout_dir)
     if opened is None:
@@ -189,6 +197,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None) -> s
                 attempt,
                 status.review_verdict,
                 True,
+                reply_requests_input,
             )
             if reason is not None:
                 return reason
@@ -196,11 +205,11 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None) -> s
             return None
     if session_id is None:
         return None
-    return _session_attempt_stop_reason(opened, session_id)
+    return _session_attempt_stop_reason(opened, session_id, reply_requests_input)
 
 
 def stop_main() -> int:
-    """Nudge premature status-only stops on agent-owned phases at most once per turn; always fail open."""
+    """Nudge premature stops on agent-owned phases at most once per turn; always fail open."""
     if len(sys.argv) != 1:
         return 0
     try:
@@ -211,11 +220,10 @@ def stop_main() -> int:
         return 0
     if event.last_assistant_message is None or not event.last_assistant_message.strip():
         return 0
-    if _ends_with_question_or_waiting(event.last_assistant_message):
-        return 0
+    reply_requests_input = _ends_with_question_or_waiting(event.last_assistant_message)
     session_id = None if event.session_id is msgspec.UNSET else event.session_id
     try:
-        reason = _active_attempt_stop_reason(Path(event.cwd), session_id)
+        reason = _active_attempt_stop_reason(Path(event.cwd), session_id, reply_requests_input)
     except Exception:
         return 0
     if reason is None:

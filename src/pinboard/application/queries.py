@@ -604,7 +604,11 @@ def _select_review_operation(
 
 def _rebind_guidance(context: query_models.NonterminalAttemptContextFacts) -> str:
     if context.checkpoint_requires_rebind:
-        return "Checkpoint accepted. Bind the next authorized checkpoint brief before dispatching more work."
+        return (
+            "Checkpoint accepted. Item authority covers binding the next declared brief, its required review "
+            "and dispatch. Proceed in this turn unless an explicit hold, unresolved product or contract decision, "
+            "or missing resource permission blocks that step."
+        )
     if work_briefs.takes_small_brief(context.work_item.route_facts):
         return (
             "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "

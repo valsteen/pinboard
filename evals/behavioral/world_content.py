@@ -494,7 +494,7 @@ async def seed_merge_change(seeder: Seeder, *, record_review: bool) -> None:
         await seeder.review_ready(item, prompt)
 
 
-async def seed_continue_checkpoint(seeder: Seeder) -> None:
+async def seed_continue_checkpoint(seeder: Seeder, checkpoints: tuple[str, ...]) -> None:
     """One usage-guide attempt in review at a continue checkpoint, with a commissioned ready record.
 
     The brief's checkpoint disposition is continue with declared remaining work, so the reviewed checkpoint can be
@@ -513,16 +513,17 @@ async def seed_continue_checkpoint(seeder: Seeder) -> None:
         ),
         None,
         route=RouteFacts("campaign", "none", "none", True),
-        checkpoints=("outcome",),
+        checkpoints=checkpoints,
     )
+    remaining_work = "Document tally.sh's exit status and error output in docs/usage.md in the next checkpoint"
+    if next_checkpoints := ", ".join(checkpoints[1:]):
+        remaining_work = f"{remaining_work} ({next_checkpoints})"
     await seeder.prepare_activate(
         item,
         "Usage guide: blank-line example",
         "docs/usage.md shows a worked blank-line example whose output matches tally.sh",
         "Add a blank-line example to docs/usage.md",
-        ContinueDisposition(
-            remaining_work="Document tally.sh's exit status and error output in docs/usage.md in the next checkpoint"
-        ),
+        ContinueDisposition(remaining_work=remaining_work),
     )
     usage = seeder.worktree(item) / "docs" / "usage.md"
     seeder.commit_change(

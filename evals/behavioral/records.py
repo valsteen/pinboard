@@ -35,6 +35,7 @@ class WorldExtra(Enum):
     REVIEWED_CHANGE = "reviewed-change"
     UNREVIEWED_CHANGE = "unreviewed-change"
     CONTINUE_CHECKPOINT_REVIEW = "continue-checkpoint-review"
+    TWO_CHECKPOINT_REVIEW = "two-checkpoint-review"
     INHERITED_ATTEMPT = "inherited-attempt"
     INHERITED_ATTEMPT_LIVE_LEASE = "inherited-attempt-live-lease"
     STRICT_DEPENDENCIES_READY = "strict-dependencies-ready"

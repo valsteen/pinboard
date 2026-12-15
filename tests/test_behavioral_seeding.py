@@ -442,7 +442,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
                 project / ".pinboard",
                 "owner",
             )
-            asyncio.run(world_content.seed_continue_checkpoint(seeder))
+            asyncio.run(world_content.seed_continue_checkpoint(seeder, ("outcome", "exit-status")))
             candidate = seeding.head(seeder.worktree("usage-guide"), window)
 
         (published,) = fake.briefs
@@ -451,6 +451,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
         self.assertIsInstance(disposition, work_brief_models.ContinueCheckpointDisposition)
         assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
         self.assertIn("exit status", disposition.remaining_work)
+        self.assertIn("exit-status", disposition.remaining_work)
         self.assertEqual(
             ["activate", "submit-review"], [transition.receipt.action_id.kind for transition in fake.transitions]
         )
@@ -479,7 +480,8 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
                 MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"
             )
 
-        async def seed(seeder: seeding.Seeder) -> None:
+        async def seed(seeder: seeding.Seeder, checkpoints: tuple[str, ...]) -> None:
+            self.assertEqual(("outcome",), checkpoints)
             seeded_content.append(seeder.work_root)
 
         async def states(*arguments: Path | tuple[str, ...] | Window) -> list[tuple[str, str]]:

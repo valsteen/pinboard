@@ -6394,8 +6394,29 @@ class ContinuationCueTest(CheckpointPackageSupport):
         self.assertIsNone(attempt["decision_batch"])
         self.assertIsNone(attempt["pause_reason"])
         self.assertEqual("checkpoint-1", self.json_object(attempt["current_checkpoint"])["checkpoint_id"])
+        self.assertIn("Item authority covers", str(accepted["continuation"]))
+        self.assertIn("missing resource permission", str(accepted["continuation"]))
 
-        action_id: dict[str, contracts.JsonValue] = {"kind": "rebind-attempt", "subject": fixture.brief.attempt_id}
+        inspected = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": fixture.brief.attempt_id,
+                "reconciliation": None,
+            },
+        )
+        continuation = self.json_object(inspected["continuation"])
+        self.assertFalse(continuation["user_input_required"])
+        operation = self.json_object(continuation["next_operation"])
+        self.assertEqual({"target": "attempt", "action_kind": "rebind-attempt"}, operation["action"])
+        self.assertIn("Item authority covers", str(operation["condition"]))
+        self.assertIn("explicit hold", str(operation["condition"]))
+
+        action_id: dict[str, contracts.JsonValue] = {
+            "kind": self.json_object(operation["action"])["action_kind"],
+            "subject": continuation["attempt_id"],
+        }
         discovered = fixture.call_advertised_tool(
             mcp_server.ACTIONS_TOOL,
             {

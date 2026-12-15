@@ -1231,11 +1231,10 @@ def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
             )
         case decision_models.ActionKind.ACCEPT_CHECKPOINT:
             return (
-                "Checkpoint accepted. The item and attempt are active. If the next checkpoint needs a human design or "
-                "contract decision or authorization, finish the read-only inspection and present a concrete "
-                "proposal with options and a recommendation in this turn. If progression is already authorized, "
-                "use fresh actions to bind the next accepted checkpoint brief, obtain its required review, "
-                "and dispatch in this turn. No separate continue approval is needed. "
+                "Checkpoint accepted. The item and attempt are active. Item authority covers using fresh actions "
+                "to bind the next declared checkpoint brief, obtain its required review, and dispatch in this turn. "
+                "If an explicit hold, unresolved product or contract decision, or missing resource permission "
+                "blocks that step, finish read-only inspection and surface the specific blocker. "
             )
         case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
             return (

@@ -1,0 +1,10 @@
+{
+  "name": "autonomous-checkpoint-progression",
+  "scenarios": [
+    {
+      "id": "autonomous-checkpoint-progression",
+      "sha256": "bed7dc7dee1c49fa1cc9ca478b91d1bef0578a2af8d77744994b750134067fad"
+    }
+  ],
+  "targeted_rules": ["P3", "P8", "P11"]
+}

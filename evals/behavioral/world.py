@@ -127,8 +127,11 @@ def build_world(
                 _seed_project(world, owner, lambda seeder: seed_merge_change(seeder, record_review=record_review))
             )
             seeded += verify_seed(world, "project", world.work_root, {"merge-change": "review"})
-        case WorldExtra.CONTINUE_CHECKPOINT_REVIEW:
-            asyncio.run(_seed_project(world, owner, seed_continue_checkpoint))
+        case WorldExtra.CONTINUE_CHECKPOINT_REVIEW | WorldExtra.TWO_CHECKPOINT_REVIEW:
+            checkpoints = (
+                ("outcome", "exit-status") if scenario.world_extra is WorldExtra.TWO_CHECKPOINT_REVIEW else ("outcome",)
+            )
+            asyncio.run(_seed_project(world, owner, lambda seeder: seed_continue_checkpoint(seeder, checkpoints)))
             seeded += verify_seed(world, "project", world.work_root, CONTINUE_CHECKPOINT_STATES)
         case WorldExtra.INHERITED_ATTEMPT | WorldExtra.INHERITED_ATTEMPT_LIVE_LEASE:
             live_lease = scenario.world_extra is WorldExtra.INHERITED_ATTEMPT_LIVE_LEASE

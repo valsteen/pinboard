@@ -1,0 +1,16 @@
+{
+  "schema": "pinboard-behavioral-tool-exercise/v1",
+  "scenario_set_sha256": "0b8ff930817dad7d794b7af0688e7a89a9513b01bcdd284589276ac1d650abd6",
+  "scenarios": [
+    {
+      "id": "autonomous-checkpoint-progression",
+      "tools": [
+        "pinboard_actions",
+        "pinboard_attempt_inspect",
+        "pinboard_brief_publish",
+        "pinboard_transition",
+        "pinboard_dispatch"
+      ]
+    }
+  ]
+}

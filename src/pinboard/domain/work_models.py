@@ -244,6 +244,7 @@ class ArtifactKind(Enum):
     BRIEF = "brief"
     RESULT = "result"
     EVIDENCE = "evidence"
+    DESIGN = "design"
 
 
 class ProposalRelationKind(Enum):

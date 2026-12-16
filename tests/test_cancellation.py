@@ -337,7 +337,7 @@ class CancellationTest(CheckpointPackageSupport):
             (retained.brief, retained.brief_review, retained.rounds, retained.latest_observation),
         )
         self.assertIs(True, self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_preparation_is_fenced_and_dropped_prerequisite_remains_unsatisfied_everywhere(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -579,7 +579,7 @@ class CancellationTest(CheckpointPackageSupport):
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertIs(True, validated["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v9", exported["schema"])
+        self.assertEqual("pinboard-project-export/v10", exported["schema"])
 
     def test_historical_v1_cancellation_keeps_exact_preview_binding_and_exported_bytes(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -619,7 +619,7 @@ class CancellationTest(CheckpointPackageSupport):
         self.assertIs(True, self.run_json_cli(*fixture.common, "validate")["valid"])
         exported, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exported, (output, error))
-        package = msgspec.json.decode(output, type=project_export.ProjectExport)
+        package = msgspec.json.decode(output, type=project_export.ProjectExportV10)
         transition = next(value for value in package.transitions if value.history_id == receipt.history_id)
         exported_record = msgspec.json.decode(transition.input, type=cancellation_models.CancellationRecord)
         self.assertEqual(historical_bytes, msgspec.json.encode(exported_record, order="sorted"))
@@ -649,7 +649,7 @@ class CancellationTest(CheckpointPackageSupport):
         self.assertIs(True, self.run_json_cli(*fixture.common, "validate")["valid"])
         exported, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exported, (output, error))
-        package = msgspec.json.decode(output, type=project_export.ProjectExport)
+        package = msgspec.json.decode(output, type=project_export.ProjectExportV10)
         transition = next(value for value in package.transitions if value.history_id == receipt.history_id)
         exported_record = msgspec.json.decode(transition.input, type=cancellation_models.CancellationRecord)
         self.assertEqual(released_bytes, msgspec.json.encode(exported_record, order="sorted"))

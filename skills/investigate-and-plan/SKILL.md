@@ -22,6 +22,7 @@ Apply these rules across every investigation:
 
 Load only the reference that matches the request; do not mix mode-specific rules in one pass unless the human asks to switch.
 
+- **Architecture warmup for a known Pinboard item:** read [references/pinboard-routing.md](references/pinboard-routing.md#architecture-warmup-for-one-item) for a focused read-only pass, including on blocked items. An explicit warmup-and-prepare request for an unblocked ready item stops at an active attempt before worker delivery.
 - **Engineering, UX, bug, or architecture planning:** when the user brings codebase, session/thread, branch, diff, handover, screenshot, or architectural clues to diagnose a problem, evaluate a design, or plan follow-up work, read [references/architecture-planning.md](references/architecture-planning.md).
 - **Open or multi-session inquiry:** when the user brings a diffuse question, non-code research topic, cross-source synthesis, or continuing multi-session inquiry that may need a local inquiry note and independently revised audience outputs, read [references/open-inquiry.md](references/open-inquiry.md) (and [references/inquiry-note.md](references/inquiry-note.md) when a concrete note shape helps).
 
@@ -32,6 +33,6 @@ Load these references only when the active pass needs them:
 - [references/evidence-and-tracing.md](references/evidence-and-tracing.md) — check what mocks, fixtures, and narrow tests actually prove; trace one supported value end-to-end; simulate a sibling change; preserve independent decision gates.
 - [references/structural-consolidation.md](references/structural-consolidation.md) — audit semantic ownership candidates, synonymous representations, closed vocabularies, exhaustive dispatch, structural residue, and explicit test seams.
 - [references/backlog-and-handover.md](references/backlog-and-handover.md) — produce tracker-agnostic active-session handovers and architecture-rich follow-up tickets or prompts (works for Jira, Linear, GitHub Issues, or standalone prompts without Pinboard).
-- [references/pinboard-routing.md](references/pinboard-routing.md) — load only when the project already uses Pinboard and the human wants to inspect or route work against the live board.
+- [references/pinboard-routing.md](references/pinboard-routing.md) — inspect or route work against a live Pinboard board.
 
 Optional sibling skills (`$maintaining-agent-guidance`, `$repository-readiness`, `$slop-cleanup`, `$technical-writing`, `$pinboard`) deepen specialized work when installed. Every optional link carries a one-line inline fallback so this skill works standalone if copied without sibling skills or Pinboard.

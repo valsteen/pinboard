@@ -157,7 +157,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual((value,), exported.initiatives)
         code, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
-        package = msgspec.json.decode(output, type=project_export.ProjectExport)
+        package = msgspec.json.decode(output, type=project_export.ProjectExportV10)
         self.assertEqual((initiative_records.initiative_record(value),), package.initiatives)
         result = self.operation(fixture, "read", {"initiative_id": "workflow"})
         self.assertEqual("ok", result["status"], result)

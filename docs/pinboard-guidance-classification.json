@@ -1130,6 +1130,19 @@
         "tests/test_recorded_routes.py::RecordedRouteNativeTest.test_retained_definition_stays_readable_until_explicit_route_revision"
       ]
     },
+    "tool-contract.DESIGN_NOTE_TOOL": {
+      "kind": "tool-returns",
+      "consumers": [
+        "DESIGN_NOTE_TOOL"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/tool-contract.DESIGN_NOTE_TOOL.md",
+      "implementing_tests": [
+        "tests/test_design_notes.py::DesignNoteTest.test_published_note_reloads_and_all_freshness_states_match_the_sdk_schema",
+        "tests/test_design_notes.py::DesignNoteTest.test_refusals_and_partial_file_effect_preserve_the_last_accepted_ledger"
+      ]
+    },
     "tool-contract.BRIEF_REVIEW_TOOL": {
       "kind": "tool-returns",
       "consumers": [

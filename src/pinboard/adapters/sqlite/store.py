@@ -14,7 +14,7 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite import cancellation, overview, pr_review
+from pinboard.adapters.sqlite import cancellation, design_notes, overview, pr_review
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import hotspot_map as hotspot_map_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
@@ -55,7 +55,6 @@ from pinboard.adapters.sqlite.database import (
     open_database,
     read_operation,
     select_by_ids,
-    verify_database_integrity,
     write_transaction,
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
@@ -338,6 +337,7 @@ def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pr
     dispositions_by_item = {value.affected_item: value for value in dispositions}
     review_history_by_item = sqlite_state.read_review_history_for_items(connection, item_ids)
     item_released_holds = read_item_released_hold_views(connection, view_item_ids)
+    item_notes = design_notes.read_latest_metadata(connection, view_item_ids)
     items: list[query_models.ItemProjectionFacts] = []
     for item_id in item_ids:
         item = selected_items.get(item_id)
@@ -395,6 +395,7 @@ def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pr
                 None if (attempt_id := selected_attempts.get(item_id)) is None else pause_reasons.get(attempt_id),
                 None if attempt_id is None else batches.get(attempt_id),
                 item_released_holds.get(item_id, ()),
+                item_notes.get(item_id),
             )
         )
     holds = {value.work_item.item_id: value.overview.hold for value in items if value.overview is not None}
@@ -985,7 +986,6 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                verify_database_integrity(connection)
                 return sqlite_state.read_state(connection)
         finally:
             connection.close()
@@ -1356,6 +1356,7 @@ class SQLiteWorkStore:
                     None if not replacements else replacements[0],
                     None if not dispositions else dispositions[0],
                     read_item_unblockers(connection, (work_item_id,)).get(work_item_id),
+                    design_notes.read_latest_metadata(connection, (work_item_id,)).get(work_item_id),
                 )
         finally:
             connection.close()

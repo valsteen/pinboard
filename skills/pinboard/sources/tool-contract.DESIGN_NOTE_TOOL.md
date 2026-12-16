@@ -1,0 +1,1 @@
+Publish, read or list versioned advisory item design notes. Put all fields inside request. Publish-file verifies note_path against note_sha256 before decoding. Read compares anchored paths in local committed Git against HEAD or local_ref.

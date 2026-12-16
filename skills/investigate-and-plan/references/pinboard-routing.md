@@ -1,11 +1,19 @@
 # Pinboard routing (optional)
 
-Load this reference only when the repository already uses Pinboard and the human wants to route investigation or cleanup outcomes onto the live board. The universal investigation, handover, and specification rules remain in `../SKILL.md` and [backlog-and-handover.md](backlog-and-handover.md); this file only maps those outcomes into Pinboard.
+Use this reference when the repository already uses Pinboard and the human wants to warm up on a known item or route investigation outcomes against the live board. Use the connected tools with the exact checkout and work root.
 
-## Anchor in live Pinboard state
+## Architecture warmup for one item
+
+1. Read the selected item with `pinboard_item_status` (`item`) and `pinboard_item_definition` (`current`). The current `WorkItemDefinition` governs product intent, scope and obligations. A dated `DesignNote` supplies advisory architecture evidence. The accepted `WorkBrief` defines execution for one checkpoint. A known-item warmup needs only the selected item's facts and relevant evidence.
+2. When note metadata exists, use `pinboard_design_note` with `operation: read` and the selected `note_revision` to verify its bytes and check freshness against the live definition and selected local Git ref (HEAD by default). `history` lists revision metadata. A `fresh` result means the definition pin matches and the tracked anchor entries match at the two commits. The comparison covers committed anchored paths in local Git with fetch disabled. Item status and views show metadata without polling. Check relevant live code before reusing a recommendation.
+3. If the read says `definition-changed`, reconsider the advice against the current definition. For `code-moved`, inspect the named paths and affected decisions. For `base-unreachable`, reassess from available local evidence. Missing notes or unavailable note reads still allow a warmup from the current definition and relevant code when accessible. Report the exact gap and treat unresolved claims as provisional.
+4. By default, stop with findings or proposed note content in the reply. For ready and blocked items, this pass leaves the ledger, source files, authority and lifecycle unchanged. MCP reads may seed the local contributor-trace setting. When capture is enabled, those reads can write a private invocation trace. If explicitly authorized to save the note, use the tool's strict `publish` or `publish-file` leaf and the current definition revision and digest. A successful save records advisory evidence for that item. If the pin changed, reread and reassess before publishing. Report a committed warning or partial file effect and follow the tool's recovery.
+5. If the human explicitly requests warmup and preparation, use the existing Pinboard preparation and activation route for an unblocked ready item. Confirm the accepted brief and the active attempt with worker authority absent, then stop before dispatch or inline delivery. If a hold, unsatisfied prerequisite or unavailable capability prevents preparation, finish the warmup and report the exact condition.
+
+## Anchor broader routing in live Pinboard state
 
 1. Use `$pinboard` (if unavailable, stop before editing `.pinboard` directly and report the missing skill or MCP tools) to inspect the live overview, active initiatives, dependency graph, and exact definitions of related items.
-2. Treat live SQLite/MCP state as authoritative over branches, old plans, transcript memory, or topic notes.
+2. Use live SQLite/MCP state to determine the item's definition and lifecycle. Use current code to establish implementation facts.
 3. Never edit `.pinboard` SQLite tables, leases, canonical lifecycle fields, or generated views directly. Let `$pinboard` or `$pinboard-intake` apply legal workflow operations after human confirmation.
 4. Keep active attempts protected: do not silently widen an active attempt's brief with newly discovered work. Keep active work on its accepted brief unless the outcome owner explicitly uses the replacement or amendment workflow.
 

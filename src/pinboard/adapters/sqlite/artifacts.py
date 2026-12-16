@@ -156,17 +156,21 @@ def read_artifact_references_by_ids(
 ) -> dict[ArtifactRefId, stored_state.ArtifactReference]:
     return {
         value.artifact_ref_id: value
-        for value in decode_reference_rows(
-            connection,
-            select_by_ids(
-                connection,
-                """SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-                          relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-                   FROM artifact_refs WHERE artifact_ref_id IN ({ids})""",
-                artifact_ids,
-            ),
-        )
+        for value in decode_reference_rows(connection, read_artifact_reference_rows(connection, artifact_ids))
     }
+
+
+def read_artifact_reference_rows(
+    connection: sqlite3.Connection, artifact_ids: tuple[ArtifactRefId, ...]
+) -> tuple[sqlite3.Row, ...]:
+    """Select accepted reference rows for callers with their own decoding context and ownership check."""
+    return select_by_ids(
+        connection,
+        """SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
+                  relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
+           FROM artifact_refs WHERE artifact_ref_id IN ({ids})""",
+        artifact_ids,
+    )
 
 
 def _insert_artifact(connection: sqlite3.Connection, reference: stored_state.ArtifactReference) -> None:

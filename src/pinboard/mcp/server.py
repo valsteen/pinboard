@@ -27,6 +27,7 @@ from pinboard.mcp import (
     consolidation_operations,
     contract_schemas,
     contracts,
+    design_note_operations,
     evidence_read,
     execution,
     host_profiles,
@@ -56,6 +57,7 @@ from pinboard.mcp.tool_names import (
     CANDIDATE_RESTORE_TOOL,
     CLOSE_TOOL,
     CORRECTION_CONTEXT_TOOL,
+    DESIGN_NOTE_TOOL,
     DISPATCH_TOOL,
     EVIDENCE_READ_TOOL,
     FIXTURE_REVIEW_TOOL,
@@ -523,7 +525,7 @@ async def _single_evidence_representation(ctx: ServerRequestContext[Any, Any], c
             assert_never(unreachable)
 
 
-def _register_preview_and_confirm[Request: msgspec.Struct, Result: msgspec.Struct](
+def _register_request_tool[Request: msgspec.Struct, Result: msgspec.Struct](
     server: MCPServer,
     contract: execution.ToolContract[Request, Result],
     executor: execution.BoundedExecutor,
@@ -1208,11 +1210,11 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             capture=capture,
         )
 
-    _register_preview_and_confirm(
-        server, consolidation_operations.CONSOLIDATE, executor, diagnostics, request_ids, capture
-    )
+    _register_request_tool(server, consolidation_operations.CONSOLIDATE, executor, diagnostics, request_ids, capture)
 
-    _register_preview_and_confirm(server, cancellation_operations.CANCEL, executor, diagnostics, request_ids, capture)
+    _register_request_tool(server, cancellation_operations.CANCEL, executor, diagnostics, request_ids, capture)
+
+    _register_request_tool(server, design_note_operations.DESIGN_NOTE, executor, diagnostics, request_ids, capture)
 
     @server.tool(
         name=INITIATIVE.name,
@@ -1299,6 +1301,11 @@ def _install_boundary_contracts(server: MCPServer) -> None:
     """Install exact schemas through the pinned SDK's mutable tool metadata seam."""
     projector = contract_schemas.project_regex_patterns
     definitions = (
+        (
+            DESIGN_NOTE_TOOL,
+            _projected_request_schema(design_note_operations.DESIGN_NOTE.request, projector),
+            _projected_result_schema(design_note_operations.DESIGN_NOTE.results, projector),
+        ),
         (
             INITIATIVE.name,
             _projected_request_schema(INITIATIVE.request, projector),

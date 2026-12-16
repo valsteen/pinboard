@@ -5,6 +5,7 @@ when no supported history reader needs v1 certificates.
 """
 
 from datetime import datetime
+from enum import Enum
 from hashlib import sha256
 from typing import NewType, assert_never
 
@@ -15,6 +16,15 @@ from pinboard.application import work_brief_compatibility_models as historical
 from pinboard.application import work_brief_models as models
 
 CertificateText = NewType("CertificateText", str)
+
+
+class ArtifactKind(Enum):
+    """The released v1 certificate kind vocabulary."""
+
+    REQUIREMENTS = "requirements"
+    BRIEF = "brief"
+    RESULT = "result"
+    EVIDENCE = "evidence"
 
 
 class _Attempt(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

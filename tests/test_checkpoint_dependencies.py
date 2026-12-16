@@ -25,7 +25,7 @@ from pinboard.mcp import server as mcp_server
 from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
-from tests.sqlite_support import downgrade_to_v17
+from tests.sqlite_support import advance_v19_to_current, downgrade_to_v17
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 from tests.test_record_text import RecordTextSupport
@@ -258,6 +258,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan["plan_id"]))
                 lineage = self.run_json_cli(*fixture.common, "migrate-schema")
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(lineage["plan_id"]))
+                advance_v19_to_current(fixture.work / "state.sqlite3")
                 support.assert_valid(fixture)
                 self.assert_work_withheld(fixture)
                 if lease is not None:
@@ -342,10 +343,13 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
                 self.assertEqual("sqlite-v18", result["authority"])
                 self.assertEqual(original, (path.parent / "migration" / f"{plan_id}.v17").read_bytes())
-                v18_bytes = path.read_bytes()
-                lineage_plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                lineage_result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan_id)
-                self.assertEqual("sqlite-v19", lineage_result["authority"])
+                reversals = [(plan_id, original)]
+                for authority in ("sqlite-v19", "sqlite-v20"):
+                    snapshot = path.read_bytes()
+                    step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+                    result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
+                    self.assertEqual(authority, result["authority"])
+                    reversals.append((step, snapshot))
                 fresh = SQLiteWorkStore(path).validated_snapshot()
                 self.assertEqual(prior.transition_receipts, fresh.transition_receipts)
                 self.assertEqual(prior.artifact_references, fresh.artifact_references)
@@ -358,12 +362,10 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                         "continue" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
                     )
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-                reverse_v18 = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", lineage_plan_id)
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse_v18["plan_id"]))
-                self.assertEqual(v18_bytes, path.read_bytes())
-                reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan_id)
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
-                self.assertEqual(original, path.read_bytes())
+                for step, snapshot in reversed(reversals):
+                    reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", step)
+                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
+                    self.assertEqual(snapshot, path.read_bytes())
 
     def test_saved_checkpoint_acceptance_fresh_reload_views_export_and_cancellation_agree(self) -> None:  # noqa: PLR0915 - one persisted checkpoint dependency journey
         fixture = self.checkpoint_fixture(local=True)

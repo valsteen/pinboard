@@ -268,7 +268,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v19",
+                "sqlite-v20",
                 "12",
                 "work-a",
                 "Work work-a",
@@ -302,13 +302,14 @@ class SQLiteQueriesTest(unittest.TestCase):
                 proposal_origin=None,
                 planned_replacement=None,
                 hold=None,
+                design_note=None,
             ),
             live,
         )
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v19",
+                "sqlite-v20",
                 "12",
                 "work-b",
                 "Work work-b",
@@ -329,6 +330,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                 proposal_origin=None,
                 planned_replacement=None,
                 hold=None,
+                design_note=None,
             ),
             done,
         )
@@ -442,6 +444,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                 unblocker=held_unblocker(work_models.WorkState(item_state.value))
                 if item_state in {stored_state.StoredWorkItemState.PAUSED, stored_state.StoredWorkItemState.BLOCKED}
                 else None,
+                design_note=None,
             )
 
             with self.subTest(item_state=item_state.value, attempt_state=attempt_state):
@@ -521,6 +524,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                 replacement=None,
                 replacement_disposition=None,
                 unblocker=None,
+                design_note=None,
             )
 
             with self.subTest(item_state=selected_item.state.value, observed=observed):

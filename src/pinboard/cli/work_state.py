@@ -19,7 +19,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, FileIOError, ViewRefreshErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
 from pinboard.adapters.files.root import ensure_git_exclude
-from pinboard.adapters.files.views import derive_expected_view_bytes, rebuild_facts
+from pinboard.adapters.files.views import ViewInputs, derive_expected_view_bytes, rebuild_facts
 from pinboard.adapters.generated_views import ComposedBoardReader, archive_attempt_views
 from pinboard.adapters.sqlite.database import initialize_database, open_database, reconcile_database_publication
 from pinboard.adapters.sqlite.errors import StorageError
@@ -28,6 +28,7 @@ from pinboard.application import (
     cancellation,
     candidate_snapshots,
     close_compatibility,
+    design_notes,
     history_archives,
     hotspot_map,
     lifecycle_packages,
@@ -69,28 +70,25 @@ def initialize_work_state(
         else:
             initialize_database(roots, operation_time)
             database_path = roots.database_path
-        projection_facts = store.read_all_generated_view_facts(operation_time)
-        rendered_attempt_briefs = work_brief_views.build_selected_attempt_brief_views(
-            projection_facts.attempts, ArtifactRepository(roots)
-        )
-        if isinstance(rendered_attempt_briefs, work_brief_models.WorkBriefFailure):
-            if git_exclude_path is None and database_path is None:
-                return rendered_attempt_briefs
-            return InitializationAfterCommittedEffects(
-                git_exclude_path,
-                database_path,
-                rendered_attempt_briefs,
-            )
-        archived_briefs = archive_attempt_views(projection_facts, ArtifactRepository(roots), rendered_attempt_briefs)
-        if isinstance(archived_briefs, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+
+        def load() -> work_brief_models.BriefEvidenceResult[ViewInputs]:
+            projection_facts = store.read_all_generated_view_facts(operation_time)
+            artifacts = ArtifactRepository(roots)
+            briefs = work_brief_views.build_selected_attempt_brief_views(projection_facts.attempts, artifacts)
+            if isinstance(briefs, work_brief_models.WorkBriefFailure):
+                return briefs
+            archived = archive_attempt_views(projection_facts, artifacts, briefs)
+            if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+                return archived
+            return ViewInputs(projection_facts, archived)
+
+        rebuild_result = rebuild_facts(load, roots.work_root, ComposedBoardReader(roots, store), operation_time)
+        if isinstance(rebuild_result, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
             return (
-                archived_briefs
+                rebuild_result
                 if git_exclude_path is None and database_path is None
-                else InitializationAfterCommittedEffects(git_exclude_path, database_path, archived_briefs)
+                else InitializationAfterCommittedEffects(git_exclude_path, database_path, rebuild_result)
             )
-        rebuild_result = rebuild_facts(
-            projection_facts, roots.work_root, archived_briefs, ComposedBoardReader(roots, store), operation_time
-        )
         if rebuild_result.warning is not None:
             failure: ViewRefreshFailure = CliEffectFailure(
                 ViewRefreshErrorCode.VIEW_REFRESH_FAILED,
@@ -110,7 +108,7 @@ def initialize_work_state(
     return InitReceipt(
         roots.work_root,
         roots.database_path,
-        projection_facts.project_revision,
+        rebuild_result.database_revision,
         database_already_exists,
     )
 
@@ -172,6 +170,12 @@ def validate_loaded_work_state(
             verified_artifacts[reference.artifact_ref_id] = read_reference(work_root, reference)
         except ArtifactError as error:
             diagnostics.append(_error_diagnostic(error.code.value, work_root / reference.selector, str(error)))
+    diagnostics.extend(
+        _error_diagnostic(ValidationDiagnosticCode.DESIGN_NOTE_INVALID.value, work_root / selector, message)
+        for selector, message in design_notes.validate_notes(
+            state.design_notes, state.artifact_references, verified_artifacts
+        )
+    )
     all_attempt_briefs = dict(attempt_briefs)
     archived = history_archives.verify_archives(state, verified_artifacts)
     if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):

@@ -7,7 +7,8 @@ from datetime import datetime
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
+from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult, ViewWarning
+from pinboard.adapters.files.views import ViewInputs
 from pinboard.adapters.files.views import rebuild_facts as rebuild_file_views
 from pinboard.adapters.generated_views import ComposedBoardReader, read_attempt_views
 from pinboard.adapters.generated_views import refresh_effect as refresh_effect
@@ -58,12 +59,17 @@ def read_attempt_brief_views(
     return build_attempt_brief_views(state, ArtifactRepository(durable))
 
 
-def rebuild(durable: DurableRoots, store: ports.GeneratedViewSetReader, now: datetime) -> ViewRefreshResult:
-    facts = store.read_all_generated_view_facts(now)
-    rendered = read_attempt_views(facts, ArtifactRepository(durable))
-    if isinstance(rendered, ViewWarning):
-        return ViewRefreshResult(
-            facts.project_revision,
-            ViewWarning(f"Generated views could not be rebuilt: {rendered.message}", rendered.repair),
-        )
-    return rebuild_file_views(facts, durable.work_root, rendered, ComposedBoardReader(durable, store), now)
+def rebuild(
+    durable: DurableRoots, store: ports.GeneratedViewSetReader, now: datetime
+) -> ViewRefreshResult | UnavailableViewRefresh:
+    def load() -> ViewInputs | ViewRefreshResult:
+        facts = store.read_all_generated_view_facts(now)
+        rendered = read_attempt_views(facts, ArtifactRepository(durable))
+        if isinstance(rendered, ViewWarning):
+            return ViewRefreshResult(
+                facts.project_revision,
+                ViewWarning(f"Generated views could not be rebuilt: {rendered.message}", rendered.repair),
+            )
+        return ViewInputs(facts, rendered)
+
+    return rebuild_file_views(load, durable.work_root, ComposedBoardReader(durable, store), now)

@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -8,12 +8,16 @@ from unittest.mock import patch
 
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.file_io import DurableRoots
+from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult
+from pinboard.adapters.files.views import ViewInputs
+from pinboard.adapters.files.views import rebuild_facts as rebuild_views
+from pinboard.adapters.files.views import refresh_facts as refresh_views
 from pinboard.adapters.sqlite import persistence as sqlite_persistence
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import APPLICATION, SCHEMA_VERSION
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import query_models, stored_state, work_brief_models
+from pinboard.application import hotspot_map, ports, query_models, stored_state, work_brief_models
 from pinboard.application.mutation_models import CheckpointMutationAllocation
 from pinboard.cli import work_views
 from pinboard.domain import authority_models, decision_models, work_models
@@ -44,6 +48,27 @@ def board_reader(work_root: Path, store: SQLiteWorkStore) -> work_views.Composed
     """Compose the production board read for a test ledger."""
 
     return work_views.ComposedBoardReader(work_root_durable(work_root), store)
+
+
+def refresh_facts(
+    facts: query_models.GeneratedViewFacts,
+    work_root: Path,
+    attempt_briefs: Mapping[AttemptId, bytes],
+    reader: ports.BoardReader,
+    scope: hotspot_map.AggregateViewScope,
+    now: datetime,
+) -> ViewRefreshResult | UnavailableViewRefresh:
+    return refresh_views(lambda: ViewInputs(facts, attempt_briefs), work_root, reader, scope, now)
+
+
+def rebuild_facts(
+    facts: query_models.GeneratedViewFacts,
+    work_root: Path,
+    attempt_briefs: Mapping[AttemptId, bytes],
+    reader: ports.BoardReader,
+    now: datetime,
+) -> ViewRefreshResult | UnavailableViewRefresh:
+    return rebuild_views(lambda: ViewInputs(facts, attempt_briefs), work_root, reader, now)
 
 
 def loaded_board_history(work_root: Path, state: stored_state.StoredWorkState) -> query_models.BoardHistoryFacts:
@@ -498,6 +523,7 @@ def complete_sqlite_state() -> stored_state.StoredWorkState:
         (brief, requirements, evidence),
         authority,
         transition_receipts,
+        (),
         (),
         (),
     )

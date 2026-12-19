@@ -16,10 +16,10 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite import initiatives
+from pinboard.adapters.sqlite import design_notes, initiatives
 from pinboard.adapters.sqlite.artifacts import read_artifacts
 from pinboard.adapters.sqlite.authority import read_authority, validate_attempt_authority
-from pinboard.adapters.sqlite.database import decode_row, select_by_ids
+from pinboard.adapters.sqlite.database import decode_row, select_by_ids, verify_database_integrity
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     TransitionHistoryRow,
@@ -36,6 +36,9 @@ from pinboard.application import (
     project_export,
     stored_state,
     unblockers,
+)
+from pinboard.application import (
+    design_notes as note_models,
 )
 from pinboard.domain import authority_models, decision_models, history, work_models
 from pinboard.domain.identifiers import (
@@ -641,6 +644,19 @@ def _validate_item_state_counts(
 
 
 def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
+    # Check item-owned note bindings first so a general integrity error cannot hide the selected note.
+    notes = design_notes.read_all(connection)
+    verify_database_integrity(connection)
+    return _read_state(connection, notes)
+
+
+def read_compatibility_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
+    return _read_state(connection, ())
+
+
+def _read_state(
+    connection: sqlite3.Connection, notes: tuple[note_models.DesignNoteLink, ...]
+) -> stored_state.StoredWorkState:
     project = _read_project(connection)
     initiative_values = initiatives.read_all(connection)
     off_roadmap = initiatives.read_off_roadmap(connection)
@@ -653,6 +669,7 @@ def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
         _read_history(connection),
         initiative_values,
         off_roadmap,
+        notes,
     )
     initiatives.validate_all(connection, state.initiatives, project.revision)
     initiatives.validate_off_roadmap(state.initiatives, state.off_roadmap_episodes, project.revision)
@@ -765,6 +782,7 @@ def _validate_consolidation_history(
 def read_project_export_state(connection: sqlite3.Connection) -> project_export.ProjectExportState:
     """Read every exported relation while excluding local-only authority history."""
 
+    notes = design_notes.read_all(connection)
     project = _read_project(connection)
     lifecycle = read_lifecycle(connection, project)
     validate_review_history(connection, None)
@@ -798,6 +816,7 @@ def read_project_export_state(connection: sqlite3.Connection) -> project_export.
         receipts,
         initiative_values,
         off_roadmap,
+        notes,
     )
 
 

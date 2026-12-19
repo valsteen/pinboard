@@ -20,6 +20,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.root import CandidateRestoreSuccess, restore_working_tree_candidate
+from pinboard.adapters.sqlite import design_notes
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -34,7 +35,7 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExport
+from pinboard.application.project_export import ProjectExportV10
 from pinboard.application.work_briefs import (
     canonical_checkpoint_review_package_bytes,
     canonical_completion_review_package_bytes,
@@ -46,7 +47,7 @@ from pinboard.application.work_briefs import (
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import CheckpointAcceptanceOutcome
-from pinboard.domain.identifiers import AttemptId, CheckpointId
+from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
@@ -465,7 +466,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         project_export = msgspec.json.decode(
             self.run_cli(*fixture.common, "export", "--json")[1],
-            type=ProjectExport,
+            type=ProjectExportV10,
             strict=True,
         )
         self.assertEqual(fixture.candidate_revision, project_export.checkpoint_packages[0].candidate)
@@ -935,6 +936,34 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
     def test_package_aware_review_job_uses_one_bounded_read_transaction(self) -> None:
         fixture, package_history_id, correction_history_id = self.review_job_fixture()
+        item_id = WorkItemId(fixture.brief.item_id)
+        definition = fixture.store.read_item_definition(item_id).definition
+        assert definition is not None
+        note = fixture.call_advertised_tool(
+            mcp_server.DESIGN_NOTE_TOOL,
+            {
+                "request": {
+                    "operation": "publish",
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "item_id": item_id,
+                    "note": {
+                        "schema": "pinboard-design-note/v1",
+                        "authority": "advisory",
+                        "definition_pin": {"revision": definition.revision, "digest": definition.digest},
+                        "observed_base_revision": fixture.brief.base_revision,
+                        "code_anchors": [],
+                        "baseline_gaps": [],
+                        "target_architecture": "Keep the projection with its current owner.",
+                        "refactor_sequence": [],
+                        "dismissed_alternatives": [],
+                        "open_checks": [],
+                        "verification_strategy": "Exercise the package consumer.",
+                    },
+                },
+            },
+        )
+        self.assertEqual("published", note["status"], note)
         connection = sqlite3.connect(fixture.work / "state.sqlite3")
         try:
             next_history = connection.execute("SELECT max(history_id) + 1 FROM transition_history").fetchone()[0]
@@ -983,6 +1012,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 side_effect=AssertionError("project export used"),
             ),
             patch.object(sqlite_store, "read_operation", wraps=original_read_operation) as transactions,
+            patch.object(design_notes, "select_for_review", wraps=design_notes.select_for_review) as note_reads,
             patch.object(sqlite_state, "read_history_receipt", wraps=original_receipt_read) as receipt_reads,
             patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git_calls,
         ):
@@ -996,8 +1026,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             )
         self.assertEqual("ready", job["status"])
         self.assertEqual(4, transactions.call_count)  # Selected review plus single-snapshot post-commit view refresh.
-        prompt_reference = job["prompt_reference"]
-        assert isinstance(prompt_reference, dict)
+        note_reads.assert_called_once()
+        selected_note = note_reads.call_args
+        assert selected_note is not None
+        self.assertIn(selected_note.args[0], [call.args[0] for call in transactions.call_args_list])
+        prompt_reference = self.json_object(job["prompt_reference"])
+        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+        self.assertIn(str(self.json_object(note["metadata"])["selector"]), prompt)
         self.assertNotEqual(previous_map, map_path.read_bytes())
         self.assertEqual(3, receipt_reads.call_count)
         self.assertTrue(git_calls.call_args_list)
@@ -1063,8 +1098,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
-        self.assertEqual("pinboard-project-export/v9", project_export.schema)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
+        self.assertEqual("pinboard-project-export/v10", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual(1, len(project_export.checkpoint_packages))
         exported = project_export.checkpoint_packages[0]
@@ -1115,7 +1150,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertTrue(validation["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                portable = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+                portable = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
                 self.assertEqual(checkpoint_id, portable.checkpoint_packages[0].checkpoint.id)
                 self.assertEqual((), portable.completion_packages)
                 self.assertEqual(
@@ -1376,7 +1411,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         export_result, export_stdout, export_stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, export_result, export_stderr)
-        portable = msgspec.json.decode(export_stdout, type=ProjectExport, strict=True)
+        portable = msgspec.json.decode(export_stdout, type=ProjectExportV10, strict=True)
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
             int(checkpoint_receipt.history_id), portable.completion_packages[0].checkpoint_coverage[0].history_id
@@ -1782,7 +1817,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
         self.assertEqual(fixture.brief.checkpoint.checkpoint_id, project_export.checkpoint_packages[0].checkpoint.id)
 
     def test_local_package_validates_without_a_ready_review(self) -> None:
@@ -1792,7 +1827,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
         self.assertEqual("local-package", project_export.checkpoint_packages[0].checkpoint.id)
 
 

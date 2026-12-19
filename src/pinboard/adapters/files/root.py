@@ -987,3 +987,85 @@ def ensure_git_exclude(shared_repository_root: Path) -> Path | None:
             f"Repository-local Git exclude could not be updated: {exclude}",
         ) from error
     return exclude
+
+
+@dataclass(frozen=True, slots=True)
+class DesignAnchorComparison:
+    target_revision: str
+    drifted_paths: tuple[str, ...]
+    commit_distance: int
+
+
+@dataclass(frozen=True, slots=True)
+class DesignAnchorBaseUnreachable:
+    target_revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class DesignAnchorTargetUnresolved:
+    target: str
+
+
+type DesignAnchorObservation = DesignAnchorComparison | DesignAnchorBaseUnreachable | DesignAnchorTargetUnresolved
+
+
+def observe_design_anchors(cwd: Path, base: str, target: str, paths: tuple[str, ...]) -> DesignAnchorObservation:
+    """Compare exact tracked path entries in two bounded local commit trees.
+
+    Git operational errors escape through RootError. An unresolved comparison
+    target and a base outside that target's available ancestry are observations.
+    """
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    if target.startswith("-"):
+        return DesignAnchorTargetUnresolved(target)
+    ref_name = _run_git_bytes(cwd, env, "check-ref-format", "--allow-onelevel", target)
+    if ref_name.returncode == 1:
+        return DesignAnchorTargetUnresolved(target)
+    _checked_git_bytes(ref_name, f"Cannot check local ref name '{target}'.")
+    resolved_target = _run_git_bytes(
+        cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{target}^{{commit}}"
+    )
+    if resolved_target.returncode == 1:
+        return DesignAnchorTargetUnresolved(target)
+    target_revision = (
+        _checked_git_bytes(resolved_target, f"Cannot resolve local target '{target}'.").decode("ascii").strip()
+    )
+    resolved_base = _run_git_bytes(
+        cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}"
+    )
+    if resolved_base.returncode == 1:
+        return DesignAnchorBaseUnreachable(target_revision)
+    _checked_git_bytes(resolved_base, f"Cannot resolve design-note base '{base}'.")
+    ancestry = _run_git_bytes(cwd, env, "merge-base", "--is-ancestor", base, target_revision)
+    if ancestry.returncode == 1:
+        return DesignAnchorBaseUnreachable(target_revision)
+    _checked_git_bytes(ancestry, f"Cannot check ancestry of '{base}' at '{target_revision}'.")
+    drifted_paths = tuple(
+        path
+        for path in sorted(set(paths))
+        if _design_anchor_entry(cwd, env, base, path) != _design_anchor_entry(cwd, env, target_revision, path)
+    )
+    distance = _git_bytes_env(
+        cwd,
+        env,
+        "rev-list",
+        "--count",
+        f"{base}..{target_revision}",
+        unavailable_message=f"Cannot count commits from '{base}' to '{target_revision}'.",
+    )
+    return DesignAnchorComparison(target_revision, drifted_paths, int(distance))
+
+
+def _design_anchor_entry(cwd: Path, env: dict[str, str], revision: str, path: str) -> bytes:
+    return _git_bytes_env(
+        cwd,
+        env,
+        "--literal-pathspecs",
+        "ls-tree",
+        "--full-tree",
+        "-z",
+        revision,
+        "--",
+        path,
+        unavailable_message=f"Cannot check design anchor '{path}' in '{revision}'.",
+    )

@@ -32,7 +32,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication, publish_accepted_artifact
 from pinboard.application.artifacts import CurrentAttemptWorkBriefIdentity, NewArtifact
-from pinboard.application.project_export import ProjectExport
+from pinboard.application.project_export import ProjectExportV10
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
@@ -144,7 +144,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("done", status.work_item.state.value)
         exit_code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exit_code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
         self.assertEqual(stored, msgspec.json.encode(msgspec.json.decode(bytes(exported_close.input)), order="sorted"))
@@ -241,7 +241,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
 
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         self.assertEqual((("pinboard-close-decision/v1", released),), self.close_receipts(fixture))
-        exported = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
         self.assertEqual(
@@ -599,7 +599,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10)
         self.assertEqual((2, 2), (len(exported.checkpoint_packages), len(exported.completion_packages)))
 
     def test_freely_chosen_checkpoint_names_preserve_distinct_terminal_artifacts(self) -> None:
@@ -625,7 +625,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExport)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV10)
                 self.assertEqual(1, len(exported.completion_packages))
 
     def completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
@@ -752,7 +752,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExport)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV10)
                 completion = next(value for value in exported.transitions if value.action_kind == "complete")
                 self.assertEqual(
                     words,
@@ -786,7 +786,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10)
         receipt = next(value for value in exported.transitions if value.action_kind == "complete")
         historical_record = msgspec.json.decode(
             bytes(receipt.input), type=work_brief_compatibility_models.HistoricalReviewedCompletionInputV2

@@ -19,6 +19,7 @@ class ValidationDiagnosticCode(DescribedCode):
         "CLOSE_DECISION_INVALID",
         "The human closure decision failed validation for this operation.",
     )
+    DESIGN_NOTE_INVALID = ("DESIGN_NOTE_INVALID", "An accepted design note fails its item binding or byte validation.")
     TRANSITION_RECEIPT_DAMAGED = (
         "TRANSITION_RECEIPT_DAMAGED",
         "A recorded transition receipt fails integrity or canonical validation.",

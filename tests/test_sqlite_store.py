@@ -833,7 +833,7 @@ class SQLiteStoreTest(unittest.TestCase):
             for statement in (
                 "UPDATE attempts SET state = 'closed' WHERE attempt_id = 'work-a-1'",
                 "UPDATE artifact_refs SET kind = 'plan' WHERE artifact_ref_id = 2",
-                "UPDATE artifact_refs SET kind = 'design' WHERE artifact_ref_id = 2",
+                "UPDATE artifact_refs SET kind = 'unrecognized' WHERE artifact_ref_id = 2",
                 "UPDATE artifact_refs SET kind = 'blocker' WHERE artifact_ref_id = 2",
                 "UPDATE proposals SET relation_item_id = NULL WHERE proposal_id = 'zz-proposal-a'",
                 """

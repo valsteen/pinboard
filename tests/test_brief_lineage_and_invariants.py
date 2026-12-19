@@ -32,7 +32,7 @@ from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.sqlite_support import downgrade_to_v18
+from tests.sqlite_support import advance_v19_to_current, downgrade_to_v18
 from tests.support import JsonObject, JsonValue
 from tests.test_merge_delta_and_refresh_base import (
     _advance_target_and_merge,
@@ -354,8 +354,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"], validated)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v9", exported["schema"])
-        self.assertEqual("sqlite-v19", exported["authority"])
+        self.assertEqual("pinboard-project-export/v10", exported["schema"])
+        self.assertEqual("sqlite-v20", exported["authority"])
         self.assertEqual(2, len(self.json_array(exported["brief_derivations"])))
         self.assertEqual(3, len(self.json_array(exported["brief_review_bindings"])))
 
@@ -589,7 +589,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual((), historical_v3_basis.resolutions)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def _assert_v18_corrupt_refusal_and_round_trip(
         self, fixture: CheckpointFixture, corr_file: Path, corr_bytes: bytes
@@ -617,6 +617,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual(v18_bytes, db_path.read_bytes())
 
         self.assertIsInstance(schema_procedure.apply_schema(db_path, planned.plan_id), schema_procedure.AppliedSchema)
+        advance_v19_to_current(db_path)
         return db_path
 
     def test_v18_to_v19_migration_unblocks_refreshed_correction_dispatched_attempt_and_refuses_corrupt_artifact(
@@ -714,7 +715,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_continued_submission_uniform_across_all_three_dispositions_and_merge_delta_equivalence(self) -> None:
         # Option 1 (B1): accept-review-and-continue -> observe-landing-difference + complete across Terminal & FinalHumanSteps!
@@ -1162,6 +1163,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         applied = schema_procedure.apply_schema(db_path, planned.plan_id)
         assert isinstance(applied, schema_procedure.AppliedSchema), applied
         self.assertEqual(19, applied.resulting_version)
+        advance_v19_to_current(db_path)
 
         migrated_state = SQLiteWorkStore(db_path).validated_snapshot()
         bindings_by_brief = {b.brief_artifact_ref_id: b for b in migrated_state.lifecycle.brief_review_bindings}
@@ -1191,10 +1193,10 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
 
-    def test_migrated_correction_attempt_supports_refresh_base_in_v19_validate_and_export(self) -> None:
-        """Migrated MIGRATED_CORRECTION attempt runs refresh-base in v19 followed by validate and export."""
+    def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
+        """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         initial_state = fixture.store.validated_snapshot()
         attempt_id = AttemptId(fixture.brief.attempt_id)
@@ -1246,6 +1248,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         applied = schema_procedure.apply_schema(db_path, planned.plan_id)
         assert isinstance(applied, schema_procedure.AppliedSchema), applied
 
+        advance_v19_to_current(db_path)
         pre_refresh_state = SQLiteWorkStore(db_path).validated_snapshot()
         self.assertEqual(1, len(pre_refresh_state.lifecycle.brief_review_bindings))
         self.assertEqual(
@@ -1253,7 +1256,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             pre_refresh_state.lifecycle.brief_review_bindings[0].binding_kind,
         )
 
-        # Now run refresh-base in v19 on the migrated MIGRATED_CORRECTION attempt.
+        # Now run refresh-base on the migrated MIGRATED_CORRECTION attempt.
         new_base, new_cand = _advance_target_and_merge(
             fixture,
             base_revision=fixture.brief.base_revision,
@@ -1281,4 +1284,4 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
 
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v9", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])

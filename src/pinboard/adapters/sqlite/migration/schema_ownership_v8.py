@@ -23,7 +23,7 @@ from pinboard.adapters.sqlite.migration.schema_holds_v14 import project_v14_for_
 from pinboard.adapters.sqlite.migration.schema_membership_v11 import _upgrade_v11_connection
 from pinboard.adapters.sqlite.migration.schema_unblockers_v12 import project_v12_for_current_readers
 from pinboard.adapters.sqlite.models import OpenMode
-from pinboard.adapters.sqlite.state import read_state
+from pinboard.adapters.sqlite.state import read_compatibility_state
 from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
@@ -206,7 +206,7 @@ def _read_compatibility_v9_state(connection: sqlite3.Connection) -> stored_state
         project_v12_for_current_readers(projection)
         upgrade_v13_connection(projection, None)
         project_v14_for_current_readers(projection)
-        return read_state(projection)
+        return read_compatibility_state(projection)
 
 
 def _verify_backfill(connection: sqlite3.Connection, data: dict[ArtifactRefId, bytes]) -> None:
@@ -325,7 +325,7 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
             else:
                 database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, 16, 17, 18, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, 17, 18, 19, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

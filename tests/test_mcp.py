@@ -3998,7 +3998,7 @@ class McpTransportTest(unittest.TestCase):
         overview_content = overview.structured_content
         assert isinstance(overview_content, dict)
         self.assertEqual("pinboard-overview/v10", overview_content["schema"])
-        self.assertEqual("sqlite-v19", overview_content["authority"])
+        self.assertEqual("sqlite-v20", overview_content["authority"])
         self.assertEqual(
             ["work-a-1"], [row["attempt_id"] for row in overview_content["items"] if row["state"] == "active"]
         )
@@ -5456,6 +5456,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual(
             {
                 mcp_server.ITEM_STATUS_TOOL,
+                mcp_server.DESIGN_NOTE_TOOL,
                 mcp_server.PROPOSAL_CREATE_TOOL,
                 mcp_server.BRIEF_PUBLISH_TOOL,
                 mcp_server.BRIEF_PUBLISH_FILE_TOOL,

@@ -17,6 +17,7 @@ from pinboard.adapters.sqlite.migration.schema_amendments_v13 import upgrade_v13
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
+from pinboard.adapters.sqlite.migration.schema_design_notes_v19 import _upgrade_v19_connection
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
@@ -25,7 +26,36 @@ from pinboard.domain import work_models
 from tests.domain_support import TEST_HOLD
 
 
+def downgrade_to_v19(path: Path) -> None:
+    statements = {name: sql for _, name, _, sql in sqlite_database._build_v19_schema_signature()}
+    with migration_database.migration_connection(path) as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with sqlite_database.write_transaction(connection):
+                connection.execute("DROP TABLE item_design_notes")
+                connection.execute("CREATE TEMP TABLE saved_artifact_refs AS SELECT * FROM artifact_refs")
+                connection.execute("DROP TABLE artifact_refs")
+                connection.execute(str(statements["artifact_refs"]))
+                connection.execute("INSERT INTO artifact_refs SELECT * FROM saved_artifact_refs")
+                connection.execute("DROP TABLE saved_artifact_refs")
+                connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v20")
+                connection.execute(str(statements["project_meta"]))
+                connection.execute(
+                    "INSERT INTO project_meta SELECT singleton, application, 19, revision, host_epoch, created_at, updated_at FROM project_meta_v20"
+                )
+                connection.execute("DROP TABLE project_meta_v20")
+                sqlite_database._verify_v19_schema(connection)
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
+
+
+def advance_v19_to_current(path: Path) -> None:
+    with migration_database.migration_connection(path) as connection:
+        _upgrade_v19_connection(connection, None)
+
+
 def downgrade_to_v18(path: Path) -> None:
+    downgrade_to_v19(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v18_schema_signature()}
     with migration_database.migration_connection(path) as connection, sqlite_database.write_transaction(connection):
         connection.execute("DROP INDEX brief_review_bindings_by_attempt")
@@ -143,43 +173,46 @@ def downgrade_to_v14(path: Path) -> None:
 def advanced_v17_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v17 facts."""
 
-    copy = path.with_name("state-v19-from-v17-check.sqlite3")
+    copy = path.with_name("state-v20-from-v17-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
 def advanced_v16_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v16 facts."""
 
-    copy = path.with_name("state-v19-from-v16-check.sqlite3")
+    copy = path.with_name("state-v20-from-v16-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
 def advanced_v15_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v15 facts."""
 
-    copy = path.with_name("state-v19-from-v15-check.sqlite3")
+    copy = path.with_name("state-v20-from-v15-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v15_connection(connection, None)
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
 def advanced_v14_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v14 facts."""
 
-    copy = path.with_name("state-v19-from-v14-check.sqlite3")
+    copy = path.with_name("state-v20-from-v14-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v14_connection(connection, None)
@@ -187,6 +220,7 @@ def advanced_v14_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
@@ -215,7 +249,7 @@ def downgrade_to_v13(path: Path) -> None:
 def advanced_v13_copy(path: Path) -> Path:
     """Copy a v13 ledger beside itself and advance only the copy, so current readers can check v13 facts."""
 
-    copy = path.with_name("state-v19-from-v13-check.sqlite3")
+    copy = path.with_name("state-v20-from-v13-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v13_connection(connection, None)
@@ -224,6 +258,7 @@ def advanced_v13_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 

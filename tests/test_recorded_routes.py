@@ -108,7 +108,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
-        projected = msgspec.json.decode(exported, type=project_export.ProjectExport)
+        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV10)
         self.assertEqual(basis, projected.checkpoint_packages[0].review_basis)
 
     def test_instruction_advisories_are_native_read_only_before_their_effects(self) -> None:

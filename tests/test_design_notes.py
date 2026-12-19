@@ -72,7 +72,9 @@ class DesignNoteTest(CheckpointPackageSupport):
             roots | {"attempt_id": fixture.brief.attempt_id, "artifact_revision": fixture.brief.artifact_revision},
         )
         self.assertTrue(brief["verified"], brief)
-        status_request = {"request": roots | {"operation": "status", "brief_artifact_ref_id": brief["artifact_ref_id"]}}
+        status_request: JsonObject = {
+            "request": roots | {"operation": "status", "brief_artifact_ref_id": brief["artifact_ref_id"]}
+        }
         job_request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
 
         def candidate_prompt() -> bytes:

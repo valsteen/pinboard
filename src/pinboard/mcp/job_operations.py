@@ -1152,6 +1152,7 @@ def _review_job(
         source_checkout,
         durable.work_root,
         store,
+        store.review_job_snapshot(),
         ArtifactRepository(durable),
         AttemptId(choice.attempt_id),
         choice.candidate_revision,

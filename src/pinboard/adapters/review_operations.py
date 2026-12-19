@@ -13,11 +13,12 @@ during reviewer prompt publication is corrupt storage and propagates, and any ot
 """
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, assert_never
+from typing import Literal, Protocol, assert_never
 
 import msgspec
 
@@ -33,7 +34,6 @@ from pinboard.adapters.files.root import (
     observe_merge_delta,
     read_landing_range,
 )
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
     amendments,
@@ -1810,10 +1810,15 @@ def _select_correction_round(
     return round_view, prompt
 
 
+class ReviewJobSnapshotReader(ports.ReviewJobContextReader, review_design_notes.ReviewDesignNoteReader, Protocol):
+    """Read both parts of the review subject inside a single selected SQLite snapshot."""
+
+
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
     source_checkout: Path,
     work_root: Path,
-    store: SQLiteWorkStore,
+    store: ports.WorkStore,
+    snapshot_read: AbstractContextManager[ReviewJobSnapshotReader],
     artifacts: dispatch_models.DispatchArtifactPort,
     attempt_id: AttemptId,
     candidate_revision: str,
@@ -1839,7 +1844,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     review_evidence = _read_required_evidence(work_root / "attempts" / attempt_id / "review.md", "review.md")
     review_sha256 = None if isinstance(review_evidence, DecisionFailure) else review_evidence[1]
     checkpoint_history_id, correction_history_id = _selected_history_ids(selection)
-    with store.review_job_snapshot() as snapshot:
+    with snapshot_read as snapshot:
         facts = queries.select_review_job_context(
             snapshot,
             attempt_id,

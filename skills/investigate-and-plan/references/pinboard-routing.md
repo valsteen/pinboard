@@ -1,8 +1,18 @@
-# Pinboard routing (optional)
+# Planning and routing Pinboard work
 
-Load this reference only when the repository already uses Pinboard and the human wants to route investigation or cleanup outcomes onto the live board. The universal investigation, handover, and specification rules remain in `../SKILL.md` and [backlog-and-handover.md](backlog-and-handover.md); this file only maps those outcomes into Pinboard.
+Use the dependency check whenever you recommend work planned for Pinboard, including before approval and without live routing. For general investigation, handovers, and specifications, use [Investigate and plan](../SKILL.md) and [Backlog and handover](backlog-and-handover.md).
 
-## Anchor in live Pinboard state
+## Plan dependencies before recommending work
+
+For each item, ask whether it could finish its entire agreed outcome if every other unfinished item stopped progressing when it started. Repeat the check in reverse for other items that may need its output. If any part of a consumer's outcome needs unfinished producer work, recommend the whole producer as a prerequisite to starting the consumer, even when only a late checkpoint needs the input. Leave independent items free to start. Two items can use the same available technical contract independently. An unfinished change to that contract creates an ordering requirement only for items that need the change to finish.
+
+Use checkpoints for accepted progress and independent review within one item. Keep genuine human decisions available. Reject plans that depend on another item reaching a checkpoint, whether expressed as an edge, an obligation, evidence, brief prose, a hold, polling, or a request for the human to tell a worker when to proceed. If an undeclared input emerges after start, finish the independent accepted work, check current ownership and obligation coverage, and bring any uncovered outcome and its whole-item prerequisites to the human before moving the obligation.
+
+Prefer a long item that can deliver autonomously and gather consequential decisions together. Recommend splitting only when a separately deliverable outcome has a substantial demonstrated benefit from being available earlier. Name what can ship independently, which work can actually run in parallel, and the added decisions, independent reviews, and coordination. Get human agreement before changing scope. Any resulting prerequisite still points to a whole item.
+
+For example, an import campaign depends on a validator's final rules for its last replay check. The validator's first checkpoint supplies a draft and still has compatibility work to finish. Recommend finishing the whole validator before starting the import campaign. A report that uses the already shipped rules can proceed independently. If the final rules can ship on their own and let the import campaign and several other consumers run alongside the remaining validator work, explain that benefit and the extra acceptance decision before proposing a split for approval.
+
+## Anchor live routing in current board state
 
 1. Use `$pinboard` (if unavailable, stop before editing `.pinboard` directly and report the missing skill or MCP tools) to inspect the live overview, active initiatives, dependency graph, and exact definitions of related items.
 2. Treat live SQLite/MCP state as authoritative over branches, old plans, transcript memory, or topic notes.
@@ -21,7 +31,7 @@ Before proposing a new Pinboard item, classify each discovered concern against t
 
 ## Bidirectional dependencies and initiative placement
 
-- **Dependencies in both directions:** check both what the proposed item depends on (`follow-up` on an existing item) and which existing live items should wait on it (`prerequisite` blocking an existing item). When multiple dependencies exist beyond a single intake relation, record the full dependency graph explicitly for the outcome owner to apply through item revision.
+- **Record both directions:** use `follow-up` when the new item needs an existing producer, and `prerequisite` when an existing unstarted item needs the new producer. When dependencies go beyond a single intake relation, show the full proposed graph for the outcome owner to approve and apply through item revision.
 - **Initiative placement:** check whether the work belongs inside an existing initiative's goal or stands outside initiatives, and include that recommendation for human confirmation. Prefer the owning product initiative when the change shapes a user-facing capability; reserve generic upkeep or infrastructure initiatives for genuinely cross-cutting hygiene or tooling.
 
 ## Authority boundary and brief shaping

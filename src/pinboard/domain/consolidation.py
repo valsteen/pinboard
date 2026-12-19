@@ -142,7 +142,10 @@ def _carry_definition(
         return DecisionFailure(
             DecisionFailureCode.ITEM_DEFINITION_INVALID,
             f"Consolidation cannot add a prerequisite for '{mapping.consumer}' on '{plan.campaign_id}' checkpoint "
-            f"'{mapping.checkpoint}'. Preview a whole-item campaign prerequisite after resolving any saved checkpoint waits.",
+            f"'{mapping.checkpoint}'. If the consumer needs campaign work to finish its outcome, "
+            "resolve any affected saved waits with the human and preview a whole-item campaign prerequisite "
+            "for the unstarted consumer. Keep independent work free to start. "
+            "Use checkpoints inside the campaign and do not recreate the wait in prose or a hold.",
             None,
         )
     cohort = {plan.campaign_id, *(value.item_id for value in plan.sources)}

@@ -23,6 +23,8 @@ Keep personal or machine-local model and quota allocation rules (such as routing
 
 ## Stage 2 — Clarify and reframe collaboratively
 
+Before recommending work planned for Pinboard, apply the [whole-item dependency check](pinboard-routing.md#plan-dependencies-before-recommending-work) to each proposed outcome in both directions. Use the stated outcomes for a planning-only discussion and name any missing fact that could change the order.
+
 Present the grounded diagnosis concisely: observed facts with checkable locators, the structural root cause, the sibling footprint, and concrete options with their structural tradeoffs. Pair each open human decision with a recommendation argued on structural foundations (ownership, invariants, composability, and reversibility) rather than build effort. Pause for human alignment before drafting execution handovers or tickets.
 
 Apply these checks during clarification:

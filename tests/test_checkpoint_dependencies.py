@@ -373,6 +373,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         invalid = self.create(fixture, "new-checkpoint", target)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (invalid["status"], invalid["code"]))
         self.assertIn(f"work-a checkpoint {checkpoint}", str(invalid["message"]))
+        self.assertIn("whole producer's exact item ID", str(invalid["message"]))
         self.assertEqual(
             (False, "unchanged", []), (invalid["state_changed"], invalid["effect"], invalid["changed_surfaces"])
         )
@@ -618,6 +619,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         revised = self.revise(fixture, "bare-child", "Start after the accepted checkpoint.", dependencies=[target])
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (revised["status"], revised["code"]))
+        self.assertIn("whole producer's exact item ID", str(revised["message"]))
         self.assertEqual(
             (False, "unchanged", []), (revised["state_changed"], revised["effect"], revised["changed_surfaces"])
         )
@@ -682,6 +684,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                     )
                     self.assertIn("Started item 'work-a'", str(rejection["message"]))
                     self.assertIn(edge, str(rejection["message"]))
+                    self.assertIn("follow-up with whole-item prerequisites", str(rejection["message"]))
                 self.assertEqual(before, fresh.validated_snapshot())
                 clarified = self.revise(fixture, "work-a", "Clarify only.", title="Edited title")
                 self.assertEqual("committed", clarified["status"], clarified)

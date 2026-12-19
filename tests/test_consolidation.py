@@ -546,6 +546,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         refused = self.preview(fixture, selection)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]))
         self.assertIn("'owner' checkpoint 'usable'", str(refused["message"]))
+        self.assertIn("preview a whole-item campaign prerequisite", str(refused["message"]))
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         no_mappings: list[JsonValue] = []
         selection["checkpoint_targets"] = no_mappings

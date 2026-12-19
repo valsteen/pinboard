@@ -21,7 +21,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence
+from pinboard.adapters import candidate_evidence, review_design_notes
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
@@ -1811,7 +1811,7 @@ def _select_correction_round(
 
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
     source_checkout: Path,
-    work_root: Path,
+    durable: DurableRoots,
     store: ports.WorkStore,
     artifacts: dispatch_models.DispatchArtifactPort,
     attempt_id: AttemptId,
@@ -1829,6 +1829,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
     ],
 ]:
+    work_root = durable.work_root
     unavailable = _review_job_failure("Review job requires the current review attempt and exact protected candidate.")
     result_path = work_root / "attempts" / attempt_id / "result.md"
     result_evidence = _read_required_evidence(result_path, "result.md")
@@ -1916,6 +1917,15 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     if isinstance(selected_round, DecisionFailure):
         return selected_round
     review_round, correction_prompt = selected_round
+    brief_artifact = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+    if brief_artifact is None:
+        return _review_job_failure(
+            f"Accepted brief reference {attempt.brief_artifact_ref_id} is unavailable for attempt '{attempt_id}'. "
+            "Inspect the current attempt and report missing ledger evidence to the owner."
+        )
+    design_note = review_design_notes.read_review_design_note(
+        durable.database_path, brief, brief_artifact.artifact_ref_id, brief_artifact.accepted_revision
+    )
     checkout_branch, checkout_head, checkout_matches_candidate = observe_checkout_candidate_match(
         source_checkout,
         expected_branch=candidate.snapshot.branch,
@@ -1956,6 +1966,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         f"Recorded preimage: {candidate.snapshot.preimage_revision}\n"
         f"Attempt: {attempt.attempt_id}\nCandidate: {candidate_revision}\n"
         f"Canonical accepted brief: {brief_path}\nBrief SHA-256: {reference.content_sha256}\n"
+        f"{review_design_notes.render_review_design_note(design_note)}"
         "The complete accepted brief follows as direct review scope; its path and digest remain provenance and "
         "read-back evidence, not another instruction source.\n"
         "----- BEGIN CANONICAL PINBOARD BRIEF -----\n"

@@ -14,7 +14,7 @@ from typing import Literal, assert_never, overload
 import msgspec
 
 from pinboard import diagnostic_codes
-from pinboard.adapters import candidate_evidence, dispatch_operations, review_operations
+from pinboard.adapters import candidate_evidence, dispatch_operations, review_design_notes, review_operations
 from pinboard.adapters.files import file_io, root, views
 from pinboard.adapters.files import fixture_review as fixture_review_files
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
@@ -1135,7 +1135,7 @@ def _brief_review(  # noqa: PLR0912 - independent status, file input and publica
                     None,
                 )
             token.checkpoint()
-            return _brief_review_status(selected, correction, store)
+            return _brief_review_status(selected, correction, store, durable.database_path)
         case contracts.BriefReviewPublishRequest() | contracts.BriefReviewPublishFileRequest():
             if isinstance(request, contracts.BriefReviewPublishFileRequest):
                 review_bytes = file_io.read_verified_input(Path(request.review_path), request.review_sha256)
@@ -1186,8 +1186,9 @@ def _brief_review_status(
     selected: work_brief_models.BriefReviewStatus,
     correction: contracts.BriefReviewCorrection,
     store: WorkStore,
+    database_path: Path,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v2"
+    schema: Literal["pinboard-mcp-brief-review-result/v2"] = "pinboard-mcp-brief-review-result/v2"
     checkpoint = selected.accepted_brief.checkpoint
     item_id = selected.accepted_brief.brief.item_id
     current_definition = queries.select_item_definition(store, WorkItemId(item_id))
@@ -1215,15 +1216,9 @@ def _brief_review_status(
             ),
         )
     reference = selected.accepted_brief.reference
-    result_kind: Literal["brief"]
-    match reference.kind:
-        case work_models.ArtifactKind.BRIEF:
-            result_kind = "brief"
-        case _ as unreachable:
-            assert_never(unreachable)
     brief_reference = contracts.ArtifactReferenceResult(
         int(reference.artifact_ref_id),
-        result_kind,
+        "brief",
         reference.key,
         reference.revision,
         reference.selector,
@@ -1235,45 +1230,41 @@ def _brief_review_status(
     authority_digest = hashlib.sha256(
         work_briefs.canonical_reviewed_authority_set_bytes(checkpoint.reviewed_authorities)
     ).hexdigest()
+    design_note = review_design_notes.read_review_design_note(
+        database_path, selected.accepted_brief.brief, reference.artifact_ref_id, reference.accepted_revision
+    )
+    fields = (
+        schema,
+        brief_reference,
+        reference.content_sha256,
+        checkpoint_digest,
+        authority_digest,
+        current_definition.item_id,
+        current_definition.definition_revision,
+        current_definition.definition_digest,
+        correction,
+    )
+    status: contracts.BriefReviewResult
     match selected:
         case work_brief_models.NoNeedsCorrectionEvidence():
-            status: contracts.BriefReviewNoEvidence | contracts.BriefReviewNeedsCorrection = (
-                contracts.BriefReviewNoEvidence(
-                    schema,
-                    brief_reference,
-                    reference.content_sha256,
-                    checkpoint_digest,
-                    authority_digest,
-                    current_definition.item_id,
-                    current_definition.definition_revision,
-                    current_definition.definition_digest,
-                    correction,
-                    False,
-                    "unchanged",
-                    "safe-to-repeat",
-                    (),
-                    "no-needs-correction-evidence",
+            if design_note is None:
+                status = contracts.BriefReviewNoEvidence(
+                    *fields, False, "unchanged", "safe-to-repeat", (), "no-needs-correction-evidence"
                 )
-            )
+            else:
+                status = contracts.BriefReviewNoEvidenceWithDesignNote(
+                    *fields, False, "unchanged", "safe-to-repeat", (), "no-needs-correction-evidence", design_note
+                )
         case work_brief_models.NeedsCorrectionEvidence(reference=review_reference, review=review):
-            status = contracts.BriefReviewNeedsCorrection(
-                schema,
-                brief_reference,
-                reference.content_sha256,
-                checkpoint_digest,
-                authority_digest,
-                current_definition.item_id,
-                current_definition.definition_revision,
-                current_definition.definition_digest,
-                correction,
-                False,
-                "unchanged",
-                "safe-to-repeat",
-                (),
-                "needs-correction",
-                common._review_evidence_reference(review_reference),
-                review,
-            )
+            evidence = common._review_evidence_reference(review_reference)
+            if design_note is None:
+                status = contracts.BriefReviewNeedsCorrection(
+                    *fields, False, "unchanged", "safe-to-repeat", (), "needs-correction", evidence, review
+                )
+            else:
+                status = contracts.BriefReviewNeedsCorrectionWithDesignNote(
+                    *fields, False, "unchanged", "safe-to-repeat", (), "needs-correction", evidence, review, design_note
+                )
         case _ as unreachable:
             assert_never(unreachable)
     return execution.TypedOperationResult(status, "ok", None)

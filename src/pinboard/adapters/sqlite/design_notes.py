@@ -212,6 +212,32 @@ def _item_exists(connection: sqlite3.Connection, item_id: WorkItemId) -> bool:
 class SQLiteDesignNotes:
     path: Path
 
+    def select_for_review(
+        self, item_id: WorkItemId, revision: int | None, brief_accepted_revision: int
+    ) -> SelectedNote | None:
+        """Select one linked reference without reading the note bytes or the current definition."""
+        with (
+            closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
+            database.read_operation(connection),
+        ):
+            if revision is not None:
+                return _select(connection, item_id, revision)
+            row = connection.execute(
+                f"""{_LINK_ROWS}
+                    WHERE item_id = :item_id AND note_revision = COALESCE(
+                        (SELECT history.note_revision
+                         FROM item_design_notes AS history
+                         LEFT JOIN artifact_refs AS reference USING (artifact_ref_id)
+                         WHERE history.item_id = :item_id
+                           AND (reference.accepted_revision <= :brief_revision OR reference.artifact_ref_id IS NULL)
+                         ORDER BY history.note_revision DESC LIMIT 1),
+                        (SELECT latest.note_revision FROM item_design_notes AS latest
+                         WHERE latest.item_id = :item_id ORDER BY latest.note_revision DESC LIMIT 1)
+                    )""",
+                {"item_id": item_id, "brief_revision": brief_accepted_revision},
+            ).fetchone()
+            return None if row is None else _bind_selected(connection, (row,))[0]
+
     def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingItem:
         with (
             closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,

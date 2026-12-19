@@ -550,6 +550,7 @@ class McpJobsTest(CheckpointPackageSupport):
             self.assertEqual("no-needs-correction-evidence", status["status"])
             self.assertNotIn("brief", status)
             self.assertNotIn("current_definition", status)
+            self.assertNotIn("design_note", status)
             accepted_ref = self.json_object(status["accepted_brief"])
             brief_path = work / str(accepted_ref["selector"])
             brief = self.json_object(json.loads(brief_path.read_text(encoding="utf-8")))
@@ -639,6 +640,7 @@ class McpJobsTest(CheckpointPackageSupport):
             self.assertEqual("committed", published["status"], published)
             status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
             self.assertEqual("needs-correction", status["status"])
+            self.assertNotIn("design_note", status)
             self.assertEqual(bindings, {key: status[key] for key in bindings})
             self.assertEqual(negative, status["review"])
             dispatched = native.call_advertised_tool(

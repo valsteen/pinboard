@@ -40,6 +40,7 @@ _ENVELOPED = {
     mcp_server.BRIEF_CONTRACT_TOOL,
     mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
     mcp_server.BRIEF_REVIEW_TOOL,
+    mcp_server.DESIGN_NOTE_TOOL,
 }
 
 
@@ -146,6 +147,34 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                     },
                 )
                 preparation: JsonDict = {"lease_id": prepared["lease_id"], "generation": prepared["generation"]}
+                design_note: JsonDict = {
+                    "schema": "pinboard-design-note/v1",
+                    "authority": "advisory",
+                    "definition_pin": {
+                        "revision": prepared["definition_revision"],
+                        "digest": prepared["definition_digest"],
+                    },
+                    "observed_base_revision": base,
+                    "code_anchors": [{"path": "product.txt", "observation": "The line is visible here."}],
+                    "baseline_gaps": [],
+                    "target_architecture": "Keep the product line in its existing owner.",
+                    "refactor_sequence": [],
+                    "dismissed_alternatives": [],
+                    "open_checks": ["Check the end of the line."],
+                    "verification_strategy": "Read the line after editing.",
+                }
+                published_note = await call(
+                    mcp_server.DESIGN_NOTE_TOOL, {"operation": "publish", "item_id": "small-1", "note": design_note}
+                )
+                cited_note = self.json_object(published_note["metadata"])
+                later_note = await call(
+                    mcp_server.DESIGN_NOTE_TOOL,
+                    {
+                        "operation": "publish",
+                        "item_id": "small-1",
+                        "note": design_note | {"open_checks": ["Check the adjacent line."]},
+                    },
+                )
                 starter = await call(mcp_server.BRIEF_CONTRACT_TOOL, {"operation": "starter", "boundary": "small"})
                 self.assertEqual("small", starter["boundary"])
                 facts: JsonDict = {
@@ -160,7 +189,10 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                     "checkout_selection": "main",
                     "title": "Correct the product line",
                     "outcome": "The product line reads correctly.",
-                    "statement": "Rewrite product.txt.",
+                    "statement": (
+                        "Rewrite product.txt. Adopt the line check.\n"
+                        f"Design note revision: {cited_note['note_revision']}"
+                    ),
                     "check": "git diff --check",
                     "reason": "One file changes; no ownership moves.",
                 }
@@ -335,6 +367,11 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 prompt_reference = self.json_object(job["prompt_reference"])
                 prompt = (roots.work_root / str(prompt_reference["selector"])).read_bytes()
                 self.assertIn(accepted_path.read_bytes().strip(), prompt)
+                note_selector = str(cited_note["selector"])
+                note_bytes = (roots.work_root / note_selector).read_bytes()
+                self.assertIn(note_selector.encode(), prompt)
+                self.assertIn(hashlib.sha256(note_bytes).hexdigest().encode(), prompt)
+                self.assertNotIn(str(self.json_object(later_note["metadata"])["selector"]).encode(), prompt)
                 (attempt_root / "review.md").write_bytes(review_bytes)
                 snapshot = SQLiteWorkStore(roots.database_path).read_candidate_snapshot_context(AttemptId("small-1-1"))
                 assert snapshot is not None

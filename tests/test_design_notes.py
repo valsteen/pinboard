@@ -13,6 +13,7 @@ from unittest.mock import patch
 import msgspec
 from mcp import Client
 from mcp_types import CallToolResult
+from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import views
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewWarning
@@ -61,6 +62,170 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def design_call(self, native: NativeTools, request: JsonObject) -> JsonObject:
         return native.call_advertised_tool(tool_names.DESIGN_NOTE_TOOL, request)
+
+    def test_candidate_review_commissions_exact_note_bytes_without_checking_freshness(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        native = self.enterContext(native_tools())
+        job_request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+        before = self.review_result(fixture, job_request)
+        self.assertEqual("ready", before["status"], before)
+        original_reference = self.json_object(before["prompt_reference"])
+        original_path = fixture.work / str(original_reference["selector"])
+        original = original_path.read_bytes()
+
+        published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
+        metadata = self.json_object(published["metadata"])
+        selector = str(metadata["selector"])
+        note_bytes = (fixture.work / selector).read_bytes()
+        with patch(
+            "pinboard.adapters.files.root.observe_design_anchors", side_effect=AssertionError("Review did Git work")
+        ):
+            later = self.review_result(fixture, job_request)
+            self.assertEqual("ready", later["status"], later)
+            self.assertEqual(original, original_path.read_bytes())
+            prompt_reference = self.json_object(later["prompt_reference"])
+            prompt = (fixture.work / str(prompt_reference["selector"])).read_bytes()
+            self.assertEqual(sha256(prompt).hexdigest(), prompt_reference["sha256"])
+            self.assertIn(b"published-after-brief", prompt)
+            for identity in (selector, sha256(note_bytes).hexdigest()):
+                self.assertIn(identity.encode(), prompt)
+                self.assertNotIn(identity.encode(), original)
+            evidence: JsonObject = {
+                "request": {
+                    "operation": "artifact-start",
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "max_batch_bytes": "host-profile",
+                    "source": {
+                        "kind": "artifact",
+                        "selector": selector,
+                        "artifact_ref_id": metadata["artifact_ref_id"],
+                        "sha256": sha256(note_bytes).hexdigest(),
+                        "size_bytes": len(note_bytes),
+                    },
+                },
+            }
+            read = native.call_advertised_tool(tool_names.EVIDENCE_READ_TOOL, evidence)
+            self.assertEqual(("ok", note_bytes.decode(), None), (read["status"], read["text"], read["continuation"]))
+            (fixture.work / selector).unlink()
+            rejected = native.call_advertised_tool(tool_names.EVIDENCE_READ_TOOL, evidence)
+            self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]))
+            reread = self.review_result(fixture, job_request)
+            self.assertEqual(("ready", "unchanged"), (reread["status"], reread["effect"]))
+            self.assertEqual(
+                prompt_reference | {"artifact_created": False, "ledger_changed": False}, reread["prompt_reference"]
+            )
+
+    def test_brief_review_selects_named_history_or_the_note_available_at_acceptance(self) -> None:
+        fixture = self.checkpoint_fixture()
+        native = self.enterContext(native_tools())
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+
+        def publish_brief(revision: int, scope: tuple[str, ...]) -> JsonObject:
+            brief = replace_struct(fixture.brief, artifact_revision=revision, scope=scope)
+            published = native.call_advertised_tool(
+                tool_names.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)}
+            )
+            self.assertEqual("committed", published["status"], published)
+            return self.json_object(published["reference"])
+
+        def status_request(reference: JsonObject) -> JsonObject:
+            return roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
+
+        def status(reference: JsonObject) -> JsonObject:
+            return native.call_advertised_tool(tool_names.BRIEF_REVIEW_TOOL, {"request": status_request(reference)})
+
+        note = self.note(fixture)
+        unpinned = publish_brief(2, fixture.brief.scope)
+        self.assertNotIn("design_note", status(unpinned))
+        first = self.design_call(native, self.request(fixture, "publish", note=note))
+        first_ref = self.json_object(first["metadata"])
+        first_revision = first_ref["note_revision"]
+        later = self.json_object(status(unpinned)["design_note"])
+        self.assertEqual(("published-after-brief", first_revision), (later["selection"], later["note_revision"]))
+        omitted = publish_brief(3, fixture.brief.scope)
+        second = self.design_call(
+            native, self.request(fixture, "publish", note=note | {"open_checks": ["Check the projection and export."]})
+        )
+        self.assertNotEqual(first_revision, self.json_object(second["metadata"])["note_revision"])
+        cited = publish_brief(
+            4,
+            (
+                *fixture.brief.scope,
+                f"Declined the alternatives for this checkpoint.\nDesign note revision: {first_revision}",
+            ),
+        )
+        with patch(
+            "pinboard.adapters.files.root.observe_design_anchors", side_effect=AssertionError("Review did Git work")
+        ):
+            missing_accounting = status(omitted)
+            context = self.json_object(missing_accounting["design_note"])
+            self.assertEqual("available-at-brief-acceptance", context["selection"])
+            self.assertEqual(first_revision, context["note_revision"])
+            named = self.json_object(status(cited)["design_note"])
+            self.assertEqual(context | {"selection": "named"}, named)
+            self.assertEqual(first_ref["artifact_ref_id"], named["artifact_ref_id"])
+            raw = (fixture.work / str(first_ref["selector"])).read_bytes()
+            self.assertEqual((sha256(raw).hexdigest(), len(raw)), (named["sha256"], named["size_bytes"]))
+
+            checkpoint = fixture.brief.checkpoint
+            negative: JsonObject = {
+                "schema": "pinboard-work-brief-review-needs-correction/v1",
+                "artifact_revision": 1,
+                "attempt_id": fixture.brief.attempt_id,
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "reviewer_task_id": "note-accounting-reviewer",
+                "status": "complete",
+                "verdict": "needs-correction",
+                **{
+                    field: missing_accounting[field]
+                    for field in ("accepted_brief_sha256", "checkpoint_sha256", "reviewed_authority_set_sha256")
+                },
+                "findings": [
+                    {
+                        "finding_id": "omitted-note",
+                        "summary": "The brief omitted applicable advisory evidence.",
+                        "detail": "The note was available before brief acceptance.",
+                        "correction": "Account for the relevant advice in the existing brief.",
+                    }
+                ],
+            }
+            published = native.call_advertised_tool(
+                tool_names.BRIEF_REVIEW_TOOL,
+                {"request": status_request(omitted) | {"operation": "publish", "review": negative}},
+            )
+            self.assertEqual("committed", published["status"], published)
+            needs_correction = status(omitted)
+            self.assertEqual(
+                ("needs-correction", context), (needs_correction["status"], needs_correction["design_note"])
+            )
+
+        for revision, marker, reason in (
+            (5, "Design note revision: 90", "missing-named-revision"),
+            (6, "Design note revision: wrong", "invalid-brief-reference"),
+            (
+                7,
+                f"Design note revision: {first_revision}\nDesign note revision: {first_revision}",
+                "invalid-brief-reference",
+            ),
+        ):
+            with self.subTest(marker=marker):
+                result = status(publish_brief(revision, (*fixture.brief.scope, marker)))
+                self.assertEqual("no-needs-correction-evidence", result["status"])
+                context = self.json_object(result["design_note"])
+                self.assertEqual(("unavailable", reason), (context["kind"], context["reason"]))
+                self.assertNotIn("artifact_ref_id", context)
+
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE artifact_refs SET size_bytes = 0 WHERE artifact_ref_id = ?",
+                (first_ref["artifact_ref_id"],),
+            )
+        damaged = status(cited)
+        self.assertEqual("no-needs-correction-evidence", damaged["status"], damaged)
+        context = self.json_object(damaged["design_note"])
+        self.assertEqual(("unavailable", "invalid-note-metadata"), (context["kind"], context["reason"]))
+        self.assertIn(str(first_revision), str(context["message"]))
 
     def test_published_note_reloads_and_all_freshness_states_match_the_sdk_schema(self) -> None:  # noqa: PLR0915 - one note from publication to every observation
         fixture = self.checkpoint_fixture(local=True)

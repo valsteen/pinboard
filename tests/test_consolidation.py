@@ -546,7 +546,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         refused = self.preview(fixture, selection)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]))
         self.assertIn("'owner' checkpoint 'usable'", str(refused["message"]))
-        self.assertIn("preview a whole-item campaign prerequisite", str(refused["message"]))
+        self.assertIn("Remove the checkpoint mapping", str(refused["message"]))
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         no_mappings: list[JsonValue] = []
         selection["checkpoint_targets"] = no_mappings
@@ -567,6 +567,59 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertFalse(facts.dependencies[0].satisfied)
         self.assertFalse(facts.dependencies[1].satisfied)
         self.assertEqual(0, self.run_cli(*fixture.common, "validate")[0])
+
+    def test_refused_new_checkpoint_wait_recovers_through_separate_whole_item_revision(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        for item in ("source", "existing-consumer", "new-consumer"):
+            self.create(fixture, item)
+        self.assertEqual("committed", self.revise(fixture, "existing-consumer", {"dependencies": ["source"]})["status"])
+        status_request: JsonObject = {
+            "request": {**self.roots(fixture), "operation": "item", "item_id": "new-consumer"}
+        }
+        ready = fixture.call_advertised_tool(mcp_server.ITEM_STATUS_TOOL, status_request)
+        self.assertEqual(("ready", []), (ready["state"], ready["dependencies"]))
+
+        selection = self.selection(fixture, ("source",), "campaign", True)
+        selection["checkpoint_targets"] = [
+            {
+                "consumer": "new-consumer",
+                "checkpoint": "usable",
+                "covers_carried_work": "This checkpoint supplies the required campaign work.",
+            }
+        ]
+        before = fixture.store.validated_snapshot()
+        refused = self.preview(fixture, selection)
+        self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]), refused)
+        self.assertEqual(
+            ("correct-input", "unchanged", False, []),
+            (refused["retry"], refused["effect"], refused["state_changed"], refused["changed_surfaces"]),
+        )
+        message = str(refused["message"])
+        self.assertIn("'new-consumer' on 'campaign' checkpoint 'usable'", message)
+        self.assertIn("Remove the checkpoint mapping", message)
+        self.assertIn("existing waits on absorbed sources", message)
+        self.assertIn("authorized revise-item", message)
+        self.assertIn("after it exists and before the consumer starts", message)
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
+        no_mappings: list[JsonValue] = []
+        selection["checkpoint_targets"] = no_mappings
+        preview = self.preview(fixture, selection)
+        self.assertEqual("ok", preview["status"], preview)
+        dependents = self.json_array(self.json_object(preview["preview"])["dependents"])
+        self.assertEqual(["existing-consumer"], [self.json_object(value)["item_id"] for value in dependents])
+        self.assertEqual("committed", self.confirm(fixture, selection, preview)["status"])
+        existing = self.json_object(self.current(fixture, "existing-consumer")["definition"])
+        self.assertEqual(["campaign"], existing["dependencies"])
+        still_ready = fixture.call_advertised_tool(mcp_server.ITEM_STATUS_TOOL, status_request)
+        self.assertEqual(("ready", []), (still_ready["state"], still_ready["dependencies"]))
+
+        revised = self.revise(fixture, "new-consumer", {"dependencies": ["campaign"]})
+        self.assertEqual("committed", revised["status"], revised)
+        waiting = fixture.call_advertised_tool(mcp_server.ITEM_STATUS_TOOL, status_request)
+        self.assertEqual(
+            [{"target": "campaign", "satisfied": False, "checkpoint_accepted": False}], waiting["dependencies"]
+        )
 
     def test_selected_freshness_wrong_board_and_malformed_confirmation_reject_unchanged(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

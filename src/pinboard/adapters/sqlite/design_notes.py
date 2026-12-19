@@ -217,10 +217,7 @@ def _item_exists(connection: sqlite3.Connection, item_id: WorkItemId) -> bool:
 def select_for_review(
     connection: sqlite3.Connection, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
 ) -> SelectedReviewNote | None:
-    """Read the selected note link and reference inside the caller's SQLite snapshot."""
-    if revision is not None:
-        selected = _select(connection, item_id, revision)
-        return None if selected is None else SelectedReviewNote(selected, False)
+    """Read the selected note and its timing relative to the brief in the caller's SQLite snapshot."""
     brief_row = connection.execute(
         "SELECT accepted_revision AS revision FROM artifact_refs WHERE artifact_ref_id = ? AND kind = 'brief'",
         (brief_ref_id,),
@@ -231,23 +228,26 @@ def select_for_review(
             f"Accepted brief reference {brief_ref_id} is unavailable for '{item_id}'. Report the exact reference to the owner.",
         )
     brief_revision = database.decode_row(brief_row, ProjectRevisionRow).revision
-    row = connection.execute(
-        f"""{_LINK_ROWS}
-            WHERE item_id = :item_id AND note_revision = COALESCE(
-                (SELECT history.note_revision
-                 FROM item_design_notes AS history
-                 LEFT JOIN artifact_refs AS reference USING (artifact_ref_id)
-                 WHERE history.item_id = :item_id
-                   AND (reference.accepted_revision <= :brief_revision OR reference.artifact_ref_id IS NULL)
-                 ORDER BY history.note_revision DESC LIMIT 1),
-                (SELECT latest.note_revision FROM item_design_notes AS latest
-                 WHERE latest.item_id = :item_id ORDER BY latest.note_revision DESC LIMIT 1)
-            )""",
-        {"item_id": item_id, "brief_revision": brief_revision},
-    ).fetchone()
-    if row is None:
+    if revision is not None:
+        selected = _select(connection, item_id, revision)
+    else:
+        row = connection.execute(
+            f"""{_LINK_ROWS}
+                WHERE item_id = :item_id AND note_revision = COALESCE(
+                    (SELECT history.note_revision
+                     FROM item_design_notes AS history
+                     LEFT JOIN artifact_refs AS reference USING (artifact_ref_id)
+                     WHERE history.item_id = :item_id
+                       AND (reference.accepted_revision <= :brief_revision OR reference.artifact_ref_id IS NULL)
+                     ORDER BY history.note_revision DESC LIMIT 1),
+                    (SELECT latest.note_revision FROM item_design_notes AS latest
+                     WHERE latest.item_id = :item_id ORDER BY latest.note_revision DESC LIMIT 1)
+                )""",
+            {"item_id": item_id, "brief_revision": brief_revision},
+        ).fetchone()
+        selected = None if row is None else _bind_selected(connection, (row,))[0]
+    if selected is None:
         return None
-    selected = _bind_selected(connection, (row,))[0]
     return SelectedReviewNote(selected, selected.reference.accepted_revision > brief_revision)
 
 

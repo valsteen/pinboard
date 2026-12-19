@@ -12,6 +12,10 @@ from pinboard.domain.identifiers import ArtifactRefId, WorkItemId
 _REVISION_LABEL = "Design note revision:"
 _REVISION_NUMBER = re.compile(r"[1-9][0-9]{0,18}")
 
+type _ReviewNoteSelection = Literal[
+    "named", "named-published-after-brief", "available-at-brief-acceptance", "published-after-brief"
+]
+
 
 class ReviewDesignNoteReference(
     msgspec.Struct, tag="reference", tag_field="kind", frozen=True, forbid_unknown_fields=True
@@ -22,7 +26,7 @@ class ReviewDesignNoteReference(
     selector: work_brief_models.NonEmptyLine
     sha256: work_brief_models.Sha256
     size_bytes: work_brief_models.PositiveInt
-    selection: Literal["named", "available-at-brief-acceptance", "published-after-brief"]
+    selection: _ReviewNoteSelection
 
 
 class ReviewDesignNoteUnavailable(
@@ -88,9 +92,9 @@ def read_review_design_note(
             "but that revision has no accepted reference. Ask the owner to check the exact citation.",
         )
     reference = selected.note.reference
-    selection: Literal["named", "available-at-brief-acceptance", "published-after-brief"]
+    selection: _ReviewNoteSelection
     if revision is not None:
-        selection = "named"
+        selection = "named-published-after-brief" if selected.published_after_brief else "named"
     elif selected.published_after_brief:
         selection = "published-after-brief"
     else:

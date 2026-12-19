@@ -63,6 +63,49 @@ class DesignNoteTest(CheckpointPackageSupport):
     def design_call(self, native: NativeTools, request: JsonObject) -> JsonObject:
         return native.call_advertised_tool(tool_names.DESIGN_NOTE_TOOL, request)
 
+    def test_named_note_published_after_the_brief_is_late_for_both_reviewers(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head", additional_scope=("Design note revision: 1",))
+        native = self.enterContext(native_tools())
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        brief = native.call_advertised_tool(
+            tool_names.BRIEF_LOOKUP_TOOL,
+            roots | {"attempt_id": fixture.brief.attempt_id, "artifact_revision": fixture.brief.artifact_revision},
+        )
+        self.assertTrue(brief["verified"], brief)
+        status_request = {"request": roots | {"operation": "status", "brief_artifact_ref_id": brief["artifact_ref_id"]}}
+        job_request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+
+        def candidate_prompt() -> bytes:
+            job = self.review_result(fixture, job_request)
+            self.assertEqual("ready", job["status"], job)
+            reference = self.json_object(job["prompt_reference"])
+            return (fixture.work / str(reference["selector"])).read_bytes()
+
+        before = native.call_advertised_tool(tool_names.BRIEF_REVIEW_TOOL, status_request)
+        self.assertEqual("missing-named-revision", self.json_object(before["design_note"])["reason"])
+        self.assertIn(b"names design note revision 1", candidate_prompt())
+
+        published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
+        self.assertEqual(("published", "committed"), (published["status"], published["effect"]), published)
+        metadata = self.json_object(published["metadata"])
+        self.assertEqual(1, metadata["note_revision"])
+        note_bytes = (fixture.work / str(metadata["selector"])).read_bytes()
+
+        with self.subTest(reviewer="brief"):
+            after = native.call_advertised_tool(tool_names.BRIEF_REVIEW_TOOL, status_request)
+            self.assertEqual(before["accepted_brief_sha256"], after["accepted_brief_sha256"])
+            context = self.json_object(after["design_note"])
+            for field in ("note_revision", "artifact_ref_id", "selector"):
+                self.assertEqual(metadata[field], context[field])
+            self.assertEqual(
+                (sha256(note_bytes).hexdigest(), len(note_bytes)), (context["sha256"], context["size_bytes"])
+            )
+            self.assertEqual("named-published-after-brief", context["selection"])
+        with self.subTest(reviewer="candidate"):
+            prompt = candidate_prompt()
+            self.assertIn(str(metadata["selector"]).encode(), prompt)
+            self.assertIn(b"revision 1 (named-published-after-brief)", prompt)
+
     def test_candidate_review_commissions_exact_note_bytes_without_checking_freshness(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         native = self.enterContext(native_tools())

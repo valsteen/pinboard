@@ -1,12 +1,11 @@
 """Expose exact advisory note references to review without reading bytes or comparing Git revisions."""
 
 import re
-from pathlib import Path
-from typing import Literal, assert_never
+from typing import Literal, Protocol, assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite.design_notes import InvalidDesignNoteLink, SQLiteDesignNotes
+from pinboard.adapters.sqlite.design_notes import InvalidDesignNoteLink, SelectedReviewNote
 from pinboard.application import work_brief_models
 from pinboard.domain.identifiers import ArtifactRefId, WorkItemId
 
@@ -37,6 +36,12 @@ class ReviewDesignNoteUnavailable(
 type ReviewDesignNoteContext = ReviewDesignNoteReference | ReviewDesignNoteUnavailable
 
 
+class ReviewDesignNoteReader(Protocol):
+    def select_for_review(
+        self, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
+    ) -> SelectedReviewNote | None: ...
+
+
 def _revision_citations(brief: work_brief_models.AcceptedBrief) -> tuple[str, ...]:
     scope = (
         tuple(entry.statement for entry in brief.scope)
@@ -52,10 +57,9 @@ def _revision_citations(brief: work_brief_models.AcceptedBrief) -> tuple[str, ..
 
 
 def read_review_design_note(
-    database_path: Path,
+    reader: ReviewDesignNoteReader,
     brief: work_brief_models.AcceptedBrief,
     brief_ref_id: ArtifactRefId,
-    brief_accepted_revision: int,
 ) -> ReviewDesignNoteContext | None:
     """Resolve the brief's optional one-line citation or the evidence available when it was accepted."""
     item_id = brief.item_id
@@ -71,9 +75,7 @@ def read_review_design_note(
             )
         revision = int(citations[0])
     try:
-        selected = SQLiteDesignNotes(database_path).select_for_review(
-            WorkItemId(item_id), revision, brief_accepted_revision
-        )
+        selected = reader.select_for_review(WorkItemId(item_id), revision, brief_ref_id)
     except InvalidDesignNoteLink as error:
         return ReviewDesignNoteUnavailable(item_id, "invalid-note-metadata", str(error))
     if selected is None:
@@ -85,19 +87,19 @@ def read_review_design_note(
             f"Brief reference {brief_ref_id} names design note revision {revision} for '{item_id}', "
             "but that revision has no accepted reference. Ask the owner to check the exact citation.",
         )
-    reference = selected.reference
+    reference = selected.note.reference
     selection: Literal["named", "available-at-brief-acceptance", "published-after-brief"]
     if revision is not None:
         selection = "named"
-    elif reference.accepted_revision <= brief_accepted_revision:
-        selection = "available-at-brief-acceptance"
-    else:
+    elif selected.published_after_brief:
         selection = "published-after-brief"
+    else:
+        selection = "available-at-brief-acceptance"
     try:
         return msgspec.convert(
             {
                 "item_id": item_id,
-                "note_revision": selected.link.note_revision,
+                "note_revision": selected.note.link.note_revision,
                 "artifact_ref_id": reference.artifact_ref_id,
                 "selector": reference.selector,
                 "sha256": reference.content_sha256,
@@ -111,7 +113,7 @@ def read_review_design_note(
         return ReviewDesignNoteUnavailable(
             item_id,
             "invalid-note-metadata",
-            f"Design note '{item_id}' revision {selected.link.note_revision} has invalid verified-read metadata "
+            f"Design note '{item_id}' revision {selected.note.link.note_revision} has invalid verified-read metadata "
             f"for accepted artifact {reference.artifact_ref_id}. Report the exact reference to the owner. {error}",
         )
 

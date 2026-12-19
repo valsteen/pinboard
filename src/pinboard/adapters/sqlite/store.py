@@ -6,8 +6,9 @@ module never obtains time, reads artifact bytes directly, or invokes callbacks.
 """
 
 import sqlite3
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Generator, Mapping
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import assert_never
@@ -925,6 +926,104 @@ def _read_integration_facts(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SQLiteReviewJobSnapshot:
+    connection: sqlite3.Connection
+    work_root: Path
+
+    def read_review_job_context(
+        self,
+        attempt_id: AttemptId,
+        checkpoint_history_id: HistoryId | None,
+        correction_history_id: HistoryId | None,
+        result_sha256: str | None,
+        review_sha256: str | None,
+    ) -> query_models.ReviewJobContextFacts | None:
+        connection = self.connection
+        attempt = _read_attempt_context_facts(connection, self.work_root, attempt_id)
+        if attempt is None:
+            return None
+        candidate_snapshot = _read_candidate_snapshot_context_facts(connection, attempt_id, None)
+        candidate_review_reference = None
+        if (
+            isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+            and attempt.candidate_revision is not None
+            and candidate_snapshot is not None
+            and result_sha256 is not None
+            and review_sha256 is not None
+        ):
+            candidate_review_reference = read_artifact_reference(
+                connection,
+                work_models.ArtifactKind.EVIDENCE,
+                work_briefs.candidate_review_key(
+                    str(attempt.attempt_id),
+                    attempt.candidate_revision,
+                    candidate_snapshot.reference.content_sha256,
+                    attempt.brief_reference.content_sha256,
+                    result_sha256,
+                    review_sha256,
+                ),
+                1,
+            )
+        checkpoint_receipt = (
+            None
+            if checkpoint_history_id is None
+            else sqlite_state.read_history_receipt(connection, checkpoint_history_id)
+        )
+        checkpoint_package_reference = (
+            None
+            if checkpoint_receipt is None or checkpoint_receipt.artifact_ref_id is None
+            else read_artifact_reference_by_id(connection, checkpoint_receipt.artifact_ref_id)
+        )
+        checkpoint_candidate_reference = None
+        if checkpoint_receipt is not None and checkpoint_receipt.outcome_schema == "checkpoint-acceptance/v2":
+            try:
+                checkpoint_outcome = msgspec.json.decode(
+                    bytes(checkpoint_receipt.outcome_payload),
+                    type=history.CheckpointAcceptanceOutcome,
+                    strict=True,
+                )
+            except msgspec.DecodeError:
+                pass
+            else:
+                checkpoint_candidate_reference = read_owned_reference(
+                    connection,
+                    artifact_identity.CheckpointAddress(
+                        attempt_id,
+                        CheckpointId(checkpoint_outcome.checkpoint),
+                        artifact_identity.CheckpointRole.CANDIDATE,
+                        1,
+                    ),
+                )
+        correction_receipt = (
+            None
+            if correction_history_id is None
+            else sqlite_state.read_history_receipt(connection, correction_history_id)
+        )
+        returned_candidate_snapshot = (
+            _read_returned_candidate_snapshot(connection, attempt.attempt_id, attempt.work_item_id, correction_receipt)
+            if correction_receipt is not None
+            and isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+            and attempt.state == work_models.AttemptState.ACTIVE
+            else None
+        )
+        return query_models.ReviewJobContextFacts(
+            attempt,
+            candidate_snapshot,
+            candidate_review_reference,
+            checkpoint_receipt,
+            checkpoint_package_reference,
+            checkpoint_candidate_reference,
+            correction_receipt,
+            returned_candidate_snapshot,
+        )
+
+    def select_for_review(
+        self, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
+    ) -> design_notes.SelectedReviewNote | None:
+        return design_notes.select_for_review(self.connection, item_id, revision, brief_ref_id)
+
+
 class SQLiteWorkStore:
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1405,6 +1504,15 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
+    @contextmanager
+    def review_job_snapshot(self) -> Generator[SQLiteReviewJobSnapshot]:
+        """Keep selected review facts and the advisory lookup on one read transaction."""
+        with (
+            closing(open_database(self._path, OpenMode.READ_ONLY)) as connection,
+            read_operation(connection),
+        ):
+            yield SQLiteReviewJobSnapshot(connection, self._path.parent)
+
     def read_review_job_context(
         self,
         attempt_id: AttemptId,
@@ -1413,90 +1521,10 @@ class SQLiteWorkStore:
         result_sha256: str | None,
         review_sha256: str | None,
     ) -> query_models.ReviewJobContextFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                attempt = _read_attempt_context_facts(connection, self._path.parent, attempt_id)
-                if attempt is None:
-                    return None
-                candidate_snapshot = _read_candidate_snapshot_context_facts(connection, attempt_id, None)
-                candidate_review_reference = None
-                if (
-                    isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                    and attempt.candidate_revision is not None
-                    and candidate_snapshot is not None
-                    and result_sha256 is not None
-                    and review_sha256 is not None
-                ):
-                    candidate_review_reference = read_artifact_reference(
-                        connection,
-                        work_models.ArtifactKind.EVIDENCE,
-                        work_briefs.candidate_review_key(
-                            str(attempt.attempt_id),
-                            attempt.candidate_revision,
-                            candidate_snapshot.reference.content_sha256,
-                            attempt.brief_reference.content_sha256,
-                            result_sha256,
-                            review_sha256,
-                        ),
-                        1,
-                    )
-                checkpoint_receipt = (
-                    None
-                    if checkpoint_history_id is None
-                    else sqlite_state.read_history_receipt(connection, checkpoint_history_id)
-                )
-                checkpoint_package_reference = (
-                    None
-                    if checkpoint_receipt is None or checkpoint_receipt.artifact_ref_id is None
-                    else read_artifact_reference_by_id(connection, checkpoint_receipt.artifact_ref_id)
-                )
-                checkpoint_candidate_reference = None
-                if checkpoint_receipt is not None and checkpoint_receipt.outcome_schema == "checkpoint-acceptance/v2":
-                    try:
-                        checkpoint_outcome = msgspec.json.decode(
-                            bytes(checkpoint_receipt.outcome_payload),
-                            type=history.CheckpointAcceptanceOutcome,
-                            strict=True,
-                        )
-                    except msgspec.DecodeError:
-                        pass
-                    else:
-                        checkpoint_candidate_reference = read_owned_reference(
-                            connection,
-                            artifact_identity.CheckpointAddress(
-                                attempt_id,
-                                CheckpointId(checkpoint_outcome.checkpoint),
-                                artifact_identity.CheckpointRole.CANDIDATE,
-                                1,
-                            ),
-                        )
-                correction_receipt = (
-                    None
-                    if correction_history_id is None
-                    else sqlite_state.read_history_receipt(connection, correction_history_id)
-                )
-                returned_candidate_snapshot = (
-                    _read_returned_candidate_snapshot(
-                        connection, attempt.attempt_id, attempt.work_item_id, correction_receipt
-                    )
-                    if correction_receipt is not None
-                    and isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                    and attempt.state == work_models.AttemptState.ACTIVE
-                    else None
-                )
-                return query_models.ReviewJobContextFacts(
-                    attempt,
-                    candidate_snapshot,
-                    candidate_review_reference,
-                    checkpoint_receipt,
-                    checkpoint_package_reference,
-                    checkpoint_candidate_reference,
-                    correction_receipt,
-                    returned_candidate_snapshot,
-                )
-        finally:
-            connection.close()
+        with self.review_job_snapshot() as snapshot:
+            return snapshot.read_review_job_context(
+                attempt_id, checkpoint_history_id, correction_history_id, result_sha256, review_sha256
+            )
 
     def read_returned_candidate_context(
         self, attempt_id: AttemptId, history_id: HistoryId

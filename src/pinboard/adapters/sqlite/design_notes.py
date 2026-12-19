@@ -11,7 +11,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository, OccupiedArtifa
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import artifacts, database, lifecycle
 from pinboard.adapters.sqlite.errors import SQLiteSchemaError, StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.models import OpenMode
+from pinboard.adapters.sqlite.models import OpenMode, ProjectRevisionRow
 from pinboard.application import design_note_publication, design_notes, stored_state
 from pinboard.application.artifact_publication import ArtifactWriteFailure
 from pinboard.application.artifacts import ArtifactPublication, NewArtifact
@@ -42,6 +42,12 @@ class _LinkRow(design_notes.DesignNoteLink, frozen=True, forbid_unknown_fields=T
 class SelectedNote:
     link: design_notes.DesignNoteLink
     reference: stored_state.ArtifactReference
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedReviewNote:
+    note: SelectedNote
+    published_after_brief: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,35 +214,55 @@ def _item_exists(connection: sqlite3.Connection, item_id: WorkItemId) -> bool:
     return connection.execute("SELECT 1 FROM work_items WHERE item_id = ?", (item_id,)).fetchone() is not None
 
 
+def select_for_review(
+    connection: sqlite3.Connection, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
+) -> SelectedReviewNote | None:
+    """Read the selected note link and reference inside the caller's SQLite snapshot."""
+    if revision is not None:
+        selected = _select(connection, item_id, revision)
+        return None if selected is None else SelectedReviewNote(selected, False)
+    brief_row = connection.execute(
+        "SELECT accepted_revision AS revision FROM artifact_refs WHERE artifact_ref_id = ? AND kind = 'brief'",
+        (brief_ref_id,),
+    ).fetchone()
+    if brief_row is None:
+        raise StorageError(
+            StorageErrorCode.INVALID_STATE,
+            f"Accepted brief reference {brief_ref_id} is unavailable for '{item_id}'. Report the exact reference to the owner.",
+        )
+    brief_revision = database.decode_row(brief_row, ProjectRevisionRow).revision
+    row = connection.execute(
+        f"""{_LINK_ROWS}
+            WHERE item_id = :item_id AND note_revision = COALESCE(
+                (SELECT history.note_revision
+                 FROM item_design_notes AS history
+                 LEFT JOIN artifact_refs AS reference USING (artifact_ref_id)
+                 WHERE history.item_id = :item_id
+                   AND (reference.accepted_revision <= :brief_revision OR reference.artifact_ref_id IS NULL)
+                 ORDER BY history.note_revision DESC LIMIT 1),
+                (SELECT latest.note_revision FROM item_design_notes AS latest
+                 WHERE latest.item_id = :item_id ORDER BY latest.note_revision DESC LIMIT 1)
+            )""",
+        {"item_id": item_id, "brief_revision": brief_revision},
+    ).fetchone()
+    if row is None:
+        return None
+    selected = _bind_selected(connection, (row,))[0]
+    return SelectedReviewNote(selected, selected.reference.accepted_revision > brief_revision)
+
+
 @dataclass(frozen=True, slots=True)
 class SQLiteDesignNotes:
     path: Path
 
     def select_for_review(
-        self, item_id: WorkItemId, revision: int | None, brief_accepted_revision: int
-    ) -> SelectedNote | None:
-        """Select one linked reference without reading the note bytes or the current definition."""
+        self, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
+    ) -> SelectedReviewNote | None:
         with (
             closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
             database.read_operation(connection),
         ):
-            if revision is not None:
-                return _select(connection, item_id, revision)
-            row = connection.execute(
-                f"""{_LINK_ROWS}
-                    WHERE item_id = :item_id AND note_revision = COALESCE(
-                        (SELECT history.note_revision
-                         FROM item_design_notes AS history
-                         LEFT JOIN artifact_refs AS reference USING (artifact_ref_id)
-                         WHERE history.item_id = :item_id
-                           AND (reference.accepted_revision <= :brief_revision OR reference.artifact_ref_id IS NULL)
-                         ORDER BY history.note_revision DESC LIMIT 1),
-                        (SELECT latest.note_revision FROM item_design_notes AS latest
-                         WHERE latest.item_id = :item_id ORDER BY latest.note_revision DESC LIMIT 1)
-                    )""",
-                {"item_id": item_id, "brief_revision": brief_accepted_revision},
-            ).fetchone()
-            return None if row is None else _bind_selected(connection, (row,))[0]
+            return select_for_review(connection, item_id, revision, brief_ref_id)
 
     def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingItem:
         with (

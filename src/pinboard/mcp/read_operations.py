@@ -31,6 +31,7 @@ from pinboard.adapters.files.file_io import DurableRoots, create_immutable
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.files.root import resolve_source_checkout_root
 from pinboard.adapters.generated_views import affected_views_for_effect
+from pinboard.adapters.sqlite.design_notes import SQLiteDesignNotes
 from pinboard.application import (
     actions,
     brief_source_codec,
@@ -1231,7 +1232,7 @@ def _brief_review_status(
         work_briefs.canonical_reviewed_authority_set_bytes(checkpoint.reviewed_authorities)
     ).hexdigest()
     design_note = review_design_notes.read_review_design_note(
-        database_path, selected.accepted_brief.brief, reference.artifact_ref_id, reference.accepted_revision
+        SQLiteDesignNotes(database_path), selected.accepted_brief.brief, reference.artifact_ref_id
     )
     fields = (
         schema,

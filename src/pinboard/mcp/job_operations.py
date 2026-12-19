@@ -1150,7 +1150,7 @@ def _review_job(
     # Cancellation cannot turn an entered publication into an unchanged/replayable result.
     prepared = review_operations.prepare_review_job(
         source_checkout,
-        durable,
+        durable.work_root,
         store,
         ArtifactRepository(durable),
         AttemptId(choice.attempt_id),

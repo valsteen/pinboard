@@ -20,6 +20,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.root import CandidateRestoreSuccess, restore_working_tree_candidate
+from pinboard.adapters.sqlite import design_notes
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -46,7 +47,7 @@ from pinboard.application.work_briefs import (
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import CheckpointAcceptanceOutcome
-from pinboard.domain.identifiers import AttemptId, CheckpointId
+from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
@@ -935,6 +936,34 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
     def test_package_aware_review_job_uses_one_bounded_read_transaction(self) -> None:
         fixture, package_history_id, correction_history_id = self.review_job_fixture()
+        item_id = WorkItemId(fixture.brief.item_id)
+        definition = fixture.store.read_item_definition(item_id).definition
+        assert definition is not None
+        note = fixture.call_advertised_tool(
+            mcp_server.DESIGN_NOTE_TOOL,
+            {
+                "request": {
+                    "operation": "publish",
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "item_id": item_id,
+                    "note": {
+                        "schema": "pinboard-design-note/v1",
+                        "authority": "advisory",
+                        "definition_pin": {"revision": definition.revision, "digest": definition.digest},
+                        "observed_base_revision": fixture.brief.base_revision,
+                        "code_anchors": [],
+                        "baseline_gaps": [],
+                        "target_architecture": "Keep the projection with its current owner.",
+                        "refactor_sequence": [],
+                        "dismissed_alternatives": [],
+                        "open_checks": [],
+                        "verification_strategy": "Exercise the package consumer.",
+                    },
+                },
+            },
+        )
+        self.assertEqual("published", note["status"], note)
         connection = sqlite3.connect(fixture.work / "state.sqlite3")
         try:
             next_history = connection.execute("SELECT max(history_id) + 1 FROM transition_history").fetchone()[0]
@@ -983,6 +1012,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 side_effect=AssertionError("project export used"),
             ),
             patch.object(sqlite_store, "read_operation", wraps=original_read_operation) as transactions,
+            patch.object(design_notes, "select_for_review", wraps=design_notes.select_for_review) as note_reads,
             patch.object(sqlite_state, "read_history_receipt", wraps=original_receipt_read) as receipt_reads,
             patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git_calls,
         ):
@@ -996,8 +1026,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             )
         self.assertEqual("ready", job["status"])
         self.assertEqual(4, transactions.call_count)  # Selected review plus single-snapshot post-commit view refresh.
-        prompt_reference = job["prompt_reference"]
-        assert isinstance(prompt_reference, dict)
+        note_reads.assert_called_once()
+        selected_note = note_reads.call_args
+        assert selected_note is not None
+        self.assertIn(selected_note.args[0], [call.args[0] for call in transactions.call_args_list])
+        prompt_reference = self.json_object(job["prompt_reference"])
+        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+        self.assertIn(str(self.json_object(note["metadata"])["selector"]), prompt)
         self.assertNotEqual(previous_map, map_path.read_bytes())
         self.assertEqual(3, receipt_reads.call_count)
         self.assertTrue(git_calls.call_args_list)

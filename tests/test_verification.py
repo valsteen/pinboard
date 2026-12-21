@@ -13,12 +13,13 @@ from scripts import verify
 
 
 class VerificationTest(unittest.TestCase):
-    def verify_repo_with_readme(self, markdown: str) -> tuple[int, str]:
+    def run_verify_repo(self, readme: str, agents_md: bytes) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in verify.GUIDE_FILENAMES:
                 (root / name).write_text("# Guide\n", encoding="utf-8")
-            (root / "README.md").write_text(markdown, encoding="utf-8")
+            (root / "README.md").write_text(readme, encoding="utf-8")
+            (root / verify.AGENTS_MD_FILENAME).write_bytes(agents_md)
             output = io.StringIO()
             with (
                 patch.object(verify, "__file__", str(root / "scripts/verify.py")),
@@ -31,6 +32,28 @@ class VerificationTest(unittest.TestCase):
             ):
                 status = verify.main(["verify-repo"])
             return status, output.getvalue()
+
+    def verify_repo_with_readme(self, markdown: str) -> tuple[int, str]:
+        return self.run_verify_repo(markdown, b"# Agents\n")
+
+    def test_repo_verification_enforces_agents_md_utf8_byte_limit(self) -> None:
+        self.assertNotIn(verify.AGENTS_MD_FILENAME, verify.GUIDE_FILENAMES)
+        at_limit_text = "word " * 2799 + "éé "
+        at_limit_bytes = at_limit_text.encode("utf-8")
+        self.assertEqual(verify.AGENTS_MD_BYTE_LIMIT, len(at_limit_bytes))
+        self.assertLess(len(at_limit_text), verify.AGENTS_MD_BYTE_LIMIT)
+        for label, payload in (("below", b"# Agents\n"), ("at", at_limit_bytes)):
+            with self.subTest(case=label):
+                status, output = self.run_verify_repo("# Guide\n", payload)
+                self.assertEqual(0, status, output)
+                self.assertIn("[PASS] verify-repo (exit 0)", output)
+        over_limit_bytes = at_limit_bytes + b"a"
+        self.assertEqual(verify.AGENTS_MD_BYTE_LIMIT + 1, len(over_limit_bytes))
+        status, output = self.run_verify_repo("# Guide\n", over_limit_bytes)
+        self.assertEqual(1, status, output)
+        self.assertIn("[FAIL] verify-repo (exit 1)", output)
+        expected = f"AGENTS.md: {verify.AGENTS_MD_BYTE_LIMIT + 1} UTF-8 bytes (limit {verify.AGENTS_MD_BYTE_LIMIT})"
+        self.assertIn(expected, output)
 
     def test_repo_verification_reports_the_start_and_size_of_a_wrapped_overlong_paragraph(self) -> None:
         first_line = " ".join(["word"] * 150)
@@ -300,6 +323,7 @@ class VerificationTest(unittest.TestCase):
             root = Path(directory)
             for name in verify.GUIDE_FILENAMES:
                 (root / name).write_text("# Guide\n", encoding="utf-8")
+            (root / verify.AGENTS_MD_FILENAME).write_text("# Agents\n", encoding="utf-8")
             output = io.StringIO()
             with (
                 patch.object(verify, "__file__", str(root / "scripts/verify.py")),

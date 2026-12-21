@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, assert_never, overload
 
@@ -68,7 +69,17 @@ from pinboard.domain.identifiers import (
     WorkItemId,
 )
 from pinboard.domain.ledger import LedgerSnapshot
-from pinboard.domain.ordering import OrderDecisionCode, OrderRequest, decide_order
+from pinboard.domain.ordering import (
+    OrderChange,
+    OrderDecisionCode,
+    OrderRequest,
+    PlaceOrderReceipt,
+    PlaceOrderRequest,
+    ReplaceOrder,
+    decide_order,
+    decide_placement,
+    placement_from_request,
+)
 from pinboard.domain.proposal_decisions import ProposalCreationDecisionCode, decide_proposal_creation
 from pinboard.domain.proposal_models import (
     CreateProposalOperation,
@@ -1069,6 +1080,12 @@ def decide_and_commit_covered_completion(
         return transaction.commit(mutation)
 
 
+@dataclass(frozen=True, slots=True)
+class CommittedOrder:
+    effect: CommittedEffect
+    change: OrderChange
+
+
 def reorder(
     store: WorkStore,
     expected: tuple[WorkItemId, ...],
@@ -1077,11 +1094,40 @@ def reorder(
     actor_host_id: HostId,
     now: datetime,
 ) -> DecisionResult[CommittedEffect, OrderDecisionCode | StaleWriteCode]:
-    """Compare the complete live sequence under the write lock, then commit its permutation."""
+    """Replace the complete sequence in the transaction shared by both ordering operations."""
+    result = apply_order(store, ReplaceOrder(expected, requested), actor_task_id, actor_host_id, now)
+    if isinstance(result, DecisionFailure):
+        return result
+    return result.effect
+
+
+def apply_order(
+    store: WorkStore,
+    order: ReplaceOrder | PlaceOrderRequest,
+    actor_task_id: TaskId,
+    actor_host_id: HostId,
+    now: datetime,
+) -> DecisionResult[CommittedOrder, OrderDecisionCode | StaleWriteCode]:
+    """Decide against the locked live order and commit its resulting permutation and receipt together."""
     with store.write() as transaction:
-        change = decide_order(transaction.read_live_order(), expected, requested)
+        current = transaction.read_live_order()
+        match order:
+            case ReplaceOrder():
+                change = decide_order(current, order.expected, order.requested)
+            case PlaceOrderRequest():
+                change = decide_placement(current, placement_from_request(order))
+            case _ as unreachable:
+                assert_never(unreachable)
         if isinstance(change, DecisionFailure):
             return change
+        payload: OrderRequest | PlaceOrderReceipt
+        match order:
+            case ReplaceOrder():
+                payload = OrderRequest("pinboard-live-order/v1", order.expected, order.requested)
+            case PlaceOrderRequest():
+                payload = PlaceOrderReceipt("pinboard-live-order-placement-receipt/v1", order, change.after)
+            case _ as unreachable:
+                assert_never(unreachable)
         allocation = transaction.read_mutation_allocation()
         receipt = MutationReceipt(
             decision_models.TransitionReceipt(LIVE_ORDER_RECEIPT_ACTION_ID, None, "reorder", None, now),
@@ -1093,9 +1139,10 @@ def reorder(
             decision_models.AuthorizationKind.PROJECT,
             actor_task_id,
             actor_host_id,
-            "pinboard-live-order/v1",
-            work_models.CanonicalJson(
-                msgspec.json.encode(OrderRequest("pinboard-live-order/v1", expected, requested), order="sorted")
-            ),
+            payload.schema,
+            work_models.CanonicalJson(msgspec.json.encode(payload, order="sorted")),
         )
-        return transaction.commit_order(OrderMutation(receipt, change))
+        result = transaction.commit_order(OrderMutation(receipt, change))
+        if isinstance(result, DecisionFailure):
+            return result
+        return CommittedOrder(result, change)

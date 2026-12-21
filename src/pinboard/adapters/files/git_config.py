@@ -9,6 +9,7 @@ from pathlib import Path
 class WorkingDirectoryUnavailable:
     diagnostic: str
     process_failure: LaunchFailed | ProcessFailed
+    directory: Path | None
 
 
 @dataclass(frozen=True)
@@ -68,14 +69,26 @@ class WriteUnconfirmed:
 def _run(
     path: Path, *arguments: str
 ) -> subprocess.CompletedProcess[bytes] | WorkingDirectoryUnavailable | LaunchFailed:
+    directory = path.parent if path.parent.is_dir() else None
+    selected_file = path.name if directory is not None else str(path)
     try:
-        result = subprocess.run(["git", "config", "--file", str(path), *arguments], capture_output=True, check=False)
+        result = subprocess.run(
+            ["git", "config", "--file", selected_file, *arguments],
+            cwd=directory,
+            capture_output=True,
+            check=False,
+        )
     except OSError as error:
         result = LaunchFailed(str(error))
+        if directory is not None and error.filename == str(directory):
+            return WorkingDirectoryUnavailable(result.diagnostic, result, directory)
     if isinstance(result, LaunchFailed) or result.returncode != 0:
         # A process diagnostic alone cannot prove that its inherited cwd is unavailable.
         try:
-            Path.cwd()
+            if directory is None:
+                Path.cwd()
+            else:
+                directory.stat()
         except OSError as error:
             failure = (
                 result
@@ -83,7 +96,7 @@ def _run(
                 else ProcessFailed(result.returncode, result.stderr.decode(errors="replace").strip())
             )
             return WorkingDirectoryUnavailable(
-                f"{failure.diagnostic}; service working directory observation: {error}", failure
+                f"{failure.diagnostic}; Git configuration working directory observation: {error}", failure, directory
             )
     return result
 

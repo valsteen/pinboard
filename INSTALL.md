@@ -104,7 +104,7 @@ A failed Git command can still have changed a commit, ref, worktree, or push des
 
 ### Linked worktrees and custom data locations
 
-A linked worktree uses the shared repository's Pinboard data, which is outside the linked checkout. Run `<launcher-root>/scripts/pinboard root` to obtain the exact resolved location, then add a direct write rule for only that absolute `.pinboard` directory under `[permissions.pinboard.filesystem]`.
+A linked worktree uses the shared repository's Pinboard data, which is outside the linked checkout. Call `pinboard_root_discovery` with the linked checkout as `project_root` and `work_root: null`, or run `<launcher-root>/scripts/pinboard root`. Both identify the shared default. The MCP read also resolves an explicitly selected external work root without opening the board. Add a direct write rule for only the resolved absolute work root under `[permissions.pinboard.filesystem]`.
 
 Do not add the shared repository as a workspace root. Do not grant persistent access to its `.git` directory, sibling `.codex` paths, or the installed plugin cache.
 

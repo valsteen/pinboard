@@ -18,6 +18,7 @@ from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import 
 from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
+from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrade_v19_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
 from pinboard.application import stored_state, unblockers
@@ -148,6 +149,7 @@ def advanced_v17_copy(path: Path) -> Path:
     with migration_database.migration_connection(copy) as connection:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
@@ -160,6 +162,7 @@ def advanced_v16_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
@@ -173,6 +176,7 @@ def advanced_v15_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
@@ -187,6 +191,7 @@ def advanced_v14_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 
@@ -224,6 +229,7 @@ def advanced_v13_copy(path: Path) -> Path:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
+        _upgrade_v19_connection(connection, None)
     return copy
 
 

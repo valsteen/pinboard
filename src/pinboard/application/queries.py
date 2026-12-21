@@ -417,7 +417,7 @@ def _live_attempt_item_state(state: query_models.NonterminalItemState) -> work_m
 
 
 def _select_repository_disposition(
-    reconciliation: query_models.AttemptReconciliation,
+    target_revision: str,
     relation: query_models.PendingCandidateRelation,
     candidate_lineage: query_models.CandidateLineage | None,
     actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
@@ -429,9 +429,9 @@ def _select_repository_disposition(
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE],
 ]:
     if candidate_lineage == query_models.CandidateLineage.COMMIT_CURRENT:
-        return query_models.RepositoryDispositionContinuation(reconciliation.target_revision, relation)
+        return query_models.RepositoryDispositionContinuation(target_revision, relation)
     if candidate_lineage == query_models.CandidateLineage.WORKING_TREE_CURRENT:
-        return query_models.CommitThenReinspectContinuation(reconciliation.target_revision, relation)
+        return query_models.CommitThenReinspectContinuation(target_revision, relation)
     for action in actions:
         if isinstance(action, decision_models.ReturnForCorrectionAction):
             return query_models.ReviewActionContinuation(action, _lineage_correction_condition(brief))
@@ -496,7 +496,49 @@ def _select_unreviewed_review_operation(
     )
 
 
-def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-candidate relations remain explicit
+def _missing_repository_permission(
+    target_revision: str,
+    permissions: query_models.RuntimePermissions,
+    required: tuple[query_models.RuntimeEffect, ...],
+) -> query_models.PermissionRecoveryContinuation | None:
+    for effect in required:
+        match permissions.get(effect):
+            case query_models.RuntimeEffectStatus.DENIED | query_models.RuntimeEffectStatus.UNKNOWN | None as status:
+                return query_models.PermissionRecoveryContinuation(target_revision, effect, status)
+            case query_models.RuntimeEffectStatus.ALLOWED:
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
+    return None
+
+
+def pending_disposition_permission(
+    reconciliation: query_models.PendingCandidate,
+) -> query_models.PermissionRecoveryContinuation | None:
+    return _missing_repository_permission(
+        reconciliation.target_revision,
+        reconciliation.permissions,
+        (
+            query_models.RuntimeEffect.SOURCE_CHECKOUT,
+            query_models.RuntimeEffect.SHARED_WORK_ROOT,
+            query_models.RuntimeEffect.GIT_METADATA,
+        ),
+    )
+
+
+def _review_action_for_repository(
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
+    action_type: type[decision_models.ReturnForCorrectionAction] | type[decision_models.CompleteAction],
+    condition: str,
+    unavailable: str,
+) -> DecisionResult[query_models.ReviewActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    for action in actions:
+        if isinstance(action, action_type):
+            return query_models.ReviewActionContinuation(action, condition)
+    return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, unavailable, None)
+
+
+def select_resumed_review_operation(
     reconciliation: query_models.AttemptReconciliation,
     *,
     attempt_id: str,
@@ -510,49 +552,45 @@ def select_resumed_review_operation(  # noqa: C901, PLR0912 - distinct reviewed-
 
     if not ready_review:
         return _select_unreviewed_review_operation(attempt_id, candidate_revision, actions)
-    relation = reconciliation.relation
-    if relation == query_models.IntegrationRelation.TARGET_STALE:
-        return query_models.RefreshTargetContinuation(reconciliation.target_revision)
-    if relation in (query_models.IntegrationRelation.CANDIDATE_RESIDUAL, query_models.IntegrationRelation.DIVERGED):
-        for action in actions:
-            if isinstance(action, decision_models.ReturnForCorrectionAction):
-                return query_models.ReviewActionContinuation(
-                    action, "Return the reviewed candidate for correction against the current integration target."
+    target = reconciliation.target_revision
+    match reconciliation:
+        case query_models.StaleTarget():
+            return query_models.RefreshTargetContinuation(target)
+        case query_models.ResidualCandidate() | query_models.DivergedTarget():
+            return _review_action_for_repository(
+                actions,
+                decision_models.ReturnForCorrectionAction,
+                "Return the reviewed candidate for correction against the current integration target.",
+                "Reviewed candidate correction is not currently available.",
+            )
+        case query_models.PendingOnAcceptedBase() | query_models.PendingOnSquashEquivalentBase():
+            recovery = pending_disposition_permission(reconciliation)
+            if recovery is not None:
+                return recovery
+            relation = (
+                query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE
+                if isinstance(reconciliation, query_models.PendingOnAcceptedBase)
+                else query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE
+            )
+            return _select_repository_disposition(target, relation, candidate_lineage, actions, brief)
+        case query_models.IntegratedCandidate(cleanup_pending=cleanup_pending, permissions=permissions):
+            if cleanup_pending:
+                recovery = _missing_repository_permission(
+                    target,
+                    permissions,
+                    (query_models.RuntimeEffect.SOURCE_CHECKOUT, query_models.RuntimeEffect.GIT_METADATA),
                 )
-        return DecisionFailure(
-            DecisionFailureCode.ACTION_NOT_AVAILABLE,
-            "Reviewed candidate correction is not currently available.",
-            None,
-        )
-    for observation in reconciliation.effects:
-        match observation.status:
-            case query_models.RuntimeEffectStatus.DENIED | query_models.RuntimeEffectStatus.UNKNOWN as status:
-                return query_models.PermissionRecoveryContinuation(
-                    reconciliation.target_revision, observation.effect, status
-                )
-            case query_models.RuntimeEffectStatus.ALLOWED | query_models.RuntimeEffectStatus.NOT_REQUIRED:
-                pass
-            case _ as unreachable:
-                assert_never(unreachable)
-    match relation:
-        case (
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE
-            | query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE
-        ) as pending:
-            return _select_repository_disposition(reconciliation, pending, candidate_lineage, actions, brief)
-        case query_models.IntegrationRelation.CANDIDATE_INTEGRATED:
-            if reconciliation.phase == query_models.RepositoryPhase.CLEANUP:
-                return query_models.RepositoryCleanupContinuation(reconciliation.target_revision)
-            for action in actions:
-                if isinstance(action, decision_models.CompleteAction):
-                    return query_models.ReviewActionContinuation(
-                        action,
-                        "Complete after the integrated candidate and required repository effects are verified.",
-                    )
-            return DecisionFailure(
-                DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                return query_models.RepositoryCleanupContinuation(target) if recovery is None else recovery
+            recovery = _missing_repository_permission(
+                target, permissions, (query_models.RuntimeEffect.SHARED_WORK_ROOT,)
+            )
+            if recovery is not None:
+                return recovery
+            return _review_action_for_repository(
+                actions,
+                decision_models.CompleteAction,
+                "Complete after the integrated candidate and required repository effects are verified.",
                 "Reviewed candidate completion is not currently available.",
-                None,
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -595,9 +633,8 @@ def _select_review_operation(
         return query_models.ReconcileRepositoryContinuation(
             context.candidate_revision,
             "The candidate is favorably reviewed and not yet reconciled with the repository. Observe the "
-            "integration target, the candidate's relation to it, the repository phase, and the runtime effects "
-            "that phase needs; then inspect again with those reconciliation facts to select disposition, "
-            "refresh, correction, cleanup, or completion.",
+            "target revision and candidate relation. For pending or integrated candidates report observed permissions, "
+            "and for integrated candidates also report whether repository cleanup remains. Inspect again with those facts.",
         )
     return _select_unreviewed_review_operation(context.attempt_id, context.candidate_revision, actions)
 
@@ -1891,7 +1928,7 @@ def project_item_status(
     )
     return query_models.ItemStatus(
         "pinboard-item-status/v7",
-        "sqlite-v19",
+        "sqlite-v20",
         str(facts.project_revision),
         str(item.work_item_id),
         facts.definition_title,
@@ -1941,7 +1978,7 @@ def project_branch_owners(reader: ports.BranchOwnerReader, branch: str) -> query
         return None
     return query_models.BranchOwners(
         "pinboard-branch-owners/v1",
-        "sqlite-v19",
+        "sqlite-v20",
         str(facts.project_revision),
         branch,
         tuple(
@@ -2074,7 +2111,7 @@ def select_item_definition(
         )
     return query_models.ItemDefinition(
         "pinboard-item-definition/v1",
-        "sqlite-v19",
+        "sqlite-v20",
         selected.project_revision,
         work_item_id,
         selected.item_subject_revision,
@@ -2111,7 +2148,7 @@ def select_item_definition_history(
     )
     return query_models.ItemDefinitionHistory(
         "pinboard-item-definition-history/v1",
-        "sqlite-v19",
+        "sqlite-v20",
         selected.project_revision,
         work_item_id,
         rows,

@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 import msgspec
 
 from pinboard.application import query_models, stored_state
-from pinboard.application.initiative_records import InitiativeRecord, OffRoadmapEpisodeRecord
+from pinboard.application.initiative_records import InitiativeRecord, LiveRoadmap, OffRoadmapEpisodeRecord
 from pinboard.domain.history import DependencyPayload
 from pinboard.domain.initiatives import Judgment, RejectionCode
 
@@ -102,8 +102,22 @@ class Roadmap(Roots, tag="roadmap", tag_field="operation", frozen=True, forbid_u
     pass
 
 
+class LiveSummary(Roots, tag="live-summary", tag_field="operation", frozen=True, forbid_unknown_fields=True):
+    pass
+
+
 type Operation = (
-    Create | Revise | AddMember | RemoveMember | MarkOffRoadmap | ClearOffRoadmap | Decision | Assess | Read | Roadmap
+    Create
+    | Revise
+    | AddMember
+    | RemoveMember
+    | MarkOffRoadmap
+    | ClearOffRoadmap
+    | Decision
+    | Assess
+    | Read
+    | Roadmap
+    | LiveSummary
 )
 
 
@@ -285,9 +299,19 @@ class RoadmapResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     changed_surfaces: tuple[()]
 
 
+class LiveSummaryResult(LiveRoadmap, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-live-roadmap-result/v1"]
+    status: Literal["ok"]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: tuple[()]
+
+
 type Result = (
     ReadResult
     | RoadmapResult
+    | LiveSummaryResult
     | Committed
     | CommittedWithWarning
     | DispositionCommitted

@@ -14,6 +14,8 @@ from typing import override
 from unittest.mock import patch
 
 import msgspec
+from mcp import Client
+from mcp.types import Implementation
 from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
@@ -27,7 +29,7 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.mcp import common as mcp_common
-from pinboard.mcp import contracts, server
+from pinboard.mcp import contracts, host_profiles, server
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import read_operations as mcp_reads
 from tests import test_mcp
@@ -113,7 +115,11 @@ class McpBriefPreparationTest(unittest.TestCase):
 
     def sources(self, operation: str, **fields: contracts.JsonValue) -> dict[str, contracts.JsonValue]:
         owner = mcp_reads._brief_source_plan_output if operation == "plan-to-file" else mcp_reads._brief_sources
-        result = owner({"request": {**self.roots, "operation": operation, **fields}}, mcp_execution.CancellationToken())
+        result = owner(
+            {"request": {**self.roots, "operation": operation, **fields}},
+            mcp_execution.CancellationToken(),
+            host_profiles.HostProfile.UNMEASURED,
+        )
         return mcp_execution.wire_content(result.record)
 
     def test_negotiated_construction_outputs_complete_canonical_starters_and_publish(self) -> None:
@@ -207,7 +213,9 @@ class McpBriefPreparationTest(unittest.TestCase):
             for leaf in invalid:
                 with self.subTest(leaf=leaf):
                     result = mcp_reads._brief_sources(
-                        {"request": {**self.roots, **leaf}}, mcp_execution.CancellationToken()
+                        {"request": {**self.roots, **leaf}},
+                        mcp_execution.CancellationToken(),
+                        host_profiles.HostProfile.UNMEASURED,
                     ).record
                     assert isinstance(result, contracts.BriefSourcesRejected)
                     self.assertEqual("BRIEF_SOURCES_REQUEST_INVALID", result.code)
@@ -325,7 +333,8 @@ class McpBriefPreparationTest(unittest.TestCase):
         }
         line = self.sources("plan", manifest=manifest, max_batch_bytes=8_000)
         self.assertEqual("BRIEF_SOURCE_LINE_TOO_LARGE", line["code"])
-        self.assertRegex(str(line["message"]), r"requires 8\d{3} presented bytes; limit is 8000")
+        self.assertRegex(str(line["message"]), r"requires 8\d{3} payload bytes; max_batch_bytes is 8000")
+        self.assertIn("max_batch_bytes set to 'host-profile'", str(line["message"]))
         (self.project / "second.md").write_bytes(b"y" * 8_000 + b"\n")
         manifest["sources"] = [
             {"authority_id": "a", "selector": "a.md", "families": ["contract"]},
@@ -336,6 +345,7 @@ class McpBriefPreparationTest(unittest.TestCase):
             lambda selector, require_utf8: mcp_reads.select_checkout_brief_source(self.project, selector, require_utf8),
             msgspec.convert(manifest, type=brief_source_models.BriefSourceManifest),
             24_000,
+            delivery=brief_sources.BriefSourceDelivery(92_000, mcp_reads._measure_brief_source_batch),
         )
         assert not isinstance(planned, brief_source_models.BriefSourceFailure)
         segments = tuple(segment for source in planned.sources for segment in source.segments)
@@ -358,16 +368,18 @@ class McpBriefPreparationTest(unittest.TestCase):
         ):
             failure = self.sources("emit-file", plan_path=str(saved), batch_index=0)
         self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", failure["code"])
-        self.assertIn("Create a smaller plan", str(failure["message"]))
+        self.assertIn("Re-plan the same manifest", str(failure["message"]))
 
     def test_native_transport_envelope_stays_below_the_observed_truncation_size(self) -> None:
-        (self.project / "a.md").write_bytes((b"\\" * 20 + b"\n") * 400)
+        (self.project / "a.md").write_bytes((b"\\" * 20 + b"\n") * 90)
         manifest: dict[str, contracts.JsonValue] = {
             "schema": "pinboard-brief-sources/v1",
             "sources": [{"authority_id": "a", "selector": "a.md", "families": ["contract"]}],
         }
         plan = self.sources("plan", manifest=manifest, max_batch_bytes=50_000)
-        self.assertEqual(brief_sources.MAX_PRESENTED_BATCH_BYTES, plan["max_batch_bytes"])
+        self.assertEqual(
+            host_profiles.measured_page_bytes(host_profiles.HostProfile.UNMEASURED), plan["max_batch_bytes"]
+        )
         executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
         self.addCleanup(executor.shutdown)
         capture = mcp_execution.AutomaticCapture(mcp_common.select_capture_item)
@@ -386,72 +398,91 @@ class McpBriefPreparationTest(unittest.TestCase):
         with patch.object(capture, "resolve", side_effect=AssertionError("read tool started write preflight")):
             result = asyncio.run(emit())
         assert isinstance(result.structured_content, dict)
-        self.assertLessEqual(result.structured_content["presented_byte_count"], brief_sources.MAX_PRESENTED_BATCH_BYTES)
-        self.assertLess(len(msgspec.json.encode(result.model_dump(mode="json", by_alias=True))), 50_000)
+        self.assertLessEqual(
+            result.structured_content["presented_byte_count"],
+            host_profiles.measured_page_bytes(host_profiles.HostProfile.UNMEASURED),
+        )
+        self.assertLessEqual(
+            len(msgspec.json.encode(result.model_dump(mode="json", by_alias=True))),
+            host_profiles.measured_page_bytes(host_profiles.HostProfile.UNMEASURED),
+        )
 
-    def test_many_source_inline_plan_rejects_with_complete_size_and_read_only_route(self) -> None:
+    def test_whole_manifest_plan_uses_host_delivery_and_explicit_saved_output(self) -> None:
         sources: list[contracts.JsonValue] = []
-        for index in range(brief_sources.MAX_PRESENTED_BATCH_BYTES // 100 + 1):
+        body = "ひらがな" * 24 + "\n"
+        for index in range(24):
             name = f"source-{index}.md"
-            (self.project / name).write_text(f"# Source {index}\nbody\n", encoding="utf-8")
+            (self.project / name).write_text(body, encoding="utf-8")
             sources.append({"authority_id": f"source-{index}", "selector": name, "families": ["contract"]})
         manifest: dict[str, contracts.JsonValue] = {"schema": "pinboard-brief-sources/v1", "sources": sources}
-        complete = brief_sources.plan_brief_sources(
-            None,
-            lambda selector, require_utf8: mcp_reads.select_checkout_brief_source(self.project, selector, require_utf8),
-            msgspec.convert(manifest, type=brief_source_models.BriefSourceManifest),
-            brief_sources.MAX_PRESENTED_BATCH_BYTES,
-        )
-        assert not isinstance(complete, brief_source_models.BriefSourceFailure)
-        expected_size = len(
-            msgspec.json.encode(msgspec.to_builtins(brief_source_codec.project_brief_source_plan(complete)))
-        )
-        self.assertGreater(expected_size, brief_sources.MAX_PRESENTED_BATCH_BYTES)
-        rejected = self.sources("plan", manifest=manifest, max_batch_bytes=brief_sources.MAX_PRESENTED_BATCH_BYTES)
-        self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", rejected["code"])
-        self.assertIn(
-            f"{expected_size} presented bytes; limit is {brief_sources.MAX_PRESENTED_BATCH_BYTES}",
-            str(rejected["message"]),
-        )
-        self.assertIn("smaller source selections", str(rejected["message"]))
-        for start in range(0, len(sources), 20):
-            subset = sources[start : start + 20]
-            smaller = self.sources(
-                "plan",
-                manifest={**manifest, "sources": subset},
-                max_batch_bytes=brief_sources.MAX_PRESENTED_BATCH_BYTES,
-            )
-            smaller_sources = smaller["sources"]
-            assert isinstance(smaller_sources, (list, tuple))
-            self.assertEqual(len(subset), len(smaller_sources))
-            self.assertLessEqual(len(msgspec.json.encode(smaller)), brief_sources.MAX_PRESENTED_BATCH_BYTES)
         executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
         self.addCleanup(executor.shutdown)
         transport = server.create_server(
             executor, mcp_execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256)
         )
 
-        async def plan_subset() -> CallToolResult:
-            result = await transport.call_tool(
-                server.BRIEF_SOURCES_TOOL,
-                {
-                    "request": {
-                        **self.roots,
-                        "operation": "plan",
-                        "manifest": {**manifest, "sources": sources[:20]},
-                        "max_batch_bytes": brief_sources.MAX_PRESENTED_BATCH_BYTES,
-                    }
-                },
+        async def scenario() -> None:
+            profiles = (
+                ("unused-host-name", host_profiles.HostProfile.UNMEASURED),
+                ("codex-mcp-client", host_profiles.HostProfile.CODEX),
+                ("claude-code", host_profiles.HostProfile.CLAUDE_CODE),
+                ("antigravity-client", host_profiles.HostProfile.ANTIGRAVITY),
             )
-            assert isinstance(result, CallToolResult)
-            return result
+            for client_name, profile in profiles:
+                with self.subTest(profile=profile.value):
+                    async with Client(
+                        transport, client_info=Implementation(name=client_name, version="1"), mode="legacy"
+                    ) as client:
+                        limit = host_profiles.measured_page_bytes(profile)
+                        request = self.roots | {
+                            "operation": "plan",
+                            "manifest": manifest,
+                            "max_batch_bytes": "host-profile",
+                        }
+                        result = await client.call_tool(server.BRIEF_SOURCES_TOOL, {"request": request})
+                        planned = json_object(result.structured_content)
+                        destination = self.project / f"{profile.value}-plan.json"
+                        if profile is host_profiles.HostProfile.UNMEASURED:
+                            self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", planned.get("code"))
+                        if profile is host_profiles.HostProfile.ANTIGRAVITY:
+                            self.assertIn("batches", planned)
+                        if planned.get("code") == "BRIEF_SOURCE_PLAN_INVALID":
+                            self.assertIn("pinboard_brief_source_plan_output", str(planned["message"]))
+                            self.assertIn("plan-to-file", str(planned["message"]))
+                            self.assertIn("emit-file", str(planned["message"]))
+                            self.assertFalse(destination.exists())
+                            written = await client.call_tool(
+                                server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+                                {"request": request | {"operation": "plan-to-file", "destination": str(destination)}},
+                            )
+                            receipt = json_object(written.structured_content)
+                            data = destination.read_bytes()
+                            self.assertEqual(hashlib.sha256(data).hexdigest(), receipt["plan_sha256"])
+                            self.assertEqual(len(data), receipt["plan_byte_count"])
+                            planned = json_object(msgspec.json.decode(data))
+                            emission = {"operation": "emit-file", "plan_path": str(destination)}
+                        else:
+                            self.assertLessEqual(
+                                len(msgspec.json.encode(result.model_dump(mode="json", by_alias=True))), limit
+                            )
+                            emission = {"operation": "emit", "plan": planned}
+                        planned_sources = planned["sources"]
+                        batches = planned["batches"]
+                        assert isinstance(planned_sources, list) and isinstance(batches, list)
+                        self.assertEqual(len(sources), len(planned_sources))
+                        texts: list[str] = []
+                        for batch_index in range(len(batches)):
+                            batch = await client.call_tool(
+                                server.BRIEF_SOURCES_TOOL,
+                                {"request": self.roots | emission | {"batch_index": batch_index}},
+                            )
+                            self.assertLessEqual(
+                                len(msgspec.json.encode(batch.model_dump(mode="json", by_alias=True))), limit
+                            )
+                            texts.append(str(json_object(batch.structured_content)["text"]))
+                        self.assertEqual(len(sources), "".join(texts).count(body))
 
-        native_plan = asyncio.run(plan_subset())
-        assert isinstance(native_plan.structured_content, dict)
-        self.assertLessEqual(
-            len(msgspec.json.encode(native_plan.structured_content)), brief_sources.MAX_PRESENTED_BATCH_BYTES
-        )
-        self.assertLess(len(msgspec.json.encode(native_plan.model_dump(mode="json", by_alias=True))), 50_000)
+        asyncio.run(scenario())
 
     def test_native_read_only_plan_and_all_batches_complete_the_source(self) -> None:
         content = (b'"\\\n' * 1_500) + b"last\n"
@@ -495,7 +526,8 @@ class McpBriefPreparationTest(unittest.TestCase):
         assert isinstance(planned.structured_content, dict)
         self.assertGreater(len(batches), 1)
         self.assertLessEqual(
-            len(msgspec.json.encode(planned.structured_content)), brief_sources.MAX_PRESENTED_BATCH_BYTES
+            len(msgspec.json.encode(planned.structured_content)),
+            host_profiles.measured_page_bytes(host_profiles.HostProfile.UNMEASURED),
         )
         self.assertLess(len(msgspec.json.encode(planned.model_dump(mode="json", by_alias=True))), 50_000)
         selected = b"".join(
@@ -582,8 +614,9 @@ class McpBriefPreparationTest(unittest.TestCase):
             select_source: brief_sources.BriefSourceSelector,
             manifest: brief_source_models.BriefSourceManifest,
             max_batch_bytes: int,
+            delivery: brief_sources.BriefSourceDelivery,
         ) -> brief_source_models.BriefSourceResult[brief_source_models.BriefSourcePlan]:
-            plan = original(revision, select_source, manifest, max_batch_bytes)
+            plan = original(revision, select_source, manifest, max_batch_bytes, delivery)
             token.cancel()
             return plan
 
@@ -600,7 +633,11 @@ class McpBriefPreparationTest(unittest.TestCase):
             patch.object(mcp_reads.brief_sources, "plan_brief_sources", side_effect=cancel_after_plan),
             self.assertRaises(mcp_execution.OperationCancelled),
         ):
-            mcp_reads._brief_source_plan_output(request, token)
+            mcp_reads._brief_source_plan_output(
+                request,
+                token,
+                host_profiles.HostProfile.UNMEASURED,
+            )
         self.assertFalse(destination.exists())
         token = mcp_execution.CancellationToken()
         publish = mcp_reads.create_immutable
@@ -611,6 +648,10 @@ class McpBriefPreparationTest(unittest.TestCase):
             return created
 
         with patch.object(mcp_reads, "create_immutable", side_effect=cancel_after_visibility):
-            result = mcp_reads._brief_source_plan_output(request, token).record
+            result = mcp_reads._brief_source_plan_output(
+                request,
+                token,
+                host_profiles.HostProfile.UNMEASURED,
+            ).record
         self.assertEqual("committed", result.effect)
         self.assertTrue(destination.exists())

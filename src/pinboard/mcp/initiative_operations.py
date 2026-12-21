@@ -52,6 +52,24 @@ def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
             f"Cannot resolve initiative project '{request.project_root}' and work root '{request.work_root}': {error}",
         )
     store = common.compose_store(durable)
+    if isinstance(request, contracts.LiveSummary):
+        live = store.read_live_roadmap()
+        return execution.TypedOperationResult(
+            contracts.LiveSummaryResult(
+                live.snapshot_revision,
+                live.initiatives,
+                live.unassigned,
+                live.off_roadmap,
+                "pinboard-live-roadmap-result/v1",
+                "ok",
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+            ),
+            "ok",
+            str(live.snapshot_revision),
+        )
     if isinstance(request, contracts.Roadmap):
         return _roadmap_result(store.read_roadmap(datetime.now(UTC)))
     if isinstance(request, contracts.Read):

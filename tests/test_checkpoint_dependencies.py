@@ -258,6 +258,8 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan["plan_id"]))
                 lineage = self.run_json_cli(*fixture.common, "migrate-schema")
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(lineage["plan_id"]))
+                queue = self.run_json_cli(*fixture.common, "migrate-schema")
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(queue["plan_id"]))
                 support.assert_valid(fixture)
                 self.assert_work_withheld(fixture)
                 if lease is not None:
@@ -295,7 +297,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.assertEqual("rejected", stale["status"], stale)
                 self.assert_next_dispatch(fixture, self.rebind_after_checkpoint(fixture))
 
-    def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:
+    def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:  # noqa: PLR0915 - one hold migration and reversal matrix
         for case in ("direct", "rebound", "explicit", "ambiguous", "pending"):
             with self.subTest(case=case):
                 fixture = self.accepted_package_fixture(local=True)
@@ -346,6 +348,9 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 lineage_plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 lineage_result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan_id)
                 self.assertEqual("sqlite-v19", lineage_result["authority"])
+                v19_bytes = path.read_bytes()
+                queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
                 fresh = SQLiteWorkStore(path).validated_snapshot()
                 self.assertEqual(prior.transition_receipts, fresh.transition_receipts)
                 self.assertEqual(prior.artifact_references, fresh.artifact_references)
@@ -358,6 +363,9 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                         "continue" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
                     )
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+                reverse_v19 = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", queue_plan)
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse_v19["plan_id"]))
+                self.assertEqual(v19_bytes, path.read_bytes())
                 reverse_v18 = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", lineage_plan_id)
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse_v18["plan_id"]))
                 self.assertEqual(v18_bytes, path.read_bytes())

@@ -6,7 +6,7 @@ from typing import Literal, assert_never, overload
 
 import msgspec
 
-from pinboard.application import action_models, ports, query_models, work_brief_models, work_briefs
+from pinboard.application import action_models, ports, query_models, stored_state, work_brief_models, work_briefs
 from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.domain import decision_models, routing, work_models
 from pinboard.domain.decisions import available_actions
@@ -163,6 +163,64 @@ def action_identity_scope(action_id: ActionId) -> query_models.DecisionScope | N
             assert_never(unreachable)
 
 
+@dataclass(frozen=True, slots=True)
+class ItemActionSubject:
+    item_id: WorkItemId
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptActionSubject:
+    attempt_id: AttemptId
+
+
+type ActionSubject = ItemActionSubject | AttemptActionSubject
+
+
+def _select_subject_actions(
+    reader: ports.WorkStore,
+    subject: ActionSubject,
+    role: decision_models.Role,
+    observed_at: datetime,
+    lease_id: LeaseId | None,
+    generation: int | None,
+) -> DecisionResult[
+    ActionSelection,
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.ATTEMPT_LEASE_REQUIRED],
+]:
+    if role == decision_models.Role.OBSERVER:
+        return ActionSelection(
+            (),
+            LedgerSnapshot("", (), accepted_checkpoints=frozenset(), dependency_facts=(), dropped_item_ids=frozenset()),
+        )
+    match subject:
+        case ItemActionSubject(subject_id):
+            scope = query_models.DecisionScope(
+                (subject_id,), (), (), (), (), (), (), (), (), read_current_amendments=False
+            )
+            kind = decision_models.ActionSubjectKind.ITEM
+        case AttemptActionSubject(subject_id):
+            scope = query_models.DecisionScope(
+                (), (), (), (), (), (subject_id,), (), (), (), read_current_amendments=False
+            )
+            kind = decision_models.ActionSubjectKind.ATTEMPT
+        case _ as unreachable:
+            assert_never(unreachable)
+    snapshot = reader.read_decision_facts(scope, observed_at).snapshot
+    discovered = discover_current_actions(snapshot, role, lease_id=lease_id, generation=generation)
+    if isinstance(discovered, DecisionFailure):
+        return discovered
+    return ActionSelection(
+        tuple(
+            action
+            for action in discovered
+            if action.capability.subject == subject_id
+            and decision_models.action_semantics(action.kind).subject_kind == kind
+            and routing.validate_action_route(snapshot, action) is None
+        ),
+        snapshot,
+    )
+
+
 def select_current_actions(
     reader: ports.WorkStore,
     role: decision_models.Role,
@@ -170,7 +228,7 @@ def select_current_actions(
     observed_at: datetime,
     lease_id: LeaseId | None,
     generation: int | None,
-    action_id: ActionId | None,
+    selection: ActionId | ActionSubject | None,
 ) -> (
     DecisionResult[
         ActionSelection,
@@ -178,7 +236,11 @@ def select_current_actions(
     ]
     | routing.RouteClassificationRequired
 ):
-    """Read the minimum current facts and select an optional exact legal action."""
+    """Read only the facts needed for all actions, one subject, or one exact action."""
+
+    if isinstance(selection, (ItemActionSubject, AttemptActionSubject)):
+        return _select_subject_actions(reader, selection, role, observed_at, lease_id, generation)
+    action_id = selection
 
     if role == decision_models.Role.OBSERVER or (
         role == decision_models.Role.PROJECT and action_id == ActionId("create-proposal:ledger")
@@ -252,7 +314,7 @@ def select_exact_project_action[ActionT: decision_models.Action](
         observed_at=observed_at,
         lease_id=None,
         generation=None,
-        action_id=action_id,
+        selection=action_id,
     )
     if isinstance(selected, routing.RouteClassificationRequired):
         return selected
@@ -293,6 +355,26 @@ class AcceptedEvidenceDamaged:
     mismatches: tuple[FailureMismatch, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class EligibleCompletion:
+    """Verified focused evidence shared by completion discovery and exact input projection."""
+
+    candidate: str | None
+    packages: tuple[action_models.CompletionPackageView, ...]
+    brief_sha256: str
+    definition: stored_state.StoredDefinition
+    disposition: work_brief_models.CheckpointDisposition
+    continued_review: action_models.CompletionReviewView | None
+
+
+type CompletionAvailability = (
+    DecisionResult[EligibleCompletion, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]
+    | AcceptedEvidenceDamaged
+    | query_models.CompletionCandidateRequired
+    | query_models.CompletionRecoveryRequired
+)
+
+
 def _completion_context_changed(
     attempt_id: AttemptId, message: str
 ) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
@@ -310,32 +392,22 @@ def _completion_context_changed(
     )
 
 
-def completion_input_contract(
+def read_completion_availability(
     reader: ports.WorkStore,
     artifacts: ArtifactReader,
-    action: decision_models.CompleteAction,
-    semantics: action_models.ActionSemanticsView,
-) -> (
-    DecisionResult[action_models.CompletionInputContractView, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]
-    | AcceptedEvidenceDamaged
-    | query_models.CompletionCandidateRequired
-    | query_models.CompletionRecoveryRequired
-):
-    """Read only this attempt's final completion evidence and exact payload leaf.
+    attempt_id: AttemptId,
+) -> CompletionAvailability:
+    """Read the selected attempt's completion eligibility and evidence.
 
     A completion context that changed since discovery is unavailable until it is read again; a missing accepted
     package reference is damaged stored evidence that no fresh read repairs.
     """
-    completion = reader.read_completion_context(action.capability.subject)
+    completion = reader.read_completion_context(attempt_id)
     if completion is None:
-        return _completion_context_changed(
-            action.capability.subject, "Completion attempt disappeared; reinspect the focused action."
-        )
+        return _completion_context_changed(attempt_id, "Completion attempt disappeared; reinspect the focused action.")
     attempt = completion.attempt
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-        return _completion_context_changed(
-            action.capability.subject, "Completion requires a current nonterminal attempt."
-        )
+        return _completion_context_changed(attempt_id, "Completion requires a current nonterminal attempt.")
     brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return DecisionFailure(
@@ -384,7 +456,6 @@ def completion_input_contract(
                 reference.size_bytes,
             )
         )
-    model = action_models.ReviewedCompleteInputPayload
     candidate = attempt.candidate_revision
     continued_review = None
     if historic is not None and (reference := historic.ready_review) is not None:
@@ -417,15 +488,29 @@ def completion_input_contract(
         return _completion_context_changed(
             attempt.attempt_id, "The completion definition changed. Rediscover this action."
         )
-    return action_models.CompletionInputContractView(
-        action.kind,
-        semantics,
-        msgspec.json.schema(model),
+    return EligibleCompletion(
         candidate,
         tuple(packages),
         attempt.brief_reference.content_sha256,
-        tuple(str(row.obligation_id) for row in definition.definition.obligations)
-        if isinstance(definition.definition, work_models.WorkItemDefinition)
+        definition.definition,
+        disposition,
+        continued_review,
+    )
+
+
+def completion_input_contract(
+    completion: EligibleCompletion, semantics: action_models.ActionSemanticsView
+) -> action_models.CompletionInputContractView:
+    disposition = completion.disposition
+    return action_models.CompletionInputContractView(
+        decision_models.ActionKind.COMPLETE,
+        semantics,
+        msgspec.json.schema(action_models.ReviewedCompleteInputPayload),
+        completion.candidate,
+        completion.packages,
+        completion.brief_sha256,
+        tuple(str(row.obligation_id) for row in completion.definition.obligations)
+        if isinstance(completion.definition, work_models.WorkItemDefinition)
         else (),
         tuple(step.step_id for step in disposition.steps)
         if isinstance(disposition, work_brief_models.FinalHumanStepsDisposition)
@@ -433,7 +518,7 @@ def completion_input_contract(
         disposition.remaining_work
         if isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
         else None,
-        continued_review,
+        completion.continued_review,
     )
 
 

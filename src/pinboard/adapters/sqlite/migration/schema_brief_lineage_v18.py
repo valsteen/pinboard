@@ -358,11 +358,11 @@ def upgrade_v18_connection(
     connection.row_factory = sqlite3.Row
     with database.write_transaction(connection):
         if database._read_pinboard_schema_version(connection) == 19:
-            database._verify_current_schema(connection)
+            database._verify_v19_schema(connection)
             return False
         database._verify_v18_schema(connection)
         database.verify_database_integrity(connection)
-        statements = {name: sql for _, name, _, sql in database._build_expected_schema_signature()}
+        statements = {name: sql for _, name, _, sql in database._build_v19_schema_signature()}
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v18")
         connection.execute("DROP INDEX review_basis_history_by_subject")
         for name in (
@@ -384,7 +384,7 @@ def upgrade_v18_connection(
         connection.execute("DROP TABLE project_meta_v18")
         parent_by_brief = _backfill_brief_derivations(connection)
         _backfill_brief_review_bindings(connection, work_root, parent_by_brief)
-        database._verify_current_schema(connection)
+        database._verify_v19_schema(connection)
         database.verify_database_integrity(connection)
         read_state(connection)
         if (

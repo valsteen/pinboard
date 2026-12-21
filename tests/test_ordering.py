@@ -8,17 +8,19 @@ from pathlib import Path
 from typing import override
 from unittest.mock import patch
 
+import msgspec
+
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import service, stored_state
 from pinboard.application.mutation_models import CommittedEffect
-from pinboard.domain import work_models
+from pinboard.domain import ordering, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.native_support import call_native_tool
+from tests.native_support import call_advertised_tool, call_native_tool
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 
 
@@ -45,7 +47,7 @@ class OrderingTest(unittest.TestCase):
     def native_order(self, order: JsonObject) -> JsonObject:
         with patch("pinboard.mcp.read_operations.datetime") as clock:
             clock.now.return_value = SQLITE_NOW
-            return call_native_tool(
+            return call_advertised_tool(
                 mcp_server.ORDER_TOOL,
                 {
                     "request": {
@@ -103,6 +105,90 @@ class OrderingTest(unittest.TestCase):
                 self.assertEqual(previous, (path.read_bytes(), path.stat().st_mtime_ns))
         overview = fresh.read_overview_page(0, 25)
         self.assertEqual(requested, tuple(item.item_id for item in overview.items))
+
+    def test_relative_placements_commit_and_reload_exact_receipts(self) -> None:
+        a, b, c, d = self.order
+        cases: tuple[tuple[list[JsonValue], tuple[WorkItemId, ...]], ...] = (
+            (
+                [{"item_id": d, "target": "before", "anchor": b}, {"item_id": c, "target": "after", "anchor": a}],
+                (a, d, c, b),
+            ),
+            (
+                [{"item_id": c, "target": "after", "anchor": a}, {"item_id": d, "target": "after", "anchor": a}],
+                (a, c, d, b),
+            ),
+            ([{"item_id": b, "target": "top"}, {"item_id": a, "target": "bottom"}], (b, c, d, a)),
+            (
+                [
+                    {"item_id": item, "target": "top" if index % 2 else "bottom"}
+                    for index, item in enumerate((d, b, a, c))
+                ],
+                (d, b, a, c),
+            ),
+            ([{"item_id": d, "target": "top"}, {"item_id": c, "target": "bottom"}], (d, b, a, c)),
+        )
+        previous = self.order
+        for moves, expected in cases:
+            with self.subTest(moves=moves):
+                before = self.store.validated_snapshot()
+                queue_revision = self.store.read_overview_page(0, 25).queue_revision
+                request: JsonObject = {"schema": "pinboard-live-order-place/v1", "moves": moves}
+                receipt = self.native_order(request)
+                self.assertEqual("committed", receipt["status"], receipt)
+                placed = receipt["placements"]
+                assert isinstance(placed, list)
+                moved = [move["item_id"] for move in moves if isinstance(move, dict)]
+                self.assertEqual(
+                    [
+                        {
+                            "item_id": item,
+                            "position": position + 1,
+                            "previous_item": None if position == 0 else expected[position - 1],
+                            "next_item": None if position == len(expected) - 1 else expected[position + 1],
+                        }
+                        for item in moved
+                        for position in range(len(expected))
+                        if expected[position] == item
+                    ],
+                    placed,
+                )
+                fresh = SQLiteWorkStore(self.roots.database_path)
+                after = fresh.validated_snapshot()
+                self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
+                self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
+                saved = after.transition_receipts[-1]
+                self.assertEqual(receipt["history_id"], saved.history_id)
+                self.assertEqual("pinboard-live-order-placement-receipt/v1", saved.input_schema)
+                decoded = msgspec.json.decode(saved.input_payload, type=ordering.PlaceOrderReceipt)
+                self.assertEqual(expected, decoded.resulting_order)
+                self.assertEqual(request, json.loads(msgspec.json.encode(decoded.placement)))
+                page = fresh.read_overview_page(0, 25)
+                self.assertEqual(expected, tuple(item.item_id for item in page.items))
+                self.assertEqual(queue_revision + int(expected != previous), page.queue_revision)
+                previous = expected
+
+    def test_relative_placement_invalid_members_or_shapes_leave_every_receipt_unchanged(self) -> None:
+        a, b, _, _ = self.order
+        cases: tuple[tuple[str, list[JsonValue]], ...] = (
+            ("ORDER_INVALID", []),
+            ("ORDER_INVALID", [{"item_id": a, "target": "after"}]),
+            ("ORDER_INVALID", [{"item_id": a, "target": "top", "anchor": b}]),
+            ("TRANSITION_INPUT_INVALID", [{"item_id": a, "target": "top"}, {"item_id": a, "target": "bottom"}]),
+            (
+                "TRANSITION_INPUT_INVALID",
+                [{"item_id": a, "target": "after", "anchor": b}, {"item_id": b, "target": "top"}],
+            ),
+            ("ACTION_NOT_AVAILABLE", [{"item_id": "work-b", "target": "top"}]),
+            ("ACTION_NOT_AVAILABLE", [{"item_id": "never-existed", "target": "bottom"}]),
+            ("ACTION_NOT_AVAILABLE", [{"item_id": a, "target": "before", "anchor": "work-b"}]),
+            ("ACTION_NOT_AVAILABLE", [{"item_id": a, "target": "after", "anchor": "never-existed"}]),
+        )
+        for code, moves in cases:
+            with self.subTest(code=code, moves=moves):
+                refused = self.native_order({"schema": "pinboard-live-order-place/v1", "moves": moves})
+                self.assertEqual(code, refused["code"], refused)
+                self.assertEqual("unchanged", refused["effect"])
+                self.assertEqual(self.before, self.store.validated_snapshot())
 
     def test_invalid_requests_and_stale_competitors_leave_ledger_unchanged(self) -> None:
         invalid = (

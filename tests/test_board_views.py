@@ -1771,7 +1771,7 @@ class BoardPagePathTest(unittest.TestCase):
                     "pinboard_item_status", {"request": selected | {"operation": "item", "item_id": "work-c"}}
                 )
 
-                self.assertEqual("pinboard-overview/v10", overview["schema"])
+                self.assertEqual("pinboard-overview/v11", overview["schema"])
                 self.assertEqual(expected, overview["board"])
                 self.assertEqual("pinboard-item-status/v7", status["schema"])
                 self.assertEqual(expected, status["board"])

@@ -25,8 +25,8 @@ from pinboard.application import released_receipt_compatibility, stored_state
 from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.application.project_export import (
     ContentEncoding,
-    ProjectExport,
     ProjectExportState,
+    ProjectExportV10,
     merge_project_export_batches,
 )
 from pinboard.cli.cli_output import RejectedOperationView
@@ -336,8 +336,8 @@ class ProjectExportTest(unittest.TestCase):
         (views / "sentinel.md").write_text("unchanged\n", encoding="utf-8")
         return project, roots.work_root, store, references
 
-    def decode_project_export(self, payload: str) -> ProjectExport:
-        return msgspec.json.decode(payload, type=ProjectExport, strict=True)
+    def decode_project_export(self, payload: str) -> ProjectExportV10:
+        return msgspec.json.decode(payload, type=ProjectExportV10, strict=True)
 
     def assert_project_export_read_scope(self, statements: list[str]) -> None:
         reads = "\n".join(
@@ -387,10 +387,10 @@ class ProjectExportTest(unittest.TestCase):
         result, stdout, stderr, statements = self.run_project_export_with_trace(common)
         self.assertEqual(0, result, stderr)
         project_export = self.decode_project_export(stdout)
-        self.assertEqual("pinboard-project-export/v9", project_export.schema)
+        self.assertEqual("pinboard-project-export/v10", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual((), project_export.checkpoint_packages)
-        self.assertEqual("sqlite-v19", project_export.authority)
+        self.assertEqual("sqlite-v20", project_export.authority)
         self.assertEqual(state_before.lifecycle.project.revision, project_export.revision)
         with patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")):
             self.assertEqual(stdout, self.run_cli(*common)[1])
@@ -488,7 +488,7 @@ class ProjectExportTest(unittest.TestCase):
         assert isinstance(decoded, dict)
         decoded["unexpected"] = True
         with self.assertRaises(msgspec.DecodeError):
-            msgspec.json.decode(msgspec.json.encode(decoded), type=ProjectExport, strict=True)
+            msgspec.json.decode(msgspec.json.encode(decoded), type=ProjectExportV10, strict=True)
 
     def test_installed_proposal_preserves_accepted_replacement_time_through_reload_and_project_export(self) -> None:
         project, work, _store, _references = self.initialized_project()
@@ -681,6 +681,7 @@ class ProjectExportTest(unittest.TestCase):
                 attempts=(),
                 definition_revisions=(),
             ),
+            state.queue_revision,
             replace(state.proposals, evidence=(), freshness=()),
             replace(state.replacements, planned_replacements=(), dispositions=()),
             (),
@@ -694,6 +695,7 @@ class ProjectExportTest(unittest.TestCase):
                 work_items=(),
                 dependencies=(),
             ),
+            state.queue_revision,
             replace(state.proposals, proposals=()),
             state.replacements,
             state.artifact_references,

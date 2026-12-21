@@ -628,7 +628,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 self.assertEqual("unchanged", refused["effect"])
                 self.assertFalse(destination.exists())
 
-    def test_revision_plan_reads_commit_and_binds_only_the_effective_base(self) -> None:
+    def test_revision_plan_reads_commit_and_binds_only_the_effective_base(self) -> None:  # noqa: PLR0915 - one verified plan and brief publication journey
         fixture = self.checkpoint_fixture()
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         accepted = fixture.store.read_artifact_reference(
@@ -637,7 +637,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         assert accepted is not None
         base = fixture.brief.base_revision
         source = fixture.project / "architecture.md"
-        source.write_text("# Architecture\n\n## Contract\n\nNew base.\n")
+        source.write_bytes(b"# Architecture\r\n\r\n## Contract\r\n\r\nNew base.")
         revision = self.commit_all(fixture.project, "change authority")
         source.write_text("# Architecture\n\n## Contract\n\nLive candidate.\n")
         plan_path = fixture.work / "revision-plan.json"
@@ -646,7 +646,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             "manifest": {
                 "schema": "pinboard-brief-sources/v1",
                 "sources": [
-                    {"authority_id": "architecture", "selector": "architecture.md#Contract", "families": ["contract"]}
+                    {"authority_id": "architecture", "selector": "/lines/3-5:architecture.md", "families": ["contract"]}
                 ],
             },
             "max_batch_bytes": 1000,
@@ -664,7 +664,9 @@ class McpFileInputsTest(CheckpointPackageSupport):
         plan = sources(committed)
         self.assertEqual(revision, plan["revision"], plan)
         inline = sources({"operation": "emit", "plan": plan, "batch_index": 0})
-        self.assertIn("New base.", str(inline["text"]))
+        self.assertIn("## Contract\r\n\r\nNew base.", str(inline["text"]))
+        selected = self.json_object(self.json_array(plan["sources"])[0])
+        self.assertEqual(hashlib.sha256(b"## Contract\r\n\r\nNew base.").hexdigest(), selected["selected_sha256"])
         receipt = call_advertised_tool(
             server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
             {"request": committed | {"operation": "plan-revision-to-file", "destination": str(plan_path)}},
@@ -719,6 +721,19 @@ class McpFileInputsTest(CheckpointPackageSupport):
         draft.write_bytes(original)
         published = publish()
         self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])
+        published_brief = work_briefs.decode_accepted_brief((fixture.work / str(reference["selector"])).read_bytes())
+        assert isinstance(published_brief, work_brief_models.WorkBrief)
+        checkpoint = published_brief.checkpoint
+        assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        for revision_under_review, expected in (
+            (revision, type(None)),
+            (base, work_brief_models.ReviewedAuthorityDigestMismatch),
+        ):
+            reader = partial(read_operations.select_base_brief_source, fixture.project, revision_under_review)
+            self.assertIsInstance(
+                work_briefs.validate_reviewed_authority_digests(reader, checkpoint.reviewed_authorities), expected
+            )
 
     def test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases(  # noqa: PLR0915 - end-to-end hydration and rejection matrix
         self,

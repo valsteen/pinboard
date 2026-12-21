@@ -273,7 +273,7 @@ def select_transition(
         observed_at=observed_at,
         lease_id=receipt.lease_id,
         generation=receipt.generation,
-        action_id=receipt.action_id,
+        selection=receipt.action_id,
     )
     if isinstance(selected, routing.RouteClassificationRequired):
         return selected.failure()

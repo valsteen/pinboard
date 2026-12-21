@@ -162,7 +162,7 @@ class HistoricalDefinitionTest(unittest.TestCase):
         self.assertEqual(original, msgspec.json.encode(history.revisions[-1].definition, order="sorted") + b"\n")
         self.assertEqual(terminal, msgspec.json.encode(self.current("work-b")["definition"], order="sorted") + b"\n")
         exported = project_export.project_export_from_state(reopened.read_project_export_batches()[0], (), (), (), ())
-        decoded = msgspec.json.decode(msgspec.json.encode(exported), type=project_export.ProjectExport)
+        decoded = msgspec.json.decode(msgspec.json.encode(exported), type=project_export.ProjectExportV10)
         row = next(value for value in decoded.definition_revisions if value.item_id == "work-b")
         self.assertEqual(terminal, msgspec.json.encode(row.definition, order="sorted") + b"\n")
         refreshed = rebuild_facts(

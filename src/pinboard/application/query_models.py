@@ -194,20 +194,8 @@ class PreparationAuthorityStatus:
 
 
 class IntegrationRelation(Enum):
-    CANDIDATE_INTEGRATED = "candidate-integrated"
     CANDIDATE_PENDING_ON_ACCEPTED_BASE = "candidate-pending-on-accepted-base"
     CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE = "candidate-pending-on-squash-equivalent-base"
-    CANDIDATE_RESIDUAL = "candidate-residual"
-    DIVERGED = "diverged"
-    TARGET_STALE = "target-stale"
-
-
-class RepositoryPhase(Enum):
-    DISPOSITION = "disposition"
-    CLEANUP = "cleanup"
-    TERMINAL = "terminal"
-    CORRECTION = "correction"
-    REFRESH = "refresh"
 
 
 class RuntimeEffect(Enum):
@@ -220,7 +208,6 @@ class RuntimeEffectStatus(Enum):
     ALLOWED = "allowed"
     DENIED = "denied"
     UNKNOWN = "unknown"
-    NOT_REQUIRED = "not-required"
 
 
 class CandidateLineage(Enum):
@@ -229,96 +216,49 @@ class CandidateLineage(Enum):
     DRIFTED = "drifted"
 
 
-class RuntimeEffectObservation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    effect: RuntimeEffect
-    status: RuntimeEffectStatus
+class _TargetObservation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    target_revision: Annotated[str, msgspec.Meta(min_length=1)]
 
 
-type RuntimeEffectObservations = Annotated[
-    tuple[RuntimeEffectObservation, ...],
-    msgspec.Meta(min_length=3, max_length=3),
+class StaleTarget(_TargetObservation, tag="target-stale", tag_field="relation", frozen=True):
+    pass
+
+
+class ResidualCandidate(_TargetObservation, tag="candidate-residual", tag_field="relation", frozen=True):
+    pass
+
+
+class DivergedTarget(_TargetObservation, tag="diverged", tag_field="relation", frozen=True):
+    pass
+
+
+type RuntimePermissions = Annotated[
+    dict[RuntimeEffect, RuntimeEffectStatus],
+    msgspec.Meta(extra_json_schema={"propertyNames": {"enum": [effect.value for effect in RuntimeEffect]}}),
 ]
 
 
-def _validate_reconciliation_phase(relation: IntegrationRelation, phase: RepositoryPhase) -> None:
-    match relation:
-        case (
-            IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE
-            | IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE
-        ):
-            legal: tuple[RepositoryPhase, ...] = (RepositoryPhase.DISPOSITION,)
-        case IntegrationRelation.CANDIDATE_INTEGRATED:
-            legal = (RepositoryPhase.CLEANUP, RepositoryPhase.TERMINAL)
-        case IntegrationRelation.CANDIDATE_RESIDUAL | IntegrationRelation.DIVERGED:
-            legal = (RepositoryPhase.CORRECTION,)
-        case IntegrationRelation.TARGET_STALE:
-            legal = (RepositoryPhase.REFRESH,)
-        case _ as unreachable:
-            assert_never(unreachable)
-    if phase not in legal:
-        phases = " or ".join(value.value for value in legal)
-        raise ValueError(
-            f"integration relation {relation.value} does not continue in repository phase {phase.value}; "
-            f"it continues only in phase {phases}. Resend the same reconciliation with phase {phases} "
-            "and the effect statuses that phase requires"
-        )
+class PendingOnAcceptedBase(
+    _TargetObservation, tag="candidate-pending-on-accepted-base", tag_field="relation", frozen=True
+):
+    permissions: RuntimePermissions
 
 
-def _required_runtime_effects(phase: RepositoryPhase) -> tuple[bool, bool, bool]:
-    match phase:
-        case RepositoryPhase.DISPOSITION:
-            return True, True, True
-        case RepositoryPhase.CLEANUP:
-            return True, False, True
-        case RepositoryPhase.TERMINAL:
-            return False, True, False
-        case RepositoryPhase.CORRECTION | RepositoryPhase.REFRESH:
-            return False, False, False
-        case _ as unreachable:
-            assert_never(unreachable)
+class PendingOnSquashEquivalentBase(
+    _TargetObservation, tag="candidate-pending-on-squash-equivalent-base", tag_field="relation", frozen=True
+):
+    permissions: RuntimePermissions
 
 
-def _phase_effect_status(needed: bool) -> str:
-    if needed:
-        return "its observed runtime permission (allowed, denied or unknown)"
-    return RuntimeEffectStatus.NOT_REQUIRED.value
+type PendingCandidate = PendingOnAcceptedBase | PendingOnSquashEquivalentBase
 
 
-class AttemptReconciliation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    target_revision: str
-    relation: IntegrationRelation
-    phase: RepositoryPhase
-    effects: RuntimeEffectObservations
+class IntegratedCandidate(_TargetObservation, tag="candidate-integrated", tag_field="relation", frozen=True):
+    cleanup_pending: bool
+    permissions: RuntimePermissions
 
-    def __post_init__(self) -> None:
-        if not self.target_revision:
-            raise ValueError("reconciliation target revision must be nonempty")
-        if tuple(value.effect for value in self.effects) != (
-            RuntimeEffect.SOURCE_CHECKOUT,
-            RuntimeEffect.SHARED_WORK_ROOT,
-            RuntimeEffect.GIT_METADATA,
-        ):
-            raise ValueError("runtime effects must be source-checkout, shared-work-root, and git-metadata in order")
-        _validate_reconciliation_phase(self.relation, self.phase)
-        mismatched = tuple(
-            (observation, needed)
-            for observation, needed in zip(self.effects, _required_runtime_effects(self.phase), strict=True)
-            if needed == (observation.status == RuntimeEffectStatus.NOT_REQUIRED)
-        )
-        if mismatched:
-            phase = self.phase.value
-            reported = "; ".join(
-                f"{observation.effect.value} was sent as {observation.status.value} "
-                f"but phase {phase} requires {_phase_effect_status(needed)}"
-                for observation, needed in mismatched
-            )
-            corrected = ", ".join(
-                f"{observation.effect.value} as {_phase_effect_status(needed)}" for observation, needed in mismatched
-            )
-            raise ValueError(
-                f"runtime effect status does not match repository phase {phase}: {reported}. "
-                f"Resend the same reconciliation with {corrected}, and every other effect unchanged"
-            )
+
+type AttemptReconciliation = StaleTarget | ResidualCandidate | DivergedTarget | PendingCandidate | IntegratedCandidate
 
 
 # The live-attempt actions each continuation state may select as its next operation.
@@ -369,7 +309,7 @@ class RefreshTargetContinuation:
     target_revision: str
 
 
-type RecoverableEffectStatus = Literal[RuntimeEffectStatus.DENIED, RuntimeEffectStatus.UNKNOWN]
+type RecoverableEffectStatus = Literal[RuntimeEffectStatus.DENIED, RuntimeEffectStatus.UNKNOWN] | None
 type PendingCandidateRelation = Literal[
     IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
     IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
@@ -677,7 +617,7 @@ class CompletionRecoveryRequired:
 
 
 type ItemStatusSchema = Literal["pinboard-item-status/v7"]
-type ItemStatusAuthority = Literal["sqlite-v19"]
+type ItemStatusAuthority = Literal["sqlite-v20"]
 
 
 type DamagedReceiptActionKind = Literal[
@@ -1783,6 +1723,21 @@ class BoardAndMapSnapshot:
 type AggregateViewSnapshot = BoardOnlySnapshot | BoardAndMapSnapshot
 
 
+class InitiativePlacement(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="initiative", tag_field="kind"):
+    initiative_ids: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
+
+
+class OffRoadmapPlacement(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="off-roadmap", tag_field="kind"):
+    pass
+
+
+class UnassignedPlacement(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="unassigned", tag_field="kind"):
+    pass
+
+
+type DiscoveryPlacement = InitiativePlacement | OffRoadmapPlacement | UnassignedPlacement
+
+
 class DiscoveryItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: str
     state: work_models.WorkState
@@ -1792,6 +1747,7 @@ class DiscoveryItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     dependency_count: Annotated[int, msgspec.Meta(ge=0)]
     unsatisfied_dependency_count: Annotated[int, msgspec.Meta(ge=0)]
     resume_needed: bool
+    placement: DiscoveryPlacement
 
 
 class DiscoveryNextUnstarted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -1801,6 +1757,7 @@ class DiscoveryNextUnstarted(msgspec.Struct, frozen=True, forbid_unknown_fields=
 @dataclass(frozen=True, slots=True)
 class DiscoveryFacts:
     revision: str
+    queue_revision: int
     items: tuple[DiscoveryItem, ...]
     next_unstarted: DiscoveryNextUnstarted | None
     total_items: int
@@ -1810,25 +1767,26 @@ class DiscoveryFacts:
 
 
 class OverviewCursor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    revision: Annotated[str, msgspec.Meta(min_length=1)]
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     after_position: Annotated[int, msgspec.Meta(ge=1)]
     work_root: str
 
 
 class DiscoveryPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-overview/v10"]
-    authority: Literal["sqlite-v19"]
+    schema: Literal["pinboard-overview/v11"]
+    authority: Literal["sqlite-v20"]
     revision: str
-    items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=25)]
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
+    items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=200)]
     total_items: Annotated[int, msgspec.Meta(ge=0)]
     initiative_count: Annotated[int, msgspec.Meta(ge=0)]
     unassigned_count: Annotated[int, msgspec.Meta(ge=0)]
     off_roadmap_count: Annotated[int, msgspec.Meta(ge=0)]
     next_unstarted: DiscoveryNextUnstarted | None
     continuation: OverviewCursor | None
-    max_items: Annotated[int, msgspec.Meta(ge=1, le=25)]
-    max_bytes: Literal[8000]
-    detail: Literal["summaries-use-item-status-and-item-definition-for-full-facts"]
+    max_items: Annotated[int, msgspec.Meta(ge=1, le=200)]
+    max_bytes: Annotated[int, msgspec.Meta(ge=1)]
+    detail: Literal["same-queue-revision-current-page-facts-use-item-status-and-initiative"]
     board: BoardPages
 
 
@@ -1904,7 +1862,7 @@ def project_definition(definition: stored_state.StoredDefinition) -> DefinitionV
 
 class ItemDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition/v1"]
-    authority: Literal["sqlite-v19"]
+    authority: Literal["sqlite-v20"]
     project_revision: int
     item_id: str
     item_subject_revision: int
@@ -1927,7 +1885,7 @@ class ItemDefinitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_field
 
 class ItemDefinitionHistory(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition-history/v1"]
-    authority: Literal["sqlite-v19"]
+    authority: Literal["sqlite-v20"]
     project_revision: int
     item_id: str
     revisions: tuple[ItemDefinitionHistoryRow, ...]

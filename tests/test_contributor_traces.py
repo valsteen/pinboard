@@ -850,7 +850,7 @@ class ContributorTraceTest(unittest.TestCase):
             self.assertEqual("acknowledged", result["settings_mode_write"])
             self.assertEqual(False, result["target_ran"])
 
-    def test_unavailable_service_cwd_preserves_origin_and_requires_service_recovery(self) -> None:
+    def test_removed_service_cwd_does_not_block_trace_preflight(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             primary, worktree = self.project(Path(temporary))
             self.settings(primary, "off", {})
@@ -861,17 +861,14 @@ class ContributorTraceTest(unittest.TestCase):
             try:
                 os.chdir(vanished)
                 vanished.rmdir()
-                result = self.preflight_result(worktree, work_root)
+                result = execution.AutomaticCapture(common.select_capture_item).resolve(
+                    str(worktree), {"request": {"work_root": str(work_root)}}
+                )
             finally:
                 os.chdir(original_cwd)
-            self.assertEqual("MCP service working directory", result["resource"])
-            self.assertIn("Unable to read current working directory", str(result["message"]))
-            self.assertIn("Restart or reconnect", str(result["repair"]))
-            self.assertNotIn("Correct", str(result["repair"]))
-            self.assertEqual("retry-same-input", result["retry"])
-            self.assertEqual("unchanged", result["effect"])
-            self.assertEqual([], result["changed_surfaces"])
-            self.assertEqual("none", result["settings_mode_write"])
+            assert not isinstance(result, contracts.TracePreflightResult)
+            self.assertIsNone(result.capture)
+            self.assertFalse((work_root / "invocation-traces").exists())
 
     def test_preflight_preserves_git_failure_types_without_guessing_from_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1000,6 +997,7 @@ class ContributorTraceTest(unittest.TestCase):
                     return_value=subprocess.CompletedProcess([], 128, b"", b"write failed"),
                     side_effect=None if launched else FileNotFoundError("Git unavailable"),
                 ),
+                patch.object(Path, "is_dir", return_value=False),
                 patch.object(Path, "cwd", side_effect=FileNotFoundError("direct cwd observation")),
             ):
                 written = real_add(path, key, value)

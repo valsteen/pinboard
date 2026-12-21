@@ -156,7 +156,7 @@ def stored_close_outcome(value: work_models.CloseOutcome) -> StoredWorkItemState
 @dataclass(frozen=True, slots=True)
 class ProjectRecord:
     application: Literal["pinboard"]
-    schema_version: Literal[19]
+    schema_version: Literal[19, 20]
     revision: int
     host_epoch: int
     created_at: datetime

@@ -30,6 +30,7 @@ from pinboard.cli.entrypoint import main as cli_main
 CORPUS_ROOT = Path(__file__).resolve().parent / "fixtures" / "predecessor_corpus"
 ARTIFACTS_DIR = CORPUS_ROOT / "artifacts"
 SQLITE_V18_BOARD = CORPUS_ROOT / "sqlite_v18_board"
+SQLITE_V19_DATABASE = CORPUS_ROOT / "sqlite_v19_state.sqlite3"
 
 
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -182,7 +183,7 @@ class PredecessorCorpusArtifactsTest(TestCase):
 
 class PredecessorSqliteV18BoardTest(TestCase):
     def _copy_frozen_v18_board(self) -> tuple[Path, Path]:
-        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="pinboard-corpus-v18-")))
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="pinboard-corpus-v18-"))).resolve()
         project_root = temp_root / "repo"
         project_root.mkdir()
         subprocess.run(["git", "-C", str(project_root), "init", "-q"], check=True)
@@ -208,6 +209,9 @@ class PredecessorSqliteV18BoardTest(TestCase):
         assert isinstance(applied, schema_procedure.AppliedSchema), applied
         self.assertEqual(19, applied.resulting_version)
 
+        v19_bytes = db_path.read_bytes()
+        queue_plan = self.apply_queue_migration(db_path)
+
         # Validate passes with zero errors (preserving sealed pre-v19 v3 completion package under single-brief rule!).
         rc_val, out_val, _ = _run_cli(
             ["--project-root", str(project_root), "--work-root", str(work_root), "validate", "--json"]
@@ -217,19 +221,21 @@ class PredecessorSqliteV18BoardTest(TestCase):
         errors = [d for d in val_json["diagnostics"] if d["severity"] == "error"]
         self.assertEqual([], errors)
 
-        # Project export v9 succeeds with explicit brief derivations, carried bindings, and sealed v3 completion package.
+        # Project export v10 succeeds with explicit brief derivations, carried bindings, and sealed v3 completion package.
         rc_exp, out_exp, err_exp = _run_cli(
             ["--project-root", str(project_root), "--work-root", str(work_root), "export", "--json"]
         )
         self.assertEqual(0, rc_exp, err_exp)
         exported = json.loads(out_exp)
-        self.assertEqual("pinboard-project-export/v9", exported["schema"])
-        self.assertEqual("sqlite-v19", exported["authority"])
+        self.assertEqual("pinboard-project-export/v10", exported["schema"])
+        self.assertEqual("sqlite-v20", exported["authority"])
         self.assertEqual(1, len(exported["brief_derivations"]))
         binding_kinds = {row["binding_kind"] for row in exported["brief_review_bindings"]}
         self.assertEqual({"direct", "carried"}, binding_kinds)
         self.assertEqual(1, len(exported["completion_packages"]))
         self.assertEqual("pinboard-completion-review-package/v3", exported["completion_packages"][0]["schema"])
+
+        self.reverse_queue_migration(db_path, queue_plan, v19_bytes)
 
         # Reversal restores the exact predecessor v18 database bytes.
         rev_planned = schema_procedure.preview_schema(db_path, reverse_forward_id=planned.plan_id)
@@ -238,6 +244,57 @@ class PredecessorSqliteV18BoardTest(TestCase):
         assert isinstance(reversed_res, schema_procedure.AppliedSchema), reversed_res
         self.assertEqual(18, reversed_res.resulting_version)
         self.assertEqual(original_v18_bytes, db_path.read_bytes())
+
+    def apply_queue_migration(self, db_path: Path) -> str:
+        preview = schema_procedure.preview_schema(db_path)
+        assert isinstance(preview, schema_procedure.PlannedSchema), preview
+        self.assertIsInstance(preview.plan, schema_procedure.QueueRevisionAdvancePlan)
+        applied = schema_procedure.apply_schema(db_path, preview.plan_id)
+        assert isinstance(applied, schema_procedure.AppliedSchema), applied
+        self.assertEqual(20, applied.resulting_version)
+        return preview.plan_id
+
+    def reverse_queue_migration(self, db_path: Path, forward: str, original: bytes) -> None:
+        reverse = schema_procedure.preview_schema(db_path, reverse_forward_id=forward)
+        assert isinstance(reverse, schema_procedure.PlannedSchema), reverse
+        self.assertIsInstance(reverse.plan, schema_procedure.QueueRevisionRestorePlan)
+        applied = schema_procedure.apply_schema(db_path, reverse.plan_id)
+        assert isinstance(applied, schema_procedure.AppliedSchema), applied
+        self.assertEqual(19, applied.resulting_version)
+        self.assertEqual(original, db_path.read_bytes())
+
+    def test_independently_produced_v19_board_migrates_and_reverses_exactly(self) -> None:
+        project_root, work_root = self._copy_frozen_v18_board()
+        db_path = work_root / "state.sqlite3"
+        prior = SQLITE_V19_DATABASE.read_bytes()
+        db_path.write_bytes(prior)
+        common = ["--project-root", str(project_root), "--work-root", str(work_root)]
+        with self.assertRaises(StorageError):
+            open_database(db_path, OpenMode.READ_ONLY)
+        self.assertEqual(prior, db_path.read_bytes())
+
+        _, preview_out, _ = _run_cli([*common, "migrate-schema", "--json"])
+        self.assertEqual(prior, db_path.read_bytes())
+        forward = json.loads(preview_out)["plan_id"]
+        with contextlib.closing(sqlite3.connect(db_path)) as connection, connection:
+            connection.execute("CREATE TABLE unrelated (value TEXT)")
+        changed = db_path.read_bytes()
+        refused = schema_procedure.apply_schema(db_path, forward)
+        self.assertIsInstance(refused, schema_procedure.SchemaProcedureFailure)
+        self.assertEqual(changed, db_path.read_bytes())
+        db_path.write_bytes(prior)
+
+        self.assertEqual(forward, self.apply_queue_migration(db_path))
+        self.assertEqual(prior, (work_root / "migration" / f"{forward}.v19").read_bytes())
+        validate, validation, _ = _run_cli([*common, "validate", "--json"])
+        self.assertEqual(0, validate, validation)
+        code, export, stderr = _run_cli([*common, "export", "--json"])
+        self.assertEqual(0, code, stderr)
+        contents = json.loads(export)
+        self.assertEqual("pinboard-project-export/v10", contents["schema"])
+        self.assertEqual(contents["revision"], contents["queue_revision"])
+        self.assertEqual("pinboard-completion-review-package/v3", contents["completion_packages"][0]["schema"])
+        self.reverse_queue_migration(db_path, forward, prior)
 
     def test_corrupt_historical_v2_correction_review_refuses_migration(self) -> None:
         _project_root, work_root = self._copy_frozen_v18_board()
@@ -275,6 +332,7 @@ class PredecessorSqliteV18BoardTest(TestCase):
         assert isinstance(planned, schema_procedure.PlannedSchema), planned
         applied = schema_procedure.apply_schema(db_path, planned.plan_id)
         assert isinstance(applied, schema_procedure.AppliedSchema), applied
+        self.apply_queue_migration(db_path)
 
         conn = sqlite3.connect(db_path)
         try:

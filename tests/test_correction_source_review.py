@@ -37,7 +37,7 @@ from pinboard.application import (
     dispatch as application_dispatch,
 )
 from pinboard.application.artifact_publication import ArtifactAcceptanceFailure, ArtifactWriteFailure
-from pinboard.application.brief_source_models import BriefSourceFailure, authority_selector
+from pinboard.application.brief_source_models import BriefSourceFailure, parse_authority_selector
 from pinboard.application.dispatch_models import DispatchArtifactPort
 from pinboard.application.ports import WorkStore
 from pinboard.domain import work_models
@@ -51,7 +51,12 @@ from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
-from tests.work_brief_support import ready_review, work_a_brief
+from tests.work_brief_support import (
+    correction_dispatch_review,
+    ready_review,
+    set_correction_contract_review,
+    work_a_brief,
+)
 
 EXTERNAL_AUTHORITY = "# Architecture\n\n## Contract\n\nChanged outside the attempt.\n"
 
@@ -188,10 +193,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         authorities: list[work_brief_models.ReviewedAuthority] = []
         for authority in checkpoint.reviewed_authorities:
-            if not (fixture.project / authority_selector(authority.selector).relative_path).exists():
+            selector = parse_authority_selector(authority.selector)
+            assert not isinstance(selector, BriefSourceFailure)
+            if not (fixture.project / selector.relative_path).exists():
                 authorities.append(authority)
                 continue
-            selected = select_checkout_brief_source(fixture.project, authority_selector(authority.selector), True)
+            selected = select_checkout_brief_source(fixture.project, selector, True)
             assert not isinstance(selected, BriefSourceFailure)
             authorities.append(
                 msgspec.structs.replace(authority, reviewed_sha256=hashlib.sha256(selected.content).hexdigest())
@@ -230,7 +237,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
                 "environment": environment,
                 "prompt": None,
-                "brief_review": review,
+                "brief_review": correction_dispatch_review(review),
                 "review_id": label,
                 "correction_history_id": history_id,
             },
@@ -250,12 +257,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
     def reuse_choice(self, fixture: CheckpointFixture, choice: JsonObject) -> JsonObject:
         selected = deepcopy(choice)
         original = self.json_object(selected["brief_review"])
-        contract = self.json_object(original["contract_review"])
         selected["kind"] = "reuse-correction"
         selected["brief_review"] = {
             "schema": "pinboard-correction-source-review/v2",
             "accepted_brief_sha256": hashlib.sha256(work_briefs.canonical_work_brief_bytes(fixture.brief)).hexdigest(),
-            "reviewer_task_id": contract["reviewer_task_id"],
+            "reviewer_task_id": original["reviewer_task_id"],
             "starting_candidate": original["starting_candidate"],
             "correction_input": original["correction_input"],
             "assessment": original["assessment"],
@@ -471,8 +477,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     text = "Typed JSON is canonical." if drift else "Candidate edit."
                     (fixture.project / "architecture.md").write_text(f"# Architecture\n\n## Contract\n\n{text}\n")
                     history, choice = self.submit_and_return(fixture, "matrix", committed=True)
-                    self.json_object(choice["brief_review"])["contract_review"] = json.loads(
-                        ready_review(fixture.brief)
+                    set_correction_contract_review(
+                        self.json_object(choice["brief_review"]), ready_review(fixture.brief)
                     )
                     if kind == "candidate-correction":
                         choice = self.current_candidate_choice(fixture, history, choice)
@@ -888,11 +894,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 "reconciliation": {
                     "target_revision": "accepted-base",
                     "relation": "candidate-pending-on-accepted-base",
-                    "phase": "disposition",
-                    "effects": [
-                        {"effect": name, "status": "allowed"}
-                        for name in ("source-checkout", "shared-work-root", "git-metadata")
-                    ],
+                    "permissions": {
+                        "source-checkout": "allowed",
+                        "shared-work-root": "allowed",
+                        "git-metadata": "allowed",
+                    },
                 },
             },
         )
@@ -1082,7 +1088,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             original_context.reference.content_sha256,
             self.json_object(recovered["starting_candidate"])["content_sha256"],
         )
-        self.json_object(choice["brief_review"])["contract_review"] = json.loads(ready_review(replacement))
+        set_correction_contract_review(self.json_object(choice["brief_review"]), ready_review(replacement))
         self.json_object(choice["brief_review"])["starting_candidate"] = recovered["starting_candidate"]
         self.json_object(choice["brief_review"])["correction_input"] = {"reason": recovered["correction_reason"]}
         forbidden = fixture.call_advertised_tool(
@@ -1124,7 +1130,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         current_correction = deepcopy(correction)
         current_correction["kind"] = "candidate-correction"
         current_correction["brief_review"] = {
-            "schema": "pinboard-current-correction-source-review/v1",
+            "schema": "pinboard-dispatch-current-correction-source-review/v1",
             "boundary": "cross-boundary",
             "source_review": correction["brief_review"],
             "current_candidate": msgspec.to_builtins(observed_binding),
@@ -1310,7 +1316,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             (("current_candidate",), "working-tree-state-sha256:" + "f" * 64),
             (("correction_history_id",), 999999),
             (("receipt", "subject_revision"), "1"),
-            (("brief_review", "contract_review", "reviewer_task_id"), fixture.brief.owner_task_id),
+            (("brief_review", "reviewer_task_id"), fixture.brief.owner_task_id),
             (("brief_review", "contract_review", "coverage"), []),
             (("brief_review", "contract_review", "accepted_brief_sha256"), "f" * 64),
             (("brief_review", "starting_candidate", "content_sha256"), "f" * 64),
@@ -1532,7 +1538,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             replacement_choice["kind"] = "replacement-readiness"
             replacement_choice["current_candidate"] = candidate
             replacement_review = self.json_object(replacement_choice["brief_review"])
-            self.json_object(replacement_review["contract_review"])["reviewer_task_id"] = "replacement-reviewer"
+            replacement_review["reviewer_task_id"] = "replacement-reviewer"
             replacement_review["assessment"] = (
                 "The unchanged returned structural candidate satisfies the complete replacement contracts."
             )
@@ -1558,10 +1564,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             )
             assert accepted is not None
             self.assertEqual(proof["sha256"], accepted.content_sha256)
-            self.assertEqual(
-                msgspec.json.decode(msgspec.json.encode(replacement_choice["brief_review"])),
+            persisted_review = msgspec.convert(
                 self.json_object(json.loads((fixture.work / accepted.selector).read_bytes()))["source_review"],
+                type=work_brief_models.CorrectionSourceReview,
+                strict=True,
             )
+            self.assertEqual(replacement_choice["brief_review"], correction_dispatch_review(persisted_review))
             reused = self.dispatch_native(fixture, replacement_choice)
             self.assertEqual("replacement-ready", reused["status"], reused)
             self.assertFalse(reused["state_changed"])
@@ -1914,8 +1922,9 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         review = self.json_object(choice["brief_review"])
         review["starting_candidate"] = context["starting_candidate"]
         review["correction_input"] = {"reason": context["correction_reason"]}
-        review["contract_review"] = msgspec.json.decode(
-            ready_review(msgspec.convert(context["effective_brief"], type=work_brief_models.WorkBrief, strict=True))
+        set_correction_contract_review(
+            review,
+            ready_review(msgspec.convert(context["effective_brief"], type=work_brief_models.WorkBrief, strict=True)),
         )
         dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": choice})
         self.assertEqual("ready", dispatched["status"], dispatched)
@@ -2037,11 +2046,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             hashlib.sha256(work_briefs.canonical_work_brief_bytes(fixture.brief)).hexdigest(),
         )
         review = self.json_object(choice["brief_review"])
-        review["contract_review"] = msgspec.json.decode(ready_review(effective))
+        set_correction_contract_review(review, ready_review(effective))
         review["starting_candidate"] = context["starting_candidate"]
         review["correction_input"] = {"reason": context["correction_reason"]}
         stale = deepcopy(choice)
-        self.json_object(stale["brief_review"])["contract_review"] = msgspec.json.decode(ready_review(fixture.brief))
+        set_correction_contract_review(self.json_object(stale["brief_review"]), ready_review(fixture.brief))
         rejected = self.dispatch_native(fixture, stale)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"])
         self.assertEqual(before, fixture.store.validated_snapshot())
@@ -2101,20 +2110,36 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
         fixture = self.correction_fixture()
         _history_id, choice = self.submit_and_return(fixture, "strict-record", committed=False)
-        changes: tuple[dict[str, work_brief_models.WorkBriefJsonValue], ...] = (
+        fresh = self.json_object(choice["brief_review"])
+        contract = self.json_object(fresh["contract_review"])
+        changes: tuple[JsonObject, ...] = (
             {"unknown": True},
             {"starting_candidate": {}},
             {"correction_input": {"reason": ""}},
+            {"reviewer_task_id": ""},
+            {"contract_review": contract | {"reviewer_task_id": fresh["reviewer_task_id"]}},
+            {"contract_review": contract | {"reviewer_task_id": "different-reviewer"}},
         )
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        before = fixture.store.validated_snapshot()
         for change in changes:
-            with self.subTest(change=change):
-                invalid = deepcopy(choice)
-                self.json_object(invalid["brief_review"]).update(change)
-                before = fixture.store.validated_snapshot()
-                rejected = self.dispatch_native(fixture, invalid)
-                self.assertEqual("DISPATCH_INVALID", rejected["code"])
-                self.assertFalse(rejected["state_changed"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+            review = fresh | change
+            for file_input in (False, True):
+                with self.subTest(change=change, file_input=file_input):
+                    selected: JsonObject = choice | {"brief_review": review}
+                    if file_input:
+                        path = fixture.work / "invalid-review.json"
+                        data = msgspec.json.encode(selected.pop("brief_review"))
+                        path.write_bytes(data)
+                        selected |= {
+                            "kind": "correction-file",
+                            "brief_review_path": str(path),
+                            "brief_review_sha256": hashlib.sha256(data).hexdigest(),
+                        }
+                    rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": selected})
+                    self.assertEqual("DISPATCH_INVALID", rejected["code"])
+                    self.assertFalse(rejected["state_changed"])
+                    self.assertEqual(before, fixture.store.validated_snapshot())
 
     def current_candidate_choice(self, fixture: CheckpointFixture, history_id: int, choice: JsonObject) -> JsonObject:
         context = fixture.call_advertised_tool(
@@ -2132,12 +2157,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         result = deepcopy(choice)
         source = self.json_object(result["brief_review"])
         effective = msgspec.convert(correction["effective_brief"], type=work_brief_models.WorkBrief, strict=True)
-        source["contract_review"] = msgspec.json.decode(ready_review(effective))
+        set_correction_contract_review(source, ready_review(effective))
         source["starting_candidate"] = correction["starting_candidate"]
         source["correction_input"] = {"reason": correction["correction_reason"]}
         result["kind"] = "candidate-correction"
         result["brief_review"] = {
-            "schema": "pinboard-current-correction-source-review/v1",
+            "schema": "pinboard-dispatch-current-correction-source-review/v1",
             "boundary": "cross-boundary",
             "source_review": source,
             "current_candidate": selected["current_candidate"],
@@ -2185,6 +2210,68 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 self.assertEqual(binding, msgspec.json.decode(msgspec.json.encode(evidence.current_candidate)))
 
+    def test_sdk_cross_boundary_candidate_correction_separates_input_and_persisted_identities(self) -> None:
+        fixture = self.correction_fixture()
+        history_id, choice = self.submit_and_return(fixture, "returned", committed=True)
+        current = self.current_candidate_choice(fixture, history_id, choice)
+        review = self.json_object(current["brief_review"])
+        current_bytes = msgspec.json.encode(review)
+        self.assertIsInstance(
+            msgspec.json.decode(current_bytes, type=contracts.CurrentCorrectionReviewInput),
+            contracts.CurrentCrossBoundaryCorrectionReviewInput,
+        )
+        with self.assertRaises(msgspec.ValidationError):
+            msgspec.json.decode(current_bytes, type=work_brief_models.CurrentCorrectionReview)
+
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        selected = fixture.work / "selected-current-review.json"
+        file_choice = {key: value for key, value in current.items() if key != "brief_review"} | {
+            "kind": "candidate-correction-file",
+            "brief_review_path": str(selected),
+        }
+
+        def dispatch_file(data: bytes) -> JsonObject:
+            selected.write_bytes(data)
+            return fixture.call_advertised_tool(
+                server.DISPATCH_TOOL,
+                roots | {"dispatch": file_choice | {"brief_review_sha256": hashlib.sha256(data).hexdigest()}},
+            )
+
+        ready = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": current})
+        self.assertEqual("ready", ready["status"], ready)
+        from_file = dispatch_file(current_bytes)
+        self.assertEqual("ready", from_file["status"], from_file)
+        inline_prompt = self.json_object(ready["prompt_reference"])
+        file_prompt = self.json_object(from_file["prompt_reference"])
+        self.assertEqual(inline_prompt["sha256"], file_prompt["sha256"])
+
+        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        artifacts = [
+            (fixture.work / ref.selector).read_bytes()
+            for ref in before.artifact_references
+            if b"pinboard-current-correction-source-review/v1" in (fixture.work / ref.selector).read_bytes()
+        ]
+        self.assertEqual(1, len(artifacts))
+        persisted = artifacts[0]
+        self.assertIsInstance(
+            msgspec.json.decode(persisted, type=work_brief_models.CurrentCorrectionReview),
+            work_brief_models.CurrentCrossBoundaryCorrectionReview,
+        )
+        with self.assertRaises(msgspec.ValidationError):
+            msgspec.json.decode(persisted, type=contracts.CurrentCorrectionReviewInput)
+
+        for result in (
+            fixture.call_advertised_tool(
+                server.DISPATCH_TOOL, roots | {"dispatch": current | {"brief_review": msgspec.json.decode(persisted)}}
+            ),
+            dispatch_file(persisted),
+        ):
+            self.assertEqual("DISPATCH_INVALID", result["code"], result)
+            self.assertFalse(result["state_changed"])
+            self.assertEqual("unchanged", result["effect"])
+            self.assertEqual([], result["changed_surfaces"])
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
     def test_advertised_correction_reviews_a_removed_authority(self) -> None:  # noqa: PLR0915 - one correction and re-review journey
         for committed in (False, True):
             with self.subTest(committed=committed):
@@ -2227,7 +2314,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     effective = msgspec.convert(
                         context["effective_brief"], type=work_brief_models.WorkBrief, strict=True
                     )
-                    review["contract_review"] = msgspec.json.decode(ready_review(effective))
+                    set_correction_contract_review(review, ready_review(effective))
                     review["starting_candidate"] = context["starting_candidate"]
                     review["correction_input"] = {"reason": context["correction_reason"]}
                     before = fixture.store.validated_snapshot()
@@ -2431,7 +2518,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         invalid = deepcopy(choice)
         invalid["kind"] = "candidate-correction"
         invalid["brief_review"] = {
-            "schema": "pinboard-current-correction-source-review/v1",
+            "schema": "pinboard-dispatch-current-correction-source-review/v1",
             "boundary": "unknown",
             "source_review": choice["brief_review"],
             "current_candidate": {"candidate": "f" * 64, "omitted_untracked_paths": ["scratch.txt"]},
@@ -3171,7 +3258,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         "subject_revision": action["subject_revision"],
                     },
                     "checkpoint_id": replacement.checkpoint.checkpoint_id,
-                    "brief_review": replacement_readiness_review,
+                    "brief_review": correction_dispatch_review(replacement_readiness_review),
                     "current_candidate": rebased_head,
                     "review_id": "local-replacement-readiness",
                     "correction_history_id": history_id,

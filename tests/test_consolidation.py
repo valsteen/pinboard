@@ -314,9 +314,11 @@ class ConsolidationTest(CheckpointPackageSupport):
                 if path.is_file() and path.suffix != ".sqlite3"
             },
         )
+        queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         result = self.confirm(fixture, selection, preview)
         self.assertEqual("committed", result["status"], result)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        self.assertEqual(queue_before + 1, fresh.read_overview_page(0, 1).queue_revision)
         after = fresh.validated_snapshot()
         record = msgspec.json.decode(
             bytes(after.transition_receipts[-1].input_payload), type=consolidation_models.Record

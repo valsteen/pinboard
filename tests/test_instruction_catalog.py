@@ -40,6 +40,59 @@ class GuidanceMetadataTest(unittest.TestCase):
         }
         self.assertEqual(expected, carrying)
 
+    def test_worker_documents_omit_optional_engineering_health_and_duplicate_runtime_owners(self) -> None:
+        table = instruction_catalog.source()
+        self.assertEqual(
+            table.owners["role.worker.engineering-health"].consumers,
+            ("worker:explicit-brief-selection-only",),
+        )
+        self.assertNotIn("role.worker.engineering-health", table.composition.worker)
+        compiled = instruction_catalog.compile_documents(table)
+        for runtime in instruction_catalog.RUNTIMES:
+            _body, owners = compiled[f"worker-{runtime}"]
+            with self.subTest(runtime=runtime):
+                self.assertIn("shared.protocol.worker-lease", owners)
+                self.assertNotIn("role.worker.engineering-health", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.verified-record-inputs", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.permission-declarations", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
+                if runtime == "antigravity":
+                    self.assertIn("shared.runtime.antigravity.child-waiting", owners)
+                    self.assertIn("shared.runtime.antigravity.child-checkout-and-shell", owners)
+                    self.assertNotIn("shared.runtime.antigravity.checkout-isolation", owners)
+
+    def test_reviewer_documents_omit_worker_and_parent_only_blocks_and_keep_antigravity_child_rules(self) -> None:
+        table = instruction_catalog.source()
+        self.assertNotIn("shared.questions", table.composition.reviewer)
+        compiled = instruction_catalog.compile_documents(table)
+        question_detail_owners = {
+            "codex": "native.detail.codex.question-tool-selection",
+            "claude-code": "native.detail.claude-code.question-tool-availability",
+            "antigravity": "native.detail.antigravity.question-tool-and-headless-mode",
+        }
+        for runtime in instruction_catalog.RUNTIMES:
+            body, owners = compiled[f"reviewer-{runtime}"]
+            text = body.decode()
+            with self.subTest(runtime=runtime):
+                self.assertNotIn("shared.protocol.worker-lease", owners)
+                self.assertNotIn("shared.questions", owners)
+                self.assertNotIn(question_detail_owners[runtime], owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.checkout-isolation", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.verified-record-inputs", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.permission-declarations", owners)
+                self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
+                self.assertNotIn("shared question rules", text)
+                self.assertNotIn("Renew a live preparation or worker lease", text)
+                if runtime == "antigravity":
+                    self.assertIn("shared.runtime.antigravity.child-waiting", owners)
+                    self.assertIn("shared.runtime.antigravity.child-checkout-and-shell", owners)
+                    self.assertIn("WaitMsBeforeAsync", text)
+                    self.assertIn("send_message", text)
+                    self.assertIn("BypassSandbox:true", text)
+                    self.assertIn("Each run_command starts a fresh shell", text)
+                    self.assertNotIn("After `invoke_subagent`", text)
+                    self.assertNotIn("The parent stays in its primary workspace", text)
+
 
 def _startup_tree(root: Path) -> Path:
     """Lay out minimal coordinator entry skills, generated coordinators, MCP server and hooks under root."""

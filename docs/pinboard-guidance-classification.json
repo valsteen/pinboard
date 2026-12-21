@@ -348,6 +348,16 @@
       "source": "skills/pinboard/sources/shared.protocol.md",
       "implementing_tests": []
     },
+    "shared.protocol.worker-lease": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "worker"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.protocol.worker-lease.md",
+      "implementing_tests": []
+    },
     "shared.runtime.codex": {
       "kind": "delete-or-fold",
       "consumers": [
@@ -403,12 +413,14 @@
         "shared.runtime.antigravity.parent-identity",
         "shared.runtime.antigravity.child-identity",
         "shared.runtime.antigravity.checkout-isolation",
+        "shared.runtime.antigravity.child-checkout-and-shell",
         "shared.runtime.antigravity.workers-and-reviewers",
         "shared.runtime.antigravity.brief-sources",
         "shared.native-read",
         "shared.runtime.antigravity.worker-continuation",
         "shared.runtime.antigravity.permission-declarations",
         "shared.runtime.antigravity.waiting",
+        "shared.runtime.antigravity.child-waiting",
         "shared.runtime.antigravity.optional-messaging"
       ],
       "includes": [],
@@ -590,8 +602,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "all-actions:human-question:antigravity",
-        "worker:antigravity",
-        "reviewer:antigravity"
+        "worker:antigravity"
       ],
       "clauses": [],
       "includes": [],
@@ -787,8 +798,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "all-actions:human-question:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
+        "worker:claude-code"
       ],
       "clauses": [],
       "includes": [],
@@ -911,8 +921,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "all-actions:human-question:codex",
-        "worker:codex",
-        "reviewer:codex"
+        "worker:codex"
       ],
       "clauses": [],
       "includes": [],
@@ -1480,9 +1489,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "brief-author:oversized-record:codex",
-        "review-coordinator:oversized-record:codex",
-        "worker:codex",
-        "reviewer:codex"
+        "review-coordinator:oversized-record:codex"
       ],
       "clauses": [],
       "includes": [],
@@ -1505,8 +1512,7 @@
       "consumers": [
         "prepare:checkout:codex",
         "integrator:checkout:codex",
-        "worker:codex",
-        "reviewer:codex"
+        "worker:codex"
       ],
       "clauses": [],
       "includes": [],
@@ -1540,9 +1546,7 @@
       "consumers": [
         "prepare:permissions:codex",
         "dispatch:permissions:codex",
-        "integrator:permissions:codex",
-        "worker:codex",
-        "reviewer:codex"
+        "integrator:permissions:codex"
       ],
       "clauses": [],
       "includes": [],
@@ -1552,9 +1556,7 @@
     "shared.runtime.codex.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:codex",
-        "worker:codex",
-        "reviewer:codex"
+        "continue:native-child:codex"
       ],
       "clauses": [],
       "includes": [],
@@ -1588,9 +1590,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "brief-author:oversized-record:claude-code",
-        "review-coordinator:oversized-record:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
+        "review-coordinator:oversized-record:claude-code"
       ],
       "clauses": [],
       "includes": [],
@@ -1613,8 +1613,7 @@
       "consumers": [
         "prepare:checkout:claude-code",
         "integrator:checkout:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
+        "worker:claude-code"
       ],
       "clauses": [],
       "includes": [
@@ -1652,9 +1651,7 @@
       "consumers": [
         "prepare:permissions:claude-code",
         "dispatch:permissions:claude-code",
-        "integrator:permissions:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
+        "integrator:permissions:claude-code"
       ],
       "clauses": [],
       "includes": [],
@@ -1664,9 +1661,7 @@
     "shared.runtime.claude-code.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
+        "continue:native-child:claude-code"
       ],
       "clauses": [],
       "includes": [],
@@ -1700,9 +1695,7 @@
       "kind": "delete-or-fold",
       "consumers": [
         "brief-author:oversized-record:antigravity",
-        "review-coordinator:oversized-record:antigravity",
-        "worker:antigravity",
-        "reviewer:antigravity"
+        "review-coordinator:oversized-record:antigravity"
       ],
       "clauses": [],
       "includes": [],
@@ -1724,13 +1717,24 @@
       "kind": "delete-or-fold",
       "consumers": [
         "prepare:checkout:antigravity",
-        "integrator:checkout:antigravity",
+        "integrator:checkout:antigravity"
+      ],
+      "clauses": [],
+      "includes": [
+        "shared.runtime.antigravity.child-checkout-and-shell"
+      ],
+      "source": "skills/pinboard/sources/shared.runtime.antigravity.checkout-isolation.md",
+      "implementing_tests": []
+    },
+    "shared.runtime.antigravity.child-checkout-and-shell": {
+      "kind": "delete-or-fold",
+      "consumers": [
         "worker:antigravity",
         "reviewer:antigravity"
       ],
       "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.checkout-isolation.md",
+      "source": "skills/pinboard/sources/shared.runtime.antigravity.child-checkout-and-shell.md",
       "implementing_tests": []
     },
     "shared.runtime.antigravity.workers-and-reviewers": {
@@ -1774,9 +1778,7 @@
       "consumers": [
         "prepare:permissions:antigravity",
         "dispatch:permissions:antigravity",
-        "integrator:permissions:antigravity",
-        "worker:antigravity",
-        "reviewer:antigravity"
+        "integrator:permissions:antigravity"
       ],
       "clauses": [],
       "includes": [],
@@ -1786,13 +1788,24 @@
     "shared.runtime.antigravity.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:antigravity",
+        "continue:native-child:antigravity"
+      ],
+      "clauses": [],
+      "includes": [
+        "shared.runtime.antigravity.child-waiting"
+      ],
+      "source": "skills/pinboard/sources/shared.runtime.antigravity.waiting.md",
+      "implementing_tests": []
+    },
+    "shared.runtime.antigravity.child-waiting": {
+      "kind": "delete-or-fold",
+      "consumers": [
         "worker:antigravity",
         "reviewer:antigravity"
       ],
       "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.waiting.md",
+      "source": "skills/pinboard/sources/shared.runtime.antigravity.child-waiting.md",
       "implementing_tests": []
     },
     "shared.runtime.antigravity.optional-messaging": {
@@ -2032,8 +2045,7 @@
     "shared.questions": {
       "kind": "delete-or-fold",
       "consumers": [
-        "worker",
-        "reviewer"
+        "worker"
       ],
       "clauses": [],
       "includes": [],
@@ -2074,7 +2086,7 @@
     "worker": [
       "role.worker",
       "shared.protocol",
-      "role.worker.engineering-health",
+      "shared.protocol.worker-lease",
       "selected-runtime:worker-clauses",
       "selected-native-detail:worker-clauses",
       "shared.questions",
@@ -2084,8 +2096,7 @@
       "procedure.reviewer",
       "shared.protocol",
       "selected-runtime:reviewer-clauses",
-      "selected-native-detail:reviewer-clauses",
-      "shared.questions"
+      "selected-native-detail:reviewer-clauses"
     ],
     "brief_author_actions": [
       "procedure.prepare",
@@ -2105,18 +2116,15 @@
     "role_owners": {
       "worker-codex": [
         "role.worker",
-        "role.worker.engineering-health",
         "shared.protocol",
+        "shared.protocol.worker-lease",
         "shared.native-read",
         "native.detail.codex.lost-read-recovery",
         "native.detail.codex.question-tool-selection",
         "native.detail.codex.work-root-permission-profile",
         "native.detail.codex.sqlite-readonly-recovery",
         "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.verified-record-inputs",
         "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.permission-declarations",
-        "shared.runtime.codex.waiting",
         "shared.runtime.codex.child-identity",
         "shared.questions",
         "native.detail.codex.setup-escalation-request",
@@ -2127,21 +2135,15 @@
         "shared.protocol",
         "shared.native-read",
         "native.detail.codex.lost-read-recovery",
-        "native.detail.codex.question-tool-selection",
         "native.detail.codex.work-root-permission-profile",
         "native.detail.codex.sqlite-readonly-recovery",
         "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.verified-record-inputs",
-        "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.permission-declarations",
-        "shared.runtime.codex.waiting",
-        "shared.runtime.codex.child-identity",
-        "shared.questions"
+        "shared.runtime.codex.child-identity"
       ],
       "worker-claude-code": [
         "role.worker",
-        "role.worker.engineering-health",
         "shared.protocol",
+        "shared.protocol.worker-lease",
         "shared.native-read",
         "native.detail.claude-code.hook-registrations",
         "native.detail.claude-code.hook-attribution",
@@ -2152,10 +2154,7 @@
         "native.detail.claude-code.confined-recovery-steps",
         "native.detail.claude-code.question-tool-availability",
         "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.verified-record-inputs",
         "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.permission-declarations",
-        "shared.runtime.claude-code.waiting",
         "shared.runtime.claude-code.child-identity",
         "shared.questions",
         "native.detail.claude-code.setup-permission-prompt",
@@ -2168,28 +2167,20 @@
         "native.detail.claude-code.hook-registrations",
         "native.detail.claude-code.hook-attribution",
         "native.detail.claude-code.hook-event-validation",
-        "native.detail.claude-code.question-tool-availability",
         "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.verified-record-inputs",
-        "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.permission-declarations",
-        "shared.runtime.claude-code.waiting",
-        "shared.runtime.claude-code.child-identity",
-        "shared.questions"
+        "shared.runtime.claude-code.child-identity"
       ],
       "worker-antigravity": [
         "role.worker",
-        "role.worker.engineering-health",
         "shared.protocol",
+        "shared.protocol.worker-lease",
         "shared.native-read",
         "native.detail.antigravity.lazy-mcp-schemas",
         "native.detail.antigravity.question-tool-and-headless-mode",
         "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.verified-record-inputs",
-        "shared.runtime.antigravity.checkout-isolation",
+        "shared.runtime.antigravity.child-checkout-and-shell",
         "shared.runtime.antigravity.brief-sources",
-        "shared.runtime.antigravity.permission-declarations",
-        "shared.runtime.antigravity.waiting",
+        "shared.runtime.antigravity.child-waiting",
         "native.antigravity.setup",
         "native.antigravity.hooks",
         "native.antigravity.results",
@@ -2203,18 +2194,14 @@
         "shared.protocol",
         "shared.native-read",
         "native.detail.antigravity.lazy-mcp-schemas",
-        "native.detail.antigravity.question-tool-and-headless-mode",
         "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.verified-record-inputs",
-        "shared.runtime.antigravity.checkout-isolation",
+        "shared.runtime.antigravity.child-checkout-and-shell",
         "shared.runtime.antigravity.brief-sources",
-        "shared.runtime.antigravity.permission-declarations",
-        "shared.runtime.antigravity.waiting",
+        "shared.runtime.antigravity.child-waiting",
         "native.antigravity.setup",
         "native.antigravity.hooks",
         "native.antigravity.results",
-        "shared.runtime.antigravity.child-identity",
-        "shared.questions"
+        "shared.runtime.antigravity.child-identity"
       ]
     },
     "activity_owners": {

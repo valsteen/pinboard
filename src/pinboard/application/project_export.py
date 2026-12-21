@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Literal, assert_never
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -31,6 +31,13 @@ class ContentEncoding(Enum):
 class ProjectExportProject(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     application: Literal["pinboard"]
     schema_version: Literal[19]
+    created_at: str
+    updated_at: str
+
+
+class ProjectExportProjectV20(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    application: Literal["pinboard"]
+    schema_version: Literal[20]
     created_at: str
     updated_at: str
 
@@ -518,11 +525,11 @@ class ProjectExportBriefReviewBinding(msgspec.Struct, frozen=True, forbid_unknow
     binding_kind: work_models.BriefReviewBindingKind
 
 
-class ProjectExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-project-export/v9"]
-    authority: Literal["sqlite-v19"]
+class _ProjectExport[Schema, Authority, Project](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Schema
+    authority: Authority
     revision: int
-    project: ProjectExportProject
+    project: Project
     work_items: tuple[ProjectExportWorkItem, ...]
     unblockers: tuple[ProjectExportUnblocker, ...]
     released_holds: tuple[ProjectExportReleasedHold, ...]
@@ -546,11 +553,24 @@ class ProjectExport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     off_roadmap_episodes: tuple[initiative_records.OffRoadmapEpisodeRecord, ...]
 
 
+class ProjectExport(
+    _ProjectExport[Literal["pinboard-project-export/v9"], Literal["sqlite-v19"], ProjectExportProject], frozen=True
+):
+    """Frozen v9 portable export schema."""
+
+
+class ProjectExportV10(
+    _ProjectExport[Literal["pinboard-project-export/v10"], Literal["sqlite-v20"], ProjectExportProjectV20], frozen=True
+):
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectExportState:
     """One batch of exported relations without local-only authority state."""
 
     lifecycle: stored_state.LifecycleRecords
+    queue_revision: int
     proposals: stored_state.ProposalRecords
     replacements: stored_state.ReplacementRecords
     artifact_references: tuple[stored_state.ArtifactReference, ...]
@@ -589,7 +609,7 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
     planned_replacements = list(replacements.planned_replacements)
     replacement_dispositions = list(replacements.dispositions)
     for batch in iterator:
-        if batch.lifecycle.project != lifecycle.project:
+        if batch.lifecycle.project != lifecycle.project or batch.queue_revision != first.queue_revision:
             raise ValueError("Project export batches do not share one project revision.")
         work_items.extend(batch.lifecycle.work_items)
         dependencies.extend(batch.lifecycle.dependencies)
@@ -626,6 +646,7 @@ def merge_project_export_batches(batches: Iterable[ProjectExportState]) -> Proje
             brief_derivations=tuple(brief_derivations),
             brief_review_bindings=tuple(brief_review_bindings),
         ),
+        first.queue_revision,
         stored_state.ProposalRecords(tuple(proposal_values), tuple(evidence), tuple(freshness)),
         stored_state.ReplacementRecords(tuple(planned_replacements), tuple(replacement_dispositions)),
         tuple(artifact_references),
@@ -743,7 +764,7 @@ def project_export_from_state(
     artifact_contents: tuple[ProjectExportArtifactContent, ...],
     checkpoint_packages: tuple[ProjectExportCheckpointPackageV3, ...],
     completion_packages: tuple[ProjectExportCompletionReviewPackage, ...],
-) -> ProjectExport:
+) -> ProjectExportV10:
     """Project one already-loaded export selection without outer effects."""
 
     pending_proposals = tuple(value for value in state.proposals.proposals if value.disposition is None)
@@ -760,13 +781,13 @@ def project_export_from_state(
     proposal_freshness = {
         proposal_id: tuple(assumptions) for proposal_id, assumptions in proposal_freshness_groups.items()
     }
-    return ProjectExport(
-        "pinboard-project-export/v9",
-        "sqlite-v19",
+    return ProjectExportV10(
+        "pinboard-project-export/v10",
+        "sqlite-v20",
         state.lifecycle.project.revision,
-        ProjectExportProject(
+        ProjectExportProjectV20(
             state.lifecycle.project.application,
-            state.lifecycle.project.schema_version,
+            20,
             state.lifecycle.project.created_at.isoformat(),
             state.lifecycle.project.updated_at.isoformat(),
         ),
@@ -929,4 +950,5 @@ def project_export_from_state(
         completion_packages,
         tuple(initiative_records.initiative_record(value) for value in state.initiatives),
         tuple(initiative_records.off_roadmap_episode_record(value) for value in state.off_roadmap_episodes),
+        state.queue_revision,
     )

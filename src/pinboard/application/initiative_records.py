@@ -7,7 +7,7 @@ from typing import Annotated
 import msgspec
 
 from pinboard.domain import initiatives as models
-from pinboard.domain.identifiers import HostId, TaskId
+from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
 
 Text = Annotated[str, msgspec.Meta(min_length=1)]
 
@@ -111,3 +111,19 @@ def initiative_record(value: models.Initiative) -> InitiativeRecord:
 
 def off_roadmap_episode_record(value: models.OffRoadmapEpisode) -> OffRoadmapEpisodeRecord:
     return msgspec.convert(value, type=OffRoadmapEpisodeRecord, from_attributes=True)
+
+
+class LiveInitiativeSummary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    initiative_id: models.InitiativeId
+    revision: Annotated[int, msgspec.Meta(ge=1)]
+    title: Text
+    goal: Text
+    success_signal: Text
+    live_member_ids: tuple[WorkItemId, ...]
+
+
+class LiveRoadmap(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    snapshot_revision: Annotated[int, msgspec.Meta(ge=0)]
+    initiatives: tuple[LiveInitiativeSummary, ...]
+    unassigned: tuple[WorkItemId, ...]
+    off_roadmap: tuple[WorkItemId, ...]

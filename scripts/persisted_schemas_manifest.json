@@ -15477,6 +15477,180 @@
         }
       ]
     },
+    "pinboard-live-order-placement-receipt/v1": {
+      "$defs": {
+        "AfterInput": {
+          "additionalProperties": false,
+          "properties": {
+            "anchor": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "target": {
+              "enum": [
+                "after"
+              ]
+            }
+          },
+          "required": [
+            "target",
+            "item_id",
+            "anchor"
+          ],
+          "title": "AfterInput",
+          "type": "object"
+        },
+        "BeforeInput": {
+          "additionalProperties": false,
+          "properties": {
+            "anchor": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "target": {
+              "enum": [
+                "before"
+              ]
+            }
+          },
+          "required": [
+            "target",
+            "item_id",
+            "anchor"
+          ],
+          "title": "BeforeInput",
+          "type": "object"
+        },
+        "BottomInput": {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "target": {
+              "enum": [
+                "bottom"
+              ]
+            }
+          },
+          "required": [
+            "target",
+            "item_id"
+          ],
+          "title": "BottomInput",
+          "type": "object"
+        },
+        "PlaceOrderReceipt": {
+          "additionalProperties": false,
+          "properties": {
+            "placement": {
+              "$ref": "#/$defs/PlaceOrderRequest"
+            },
+            "resulting_order": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-live-order-placement-receipt/v1"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "placement",
+            "resulting_order"
+          ],
+          "title": "PlaceOrderReceipt",
+          "type": "object"
+        },
+        "PlaceOrderRequest": {
+          "additionalProperties": false,
+          "properties": {
+            "moves": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BeforeInput"
+                  },
+                  {
+                    "$ref": "#/$defs/AfterInput"
+                  },
+                  {
+                    "$ref": "#/$defs/TopInput"
+                  },
+                  {
+                    "$ref": "#/$defs/BottomInput"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "after": "#/$defs/AfterInput",
+                    "before": "#/$defs/BeforeInput",
+                    "bottom": "#/$defs/BottomInput",
+                    "top": "#/$defs/TopInput"
+                  },
+                  "propertyName": "target"
+                }
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-live-order-place/v1"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "moves"
+          ],
+          "title": "PlaceOrderRequest",
+          "type": "object"
+        },
+        "TopInput": {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "target": {
+              "enum": [
+                "top"
+              ]
+            }
+          },
+          "required": [
+            "target",
+            "item_id"
+          ],
+          "title": "TopInput",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.domain.ordering.PlaceOrderReceipt"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/PlaceOrderReceipt"
+        }
+      ]
+    },
     "pinboard-live-order/v1": {
       "$defs": {
         "OrderRequest": {
@@ -16395,6 +16569,4111 @@
       "schemas": [
         {
           "$ref": "#/$defs/ReviewRound"
+        }
+      ]
+    },
+    "pinboard-project-export/v10": {
+      "$defs": {
+        "AcceptedCompletionEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_ref_id",
+            "sha256"
+          ],
+          "title": "AcceptedCompletionEvidence",
+          "type": "object"
+        },
+        "AmendmentClass": {
+          "enum": [
+            "comment-or-name",
+            "flaky-or-broken-test",
+            "in-scope-behavioral",
+            "lint-or-tooling",
+            "mechanical-baseline-cleanup",
+            "stale-documentation"
+          ],
+          "title": "AmendmentClass"
+        },
+        "ArchitectureImpact": {
+          "enum": [
+            "acknowledged-limitation",
+            "new-decision",
+            "none"
+          ],
+          "title": "ArchitectureImpact"
+        },
+        "ArtifactKind": {
+          "enum": [
+            "brief",
+            "evidence",
+            "requirements",
+            "result"
+          ],
+          "title": "ArtifactKind"
+        },
+        "AssessmentRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "evaluated_goal": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "evaluated_signal": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "evaluation_context": {
+              "type": "integer"
+            },
+            "initiative_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "judgment": {
+              "$ref": "#/$defs/Judgment"
+            },
+            "provenance": {
+              "$ref": "#/$defs/ProvenanceRecord"
+            },
+            "supporting_links": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "initiative_id",
+            "evaluation_context",
+            "evaluated_goal",
+            "evaluated_signal",
+            "judgment",
+            "supporting_links",
+            "provenance"
+          ],
+          "title": "AssessmentRecord",
+          "type": "object"
+        },
+        "AttemptMembership": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/AttemptRole"
+            },
+            "scope": {
+              "enum": [
+                "attempt"
+              ]
+            }
+          },
+          "required": [
+            "scope",
+            "attempt_id",
+            "role"
+          ],
+          "title": "AttemptMembership",
+          "type": "object"
+        },
+        "AttemptRole": {
+          "enum": [
+            "archive",
+            "source"
+          ],
+          "title": "AttemptRole"
+        },
+        "AttemptState": {
+          "enum": [
+            "active",
+            "blocked",
+            "done",
+            "paused",
+            "review"
+          ],
+          "title": "AttemptState"
+        },
+        "AuthorizationKind": {
+          "enum": [
+            "attempt",
+            "preparation",
+            "project"
+          ],
+          "title": "AuthorizationKind"
+        },
+        "BriefReviewBindingKind": {
+          "enum": [
+            "carried",
+            "direct",
+            "migrated-correction"
+          ],
+          "title": "BriefReviewBindingKind"
+        },
+        "CarryingObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "definition_digest": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "definition_revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "definition_revision",
+            "definition_digest",
+            "obligation_id"
+          ],
+          "title": "CarryingObligationPayload",
+          "type": "object"
+        },
+        "CheckoutPolicy": {
+          "enum": [
+            "coordinator-selected",
+            "isolated",
+            "main"
+          ],
+          "title": "CheckoutPolicy"
+        },
+        "CheckpointAddress": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "checkpoint_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "role": {
+              "$ref": "#/$defs/CheckpointRole"
+            },
+            "scope": {
+              "enum": [
+                "checkpoint"
+              ]
+            }
+          },
+          "required": [
+            "scope",
+            "attempt_id",
+            "checkpoint_id",
+            "role",
+            "revision"
+          ],
+          "title": "CheckpointAddress",
+          "type": "object"
+        },
+        "CheckpointDependencyPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "item": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item",
+            "checkpoint"
+          ],
+          "title": "CheckpointDependencyPayload",
+          "type": "object"
+        },
+        "CheckpointRole": {
+          "enum": [
+            "candidate",
+            "package",
+            "result",
+            "review"
+          ],
+          "title": "CheckpointRole"
+        },
+        "ClarificationProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "clarification"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id"
+          ],
+          "title": "ClarificationProposalRelation",
+          "type": "object"
+        },
+        "ClassifiedOriginWorkItemDefinitionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "checkout_policy": {
+              "$ref": "#/$defs/CheckoutPolicy"
+            },
+            "checkpoints": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "anyOf": [
+                  {
+                    "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointDependencyPayload"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "effect": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hypothesis": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "non_scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "objective": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "obligations": {
+              "items": {
+                "$ref": "#/$defs/OriginObligationPayload"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "route_facts": {
+              "$ref": "#/$defs/RouteFactsPayload"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-item-definition/v5"
+              ]
+            },
+            "scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "unlock": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "title",
+            "objective",
+            "hypothesis",
+            "evidence",
+            "scope",
+            "non_scope",
+            "acceptance_criteria",
+            "dependencies",
+            "effect",
+            "unlock",
+            "checkout_policy",
+            "obligations",
+            "checkpoints",
+            "route_facts"
+          ],
+          "title": "ClassifiedOriginWorkItemDefinitionPayload",
+          "type": "object"
+        },
+        "ClassifiedWorkItemDefinitionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "checkout_policy": {
+              "$ref": "#/$defs/CheckoutPolicy"
+            },
+            "checkpoints": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "anyOf": [
+                  {
+                    "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointDependencyPayload"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "effect": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hypothesis": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "non_scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "objective": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "obligations": {
+              "items": {
+                "$ref": "#/$defs/WorkObligationPayload"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "route_facts": {
+              "$ref": "#/$defs/RouteFactsPayload"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-item-definition/v4"
+              ]
+            },
+            "scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "unlock": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "title",
+            "objective",
+            "hypothesis",
+            "evidence",
+            "scope",
+            "non_scope",
+            "acceptance_criteria",
+            "dependencies",
+            "effect",
+            "unlock",
+            "checkout_policy",
+            "obligations",
+            "checkpoints",
+            "route_facts"
+          ],
+          "title": "ClassifiedWorkItemDefinitionPayload",
+          "type": "object"
+        },
+        "CompletionAddress": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "role": {
+              "$ref": "#/$defs/CompletionRole"
+            },
+            "scope": {
+              "enum": [
+                "completion"
+              ]
+            }
+          },
+          "required": [
+            "scope",
+            "attempt_id",
+            "role",
+            "revision"
+          ],
+          "title": "CompletionAddress",
+          "type": "object"
+        },
+        "CompletionLandingEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "decisions": {
+              "$ref": "#/$defs/LandingDecisionBasis"
+            },
+            "diff_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "difference_review": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AcceptedCompletionEvidence"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "landed_revision": {
+              "pattern": "\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z",
+              "type": "string"
+            },
+            "pre_landing_revision": {
+              "pattern": "\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z",
+              "type": "string"
+            },
+            "target": {
+              "minLength": 1,
+              "pattern": "\\A[^\\r\\n\\x00\u2028\u2029-][^\\r\\n\\x00\u2028\u2029]*\\z",
+              "type": "string"
+            },
+            "target_depths": {
+              "$ref": "#/$defs/LandingTargetDepthsPayload"
+            },
+            "target_revision": {
+              "pattern": "\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "target_revision",
+            "target_depths",
+            "pre_landing_revision",
+            "landed_revision",
+            "diff_sha256",
+            "decisions",
+            "difference_review"
+          ],
+          "title": "CompletionLandingEvidence",
+          "type": "object"
+        },
+        "CompletionRole": {
+          "enum": [
+            "package",
+            "result",
+            "review"
+          ],
+          "title": "CompletionRole"
+        },
+        "ContentEncoding": {
+          "enum": [
+            "base64",
+            "utf-8"
+          ],
+          "title": "ContentEncoding"
+        },
+        "ContinuingWorkAccountingPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "brief_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continue"
+              ]
+            },
+            "obligations": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReviewedObligationPayload"
+                  },
+                  {
+                    "$ref": "#/$defs/DoneObligationPayload"
+                  },
+                  {
+                    "$ref": "#/$defs/MovedObligationPayload"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "done": "#/$defs/DoneObligationPayload",
+                    "moved": "#/$defs/MovedObligationPayload",
+                    "reviewed": "#/$defs/ReviewedObligationPayload"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "type": "array"
+            },
+            "remaining_work": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "required_step_ids": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "steps": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DoneHumanStepPayload"
+                  },
+                  {
+                    "$ref": "#/$defs/MovedHumanStepPayload"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "done": "#/$defs/DoneHumanStepPayload",
+                    "moved": "#/$defs/MovedHumanStepPayload"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "brief_sha256",
+            "remaining_work",
+            "required_step_ids",
+            "steps",
+            "obligations"
+          ],
+          "title": "ContinuingWorkAccountingPayload",
+          "type": "object"
+        },
+        "ContradictionProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "contradiction"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "target_item_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id",
+            "target_item_id"
+          ],
+          "title": "ContradictionProposalRelation",
+          "type": "object"
+        },
+        "DecisionAnswer": {
+          "additionalProperties": false,
+          "properties": {
+            "decision_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "human_decision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "answer"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "decision_id",
+            "human_decision"
+          ],
+          "title": "DecisionAnswer",
+          "type": "object"
+        },
+        "DecisionBatchView": {
+          "additionalProperties": false,
+          "properties": {
+            "actor_host_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "actor_task_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "decisions": {
+              "items": {
+                "$ref": "#/$defs/PauseDecision"
+              },
+              "type": "array"
+            },
+            "pause_history_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "paused_at": {
+              "type": "string"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResolutionView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "pause_history_id",
+            "paused_at",
+            "actor_task_id",
+            "actor_host_id",
+            "reason",
+            "decisions",
+            "resolution"
+          ],
+          "title": "DecisionBatchView",
+          "type": "object"
+        },
+        "DecisionDeferral": {
+          "additionalProperties": false,
+          "properties": {
+            "decision_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "human_decision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "defer"
+              ]
+            },
+            "reopen_condition": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "decision_id",
+            "human_decision",
+            "reopen_condition"
+          ],
+          "title": "DecisionDeferral",
+          "type": "object"
+        },
+        "DecisionRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "initiative_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "provenance": {
+              "$ref": "#/$defs/ProvenanceRecord"
+            },
+            "supporting_links": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "initiative_id",
+            "decision",
+            "supporting_links",
+            "provenance"
+          ],
+          "title": "DecisionRecord",
+          "type": "object"
+        },
+        "DefinitionRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project_references": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rationale": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "success_signal": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "goal",
+            "rationale",
+            "success_signal",
+            "project_references"
+          ],
+          "title": "DefinitionRecord",
+          "type": "object"
+        },
+        "DoneHumanStepPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "done"
+              ]
+            },
+            "step_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "step_id",
+            "evidence"
+          ],
+          "title": "DoneHumanStepPayload",
+          "type": "object"
+        },
+        "DoneObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "done"
+              ]
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "obligation_id",
+            "evidence"
+          ],
+          "title": "DoneObligationPayload",
+          "type": "object"
+        },
+        "DuplicateProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "duplicate"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "target_item_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id",
+            "target_item_id"
+          ],
+          "title": "DuplicateProposalRelation",
+          "type": "object"
+        },
+        "ExternalEffects": {
+          "enum": [
+            "external-service",
+            "merge",
+            "none",
+            "publish"
+          ],
+          "title": "ExternalEffects"
+        },
+        "FinalHumanStepsAccountingPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "brief_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "final-human-steps"
+              ]
+            },
+            "obligations": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReviewedObligationPayload"
+                  },
+                  {
+                    "$ref": "#/$defs/DoneObligationPayload"
+                  },
+                  {
+                    "$ref": "#/$defs/MovedObligationPayload"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "done": "#/$defs/DoneObligationPayload",
+                    "moved": "#/$defs/MovedObligationPayload",
+                    "reviewed": "#/$defs/ReviewedObligationPayload"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "type": "array"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/DoneHumanStepPayload"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "brief_sha256",
+            "steps",
+            "obligations"
+          ],
+          "title": "FinalHumanStepsAccountingPayload",
+          "type": "object"
+        },
+        "FollowUpProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "enum": [
+                "follow-up"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "target_item_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id",
+            "target_item_id",
+            "checkpoint_id"
+          ],
+          "title": "FollowUpProposalRelation",
+          "type": "object"
+        },
+        "HistoricalDefinitionV1": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "effect": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hypothesis": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "non_scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "objective": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-item-definition/v1"
+              ]
+            },
+            "scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "unlock": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "acceptance_criteria",
+            "dependencies",
+            "effect",
+            "evidence",
+            "hypothesis",
+            "non_scope",
+            "objective",
+            "scope",
+            "title",
+            "unlock"
+          ],
+          "title": "HistoricalDefinitionV1",
+          "type": "object"
+        },
+        "HumanDecisionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "human-decision"
+              ]
+            },
+            "question": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "question"
+          ],
+          "title": "HumanDecisionPayload",
+          "type": "object"
+        },
+        "IndependentProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "independent"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id"
+          ],
+          "title": "IndependentProposalRelation",
+          "type": "object"
+        },
+        "InitiativeRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "assessments": {
+              "items": {
+                "$ref": "#/$defs/AssessmentRecord"
+              },
+              "type": "array"
+            },
+            "decisions": {
+              "items": {
+                "$ref": "#/$defs/DecisionRecord"
+              },
+              "type": "array"
+            },
+            "initiative_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "memberships": {
+              "items": {
+                "$ref": "#/$defs/MembershipRecord"
+              },
+              "type": "array"
+            },
+            "revisions": {
+              "items": {
+                "$ref": "#/$defs/RevisionRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "subject_revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "initiative_id",
+            "subject_revision",
+            "revisions",
+            "memberships",
+            "decisions",
+            "assessments"
+          ],
+          "title": "InitiativeRecord",
+          "type": "object"
+        },
+        "ItemsToFinishPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "enum": [
+                "items"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "title": "ItemsToFinishPayload",
+          "type": "object"
+        },
+        "Judgment": {
+          "enum": [
+            "met",
+            "not-met"
+          ],
+          "title": "Judgment"
+        },
+        "LandingApproval": {
+          "additionalProperties": false,
+          "properties": {
+            "amendment_class": {
+              "$ref": "#/$defs/AmendmentClass"
+            },
+            "brief_artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "change": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "history_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "human_decision": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "history_id",
+            "brief_artifact_ref_id",
+            "amendment_class",
+            "change",
+            "human_decision"
+          ],
+          "title": "LandingApproval",
+          "type": "object"
+        },
+        "LandingDecisionBasis": {
+          "additionalProperties": false,
+          "properties": {
+            "approvals": {
+              "items": {
+                "$ref": "#/$defs/LandingApproval"
+              },
+              "type": "array"
+            },
+            "resolutions": {
+              "items": {
+                "$ref": "#/$defs/DecisionBatchView"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "resolutions",
+            "approvals"
+          ],
+          "title": "LandingDecisionBasis",
+          "type": "object"
+        },
+        "LandingTargetDepthsPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "landed": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pre_landing": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pre_landing",
+            "landed"
+          ],
+          "title": "LandingTargetDepthsPayload",
+          "type": "object"
+        },
+        "MembershipRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "added": {
+              "$ref": "#/$defs/ProvenanceRecord"
+            },
+            "episode": {
+              "type": "integer"
+            },
+            "initiative_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "item_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "removed": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProvenanceRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "initiative_id",
+            "item_id",
+            "episode",
+            "added",
+            "removed"
+          ],
+          "title": "MembershipRecord",
+          "type": "object"
+        },
+        "MovedHumanStepPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "moved"
+              ]
+            },
+            "receiver": {
+              "$ref": "#/$defs/CarryingObligationPayload"
+            },
+            "step_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "step_id",
+            "receiver"
+          ],
+          "title": "MovedHumanStepPayload",
+          "type": "object"
+        },
+        "MovedObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "moved"
+              ]
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "receiver": {
+              "$ref": "#/$defs/CarryingObligationPayload"
+            }
+          },
+          "required": [
+            "kind",
+            "obligation_id",
+            "receiver"
+          ],
+          "title": "MovedObligationPayload",
+          "type": "object"
+        },
+        "ObligationDeferralPolicy": {
+          "enum": [
+            "allowed",
+            "forbidden"
+          ],
+          "title": "ObligationDeferralPolicy"
+        },
+        "ObligationOriginPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "definition_revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "definition_revision",
+            "obligation_id"
+          ],
+          "title": "ObligationOriginPayload",
+          "type": "object"
+        },
+        "OffRoadmapEpisodeRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "closed": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProvenanceRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "episode": {
+              "type": "integer"
+            },
+            "item_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "opened": {
+              "$ref": "#/$defs/ProvenanceRecord"
+            }
+          },
+          "required": [
+            "item_id",
+            "episode",
+            "opened",
+            "closed"
+          ],
+          "title": "OffRoadmapEpisodeRecord",
+          "type": "object"
+        },
+        "OriginObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_policy": {
+              "$ref": "#/$defs/ObligationDeferralPolicy"
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObligationOriginPayload"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "statement": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "obligation_id",
+            "statement",
+            "deferral_policy",
+            "origin"
+          ],
+          "title": "OriginObligationPayload",
+          "type": "object"
+        },
+        "OriginWorkItemDefinitionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "checkout_policy": {
+              "$ref": "#/$defs/CheckoutPolicy"
+            },
+            "checkpoints": {
+              "default": [],
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "anyOf": [
+                  {
+                    "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointDependencyPayload"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "effect": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hypothesis": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "non_scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "objective": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "obligations": {
+              "items": {
+                "$ref": "#/$defs/OriginObligationPayload"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-item-definition/v3"
+              ]
+            },
+            "scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "unlock": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "title",
+            "objective",
+            "hypothesis",
+            "evidence",
+            "scope",
+            "non_scope",
+            "acceptance_criteria",
+            "dependencies",
+            "effect",
+            "unlock",
+            "checkout_policy",
+            "obligations"
+          ],
+          "title": "OriginWorkItemDefinitionPayload",
+          "type": "object"
+        },
+        "OutsideConditionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "condition": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "outside-condition"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "condition"
+          ],
+          "title": "OutsideConditionPayload",
+          "type": "object"
+        },
+        "PauseDecision": {
+          "additionalProperties": false,
+          "properties": {
+            "decision_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "deferral_cost": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "question": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "recommendation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "unblocks": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision_id",
+            "question",
+            "options",
+            "recommendation",
+            "unblocks",
+            "deferral_cost"
+          ],
+          "title": "PauseDecision",
+          "type": "object"
+        },
+        "PlannedReplacementProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "affected_item_id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "planned-replacement"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "replacement_cost": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id",
+            "affected_item_id",
+            "replacement_cost"
+          ],
+          "title": "PlannedReplacementProposalRelation",
+          "type": "object"
+        },
+        "PlannedReplacementStatus": {
+          "enum": [
+            "current",
+            "withdrawn"
+          ],
+          "title": "PlannedReplacementStatus"
+        },
+        "PrerequisiteProposalRelation": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "prerequisite"
+              ]
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "target_item_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal_id",
+            "target_item_id"
+          ],
+          "title": "PrerequisiteProposalRelation",
+          "type": "object"
+        },
+        "ProjectExportAcceptedBriefCompletionIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "content_sha256": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "brief"
+              ]
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "role": {
+              "enum": [
+                "accepted-brief"
+              ]
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "kind",
+            "key",
+            "revision",
+            "selector",
+            "content_sha256",
+            "size_bytes"
+          ],
+          "title": "ProjectExportAcceptedBriefCompletionIdentity",
+          "type": "object"
+        },
+        "ProjectExportAcceptedScope": {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision",
+            "digest"
+          ],
+          "title": "ProjectExportAcceptedScope",
+          "type": "object"
+        },
+        "ProjectExportAmendment": {
+          "additionalProperties": false,
+          "properties": {
+            "amendment_class": {
+              "$ref": "#/$defs/AmendmentClass"
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "brief_artifact_ref_id": {
+              "type": "integer"
+            },
+            "change": {
+              "type": "string"
+            },
+            "cleared_candidate": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cleared_snapshot_artifact_ref_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProjectExportMigratedAmendmentEnd"
+                    },
+                    {
+                      "$ref": "#/$defs/ProjectExportSupersededAmendment"
+                    }
+                  ],
+                  "discriminator": {
+                    "mapping": {
+                      "historical-at-v15-migration": "#/$defs/ProjectExportMigratedAmendmentEnd",
+                      "superseded": "#/$defs/ProjectExportSupersededAmendment"
+                    },
+                    "propertyName": "kind"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "human_decision": {
+              "type": "string"
+            },
+            "prior_attempt_revision": {
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "review_base": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectExportReviewBase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "history_id",
+            "attempt_id",
+            "prior_attempt_revision",
+            "recorded_at",
+            "amendment_class",
+            "change",
+            "reason",
+            "human_decision",
+            "brief_artifact_ref_id",
+            "cleared_candidate",
+            "cleared_snapshot_artifact_ref_id",
+            "review_base",
+            "end"
+          ],
+          "title": "ProjectExportAmendment",
+          "type": "object"
+        },
+        "ProjectExportArtifactContent": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "type": "integer"
+            },
+            "content": {
+              "type": "string"
+            },
+            "encoding": {
+              "$ref": "#/$defs/ContentEncoding"
+            }
+          },
+          "required": [
+            "artifact_ref_id",
+            "encoding",
+            "content"
+          ],
+          "title": "ProjectExportArtifactContent",
+          "type": "object"
+        },
+        "ProjectExportArtifactReference": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_revision": {
+              "type": "integer"
+            },
+            "artifact_ref_id": {
+              "type": "integer"
+            },
+            "content_sha256": {
+              "type": "string"
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "filename": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ArtifactKind"
+            },
+            "logical_name": {
+              "type": "string"
+            },
+            "media_type": {
+              "type": "string"
+            },
+            "owners": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AttemptMembership"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointAddress"
+                  },
+                  {
+                    "$ref": "#/$defs/CompletionAddress"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "attempt": "#/$defs/AttemptMembership",
+                    "checkpoint": "#/$defs/CheckpointAddress",
+                    "completion": "#/$defs/CompletionAddress"
+                  },
+                  "propertyName": "scope"
+                }
+              },
+              "type": "array"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "artifact_ref_id",
+            "logical_name",
+            "revision",
+            "kind",
+            "selector",
+            "filename",
+            "media_type",
+            "content_sha256",
+            "size_bytes",
+            "accepted_revision",
+            "created_at",
+            "owners"
+          ],
+          "title": "ProjectExportArtifactReference",
+          "type": "object"
+        },
+        "ProjectExportAttempt": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_scope_digest": {
+              "type": "string"
+            },
+            "accepted_scope_revision": {
+              "type": "integer"
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "base_revision": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "brief_artifact_ref_id": {
+              "type": "integer"
+            },
+            "candidate_recorded_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "candidate_revision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "provenance": {
+              "type": "string"
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "result_artifact_ref_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "$ref": "#/$defs/AttemptState"
+            },
+            "subject_revision": {
+              "type": "integer"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attempt_id",
+            "item_id",
+            "state",
+            "branch",
+            "base_revision",
+            "provenance",
+            "brief_artifact_ref_id",
+            "result_artifact_ref_id",
+            "candidate_revision",
+            "candidate_recorded_at",
+            "accepted_scope_revision",
+            "accepted_scope_digest",
+            "subject_revision",
+            "recorded_at",
+            "updated_at"
+          ],
+          "title": "ProjectExportAttempt",
+          "type": "object"
+        },
+        "ProjectExportBriefDerivation": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "type": "string"
+            },
+            "brief_artifact_ref_id": {
+              "type": "integer"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "parent_brief_artifact_ref_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "brief_artifact_ref_id",
+            "parent_brief_artifact_ref_id",
+            "attempt_id",
+            "history_id"
+          ],
+          "title": "ProjectExportBriefDerivation",
+          "type": "object"
+        },
+        "ProjectExportBriefReviewBinding": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "type": "string"
+            },
+            "binding_kind": {
+              "$ref": "#/$defs/BriefReviewBindingKind"
+            },
+            "brief_artifact_ref_id": {
+              "type": "integer"
+            },
+            "review_artifact_ref_id": {
+              "type": "integer"
+            },
+            "reviewed_brief_artifact_ref_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "brief_artifact_ref_id",
+            "attempt_id",
+            "review_artifact_ref_id",
+            "reviewed_brief_artifact_ref_id",
+            "binding_kind"
+          ],
+          "title": "ProjectExportBriefReviewBinding",
+          "type": "object"
+        },
+        "ProjectExportCheckpointIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "sha256"
+          ],
+          "title": "ProjectExportCheckpointIdentity",
+          "type": "object"
+        },
+        "ProjectExportCheckpointPackageCompletionIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "content_sha256": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "evidence"
+              ]
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "role": {
+              "enum": [
+                "checkpoint-review-package"
+              ]
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "kind",
+            "key",
+            "revision",
+            "selector",
+            "content_sha256",
+            "size_bytes"
+          ],
+          "title": "ProjectExportCheckpointPackageCompletionIdentity",
+          "type": "object"
+        },
+        "ProjectExportCheckpointPackageV3": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_evidence": {
+              "type": "string"
+            },
+            "accepted_brief": {
+              "$ref": "#/$defs/ProjectExportPortableArtifactIdentity"
+            },
+            "accepted_scope": {
+              "$ref": "#/$defs/ProjectExportAcceptedScope"
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "candidate": {
+              "type": "string"
+            },
+            "candidate_snapshot": {
+              "$ref": "#/$defs/ProjectExportPortableArtifactIdentity"
+            },
+            "checkpoint": {
+              "$ref": "#/$defs/ProjectExportCheckpointIdentity"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "implementation_review": {
+              "$ref": "#/$defs/ProjectExportPortableArtifactIdentity"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "package_artifact_ref_id": {
+              "type": "integer"
+            },
+            "result": {
+              "$ref": "#/$defs/ProjectExportPortableArtifactIdentity"
+            },
+            "review_basis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectExportLocalReviewBasis"
+                },
+                {
+                  "$ref": "#/$defs/ProjectExportCrossBoundaryReviewBasis"
+                },
+                {
+                  "$ref": "#/$defs/SmallWorkReviewBasis"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "cross-boundary": "#/$defs/ProjectExportCrossBoundaryReviewBasis",
+                  "local": "#/$defs/ProjectExportLocalReviewBasis",
+                  "small": "#/$defs/SmallWorkReviewBasis"
+                },
+                "propertyName": "boundary"
+              }
+            },
+            "schema": {
+              "enum": [
+                "pinboard-checkpoint-review-package/v3"
+              ]
+            },
+            "verdict": {
+              "enum": [
+                "ready"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "history_id",
+            "package_artifact_ref_id",
+            "attempt_id",
+            "item_id",
+            "candidate",
+            "acceptance_evidence",
+            "accepted_scope",
+            "checkpoint",
+            "candidate_snapshot",
+            "accepted_brief",
+            "result",
+            "implementation_review",
+            "verdict",
+            "review_basis"
+          ],
+          "title": "ProjectExportCheckpointPackageV3",
+          "type": "object"
+        },
+        "ProjectExportCompletionCheckpointCoverage": {
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "string"
+            },
+            "checkpoint": {
+              "$ref": "#/$defs/ProjectExportCheckpointIdentity"
+            },
+            "disposition": {
+              "enum": [
+                "reused",
+                "revalidated"
+              ]
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "package": {
+              "$ref": "#/$defs/ProjectExportCheckpointPackageCompletionIdentity"
+            }
+          },
+          "required": [
+            "history_id",
+            "checkpoint",
+            "candidate",
+            "package",
+            "disposition",
+            "evidence"
+          ],
+          "title": "ProjectExportCompletionCheckpointCoverage",
+          "type": "object"
+        },
+        "ProjectExportCompletionReviewPackageV1": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_brief": {
+              "$ref": "#/$defs/ProjectExportAcceptedBriefCompletionIdentity"
+            },
+            "accepted_scope": {
+              "$ref": "#/$defs/ProjectExportAcceptedScope"
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "candidate": {
+              "type": "string"
+            },
+            "checkpoint_coverage": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportCompletionCheckpointCoverage"
+              },
+              "type": "array"
+            },
+            "final_review": {
+              "$ref": "#/$defs/ProjectExportFinalReviewCompletionIdentity"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "outcome_evidence": {
+              "type": "string"
+            },
+            "package_artifact_ref_id": {
+              "type": "integer"
+            },
+            "reviewer_task_id": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-completion-review-package/v1"
+              ]
+            },
+            "terminal_result": {
+              "$ref": "#/$defs/ProjectExportTerminalResultCompletionIdentity"
+            }
+          },
+          "required": [
+            "schema",
+            "history_id",
+            "package_artifact_ref_id",
+            "attempt_id",
+            "item_id",
+            "candidate",
+            "outcome_evidence",
+            "reviewer_task_id",
+            "accepted_scope",
+            "accepted_brief",
+            "checkpoint_coverage",
+            "terminal_result",
+            "final_review"
+          ],
+          "title": "ProjectExportCompletionReviewPackageV1",
+          "type": "object"
+        },
+        "ProjectExportCompletionReviewPackageV2": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_brief": {
+              "$ref": "#/$defs/ProjectExportAcceptedBriefCompletionIdentity"
+            },
+            "accepted_scope": {
+              "$ref": "#/$defs/ProjectExportAcceptedScope"
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "candidate": {
+              "type": "string"
+            },
+            "checkpoint_coverage": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportCompletionCheckpointCoverage"
+              },
+              "type": "array"
+            },
+            "final_review": {
+              "$ref": "#/$defs/ProjectExportFinalReviewCompletionIdentity"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "outcome_evidence": {
+              "type": "string"
+            },
+            "package_artifact_ref_id": {
+              "type": "integer"
+            },
+            "reviewer_task_id": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-completion-review-package/v2"
+              ]
+            },
+            "terminal_result": {
+              "$ref": "#/$defs/ProjectExportTerminalResultCompletionIdentity"
+            }
+          },
+          "required": [
+            "schema",
+            "history_id",
+            "package_artifact_ref_id",
+            "attempt_id",
+            "item_id",
+            "candidate",
+            "outcome_evidence",
+            "reviewer_task_id",
+            "accepted_scope",
+            "accepted_brief",
+            "checkpoint_coverage",
+            "terminal_result",
+            "final_review"
+          ],
+          "title": "ProjectExportCompletionReviewPackageV2",
+          "type": "object"
+        },
+        "ProjectExportCompletionReviewPackageV3": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_brief": {
+              "$ref": "#/$defs/ProjectExportAcceptedBriefCompletionIdentity"
+            },
+            "accepted_scope": {
+              "$ref": "#/$defs/ProjectExportAcceptedScope"
+            },
+            "accounting": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/FinalHumanStepsAccountingPayload"
+                    },
+                    {
+                      "$ref": "#/$defs/ContinuingWorkAccountingPayload"
+                    }
+                  ],
+                  "discriminator": {
+                    "mapping": {
+                      "continue": "#/$defs/ContinuingWorkAccountingPayload",
+                      "final-human-steps": "#/$defs/FinalHumanStepsAccountingPayload"
+                    },
+                    "propertyName": "kind"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "candidate": {
+              "type": "string"
+            },
+            "checkpoint_coverage": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportCompletionCheckpointCoverage"
+              },
+              "type": "array"
+            },
+            "continued_acceptance_history_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "landing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CompletionLandingEvidence"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome_evidence": {
+              "type": "string"
+            },
+            "package_artifact_ref_id": {
+              "type": "integer"
+            },
+            "ready_review": {
+              "$ref": "#/$defs/AcceptedCompletionEvidence"
+            },
+            "reviewer_task_id": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-completion-review-package/v3"
+              ]
+            },
+            "snapshot": {
+              "$ref": "#/$defs/AcceptedCompletionEvidence"
+            }
+          },
+          "required": [
+            "schema",
+            "history_id",
+            "package_artifact_ref_id",
+            "attempt_id",
+            "item_id",
+            "candidate",
+            "outcome_evidence",
+            "reviewer_task_id",
+            "accepted_scope",
+            "accepted_brief",
+            "checkpoint_coverage",
+            "snapshot",
+            "ready_review",
+            "continued_acceptance_history_id",
+            "accounting",
+            "landing"
+          ],
+          "title": "ProjectExportCompletionReviewPackageV3",
+          "type": "object"
+        },
+        "ProjectExportCompletionReviewPackageV4": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_brief": {
+              "$ref": "#/$defs/ProjectExportAcceptedBriefCompletionIdentity"
+            },
+            "accepted_scope": {
+              "$ref": "#/$defs/ProjectExportAcceptedScope"
+            },
+            "accounting": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/FinalHumanStepsAccountingPayload"
+                    },
+                    {
+                      "$ref": "#/$defs/ContinuingWorkAccountingPayload"
+                    }
+                  ],
+                  "discriminator": {
+                    "mapping": {
+                      "continue": "#/$defs/ContinuingWorkAccountingPayload",
+                      "final-human-steps": "#/$defs/FinalHumanStepsAccountingPayload"
+                    },
+                    "propertyName": "kind"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attempt_id": {
+              "type": "string"
+            },
+            "candidate": {
+              "type": "string"
+            },
+            "checkpoint_coverage": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportCompletionCheckpointCoverage"
+              },
+              "type": "array"
+            },
+            "continued_acceptance_history_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "landing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CompletionLandingEvidence"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome_evidence": {
+              "type": "string"
+            },
+            "package_artifact_ref_id": {
+              "type": "integer"
+            },
+            "ready_review": {
+              "$ref": "#/$defs/AcceptedCompletionEvidence"
+            },
+            "reviewer_task_id": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-completion-review-package/v4"
+              ]
+            },
+            "snapshot": {
+              "$ref": "#/$defs/AcceptedCompletionEvidence"
+            }
+          },
+          "required": [
+            "schema",
+            "history_id",
+            "package_artifact_ref_id",
+            "attempt_id",
+            "item_id",
+            "candidate",
+            "outcome_evidence",
+            "reviewer_task_id",
+            "accepted_scope",
+            "accepted_brief",
+            "checkpoint_coverage",
+            "snapshot",
+            "ready_review",
+            "continued_acceptance_history_id",
+            "accounting",
+            "landing"
+          ],
+          "title": "ProjectExportCompletionReviewPackageV4",
+          "type": "object"
+        },
+        "ProjectExportCrossBoundaryReviewBasis": {
+          "additionalProperties": false,
+          "properties": {
+            "boundary": {
+              "enum": [
+                "cross-boundary"
+              ]
+            },
+            "brief_review": {
+              "$ref": "#/$defs/ProjectExportPortableArtifactIdentity"
+            },
+            "checkpoint_sha256": {
+              "type": "string"
+            },
+            "reviewed_authority_set_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "boundary",
+            "brief_review",
+            "checkpoint_sha256",
+            "reviewed_authority_set_sha256"
+          ],
+          "title": "ProjectExportCrossBoundaryReviewBasis",
+          "type": "object"
+        },
+        "ProjectExportDefinitionRevision": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_at": {
+              "type": "string"
+            },
+            "accepted_project_revision": {
+              "type": "integer"
+            },
+            "after_digest": {
+              "type": "string"
+            },
+            "before_digest": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "definition": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/WorkItemDefinitionPayload"
+                    },
+                    {
+                      "$ref": "#/$defs/OriginWorkItemDefinitionPayload"
+                    },
+                    {
+                      "$ref": "#/$defs/ClassifiedWorkItemDefinitionPayload"
+                    },
+                    {
+                      "$ref": "#/$defs/ClassifiedOriginWorkItemDefinitionPayload"
+                    }
+                  ],
+                  "discriminator": {
+                    "mapping": {
+                      "pinboard-work-item-definition/v2": "#/$defs/WorkItemDefinitionPayload",
+                      "pinboard-work-item-definition/v3": "#/$defs/OriginWorkItemDefinitionPayload",
+                      "pinboard-work-item-definition/v4": "#/$defs/ClassifiedWorkItemDefinitionPayload",
+                      "pinboard-work-item-definition/v5": "#/$defs/ClassifiedOriginWorkItemDefinitionPayload"
+                    },
+                    "propertyName": "schema"
+                  }
+                },
+                {
+                  "$ref": "#/$defs/HistoricalDefinitionV1"
+                }
+              ]
+            },
+            "digest": {
+              "type": "string"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "source_task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "revision",
+            "digest",
+            "definition",
+            "reason",
+            "source_task_id",
+            "before_digest",
+            "after_digest",
+            "accepted_project_revision",
+            "accepted_at"
+          ],
+          "title": "ProjectExportDefinitionRevision",
+          "type": "object"
+        },
+        "ProjectExportDependency": {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dependency_id": {
+              "type": "string"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "position": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "item_id",
+            "dependency_id",
+            "position",
+            "checkpoint_id"
+          ],
+          "title": "ProjectExportDependency",
+          "type": "object"
+        },
+        "ProjectExportFinalReviewCompletionIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "content_sha256": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "evidence"
+              ]
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "role": {
+              "enum": [
+                "final-review"
+              ]
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "kind",
+            "key",
+            "revision",
+            "selector",
+            "content_sha256",
+            "size_bytes"
+          ],
+          "title": "ProjectExportFinalReviewCompletionIdentity",
+          "type": "object"
+        },
+        "ProjectExportItemArtifactLink": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "position": {
+              "type": "integer"
+            },
+            "role": {
+              "$ref": "#/$defs/ArtifactKind"
+            }
+          },
+          "required": [
+            "item_id",
+            "artifact_ref_id",
+            "role",
+            "position"
+          ],
+          "title": "ProjectExportItemArtifactLink",
+          "type": "object"
+        },
+        "ProjectExportLocalReviewBasis": {
+          "additionalProperties": false,
+          "properties": {
+            "boundary": {
+              "enum": [
+                "local"
+              ]
+            }
+          },
+          "required": [
+            "boundary"
+          ],
+          "title": "ProjectExportLocalReviewBasis",
+          "type": "object"
+        },
+        "ProjectExportMigratedAmendmentEnd": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "historical-at-v15-migration"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "ProjectExportMigratedAmendmentEnd",
+          "type": "object"
+        },
+        "ProjectExportPlannedReplacement": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_project_revision": {
+              "type": "integer"
+            },
+            "affected_item_id": {
+              "type": "string"
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "recorded_by": {
+              "type": "string"
+            },
+            "relation_revision": {
+              "type": "integer"
+            },
+            "replacement_cost": {
+              "type": "string"
+            },
+            "replacement_item_id": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/PlannedReplacementStatus"
+            }
+          },
+          "required": [
+            "affected_item_id",
+            "relation_revision",
+            "replacement_item_id",
+            "replacement_cost",
+            "status",
+            "recorded_by",
+            "recorded_at",
+            "accepted_project_revision"
+          ],
+          "title": "ProjectExportPlannedReplacement",
+          "type": "object"
+        },
+        "ProjectExportPortableArtifactIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "content_sha256": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "brief",
+                "evidence",
+                "result"
+              ]
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "role": {
+              "enum": [
+                "accepted-brief",
+                "brief-review",
+                "candidate",
+                "implementation-review",
+                "result"
+              ]
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "kind",
+            "key",
+            "revision",
+            "selector",
+            "content_sha256",
+            "size_bytes"
+          ],
+          "title": "ProjectExportPortableArtifactIdentity",
+          "type": "object"
+        },
+        "ProjectExportProjectV20": {
+          "additionalProperties": false,
+          "properties": {
+            "application": {
+              "enum": [
+                "pinboard"
+              ]
+            },
+            "created_at": {
+              "type": "string"
+            },
+            "schema_version": {
+              "enum": [
+                20
+              ]
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "application",
+            "schema_version",
+            "created_at",
+            "updated_at"
+          ],
+          "title": "ProjectExportProjectV20",
+          "type": "object"
+        },
+        "ProjectExportProposal": {
+          "additionalProperties": false,
+          "properties": {
+            "created_at": {
+              "type": "string"
+            },
+            "effect": {
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "freshness": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "proposal_id": {
+              "type": "string"
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "source_task_id": {
+              "type": "string"
+            },
+            "subject_revision": {
+              "type": "integer"
+            },
+            "trigger": {
+              "type": "string"
+            },
+            "unlock": {
+              "type": "string"
+            },
+            "urgency_evidence": {
+              "type": "string"
+            },
+            "user_label": {
+              "type": "string"
+            },
+            "why_it_matters": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "proposal_id",
+            "created_at",
+            "recorded_at",
+            "source_task_id",
+            "user_label",
+            "trigger",
+            "why_it_matters",
+            "effect",
+            "unlock",
+            "urgency_evidence",
+            "subject_revision",
+            "evidence",
+            "freshness"
+          ],
+          "title": "ProjectExportProposal",
+          "type": "object"
+        },
+        "ProjectExportReleasedHold": {
+          "additionalProperties": false,
+          "properties": {
+            "history_id": {
+              "type": "integer"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "previous_state": {
+              "$ref": "#/$defs/StoredWorkItemState"
+            },
+            "previous_subject_revision": {
+              "type": "integer"
+            },
+            "unblocker": {
+              "$ref": "#/$defs/ItemsToFinishPayload"
+            }
+          },
+          "required": [
+            "history_id",
+            "item_id",
+            "previous_state",
+            "previous_subject_revision",
+            "unblocker"
+          ],
+          "title": "ProjectExportReleasedHold",
+          "type": "object"
+        },
+        "ProjectExportReplacementDisposition": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_cost": {
+              "type": "string"
+            },
+            "accepted_project_revision": {
+              "type": "integer"
+            },
+            "affected_item_id": {
+              "type": "string"
+            },
+            "rationale": {
+              "type": "string"
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "recorded_by": {
+              "type": "string"
+            },
+            "relation_revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "affected_item_id",
+            "relation_revision",
+            "rationale",
+            "accepted_cost",
+            "recorded_by",
+            "recorded_at",
+            "accepted_project_revision"
+          ],
+          "title": "ProjectExportReplacementDisposition",
+          "type": "object"
+        },
+        "ProjectExportReviewBase": {
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "string"
+            },
+            "ready_review_artifact_ref_id": {
+              "type": "integer"
+            },
+            "snapshot_artifact_ref_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "candidate",
+            "snapshot_artifact_ref_id",
+            "ready_review_artifact_ref_id"
+          ],
+          "title": "ProjectExportReviewBase",
+          "type": "object"
+        },
+        "ProjectExportSupersededAmendment": {
+          "additionalProperties": false,
+          "properties": {
+            "history_id": {
+              "type": "integer"
+            },
+            "human_decision": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "superseded"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "history_id",
+            "human_decision"
+          ],
+          "title": "ProjectExportSupersededAmendment",
+          "type": "object"
+        },
+        "ProjectExportTerminalResultCompletionIdentity": {
+          "additionalProperties": false,
+          "properties": {
+            "content_sha256": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "result"
+              ]
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "role": {
+              "enum": [
+                "terminal-result"
+              ]
+            },
+            "selector": {
+              "type": "string"
+            },
+            "size_bytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "role",
+            "kind",
+            "key",
+            "revision",
+            "selector",
+            "content_sha256",
+            "size_bytes"
+          ],
+          "title": "ProjectExportTerminalResultCompletionIdentity",
+          "type": "object"
+        },
+        "ProjectExportTransition": {
+          "additionalProperties": false,
+          "properties": {
+            "action_id": {
+              "type": "string"
+            },
+            "action_kind": {
+              "type": "string"
+            },
+            "actor_host_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "actor_task_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "artifact_ref_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "authorization": {
+              "$ref": "#/$defs/AuthorizationKind"
+            },
+            "committed_at": {
+              "type": "string"
+            },
+            "history_id": {
+              "type": "integer"
+            },
+            "input": {},
+            "input_schema": {
+              "type": "string"
+            },
+            "outcome": {},
+            "outcome_schema": {
+              "type": "string"
+            },
+            "project_revision": {
+              "type": "integer"
+            },
+            "subject_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "history_id",
+            "project_revision",
+            "action_id",
+            "action_kind",
+            "subject_id",
+            "artifact_ref_id",
+            "authorization",
+            "actor_task_id",
+            "actor_host_id",
+            "input_schema",
+            "input",
+            "outcome_schema",
+            "outcome",
+            "committed_at"
+          ],
+          "title": "ProjectExportTransition",
+          "type": "object"
+        },
+        "ProjectExportUnblocker": {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "unblocker": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemsToFinishPayload"
+                },
+                {
+                  "$ref": "#/$defs/HumanDecisionPayload"
+                },
+                {
+                  "$ref": "#/$defs/OutsideConditionPayload"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "human-decision": "#/$defs/HumanDecisionPayload",
+                  "items": "#/$defs/ItemsToFinishPayload",
+                  "outside-condition": "#/$defs/OutsideConditionPayload"
+                },
+                "propertyName": "kind"
+              }
+            }
+          },
+          "required": [
+            "item_id",
+            "unblocker"
+          ],
+          "title": "ProjectExportUnblocker",
+          "type": "object"
+        },
+        "ProjectExportV10": {
+          "additionalProperties": false,
+          "properties": {
+            "amendments": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportAmendment"
+              },
+              "type": "array"
+            },
+            "artifact_contents": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportArtifactContent"
+              },
+              "type": "array"
+            },
+            "artifact_references": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportArtifactReference"
+              },
+              "type": "array"
+            },
+            "attempts": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportAttempt"
+              },
+              "type": "array"
+            },
+            "authority": {
+              "enum": [
+                "sqlite-v20"
+              ]
+            },
+            "brief_derivations": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportBriefDerivation"
+              },
+              "type": "array"
+            },
+            "brief_review_bindings": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportBriefReviewBinding"
+              },
+              "type": "array"
+            },
+            "checkpoint_packages": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportCheckpointPackageV3"
+              },
+              "type": "array"
+            },
+            "completion_packages": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProjectExportCompletionReviewPackageV1"
+                  },
+                  {
+                    "$ref": "#/$defs/ProjectExportCompletionReviewPackageV2"
+                  },
+                  {
+                    "$ref": "#/$defs/ProjectExportCompletionReviewPackageV3"
+                  },
+                  {
+                    "$ref": "#/$defs/ProjectExportCompletionReviewPackageV4"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "pinboard-completion-review-package/v1": "#/$defs/ProjectExportCompletionReviewPackageV1",
+                    "pinboard-completion-review-package/v2": "#/$defs/ProjectExportCompletionReviewPackageV2",
+                    "pinboard-completion-review-package/v3": "#/$defs/ProjectExportCompletionReviewPackageV3",
+                    "pinboard-completion-review-package/v4": "#/$defs/ProjectExportCompletionReviewPackageV4"
+                  },
+                  "propertyName": "schema"
+                }
+              },
+              "type": "array"
+            },
+            "definition_revisions": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportDefinitionRevision"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportDependency"
+              },
+              "type": "array"
+            },
+            "initiatives": {
+              "items": {
+                "$ref": "#/$defs/InitiativeRecord"
+              },
+              "type": "array"
+            },
+            "item_artifact_links": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportItemArtifactLink"
+              },
+              "type": "array"
+            },
+            "off_roadmap_episodes": {
+              "items": {
+                "$ref": "#/$defs/OffRoadmapEpisodeRecord"
+              },
+              "type": "array"
+            },
+            "planned_replacements": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportPlannedReplacement"
+              },
+              "type": "array"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectExportProjectV20"
+            },
+            "proposal_relations": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/IndependentProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/PrerequisiteProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/FollowUpProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/DuplicateProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/ContradictionProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/ClarificationProposalRelation"
+                  },
+                  {
+                    "$ref": "#/$defs/PlannedReplacementProposalRelation"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "clarification": "#/$defs/ClarificationProposalRelation",
+                    "contradiction": "#/$defs/ContradictionProposalRelation",
+                    "duplicate": "#/$defs/DuplicateProposalRelation",
+                    "follow-up": "#/$defs/FollowUpProposalRelation",
+                    "independent": "#/$defs/IndependentProposalRelation",
+                    "planned-replacement": "#/$defs/PlannedReplacementProposalRelation",
+                    "prerequisite": "#/$defs/PrerequisiteProposalRelation"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "type": "array"
+            },
+            "proposals": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportProposal"
+              },
+              "type": "array"
+            },
+            "queue_revision": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "released_holds": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportReleasedHold"
+              },
+              "type": "array"
+            },
+            "replacement_dispositions": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportReplacementDisposition"
+              },
+              "type": "array"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-project-export/v10"
+              ]
+            },
+            "transitions": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportTransition"
+              },
+              "type": "array"
+            },
+            "unblockers": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportUnblocker"
+              },
+              "type": "array"
+            },
+            "work_items": {
+              "items": {
+                "$ref": "#/$defs/ProjectExportWorkItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schema",
+            "authority",
+            "revision",
+            "project",
+            "work_items",
+            "unblockers",
+            "released_holds",
+            "definition_revisions",
+            "dependencies",
+            "attempts",
+            "amendments",
+            "brief_derivations",
+            "brief_review_bindings",
+            "proposals",
+            "proposal_relations",
+            "planned_replacements",
+            "replacement_dispositions",
+            "transitions",
+            "item_artifact_links",
+            "artifact_references",
+            "artifact_contents",
+            "checkpoint_packages",
+            "completion_packages",
+            "initiatives",
+            "off_roadmap_episodes",
+            "queue_revision"
+          ],
+          "title": "ProjectExportV10",
+          "type": "object"
+        },
+        "ProjectExportWorkItem": {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "next_action": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "notes": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome_evidence": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "queue_position": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "recorded_at": {
+              "type": "string"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "$ref": "#/$defs/StoredWorkItemState"
+            },
+            "subject_revision": {
+              "type": "integer"
+            },
+            "timing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timing"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "state",
+            "timing",
+            "source",
+            "outcome_evidence",
+            "next_action",
+            "notes",
+            "subject_revision",
+            "recorded_at",
+            "updated_at",
+            "queue_position"
+          ],
+          "title": "ProjectExportWorkItem",
+          "type": "object"
+        },
+        "ProvenanceRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "committed_at": {
+              "type": "string"
+            },
+            "host_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project_revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "reason": {
+              "$ref": "#/$defs/ReasonRecord"
+            },
+            "task_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "task_id",
+            "host_id",
+            "committed_at",
+            "project_revision"
+          ],
+          "title": "ProvenanceRecord",
+          "type": "object"
+        },
+        "ReasonRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "date": {
+              "format": "date",
+              "type": "string"
+            },
+            "human": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "human",
+            "date",
+            "reason"
+          ],
+          "title": "ReasonRecord",
+          "type": "object"
+        },
+        "ResolutionView": {
+          "additionalProperties": false,
+          "properties": {
+            "actor_host_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "actor_task_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolutions": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DecisionAnswer"
+                  },
+                  {
+                    "$ref": "#/$defs/DecisionDeferral"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "answer": "#/$defs/DecisionAnswer",
+                    "defer": "#/$defs/DecisionDeferral"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "type": "array"
+            },
+            "resolved_at": {
+              "type": "string"
+            },
+            "resume_history_id": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resume_history_id",
+            "resolved_at",
+            "actor_task_id",
+            "actor_host_id",
+            "resolutions"
+          ],
+          "title": "ResolutionView",
+          "type": "object"
+        },
+        "ReviewedObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "reviewed"
+              ]
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "obligation_id"
+          ],
+          "title": "ReviewedObligationPayload",
+          "type": "object"
+        },
+        "RevisionRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "definition": {
+              "$ref": "#/$defs/DefinitionRecord"
+            },
+            "evaluation_context": {
+              "type": "integer"
+            },
+            "initiative_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "provenance": {
+              "$ref": "#/$defs/ProvenanceRecord"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "initiative_id",
+            "revision",
+            "evaluation_context",
+            "definition",
+            "provenance"
+          ],
+          "title": "RevisionRecord",
+          "type": "object"
+        },
+        "RouteFactsPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "architecture_impact": {
+              "$ref": "#/$defs/ArchitectureImpact"
+            },
+            "declares_checkpoints": {
+              "type": "boolean"
+            },
+            "external_effects": {
+              "$ref": "#/$defs/ExternalEffects"
+            },
+            "size_class": {
+              "$ref": "#/$defs/SizeClass"
+            }
+          },
+          "required": [
+            "size_class",
+            "architecture_impact",
+            "external_effects",
+            "declares_checkpoints"
+          ],
+          "title": "RouteFactsPayload",
+          "type": "object"
+        },
+        "SizeClass": {
+          "enum": [
+            "campaign",
+            "small",
+            "standard"
+          ],
+          "title": "SizeClass"
+        },
+        "SmallWorkReviewBasis": {
+          "additionalProperties": false,
+          "properties": {
+            "boundary": {
+              "enum": [
+                "small"
+              ]
+            },
+            "definition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ClassifiedWorkItemDefinitionPayload"
+                },
+                {
+                  "$ref": "#/$defs/ClassifiedOriginWorkItemDefinitionPayload"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "pinboard-work-item-definition/v4": "#/$defs/ClassifiedWorkItemDefinitionPayload",
+                  "pinboard-work-item-definition/v5": "#/$defs/ClassifiedOriginWorkItemDefinitionPayload"
+                },
+                "propertyName": "schema"
+              }
+            }
+          },
+          "required": [
+            "boundary",
+            "definition"
+          ],
+          "title": "SmallWorkReviewBasis",
+          "type": "object"
+        },
+        "StoredWorkItemState": {
+          "enum": [
+            "active",
+            "blocked",
+            "done",
+            "dropped",
+            "intake",
+            "paused",
+            "ready",
+            "review",
+            "superseded"
+          ],
+          "title": "StoredWorkItemState"
+        },
+        "Timing": {
+          "enum": [
+            "cheaper-now",
+            "must-now",
+            "safe-to-defer"
+          ],
+          "title": "Timing"
+        },
+        "WorkItemDefinitionPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "checkout_policy": {
+              "$ref": "#/$defs/CheckoutPolicy"
+            },
+            "checkpoints": {
+              "default": [],
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dependencies": {
+              "items": {
+                "anyOf": [
+                  {
+                    "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointDependencyPayload"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "effect": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "evidence": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hypothesis": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "non_scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "objective": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "obligations": {
+              "items": {
+                "$ref": "#/$defs/WorkObligationPayload"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-item-definition/v2"
+              ]
+            },
+            "scope": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "unlock": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "title",
+            "objective",
+            "hypothesis",
+            "evidence",
+            "scope",
+            "non_scope",
+            "acceptance_criteria",
+            "dependencies",
+            "effect",
+            "unlock",
+            "checkout_policy",
+            "obligations"
+          ],
+          "title": "WorkItemDefinitionPayload",
+          "type": "object"
+        },
+        "WorkObligationPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_policy": {
+              "$ref": "#/$defs/ObligationDeferralPolicy"
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "statement": {
+              "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "obligation_id",
+            "statement",
+            "deferral_policy"
+          ],
+          "title": "WorkObligationPayload",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.project_export.ProjectExportV10"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/ProjectExportV10"
         }
       ]
     },
@@ -23526,6 +27805,137 @@
         },
         {
           "$ref": "#/$defs/BriefLineageRestorePlan"
+        }
+      ]
+    },
+    "pinboard-schema-plan/v14": {
+      "$defs": {
+        "QueueRevisionAdvancePlan": {
+          "additionalProperties": false,
+          "properties": {
+            "database_path": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "queue-revision-advance"
+              ]
+            },
+            "postimage_sha256": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-schema-plan/v14"
+              ]
+            },
+            "source_sha256": {
+              "type": "string"
+            },
+            "source_version": {
+              "enum": [
+                19
+              ]
+            },
+            "target_version": {
+              "enum": [
+                20
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "schema",
+            "database_path",
+            "source_version",
+            "target_version",
+            "source_sha256",
+            "postimage_sha256"
+          ],
+          "title": "QueueRevisionAdvancePlan",
+          "type": "object"
+        },
+        "QueueRevisionCurrentPlan": {
+          "additionalProperties": false,
+          "properties": {
+            "database_path": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "queue-revision-current"
+              ]
+            },
+            "schema": {
+              "enum": [
+                "pinboard-schema-plan/v14"
+              ]
+            },
+            "source_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "schema",
+            "database_path",
+            "source_sha256"
+          ],
+          "title": "QueueRevisionCurrentPlan",
+          "type": "object"
+        },
+        "QueueRevisionRestorePlan": {
+          "additionalProperties": false,
+          "properties": {
+            "backup_sha256": {
+              "type": "string"
+            },
+            "database_path": {
+              "type": "string"
+            },
+            "forward_plan_id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "queue-revision-restore"
+              ]
+            },
+            "postimage_sha256": {
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-schema-plan/v14"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "schema",
+            "database_path",
+            "forward_plan_id",
+            "postimage_sha256",
+            "backup_sha256"
+          ],
+          "title": "QueueRevisionRestorePlan",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.adapters.sqlite.migration.schema_procedure.QueueRevisionAdvancePlan",
+        "pinboard.adapters.sqlite.migration.schema_procedure.QueueRevisionCurrentPlan",
+        "pinboard.adapters.sqlite.migration.schema_procedure.QueueRevisionRestorePlan"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/QueueRevisionAdvancePlan"
+        },
+        {
+          "$ref": "#/$defs/QueueRevisionCurrentPlan"
+        },
+        {
+          "$ref": "#/$defs/QueueRevisionRestorePlan"
         }
       ]
     },

@@ -102,6 +102,19 @@ def measured_page_bytes(profile: HostProfile) -> int:
             assert_never(unreachable)
 
 
+def overview_target_items(profile: HostProfile) -> int:
+    """Aim for these orientation page sizes when shorter labels can make the page fit."""
+    match profile:
+        case HostProfile.CLAUDE_CODE | HostProfile.CODEX:
+            return 35
+        case HostProfile.ANTIGRAVITY:
+            return 100
+        case HostProfile.UNMEASURED:
+            return 0
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def representation(profile: HostProfile) -> Representation:
     """Claude Code and Codex evidence pages carry one structured representation.
 

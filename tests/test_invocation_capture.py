@@ -1020,6 +1020,7 @@ class McpCaptureTest(unittest.TestCase):
                     if operation
                     in {
                         server.BRIEF_SOURCES_TOOL,
+                        server.ROOT_DISCOVERY_TOOL,
                         server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
                         server.FIXTURE_REVIEW_TOOL,
                         server.EVIDENCE_READ_TOOL,

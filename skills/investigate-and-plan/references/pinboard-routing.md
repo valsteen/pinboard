@@ -14,7 +14,7 @@ For example, an import campaign depends on a validator's final rules for its las
 
 ## Anchor live routing in current board state
 
-1. Use `$pinboard` (if unavailable, stop before editing `.pinboard` directly and report the missing skill or MCP tools) to inspect the live overview, active initiatives, dependency graph, and exact definitions of related items.
+1. Use `$pinboard` to read current board state. If the skill or MCP tools are unavailable, report the missing capability before any board edit. Use `pinboard_query` to find related items by text or look up direct prerequisites and dependents by exact item ID. Set terminal or all scope when the question requires older work. Use `pinboard_initiative` with `live-summary` for current initiative definitions and live placements, and `pinboard_overview` for broad orientation. Confirm consequential claims through exact item status, definition, or initiative reads.
 2. Treat live SQLite/MCP state as authoritative over branches, old plans, transcript memory, or topic notes.
 3. Never edit `.pinboard` SQLite tables, leases, canonical lifecycle fields, or generated views directly. Let `$pinboard` or `$pinboard-intake` apply legal workflow operations after human confirmation.
 4. Keep active attempts protected: do not silently widen an active attempt's brief with newly discovered work. Keep active work on its accepted brief unless the outcome owner explicitly uses the replacement or amendment workflow.

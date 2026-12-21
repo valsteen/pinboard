@@ -5,20 +5,17 @@ truncated lists; selected item reads own their complete targets and reasons.
 """
 
 import sqlite3
+from collections.abc import Iterable
 
 import msgspec
 
-from pinboard.adapters.sqlite.database import decode_row
+from pinboard.adapters.sqlite.database import decode_row, read_project_revisions, select_by_ids
 from pinboard.adapters.sqlite.dependencies import read_accepted_checkpoints
 from pinboard.adapters.sqlite.lifecycle import read_item_unblockers, read_selected_dependency_states
 from pinboard.adapters.sqlite.replacements import read_current_replacements
 from pinboard.application import query_models, stored_state
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
-
-
-class _Revision(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    revision: int
 
 
 class _Count(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -39,6 +36,35 @@ class _OverviewRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     attempt_id: str | None
     dependency_count: int
     unsatisfied_dependency_count: int
+    off_roadmap: int
+
+
+class _MembershipRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: str
+    initiative_id: str
+
+
+def read_active_membership_ids(connection: sqlite3.Connection, item_ids: Iterable[str]) -> dict[str, list[str]]:
+    memberships = select_by_ids(
+        connection,
+        """SELECT item_id, initiative_id FROM initiative_memberships
+           WHERE item_id IN ({ids}) AND removed_json IS NULL
+           ORDER BY item_id, initiative_id""",
+        item_ids,
+    )
+    by_item: dict[str, list[str]] = {}
+    for raw in memberships:
+        member = decode_row(raw, _MembershipRow)
+        by_item.setdefault(member.item_id, []).append(member.initiative_id)
+    return by_item
+
+
+def current_placement(off_roadmap: bool, initiative_ids: list[str] | None) -> query_models.DiscoveryPlacement:
+    if initiative_ids is not None:
+        return query_models.InitiativePlacement(tuple(initiative_ids))
+    if off_roadmap:
+        return query_models.OffRoadmapPlacement()
+    return query_models.UnassignedPlacement()
 
 
 def _resume_needed_by_item(connection: sqlite3.Connection, rows: tuple[_OverviewRow, ...]) -> dict[str, bool]:
@@ -89,9 +115,7 @@ def _resume_needed_by_item(connection: sqlite3.Connection, rows: tuple[_Overview
 def read_overview_page(
     connection: sqlite3.Connection, after_position: int, max_items: int
 ) -> query_models.DiscoveryFacts:
-    revision = decode_row(
-        connection.execute("SELECT revision FROM project_meta WHERE singleton = 1").fetchone(), _Revision
-    ).revision
+    revisions = read_project_revisions(connection)
     rows = tuple(
         decode_row(row, _OverviewRow)
         for row in connection.execute(
@@ -105,6 +129,8 @@ def read_overview_page(
                selected.queue_position AS position,
                substr(json_extract(definition.definition_json, '$.title'), 1, 160) AS label,
                attempt.attempt_id,
+               EXISTS (SELECT 1 FROM item_off_roadmap_episodes AS episode
+                       WHERE episode.item_id = selected.item_id AND episode.closed_json IS NULL) AS off_roadmap,
                (SELECT count(*) FROM item_dependencies AS dependency
                 WHERE dependency.item_id = selected.item_id) AS dependency_count,
                (SELECT count(*) FROM item_dependencies AS dependency
@@ -130,6 +156,7 @@ def read_overview_page(
         ).fetchall()
     )
     resume_needed = _resume_needed_by_item(connection, rows)
+    memberships = read_active_membership_ids(connection, (row.item_id for row in rows))
     items = tuple(
         query_models.DiscoveryItem(
             row.item_id,
@@ -140,6 +167,7 @@ def read_overview_page(
             row.dependency_count,
             row.unsatisfied_dependency_count,
             resume_needed.get(row.item_id, False),
+            current_placement(bool(row.off_roadmap), memberships.get(row.item_id)),
         )
         for row in rows
     )
@@ -166,7 +194,8 @@ def read_overview_page(
         _RoadmapCounts,
     )
     return query_models.DiscoveryFacts(
-        str(revision),
+        str(revisions.revision),
+        revisions.queue_revision,
         items,
         None if next_row is None else decode_row(next_row, query_models.DiscoveryNextUnstarted),
         decode_row(

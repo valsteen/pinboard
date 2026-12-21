@@ -183,6 +183,18 @@ def resolve_durable_roots(shared_repository_root: Path, external_work_root: Path
     return DurableRoots(anchor, (external.name,))
 
 
+def discover_work_root(shared_repository_root: Path, external_work_root: Path | None) -> Path:
+    """Resolve a directory or a location available for initialization without creating it."""
+    work_root = resolve_durable_roots(shared_repository_root, external_work_root).work_root
+    try:
+        mode = work_root.stat().st_mode
+    except FileNotFoundError:
+        return work_root
+    if not stat.S_ISDIR(mode):
+        raise FileIOError(FileIOErrorCode.DIRECTORY_INVALID, f"Work root must be a directory: {work_root}")
+    return work_root
+
+
 def _sync_directory(path: Path) -> None:
     if not hasattr(os, "O_DIRECTORY"):
         raise FileIOError(

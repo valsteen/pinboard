@@ -1,1 +1,1 @@
-Discover exact current legal Pinboard actions and their strict payload contracts. Put all fields inside request.
+Discover current legal Pinboard actions. Put all fields inside request. Use subject:{kind:'item',item_id} or subject:{kind:'attempt',attempt_id} for compact action identities, then action_id for one exact action and its payload contract. Omit both selectors for all actions.

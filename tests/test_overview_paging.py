@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mcp import Client
+from mcp_types import Implementation
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import overview as overview_storage
@@ -16,11 +17,14 @@ from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import stored_state
+from pinboard.application import artifact_identity, stored_state
+from pinboard.application.artifacts import NewArtifact
 from pinboard.domain import work_models
+from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import work_item_definition_digest
-from pinboard.domain.identifiers import TaskId, WorkItemId
+from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
 from pinboard.mcp import host_profiles
+from tests.artifact_support import write_revision
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import native_tools
 from tests.support import (
@@ -161,6 +165,13 @@ class OverviewPagingTest(CheckpointPackageSupport):
             }
             rejected = native.call_advertised_tool("pinboard_order", {"request": mutation})
             self.assertEqual("unchanged", rejected["effect"])
+            order.update(expected_order=list[JsonValue](identities), requested_order=list[JsonValue](identities))
+            preserved = native.call_advertised_tool("pinboard_order", {"request": mutation})
+            self.assertEqual("committed", preserved["effect"])
+            unchanged = native.call_advertised_tool(
+                "pinboard_overview", arguments | {"continuation": first["continuation"]}
+            )
+            self.assertEqual(first["queue_revision"], unchanged["queue_revision"])
             order.update(expected_order=list[JsonValue](identities), requested_order=list[JsonValue](identities[::-1]))
             changed = native.call_advertised_tool("pinboard_order", {"request": mutation})
             self.assertEqual("committed", changed["effect"])
@@ -169,7 +180,130 @@ class OverviewPagingTest(CheckpointPackageSupport):
             )
             self.assertEqual("unchanged", stale["effect"])
             self.assertIn("Restart", str(stale["message"]))
+            fresh = SQLiteWorkStore(roots.database_path).read_overview_page(0, 1)
+            assert isinstance(first["queue_revision"], int)
+            self.assertEqual(first["queue_revision"] + 1, fresh.queue_revision)
             print(f"overview: {len(identities)} rows, {len(sizes)} pages, maximum complete envelope {max(sizes)} bytes")
+
+    def test_measured_sdk_profiles_fit_typical_live_boards(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        roots = resolve_durable_roots(fixture.project, fixture.project / "profile-board")
+        initialize_database(roots, SQLITE_NOW)
+        store = SQLiteWorkStore(roots.database_path)
+        state = complete_sqlite_state()
+        sample = next(item for item in state.lifecycle.work_items if item.item_id == WorkItemId("work-c"))
+        template = next(value for value in state.lifecycle.definition_revisions if value.item_id == sample.item_id)
+        assert isinstance(template.definition, work_models.WorkItemDefinition)
+        definition = replace(
+            template.definition, title="Review customer notes and verify the current scheduling behavior"
+        )
+        digest = work_item_definition_digest(definition)
+        assert isinstance(digest, str)
+        extra = tuple(WorkItemId(f"profile-item-{number:03}") for number in range(96))
+        initialize_store(
+            store,
+            replace(
+                state,
+                lifecycle=replace(
+                    state.lifecycle,
+                    work_items=(
+                        *state.lifecycle.work_items,
+                        *(
+                            replace(sample, item_id=item, queue_position=position)
+                            for position, item in enumerate(extra, 5)
+                        ),
+                    ),
+                    definition_revisions=(
+                        *state.lifecycle.definition_revisions,
+                        *(
+                            replace(template, item_id=item, definition=definition, digest=digest, after_digest=digest)
+                            for item in extra
+                        ),
+                    ),
+                ),
+            ),
+        )
+        with native_tools() as native:
+            for name, profile, minimum in (
+                ("antigravity-client", host_profiles.HostProfile.ANTIGRAVITY, 100),
+                ("claude-code", host_profiles.HostProfile.CLAUDE_CODE, 35),
+                ("codex-mcp-client", host_profiles.HostProfile.CODEX, 35),
+            ):
+                with self.subTest(profile=profile):
+
+                    async def call(profile_name: str) -> tuple[JsonObject, int]:
+                        async with Client(
+                            native.server, client_info=Implementation(name=profile_name, version="test")
+                        ) as client:
+                            result = await client.call_tool(
+                                "pinboard_overview",
+                                {
+                                    "project_root": str(fixture.project),
+                                    "work_root": str(roots.work_root),
+                                    "max_items": 200,
+                                    "continuation": None,
+                                },
+                            )
+                            self.assertFalse(result.is_error)
+                            self.assertEqual(1, len(result.content))
+                            assert isinstance(result.structured_content, dict)
+                            return result.structured_content, len(
+                                result.model_dump_json(by_alias=True, exclude_none=True).encode()
+                            )
+
+                    page, size = asyncio.run(call(name))
+                    budget = host_profiles.measured_page_bytes(profile)
+                    self.assertEqual(budget, page["max_bytes"])
+                    self.assertLessEqual(size, budget)
+                    rows = self.json_array(page["items"])
+                    self.assertGreaterEqual(len(rows), minimum)
+                    if minimum == 100:
+                        self.assertIsNone(page["continuation"])
+                    print(f"{profile.value} overview: {len(rows)} of 100 rows, {size} of {budget} bytes")
+
+    def test_cursor_survives_lease_renewal_and_accepted_evidence(self) -> None:
+        fixture = self.active_fixture()
+        lease = self.native_attempt_acquire(fixture, "cursor-worker")
+        common: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        with native_tools() as native:
+            request = common | {"max_items": 1, "continuation": None}
+            first = native.call_advertised_tool("pinboard_overview", request)
+            continuation = self.json_object(first["continuation"])
+            renewed = native.call_advertised_tool(
+                "pinboard_attempt_authority",
+                {
+                    "request": common
+                    | {
+                        "operation": "renew",
+                        "attempt_id": fixture.brief.attempt_id,
+                        "lease_id": lease["lease_id"],
+                        "generation": lease["generation"],
+                        "ttl_seconds": 3600,
+                    }
+                },
+            )
+            self.assertEqual("committed", renewed["status"])
+            after_renewal = native.call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
+            self.assertNotEqual(first["revision"], after_renewal["revision"])
+            self.assertEqual(first["queue_revision"], after_renewal["queue_revision"])
+            published = write_revision(
+                resolve_durable_roots(fixture.project),
+                NewArtifact(work_models.ArtifactKind.EVIDENCE, "overview-proof", 1, ".txt", b"sample"),
+            )
+            fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+            accepted = fresh.accept_artifact_reference(
+                fixture.work,
+                published,
+                SQLITE_NOW,
+                ownership=artifact_identity.AttemptMembership(
+                    AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                ),
+            )
+            self.assertNotIsInstance(accepted, DecisionFailure)
+            page = native.call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
+            self.assertNotEqual(after_renewal["revision"], page["revision"])
+            self.assertEqual(first["queue_revision"], page["queue_revision"])
+            self.assertEqual(after_renewal["items"], page["items"])
 
     def test_page_storage_reads_only_selected_compact_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -202,7 +336,6 @@ class OverviewPagingTest(CheckpointPackageSupport):
             self.assertEqual(["work-c"], [item.item_id for item in page.items])
             self.assertEqual("intake-work", page.next_unstarted.item_id if page.next_unstarted else None)
             self.assertFalse(any("from proposals" in query.lower() for query in statements))
-            self.assertEqual(5, len(decoded_columns))
             self.assertFalse(any("definition_json" in columns or "notes" in columns for columns in decoded_columns))
             selection = next(query for query in statements if "WITH selected AS MATERIALIZED" in query)
             with closing(sqlite3.connect(roots.database_path)) as connection:

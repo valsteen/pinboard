@@ -7,7 +7,7 @@ from typing import assert_never
 import msgspec
 
 from pinboard.adapters.sqlite.authority import read_preparation_authority_statuses
-from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids
+from pinboard.adapters.sqlite.database import decode_row, read_project_revisions, require_one_changed_row, select_by_ids
 from pinboard.adapters.sqlite.dependencies import DependencyRow, read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import read_current_definitions, read_item_unblockers
@@ -726,3 +726,60 @@ def validate_off_roadmap(
             StorageErrorCode.INVALID_STATE,
             "An item cannot have active initiative membership and an active off-roadmap episode.",
         )
+
+
+class _LiveInitiativeRow(SubjectRow, frozen=True, forbid_unknown_fields=True):
+    definition_json: bytes
+
+
+class _LivePlacementRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: WorkItemId
+    initiative_id: models.InitiativeId | None
+    off_roadmap: int
+
+
+def read_live_roadmap(connection: sqlite3.Connection) -> records.LiveRoadmap:
+    """Read current definitions and live placements without loading history or terminal items."""
+    revision = read_project_revisions(connection).revision
+    members: dict[models.InitiativeId, list[WorkItemId]] = {}
+    unassigned: list[WorkItemId] = []
+    off_roadmap: list[WorkItemId] = []
+    for row in connection.execute(
+        """SELECT item.item_id, member.initiative_id,
+                  EXISTS (SELECT 1 FROM item_off_roadmap_episodes AS episode
+                          WHERE episode.item_id = item.item_id AND episode.closed_json IS NULL) AS off_roadmap
+           FROM work_items AS item
+           LEFT JOIN initiative_memberships AS member ON member.item_id = item.item_id AND member.removed_json IS NULL
+           WHERE item.queue_position > 0
+           ORDER BY item.queue_position, member.initiative_id"""
+    ):
+        placement = decode_row(row, _LivePlacementRow)
+        if placement.initiative_id is not None:
+            members.setdefault(placement.initiative_id, []).append(placement.item_id)
+        elif placement.off_roadmap:
+            off_roadmap.append(placement.item_id)
+        else:
+            unassigned.append(placement.item_id)
+
+    initiatives: list[records.LiveInitiativeSummary] = []
+    for row in connection.execute(
+        """SELECT subject.initiative_id, subject.subject_revision, current.definition_json
+           FROM initiatives AS subject
+           LEFT JOIN initiative_revisions AS current ON current.initiative_id = subject.initiative_id
+                AND current.revision = (SELECT max(history.revision) FROM initiative_revisions AS history
+                                        WHERE history.initiative_id = subject.initiative_id)
+           ORDER BY subject.initiative_id"""
+    ):
+        selected = decode_row(row, _LiveInitiativeRow)
+        definition = _decode(selected.definition_json, records.DefinitionRecord)
+        initiatives.append(
+            records.LiveInitiativeSummary(
+                selected.initiative_id,
+                selected.subject_revision,
+                definition.title,
+                definition.goal,
+                definition.success_signal,
+                tuple(members.get(selected.initiative_id, ())),
+            )
+        )
+    return records.LiveRoadmap(revision, tuple(initiatives), tuple(unassigned), tuple(off_roadmap))

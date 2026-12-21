@@ -32,7 +32,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication, publish_accepted_artifact
 from pinboard.application.artifacts import CurrentAttemptWorkBriefIdentity, NewArtifact
-from pinboard.application.project_export import ProjectExport
+from pinboard.application.project_export import ProjectExportV10
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
@@ -114,6 +114,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
                 self.assertIs(False, self.observed(refused)["human_decision_valid"])
                 self.assertEqual(before, fixture.store.validated_snapshot())
 
+        queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         committed = fixture.call_advertised_tool(
             mcp_server.CLOSE_TOOL,
             self.close_arguments(
@@ -144,7 +145,8 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("done", status.work_item.state.value)
         exit_code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exit_code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
+        self.assertEqual(queue_before + 1, exported.queue_revision)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
         self.assertEqual(stored, msgspec.json.encode(msgspec.json.decode(bytes(exported_close.input)), order="sorted"))
@@ -241,7 +243,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
 
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         self.assertEqual((("pinboard-close-decision/v1", released),), self.close_receipts(fixture))
-        exported = msgspec.json.decode(stdout, type=ProjectExport, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
         self.assertEqual(
@@ -599,7 +601,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10)
         self.assertEqual((2, 2), (len(exported.checkpoint_packages), len(exported.completion_packages)))
 
     def test_freely_chosen_checkpoint_names_preserve_distinct_terminal_artifacts(self) -> None:
@@ -625,7 +627,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExport)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV10)
                 self.assertEqual(1, len(exported.completion_packages))
 
     def completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
@@ -752,7 +754,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExport)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV10)
                 completion = next(value for value in exported.transitions if value.action_kind == "complete")
                 self.assertEqual(
                     words,
@@ -786,7 +788,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExport)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV10)
         receipt = next(value for value in exported.transitions if value.action_kind == "complete")
         historical_record = msgspec.json.decode(
             bytes(receipt.input), type=work_brief_compatibility_models.HistoricalReviewedCompletionInputV2
@@ -907,9 +909,19 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         fixture = self.terminalize_brief(fixture)
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
         reviewed = self.completion_payload(fixture, candidate, "commissioned-reviewer")
+        exact = self.project_action(fixture, "complete:work-a-1")
+        subject = fixture.call_advertised_tool(
+            mcp_server.ACTIONS_TOOL,
+            {
+                "request": self.roots(fixture)
+                | {"role": "project", "subject": {"kind": "attempt", "attempt_id": "work-a-1"}}
+            },
+        )
+        self.assertIn(exact["action_id"], self.json_array(subject["actions"]))
+        self.assertEqual(candidate, self.json_object(exact["input_contract"])["candidate"])
         committed = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
-            self.native_transition_request(fixture, self.project_action(fixture, "complete:work-a-1"), reviewed),
+            self.native_transition_request(fixture, exact, reviewed),
         )
         self.assertEqual("committed", committed["status"], committed)
         receipt = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1]
@@ -1136,6 +1148,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         }
         payload = self.completion_payload(fixture, candidate, "independent-last-review")
         before = fixture.store.validated_snapshot()
+        queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         self.assertTrue(
             any(
                 lease.attempt_id == "work-a-1" and lease.state.value == "active"
@@ -1179,6 +1192,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
+        self.assertEqual(queue_before + 1, exported["queue_revision"])
         package = self.json_object(self.json_array(exported["completion_packages"])[0])
         self.assertEqual(accounting, package["accounting"])
         self.assertEqual("pinboard-completion-review-package/v4", package["schema"])

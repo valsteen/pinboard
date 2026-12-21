@@ -1018,6 +1018,19 @@
       "source": "skills/pinboard/sources/native.detail.codex.sqlite-readonly-recovery.md",
       "implementing_tests": []
     },
+    "tool-contract.QUERY_TOOL": {
+      "kind": "tool-returns",
+      "consumers": [
+        "QUERY_TOOL"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/tool-contract.QUERY_TOOL.md",
+      "implementing_tests": [
+        "tests/test_planning_mcp.py::PlanningQueryTest.test_installed_filters_return_current_planning_facts",
+        "tests/test_planning_mcp.py::PlanningQueryTest.test_stdio_placement_change_invalidates_query_without_moving_queue"
+      ]
+    },
     "tool-contract.ORDER_TOOL": {
       "kind": "tool-returns",
       "consumers": [
@@ -1821,7 +1834,7 @@
     "procedure.initiative": {
       "kind": "action-attached",
       "consumers": [
-        "inspect-initiative:explicit-initiative-or-roadmap-request",
+        "inspect-initiative:exact-initiative;current-or-historical-roadmap",
         "revise-initiative:explicit-accepted-change;current-revision-and-evaluation-context"
       ],
       "clauses": [],
@@ -1832,7 +1845,7 @@
     "procedure.order": {
       "kind": "action-attached",
       "consumers": [
-        "order:explicit-human-priority-permutation;complete-same-revision-current-order"
+        "order:explicit-human-priority;complete-same-queue-revision-permutation-or-live-relative-placement"
       ],
       "clauses": [],
       "includes": [],

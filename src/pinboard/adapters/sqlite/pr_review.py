@@ -712,8 +712,8 @@ def write(  # noqa: C901, PLR0912, PLR0915
             ) is not None:
                 return failure
             connection.execute(
-                "UPDATE project_meta SET revision = ?, updated_at = ? WHERE singleton = 1",
-                (revision, now.isoformat()),
+                "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
+                (revision, int(isinstance(payload, pr_reviews.ReviewClose)), now.isoformat()),
             )
             updated = _load(connection, item_id)
             if updated is None:

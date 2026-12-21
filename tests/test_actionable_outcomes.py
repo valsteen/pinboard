@@ -17,7 +17,7 @@ from pinboard.adapters.sqlite.migration.schema_procedure import SchemaProcedureF
 from pinboard.application import query_models
 from pinboard.cli import cli_output, entrypoint, invocation_capture, work_state_commands
 from pinboard.domain.identifiers import AttemptId
-from pinboard.mcp import contracts, execution, read_operations, server
+from pinboard.mcp import contracts, execution, host_profiles, read_operations, server
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
 from tests.support import JsonObject
@@ -55,7 +55,11 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
             },
         }
         before = fixture.store.validated_snapshot()
-        planned = read_operations._brief_sources({"request": request}, execution.CancellationToken())
+        planned = read_operations._brief_sources(
+            {"request": request},
+            execution.CancellationToken(),
+            host_profiles.HostProfile.UNMEASURED,
+        )
         source.write_text("changed source\n")
         emitted: JsonObject = {
             "project_root": str(fixture.project),
@@ -64,14 +68,24 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
             "plan": execution.wire_content(planned.record),
             "batch_index": 0,
         }
-        rejected = read_operations._brief_sources({"request": emitted}, execution.CancellationToken()).record
+        rejected = read_operations._brief_sources(
+            {"request": emitted},
+            execution.CancellationToken(),
+            host_profiles.HostProfile.UNMEASURED,
+        ).record
         assert isinstance(rejected, contracts.BriefSourcesRejected)
         self.assertEqual("BRIEF_SOURCE_CHANGED", rejected.code)
         self.assertEqual("unchanged", rejected.effect)
         self.assertIn("pinboard_brief_sources", rejected.message)
-        replanned = read_operations._brief_sources({"request": request}, execution.CancellationToken())
+        replanned = read_operations._brief_sources(
+            {"request": request},
+            execution.CancellationToken(),
+            host_profiles.HostProfile.UNMEASURED,
+        )
         recovered = read_operations._brief_sources(
-            {"request": emitted | {"plan": execution.wire_content(replanned.record)}}, execution.CancellationToken()
+            {"request": emitted | {"plan": execution.wire_content(replanned.record)}},
+            execution.CancellationToken(),
+            host_profiles.HostProfile.UNMEASURED,
         ).record
         assert isinstance(recovered, contracts.BriefSourceBatchResult)
         self.assertIn("changed source", recovered.text)

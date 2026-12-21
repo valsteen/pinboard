@@ -47,7 +47,7 @@ from pinboard.application.brief_source_models import (
     AuthoritySelector,
     BriefSourceErrorCode,
     BriefSourceFailure,
-    authority_selector,
+    parse_authority_selector,
 )
 from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.candidate_identity import (
@@ -1823,7 +1823,9 @@ def _observe_correction_sources(
     refreshed: list[work_brief_models.ReviewedAuthority] = []
     missing: list[tuple[work_brief_models.ReviewedAuthority, AuthoritySelector]] = []
     for authority in checkpoint.reviewed_authorities:
-        selector = authority_selector(authority.selector)
+        selector = parse_authority_selector(authority.selector)
+        if isinstance(selector, BriefSourceFailure):
+            return _correction_source_unreadable(authority, selector.message)
         selected = select_checkout_brief_source(source_checkout_root, selector, True)
         if isinstance(selected, BriefSourceFailure):
             if (

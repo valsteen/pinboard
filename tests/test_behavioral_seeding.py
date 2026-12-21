@@ -220,7 +220,7 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
                 session.call_tool.assert_not_called()
 
     async def test_board_text_reads_complete_pages_and_exact_dependency_targets(self) -> None:
-        cursor: dict[str, contracts.JsonValue] = {"revision": "7", "after_position": 1, "work_root": "/board"}
+        cursor: dict[str, contracts.JsonValue] = {"queue_revision": 5, "after_position": 1, "work_root": "/board"}
         pages: list[dict[str, contracts.JsonValue]] = [
             {
                 "revision": "7",

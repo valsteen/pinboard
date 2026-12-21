@@ -44,8 +44,8 @@ def _exempt(module: str, reason: ExemptionReason, *names: str) -> tuple[Exemptio
 
 
 EXEMPTIONS = (
-    *_exempt("application/query_models.py", ExemptionReason.EXTERNAL_INPUT, "AttemptReconciliation"),
     *_exempt("mcp/consolidation_contracts.py", ExemptionReason.EXTERNAL_INPUT, "ConfirmRequest"),
+    *_exempt("mcp/query_contracts.py", ExemptionReason.EXTERNAL_INPUT, "QueryRequest"),
     *_exempt(
         "mcp/contracts.py",
         ExemptionReason.EXTERNAL_INPUT,

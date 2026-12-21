@@ -439,10 +439,17 @@ class AttemptInspect(Request, frozen=True):
     reconciliation: None
 
 
-class OverviewCursor(Request, frozen=True):
-    revision: str
+class OverviewCursor(Request, frozen=True, forbid_unknown_fields=True):
+    """Round-trip the evaluated revision's project-scoped or queue-scoped cursor."""
+
     after_position: int
     work_root: str
+    revision: str | msgspec.UnsetType = msgspec.UNSET
+    queue_revision: int | msgspec.UnsetType = msgspec.UNSET
+
+    def __post_init__(self) -> None:
+        if (self.revision is msgspec.UNSET) == (self.queue_revision is msgspec.UNSET):
+            raise ValueError("An overview cursor requires exactly one revision field.")
 
 
 class OverviewRequest(Request, frozen=True):

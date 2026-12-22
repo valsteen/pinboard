@@ -20,6 +20,8 @@ from pinboard.mcp.contracts import (
     PlaceOrderRequest,
     SchemaUnsupportedResult,
     SmallBriefPublishRequest,
+    StorageRecoveryUnchanged,
+    StorageRecoveryUnconfirmed,
     SubjectActionsRequest,
     TracePreflightResult,
     TransitionRequest,
@@ -447,7 +449,13 @@ def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> N
 @cache
 def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -> dict[str, JsonSchemaValue]:
     if ExecutorBusyResult in boundary_types:
-        boundary_types = (*boundary_types, TracePreflightResult, SchemaUnsupportedResult)
+        boundary_types = (
+            *boundary_types,
+            TracePreflightResult,
+            SchemaUnsupportedResult,
+            StorageRecoveryUnchanged,
+            StorageRecoveryUnconfirmed,
+        )
     components = msgspec.json.schema_components(boundary_types)
     schemas: tuple[dict[str, JsonSchemaValue], ...] = components[0]
     definitions: dict[str, JsonSchemaValue] = components[1]

@@ -285,7 +285,7 @@ Refresh the installed code through the client's supported plugin update or reloa
 
 After updating, follow [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and check whether you need to [reconnect](#reconnect-when-pinboard-stays-unavailable). A missing working directory by itself gives no cause for its removal.
 
-Updating plugin code does not migrate project data. Update every client sharing an upgraded board before accessing it. For a separately authorized project migration, stop every Pinboard process using that ledger before preview or apply. Use the same exact selected project and work roots for both commands:
+Update every writer sharing a board before the new installation enables WAL. Plugin updates and data migrations are separate operations. For an authorized project migration, stop every Pinboard process using that ledger before preview or apply. Use the same exact selected project and work roots for both commands:
 
 ```sh
 <launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --json
@@ -293,6 +293,30 @@ Updating plugin code does not migrate project data. Update every client sharing 
 ```
 
 Preview returns a read-only plan and ID. Apply retains the exact predecessor backup before the atomic schema change. Request a fresh preview after each step. Preserve the plan and backup and inspect reported effects before resuming an interrupted apply with the same ID. If the schema change commits with a view warning, run view repair. An apply refusal names the supported schema-recovery operation and exact selected plan. Preserve those inputs for predecessor advancement and unchanged-state reversal.
+
+### Recover a quiescent WAL before preview
+
+If a runtime command reports `SQLITE_WAL_RECOVERY_REQUIRED`, the main file alone cannot establish the ledger's schema. Preserve the database, sidecars and any migration evidence together. Use the same checkpoint procedure below before inspecting current state.
+
+If migration reports that the WAL contains data and a standalone image cannot be verified, keep the main file and sidecars together. Stop every Pinboard process and any other SQLite connection using that ledger. With authorization to recover the ledger and write access to its work root, pass the exact absolute database path from the failure to this command.
+
+```sh
+uv run --no-project --isolated --managed-python --python 3.15.2 python - '/absolute/work-root/state.sqlite3' <<'PY'
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+path = Path(sys.argv[1]).resolve(strict=True)
+with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=10)) as connection:
+    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+if checkpoint != (0, 0, 0):
+    raise SystemExit(f"Could not finish the WAL checkpoint for {path}: {checkpoint}")
+print(f"WAL checkpoint complete for {path}")
+PY
+```
+
+The command checkpoints the existing ledger and closes the SQLite connection. In a checkout without a Python project, uv may report that it found no project before printing the checkpoint result. After the checkpoint reports success, request a fresh migration preview with the same project and work roots. For reversal, request the preview against the original forward plan ID. If an apply was interrupted, preserve its plan and backup and confirm their identity before resuming the same apply. If the checkpoint reports a busy or unexpected result, or exits with an error, keep the database and sidecars together and resolve that failure before trying migration again.
 
 ### Label held work before the v12 step
 

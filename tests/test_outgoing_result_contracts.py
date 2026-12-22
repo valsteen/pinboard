@@ -23,12 +23,18 @@ from mcp_types import CallToolResult
 from pinboard.adapters import candidate_evidence, dispatch_operations
 from pinboard.adapters.files import contributor_traces, root
 from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
-from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.errors import SQLiteWriteUnconfirmed, StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application.artifact_publication import PublishedArtifactRejected, PublishedFailureDetails
+from pinboard.application import service
+from pinboard.application.artifact_publication import (
+    ArtifactAcceptanceFailure,
+    PublishedArtifactRejected,
+    PublishedFailureDetails,
+    UnconfirmedWriteDetails,
+)
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import initiatives, work_models
-from pinboard.domain.errors import ChangedSurface, DecisionFailure, DecisionFailureCode
+from pinboard.domain.errors import ChangedSurface, DecisionFailure, DecisionFailureCode, FailureFact, RetryDisposition
 from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import consolidation_contracts, contracts, initiative_contracts, initiative_operations
@@ -45,11 +51,13 @@ from tests import (
 )
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, native_tools
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.work_brief_support import CHECKPOINT_ID
 
 WARNING = ViewRefreshResult(12, ViewWarning("Generated views need repair.", "Run 'pinboard views rebuild'."))
 ACCEPTANCE_FAULT = StorageError(StorageErrorCode.BUSY, "database unavailable", retryable=True)
+UNCONFIRMED_WRITE = SQLiteWriteUnconfirmed(StorageErrorCode.OPERATION_FAILED, "Unable to verify the commit.")
 
 # A committed transition omits its unset local cleanup on the wire, and its record declares no default that could
 # decode that omission, so its member is identified by its status instead of by decoding.
@@ -161,6 +169,43 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             tool,
             dispatch_failed | {"code": "NOT_A_CODE"},
         )
+        for member, file_failure in (
+            ("BriefPublicationBusy", "ARTIFACT_PUBLICATION_FAILED"),
+            ("BriefReviewBusy", "ARTIFACT_PUBLICATION_FAILED"),
+            ("DispatchBusyAfterPublication", "ARTIFACT_PUBLICATION_FAILED"),
+            ("CandidateReviewRecordBusy", "ARTIFACT_PUBLICATION_FAILED"),
+            ("TransitionBusyAfterPublication", "STORAGE_IO_ERROR"),
+        ):
+            tool, busy = payload(member)
+            for code in ("ACTION_NOT_AVAILABLE", file_failure):
+                drifts[f"{member} recommends replay after {code}"] = (tool, busy | {"code": code})
+        tool, dispatch_uncertain = payload("DispatchWriteUnconfirmed")
+        drifts["dispatch uncertainty duplicates ledger surfaces"] = (
+            tool,
+            dispatch_uncertain | {"changed_surfaces": ["ledger", "ledger"]},
+        )
+        drifts["dispatch uncertainty claims an accepted reference without the ledger"] = (
+            tool,
+            dispatch_uncertain | {"changed_surfaces": ["accepted-artifact-reference"]},
+        )
+        tool, binding_uncertain = payload("DispatchBindingWriteUnconfirmed")
+        drifts["dispatch binding uncertainty claims a binding commit"] = (
+            tool,
+            binding_uncertain | {"changed_surfaces": ["ledger"]},
+        )
+        drifts["dispatch binding uncertainty claims an unaccepted review"] = (
+            tool,
+            binding_uncertain | {"changed_surfaces": ["immutable-artifact"]},
+        )
+        tool, review_uncertain = payload("ReviewJobWriteUnconfirmed")
+        drifts["review job uncertainty claims a committed reference"] = (
+            tool,
+            review_uncertain | {"changed_surfaces": ["accepted-artifact-reference", "ledger"]},
+        )
+        drifts["review job uncertainty repeats immutable publication"] = (
+            tool,
+            review_uncertain | {"changed_surfaces": ["immutable-artifact", "immutable-artifact"]},
+        )
         tool, ready = payload("ReviewJobReady")
         drifts["published review job names a partial surface set"] = (tool, ready | {"changed_surfaces": ["ledger"]})
         tool, unchanged = payload("ReviewJobReadyUnchanged")
@@ -200,6 +245,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             (ChangedSurface.IMMUTABLE_ARTIFACT, ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER),
             (),
             AggregateViewScope.BOARD_AND_MAP,
+            RetryDisposition.DO_NOT_RETRY,
         )
         rejection: DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] = DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE, "The action is unavailable.", None
@@ -214,18 +260,49 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             return mcp_server.DISPATCH_TOOL, record_type, _content(failure)
 
         def review(
-            value: DecisionFailure[mcp_jobs.JobDecisionCode] | PublishedArtifactRejected,
+            value: mcp_jobs.ReviewJobFailure,
             record_type: type[msgspec.Struct],
         ) -> Emitted:
             failure = mcp_jobs._review_job_failure("/project", "/work", "work-a-1", value, None)
             return mcp_server.REVIEW_JOB_TOOL, record_type, _content(failure)
 
+        unconfirmed = ArtifactAcceptanceFailure(
+            "artifacts/evidence/ready/1.json",
+            UNCONFIRMED_WRITE,
+            UnconfirmedWriteDetails(
+                (),
+                (),
+                (ChangedSurface.IMMUTABLE_ARTIFACT,),
+                (),
+                AggregateViewScope.BOARD_ONLY,
+                RetryDisposition.DO_NOT_RETRY,
+            ),
+        )
+        selector = "artifacts/evidence/ready/1.json"
+        busy = ArtifactAcceptanceFailure(
+            selector,
+            ACCEPTANCE_FAULT,
+            dataclasses.replace(
+                published,
+                observed=(FailureFact("published_artifact_selector", selector),),
+                changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
+                retry=RetryDisposition.RETRY_SAME_INPUT,
+            ),
+        )
         return {
             "DispatchRejected": dispatch(dispatch_rejection, contracts.DispatchRejected),
             "DispatchRejected/decision": dispatch(rejection, contracts.DispatchRejected),
             "ReviewJobRejected": review(rejection, contracts.ReviewJobRejected),
             "DispatchFailedAfterPublication": dispatch(late, contracts.DispatchFailedAfterPublication),
             "ReviewJobFailedAfterPublication": review(late, contracts.ReviewJobFailedAfterPublication),
+            "DispatchWriteUnconfirmed": dispatch(unconfirmed, contracts.DispatchWriteUnconfirmed),
+            "ReviewJobWriteUnconfirmed": review(unconfirmed, contracts.ReviewJobWriteUnconfirmed),
+            "DispatchBusyAfterPublication": dispatch(busy, contracts.DispatchBusyAfterPublication),
+            "BriefPublicationBusy": (
+                mcp_server.BRIEF_PUBLISH_TOOL,
+                contracts.BriefPublicationBusyAfterPublication,
+                _content(mcp_mutations._brief_publication_failed(busy)),
+            ),
         }
 
     def initiative_results(self) -> dict[str, Emitted]:
@@ -326,6 +403,12 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             **roots,
             "review": self.ready_review_request(fixture, candidate, "contract-reviewer", str(prompt["sha256"])),
         }
+        with block_sqlite_commit(fixture.work / "state.sqlite3"):
+            record_busy = fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, record)
+        self.assertEqual(
+            ("STORAGE_BUSY", "retry-same-input", ["immutable-artifact"]),
+            (record_busy["code"], record_busy["retry"], record_busy["changed_surfaces"]),
+        )
         recorded = fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, record)
         recorded_again = fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, record)
         restore = roots | {"attempt_id": fixture.brief.attempt_id, "candidate": candidate}
@@ -345,13 +428,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             warned_transition = self.transition_result(fixture, action, {"reason": "Correct the contract."})
         active_inspection = self.inspect(fixture)
         self.assertIsNone(active_inspection["review_launch"], active_inspection)
-        (fixture.project / "tracked.txt").write_text("corrected\n", encoding="utf-8")
-        observed = fixture.call_native_tool(
-            mcp_server.CANDIDATE_OBSERVE_TOOL, roots | {"attempt_id": fixture.brief.attempt_id}
-        )
-        corrector = self.native_attempt_acquire(fixture, "contract-corrector")
-        submit = self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=corrector)
-        transition = self.transition_result(fixture, submit, {"candidate": observed["candidate"]})
+        transition, transition_busy, transition_uncertain = self.submit_correction(fixture, roots)
         initiative = mcp_server.INITIATIVE_TOOL
         authority = mcp_server.ATTEMPT_AUTHORITY_TOOL
         review = mcp_server.REVIEW_JOB_TOOL
@@ -380,6 +457,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             "ReviewJobReadyUnchanged": (review, contracts.ReviewJobReadyUnchanged, repeated),
             "ReviewJobInfrastructureFailure": (review, contracts.ReviewJobInfrastructureFailure, review_fault),
             "CandidateReviewRecorded": (review, contracts.CandidateReviewRecorded, recorded),
+            "CandidateReviewRecordBusy": (review, contracts.ReviewJobBusyAfterPublication, record_busy),
             "CandidateReviewRecordedUnchanged": (review, contracts.CandidateReviewRecordedUnchanged, recorded_again),
             "CandidateRestoreUnchanged": (restore_tool, contracts.CandidateRestoreUnchanged, restored_unchanged),
             "CandidateRestoreFailed": (restore_tool, contracts.CandidateRestoreFailed, restore_failed),
@@ -389,8 +467,35 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                 contracts.TransitionCommittedWithWarning,
                 warned_transition,
             ),
+            "TransitionWriteUnconfirmed": (
+                mcp_server.TRANSITION_TOOL,
+                contracts.TransitionWriteUnconfirmed,
+                transition_uncertain,
+            ),
+            "TransitionBusyAfterPublication": (
+                mcp_server.TRANSITION_TOOL,
+                contracts.TransitionBusyAfterPublication,
+                transition_busy,
+            ),
             "TransitionCommitted": (mcp_server.TRANSITION_TOOL, contracts.TransitionCommitted, transition),
         }
+
+    def submit_correction(
+        self, fixture: CheckpointFixture, roots: JsonObject
+    ) -> tuple[JsonObject, JsonObject, JsonObject]:
+        (fixture.project / "tracked.txt").write_text("corrected\n", encoding="utf-8")
+        observed = fixture.call_native_tool(
+            mcp_server.CANDIDATE_OBSERVE_TOOL, roots | {"attempt_id": fixture.brief.attempt_id}
+        )
+        corrector = self.native_attempt_acquire(fixture, "contract-corrector")
+        submit = self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=corrector)
+        with block_sqlite_commit(fixture.work / "state.sqlite3"):
+            transition_busy = self.transition_result(fixture, submit, {"candidate": observed["candidate"]})
+        with patch.object(service, "decide_and_commit_review_submission", side_effect=UNCONFIRMED_WRITE):
+            transition_uncertain = self.transition_result(fixture, submit, {"candidate": observed["candidate"]})
+        self.assertEqual(["immutable-artifact"], transition_uncertain["changed_surfaces"])
+        transition = self.transition_result(fixture, submit, {"candidate": observed["candidate"]})
+        return transition, transition_busy, transition_uncertain
 
     def held_results(self) -> dict[str, Emitted]:
         """Inspect one returned attempt held by pause and another held by block."""
@@ -608,6 +713,8 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             for field in ("accepted_brief_sha256", "checkpoint_sha256", "reviewed_authority_set_sha256")
         }
         published: list[JsonObject] = []
+        review_busy: JsonObject | None = None
+        review_uncertain: JsonObject | None = None
         for revision in (1, 2):
             negative: JsonObject = {
                 "schema": "pinboard-work-brief-review-needs-correction/v1",
@@ -627,6 +734,21 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                     }
                 ],
             }
+            if revision == 1:
+                with block_sqlite_commit(work / "state.sqlite3"):
+                    review_busy = call_advertised_tool(
+                        mcp_server.BRIEF_REVIEW_TOOL,
+                        {"request": request | {"operation": "publish", "review": negative}},
+                    )
+                self.assertEqual("retry-same-input", review_busy["retry"])
+                self.assertEqual(["immutable-artifact"], review_busy["changed_surfaces"])
+            if revision == 2:
+                with patch.object(SQLiteWorkStore, "accept_artifact_reference", side_effect=UNCONFIRMED_WRITE):
+                    review_uncertain = call_advertised_tool(
+                        mcp_server.BRIEF_REVIEW_TOOL,
+                        {"request": request | {"operation": "publish", "review": negative}},
+                    )
+                self.assertEqual(["immutable-artifact"], review_uncertain["changed_surfaces"])
             with _views(warned=bool(published)):
                 published.append(
                     call_advertised_tool(
@@ -634,6 +756,11 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                         {"request": request | {"operation": "publish", "review": negative}},
                     )
                 )
+        with patch.object(SQLiteWorkStore, "record_dispatch_review_binding", side_effect=UNCONFIRMED_WRITE):
+            binding_uncertain = call_advertised_tool(mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice})
+        self.assertEqual(
+            ["immutable-artifact", "accepted-artifact-reference", "ledger"], binding_uncertain["changed_surfaces"]
+        )
         dispatched = call_advertised_tool(mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice})
         ordinary = {key: value for key, value in choice.items() if key not in {"brief_review", "review_id"}}
         ordinary["kind"] = "ordinary"
@@ -642,9 +769,17 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             fault = call_advertised_tool(mcp_server.DISPATCH_TOOL, roots | {"dispatch": ordinary})
         brief_review = mcp_server.BRIEF_REVIEW_TOOL
         dispatch = mcp_server.DISPATCH_TOOL
+        assert review_busy is not None and review_uncertain is not None
         return {
             "BriefReviewCommitted": (brief_review, contracts.BriefReviewCommitted, published[0]),
+            "BriefReviewBusy": (brief_review, contracts.BriefReviewBusyAfterPublication, review_busy),
             "BriefReviewCommittedWithWarning": (brief_review, contracts.BriefReviewCommittedWithWarning, published[1]),
+            "BriefReviewAcceptanceUnconfirmed": (
+                brief_review,
+                contracts.BriefReviewAcceptanceUnconfirmed,
+                review_uncertain,
+            ),
+            "DispatchBindingWriteUnconfirmed": (dispatch, contracts.DispatchBindingWriteUnconfirmed, binding_uncertain),
             "DispatchReady": (dispatch, contracts.DispatchReady, dispatched),
             "DispatchReadyUnchanged": (dispatch, contracts.DispatchReadyUnchanged, repeated),
             "DispatchInfrastructureFailure": (dispatch, contracts.DispatchInfrastructureFailure, fault),
@@ -688,6 +823,11 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             "CorrectionContextNotReusable": (context, contracts.CorrectionContextNotReusable, blocked),
             "ReturnContextReady": (mcp_server.RETURN_CONTEXT_TOOL, contracts.ReturnContextReady, returned),
             "ArtifactVerified": (mcp_server.ARTIFACT_VERIFY_TOOL, contracts.ArtifactVerified, verified),
+            "BriefPublicationAcceptanceUnconfirmed": (
+                mcp_server.BRIEF_PUBLISH_TOOL,
+                contracts.BriefPublicationAcceptanceUnconfirmed,
+                replacement[2],
+            ),
             "ReplacementReadinessReady": (
                 mcp_server.DISPATCH_TOOL,
                 contracts.ReplacementReadinessReady,
@@ -705,7 +845,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         corrections: test_correction_source_review.CorrectionSourceReviewTest,
         fixture: CheckpointFixture,
         history_id: int,
-    ) -> tuple[JsonObject, JsonObject]:
+    ) -> tuple[JsonObject, JsonObject, JsonObject]:
         """Rebind the returned attempt to a replacement brief, then prove readiness of its unchanged candidate twice."""
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         candidate = _git(fixture.project, "rev-parse", "HEAD")
@@ -714,9 +854,11 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             artifact_revision=fixture.brief.artifact_revision + 1,
             checkpoint=msgspec.structs.replace(fixture.brief.checkpoint, title="Replacement contract checkpoint"),
         )
-        published = fixture.call_advertised_tool(
-            mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(replacement_brief)}
-        )
+        publication_request = roots | {"brief": msgspec.to_builtins(replacement_brief)}
+        with patch.object(SQLiteWorkStore, "accept_artifact_reference", side_effect=UNCONFIRMED_WRITE):
+            brief_uncertain = fixture.call_advertised_tool(mcp_server.BRIEF_PUBLISH_TOOL, publication_request)
+        self.assertEqual(["immutable-artifact"], brief_uncertain["changed_surfaces"])
+        published = fixture.call_advertised_tool(mcp_server.BRIEF_PUBLISH_TOOL, publication_request)
         self.assertEqual("committed", published["status"], published)
         rebound = self.transition_result(
             fixture,
@@ -744,9 +886,23 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         choice["current_candidate"] = candidate
         del choice["environment"]
         del choice["prompt"]
+        busy = corrections.dispatch_binding_busy(rebound_fixture, choice)
+        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], busy["changed_surfaces"])
         ready = fixture.call_advertised_tool(mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice})
+        self.assertEqual(["ledger"], ready["changed_surfaces"])
+        later_busy = corrections.dispatch_binding_busy(rebound_fixture, choice, begin=True)
+        self.assertEqual([], later_busy["changed_surfaces"])
+        reused_facts = {
+            self.json_object(fact)["field"]: self.json_object(fact)["value"]
+            for fact in self.json_array(later_busy["observed"])
+        }
+        self.assertEqual({"binding_review_selector", "inspection_tool", "inspection_input"}, reused_facts.keys())
+        self.assertEqual(
+            self.json_object(ready["ready_review_reference"])["selector"], reused_facts["binding_review_selector"]
+        )
         repeated = fixture.call_advertised_tool(mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice})
-        return ready, repeated
+        corrections.assert_divergent_dispatch_refused(rebound_fixture, choice)
+        return ready, repeated, brief_uncertain
 
     def landing_results(self) -> dict[str, Emitted]:
         """Commission and record an independent review of a landing that added one unreviewed file."""

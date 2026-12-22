@@ -62,8 +62,7 @@ def initialize_work_state(
         database_already_exists = roots.database_path.exists()
         operation_time = now or datetime.now(UTC)
         if database_already_exists:
-            connection = open_database(roots.database_path, OpenMode.READ_WRITE)
-            connection.close()
+            open_database(roots.database_path, OpenMode.READ_ONLY).close()
             reconcile_database_publication(roots.database_path)
             ensure_directory_chain(roots)
         else:

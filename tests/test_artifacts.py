@@ -24,9 +24,11 @@ from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity
 from pinboard.application.artifact_publication import (
+    AcceptedArtifactPublication,
     ArtifactAcceptanceFailure,
     ArtifactWriteFailure,
     PublishedFailureDetails,
+    UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
     publish_accepted_artifact,
 )
@@ -36,9 +38,11 @@ from pinboard.domain.errors import (
     ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
+    RetryDisposition,
 )
 from tests.artifact_support import write_revision
 from tests.domain_support import expect_success
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
 
 
@@ -81,6 +85,64 @@ def _publish_to_readonly_store(
 
 
 class ArtifactPersistenceTest(unittest.TestCase):
+    def test_artifact_acceptance_reports_commit_outcome_as_unconfirmed(self) -> None:
+        class UnacknowledgedCommit(sqlite3.Connection):
+            @override
+            def commit(self) -> None:
+                super().commit()
+                error = sqlite3.OperationalError("commit acknowledgement unavailable")
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        roots = resolve_durable_roots(project)
+        initialize_database(roots, SQLITE_NOW)
+        repository = ArtifactRepository(roots)
+        store = SQLiteWorkStore(roots.database_path)
+        artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "unacknowledged", 1, ".md", b"proof\n")
+        connection = sqlite3.connect(roots.database_path, isolation_level=None, factory=UnacknowledgedCommit)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        with patch("pinboard.adapters.sqlite.persistence.open_database", return_value=connection):
+            outcome = publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None)
+
+        assert isinstance(outcome, ArtifactAcceptanceFailure)
+        assert isinstance(outcome.details, UnconfirmedWriteDetails)
+        self.assertEqual(RetryDisposition.DO_NOT_RETRY, outcome.details.retry)
+        self.assertEqual((ChangedSurface.IMMUTABLE_ARTIFACT,), outcome.details.changed_surfaces)
+        persisted = SQLiteWorkStore(roots.database_path).read_artifact_reference(artifact.kind, artifact.key, 1)
+        assert persisted is not None
+        self.assertEqual(outcome.selector, persisted.selector)
+
+    def test_artifact_acceptance_recovers_after_real_busy_commit_rollback(self) -> None:
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        roots = resolve_durable_roots(project)
+        initialize_database(roots, SQLITE_NOW)
+        store = SQLiteWorkStore(roots.database_path)
+        repository = ArtifactRepository(roots)
+        artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "contended", 1, ".md", b"proof\n")
+        before = store.validated_snapshot()
+        with block_sqlite_commit(roots.database_path):
+            failed = publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None)
+            assert isinstance(failed, ArtifactAcceptanceFailure)
+            self.assertIsInstance(failed.cause, StorageError)
+            assert isinstance(failed.cause, StorageError)
+            self.assertEqual(StorageErrorCode.BUSY, failed.cause.code)
+            self.assertEqual(RetryDisposition.RETRY_SAME_INPUT, failed.details.retry)
+            assert isinstance(failed.details, PublishedFailureDetails)
+            self.assertEqual((ChangedSurface.IMMUTABLE_ARTIFACT,), failed.details.changed_surfaces)
+            self.assertEqual(artifact.content, (roots.work_root / failed.selector).read_bytes())
+            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+
+        accepted = expect_success(publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None))
+        assert isinstance(accepted, AcceptedArtifactPublication)
+        self.assertEqual(failed.selector, accepted.reference.selector)
+        self.assertFalse(accepted.artifact_created)
+        self.assertTrue(accepted.ledger_changed)
+        persisted = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        self.assertEqual(before.lifecycle.project.revision + 1, persisted.lifecycle.project.revision)
+        self.assertEqual((accepted.reference,), persisted.artifact_references)
+
     def test_persisted_state_invariant_after_publication_retains_traceback(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)

@@ -41,6 +41,7 @@ from pinboard.application.artifact_publication import (
     PublicationSurface,
     PublishedArtifactRejected,
     PublishedFailureDetails,
+    UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
 )
 from pinboard.application.brief_source_models import (
@@ -95,6 +96,7 @@ from pinboard.application.work_briefs import (
 )
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
+    ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
     DescribedCode,
@@ -196,6 +198,10 @@ class DispatchErrorCode(DescribedCode):
     DISPATCH_AUTHORITY_RECHECK_FAILED = (
         "DISPATCH_AUTHORITY_RECHECK_FAILED",
         "Dispatch authority could not be verified again before prompt publication.",
+    )
+    DISPATCH_BINDING_FAILED = (
+        "DISPATCH_BINDING_FAILED",
+        "The selected dispatch review binding could not be written.",
     )
     STALE_ACTION = ("STALE_ACTION", "The selected action receipt no longer matches the current subject revision.")
 
@@ -401,7 +407,21 @@ type DispatchReviewChoice = ReuseAcceptedDispatchReview | PublishSuppliedDispatc
 
 
 def _merge_changed_surfaces(*groups: tuple[PublicationSurface, ...]) -> tuple[PublicationSurface, ...]:
-    return tuple(dict.fromkeys(surface for group in groups for surface in group))
+    return tuple(
+        surface
+        for surface in (
+            ChangedSurface.IMMUTABLE_ARTIFACT,
+            ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE,
+            ChangedSurface.LEDGER,
+        )
+        if any(surface in group for group in groups)
+    )
+
+
+def _published_selector(
+    field: str, selector: str, changed_surfaces: tuple[PublicationSurface, ...]
+) -> tuple[FailureFact, ...]:
+    return (FailureFact(field, selector),) if changed_surfaces else ()
 
 
 def _published_surfaces(
@@ -451,6 +471,7 @@ def _after_publication_failure(
             changed_surfaces,
             () if prior is None else prior.alternatives,
             _publication_scope(scope, _failed_publication_scope(prior)),
+            prior.retry if isinstance(prior, PublishedFailureDetails) else RetryDisposition.DO_NOT_RETRY,
         ),
     )
 
@@ -463,12 +484,14 @@ def _artifact_failure_after_publication(
 ) -> ArtifactAcceptanceFailure | ArtifactWriteFailure:
     """Report an artifact failure that followed this operation's earlier publications as published."""
     prior = failure.details
-    published = PublishedFailureDetails(
+    details_type = UnconfirmedWriteDetails if isinstance(prior, UnconfirmedWriteDetails) else PublishedFailureDetails
+    published = details_type(
         (*published_selectors, *prior.observed),
         prior.mismatches,
         _merge_changed_surfaces(changed_surfaces, _published_surfaces(prior)),
         prior.alternatives if isinstance(prior, PublishedFailureDetails) else (),
         _publication_scope(scope, _failed_publication_scope(prior)),
+        prior.retry,
     )
     match failure:
         case ArtifactAcceptanceFailure():
@@ -487,8 +510,77 @@ def _after_infrastructure_failure(
     published_selectors: tuple[FailureFact, ...],
 ) -> DispatchFailure:
     return DispatchFailure(
-        code, str(error), PublishedFailureDetails(published_selectors, (), changed_surfaces, (), scope)
+        code,
+        str(error),
+        PublishedFailureDetails(published_selectors, (), changed_surfaces, (), scope, RetryDisposition.DO_NOT_RETRY),
     )
+
+
+def _record_dispatch_review_binding(
+    store: WorkStore,
+    action: decision_models.DispatchAction,
+    brief_ref_id: ArtifactRefId,
+    review: stored_state.EvidenceArtifactReference,
+    surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
+    selectors: tuple[FailureFact, ...],
+) -> bool | DispatchFailure:
+    binding = work_models.BriefReviewBinding(
+        brief_ref_id,
+        action.capability.subject,
+        review.artifact_ref_id,
+        brief_ref_id,
+        work_models.BriefReviewBindingKind.DIRECT,
+    )
+    facts = (*selectors, FailureFact("binding_review_selector", review.selector))
+    try:
+        recorded = store.record_dispatch_review_binding(binding, action)
+    except WorkStoreError as error:
+        if error.invariant_violation:
+            raise
+        if error.write_unconfirmed:
+            return DispatchFailure(
+                DispatchErrorCode.DISPATCH_BINDING_FAILED,
+                str(error),
+                UnconfirmedWriteDetails(facts, (), surfaces, (), scope, RetryDisposition.DO_NOT_RETRY),
+            )
+        retry = RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BINDING_FAILED,
+            str(error),
+            PublishedFailureDetails(facts, (), surfaces, (), scope, retry)
+            if surfaces
+            else FailureDetails(facts, (), retry, EffectDisposition.UNCHANGED, (), ()),
+        )
+    if isinstance(recorded, DecisionFailure):
+        return _after_publication_failure(
+            DispatchErrorCode.STALE_ACTION, recorded.message, surfaces, scope, recorded.details, facts
+        )
+    return recorded
+
+
+def _correction_review_binding_key(
+    store: WorkStore,
+    artifacts: DispatchArtifactPort,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    correction_subject: str,
+    content: bytes,
+) -> str | None:
+    """Keep earlier coverage unless the current correction already selected a separate binding."""
+    key = ready_review_key_sha256(brief)
+    reference = store.read_evidence_reference(f"{attempt.attempt_id}-brief-review-{key}", 1)
+    if reference is not None and artifacts.read(reference) != content:
+        key = f"{correction_subject}-contract"
+        reference = store.read_evidence_reference(f"{attempt.attempt_id}-brief-review-{key}", 1)
+    binding = attempt.brief_review_binding
+    if binding is None:
+        return key
+    subject_revision = int(attempt.subject_revision)
+    if reference is not None and reference.accepted_revision >= subject_revision:
+        return key
+    review = store.read_artifact_reference_by_id(binding.review_artifact_ref_id)
+    return None if review is not None and review.accepted_revision < subject_revision else key
 
 
 def _fresh_review_details(
@@ -1114,7 +1206,9 @@ def prepare_replacement_readiness(
                 return _artifact_failure_after_publication(publication, surfaces, scope, selectors)
             surfaces = _merge_changed_surfaces(surfaces, publication.changed_surfaces)
             scope = _publication_scope(scope, publication.aggregate_scope)
-            selectors = (*selectors, FailureFact("published_readiness_selector", publication.reference.selector))
+            selectors += _published_selector(
+                "published_readiness_selector", publication.reference.selector, publication.changed_surfaces
+            )
             publications.append(publication.reference)
             if artifacts.read(publication.reference) != content:
                 raise AssertionError("Accepted readiness bytes differ from their immutable publication.")
@@ -1135,16 +1229,15 @@ def prepare_replacement_readiness(
         return _after_infrastructure_failure(
             DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, scope, selectors
         )
-    store.record_brief_review_binding(
-        work_models.BriefReviewBinding(
-            brief_artifact_ref_id,
-            AttemptId(brief.attempt_id),
-            publications[1].artifact_ref_id,
-            brief_artifact_ref_id,
-            work_models.BriefReviewBindingKind.DIRECT,
-        )
+    proof, ready_review = publications
+    binding_changed = _record_dispatch_review_binding(
+        store, action, brief_artifact_ref_id, ready_review, surfaces, scope, selectors
     )
-    return ReplacementReadiness(current_candidate, publications[0], publications[1], surfaces, scope)
+    if isinstance(binding_changed, DispatchFailure):
+        return binding_changed
+    if binding_changed:
+        surfaces = _merge_changed_surfaces(surfaces, (ChangedSurface.LEDGER,))
+    return ReplacementReadiness(current_candidate, proof, ready_review, surfaces, scope)
 
 
 def _validate_correction_history(
@@ -1508,6 +1601,41 @@ def _read_correction_start(
             return _verify_returned_checkout(source_checkout_root, brief, snapshot)
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _recheck_published_correction(
+    store: WorkStore,
+    artifacts: DispatchArtifactPort,
+    source_checkout_root: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    choice: CorrectionPreparation,
+    surfaces: tuple[PublicationSurface, ...],
+    scope: AggregateViewScope,
+    selectors: tuple[FailureFact, ...],
+) -> DispatchResult[CorrectionCheckoutWitness]:
+    try:
+        history = _validate_correction_history(
+            store, attempt.attempt_id, attempt.subject_revision, choice.correction_history_id
+        )
+        checked = (
+            _read_correction_start(store, artifacts, source_checkout_root, brief, choice)
+            if history is None
+            else history.dispatch_failure()
+        )
+    except (ArtifactError, WorkStoreError) as error:
+        if not surfaces or (
+            error.invariant_violation
+            if isinstance(error, WorkStoreError)
+            else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+        ):
+            raise
+        return _after_infrastructure_failure(
+            DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, scope, selectors
+        )
+    if isinstance(checked, DispatchFailure):
+        return _after_publication_failure(checked.code, checked.message, surfaces, scope, checked.details, selectors)
+    return checked
 
 
 def observe_correction_candidate(
@@ -2288,7 +2416,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     reviewed_brief_for_validation: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4 = (
         reusable_reviewed_brief
     )
-    review_publication_selector: str | None = None
+    review_selector_facts: tuple[FailureFact, ...] = ()
     review_publication_surfaces: tuple[PublicationSurface, ...] = ()
     review_scope = AggregateViewScope.BOARD_ONLY
     match review_choice:
@@ -2318,39 +2446,44 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             if isinstance(accepted_review, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
                 return accepted_review
             accepted_review_reference = accepted_review.reference
-            review_publication_selector = accepted_review_reference.selector
             review_publication_surfaces = accepted_review.changed_surfaces
             review_scope = accepted_review.aggregate_scope
+            review_selector_facts = _published_selector(
+                "published_review_selector", accepted_review_reference.selector, review_publication_surfaces
+            )
+            binding_reference: stored_state.EvidenceArtifactReference | None = None
             if isinstance(choice, ReviewedDispatch):
-                store.record_brief_review_binding(
-                    work_models.BriefReviewBinding(
-                        attempt.brief_artifact_ref_id,
-                        attempt.attempt_id,
-                        accepted_review_reference.artifact_ref_id,
-                        attempt.brief_artifact_ref_id,
-                        work_models.BriefReviewBindingKind.DIRECT,
-                    )
-                )
-            elif (
-                isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch))
-                and isinstance(choice.review, work_brief_models.CorrectionSourceReview)
-                and attempt.brief_review_binding is None
+                binding_reference = accepted_review_reference
+            elif isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)) and isinstance(
+                choice.review, work_brief_models.CorrectionSourceReview
             ):
                 plain_bytes = canonical_work_brief_review_bytes(choice.review.contract_review)
-                plain_key = ready_review_key_sha256(validated_brief)
-                existing_plain = store.read_evidence_reference(f"{attempt.attempt_id}-brief-review-{plain_key}", 1)
-                if existing_plain is not None and artifacts.read(existing_plain) != plain_bytes:
-                    assert correction_subject is not None
-                    plain_key = f"{correction_subject}-contract"
-                plain_publication = publish_dispatch_review(
-                    store,
-                    artifacts,
-                    attempt.attempt_id,
-                    plain_key,
-                    plain_bytes,
-                    review_id,
-                    datetime.now(UTC),
-                )
+                assert correction_subject is not None
+                try:
+                    plain_key = _correction_review_binding_key(
+                        store, artifacts, attempt, validated_brief, correction_subject, plain_bytes
+                    )
+                    plain_publication = (
+                        None
+                        if plain_key is None
+                        else publish_dispatch_review(
+                            store, artifacts, attempt.attempt_id, plain_key, plain_bytes, review_id, datetime.now(UTC)
+                        )
+                    )
+                except (ArtifactError, WorkStoreError) as error:
+                    if not review_publication_surfaces or (
+                        error.invariant_violation
+                        if isinstance(error, WorkStoreError)
+                        else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+                    ):
+                        raise
+                    return _after_infrastructure_failure(
+                        DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
+                        error,
+                        review_publication_surfaces,
+                        review_scope,
+                        review_selector_facts,
+                    )
                 if isinstance(plain_publication, ApplicationDispatchFailure):
                     failure = _dispatch_failure(plain_publication)
                     return _after_publication_failure(
@@ -2359,28 +2492,47 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                         _merge_changed_surfaces(review_publication_surfaces, _published_surfaces(failure.details)),
                         review_scope,
                         failure.details,
-                        (FailureFact("published_review_selector", review_publication_selector),),
+                        review_selector_facts,
                     )
                 if isinstance(plain_publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
-                    return _artifact_failure_after_publication(
-                        plain_publication,
-                        review_publication_surfaces,
-                        review_scope,
-                        (FailureFact("published_review_selector", review_publication_selector),),
+                    return (
+                        _artifact_failure_after_publication(
+                            plain_publication, review_publication_surfaces, review_scope, review_selector_facts
+                        )
+                        if review_publication_surfaces
+                        else plain_publication
                     )
-                review_publication_surfaces = _merge_changed_surfaces(
-                    review_publication_surfaces, plain_publication.changed_surfaces
-                )
-                review_scope = _publication_scope(review_scope, plain_publication.aggregate_scope)
-                store.record_brief_review_binding(
-                    work_models.BriefReviewBinding(
-                        attempt.brief_artifact_ref_id,
-                        attempt.attempt_id,
-                        plain_publication.reference.artifact_ref_id,
-                        attempt.brief_artifact_ref_id,
-                        work_models.BriefReviewBindingKind.DIRECT,
+                if plain_publication is not None:
+                    review_publication_surfaces = _merge_changed_surfaces(
+                        review_publication_surfaces, plain_publication.changed_surfaces
                     )
+                    review_scope = _publication_scope(review_scope, plain_publication.aggregate_scope)
+                    binding_reference = plain_publication.reference
+                    review_selector_facts += _published_selector(
+                        "published_ready_review_selector",
+                        binding_reference.selector,
+                        plain_publication.changed_surfaces,
+                    )
+            if binding_reference is not None:
+                binding_changed = _record_dispatch_review_binding(
+                    store,
+                    selected_dispatch.action,
+                    attempt.brief_artifact_ref_id,
+                    binding_reference,
+                    review_publication_surfaces,
+                    review_scope,
+                    review_selector_facts,
                 )
+                if isinstance(binding_changed, DispatchFailure):
+                    return binding_changed
+                if binding_changed:
+                    review_publication_surfaces = _merge_changed_surfaces(
+                        review_publication_surfaces, (ChangedSurface.LEDGER,)
+                    )
+                    review_selector_facts = (
+                        *review_selector_facts,
+                        FailureFact("binding_review_selector", binding_reference.selector),
+                    )
             try:
                 accepted_review_bytes = artifacts.read(accepted_review_reference)
             except ArtifactError as error:
@@ -2391,39 +2543,24 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     error,
                     review_publication_surfaces,
                     review_scope,
-                    (FailureFact("published_review_selector", accepted_review_reference.selector),),
+                    review_selector_facts,
                 )
         case _ as unreachable:
             assert_never(unreachable)
-    if review_publication_surfaces:
-        assert review_publication_selector is not None
-    review_selector_facts = (
-        (FailureFact("published_review_selector", review_publication_selector),) if review_publication_surfaces else ()
-    )
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
-        current_history = _validate_correction_history(
-            store, attempt.attempt_id, attempt.subject_revision, choice.correction_history_id
+        checked_start = _recheck_published_correction(
+            store,
+            artifacts,
+            source_checkout_root,
+            attempt,
+            validated_brief,
+            choice,
+            review_publication_surfaces,
+            review_scope,
+            review_selector_facts,
         )
-        if current_history is not None:
-            history_failure = current_history.dispatch_failure()
-            return _after_publication_failure(
-                history_failure.code,
-                history_failure.message,
-                review_publication_surfaces,
-                review_scope,
-                history_failure.details,
-                review_selector_facts,
-            )
-        checked_start = _read_correction_start(store, artifacts, source_checkout_root, validated_brief, choice)
         if isinstance(checked_start, DispatchFailure):
-            return _after_publication_failure(
-                checked_start.code,
-                checked_start.message,
-                review_publication_surfaces,
-                review_scope,
-                checked_start.details,
-                review_selector_facts,
-            )
+            return checked_start
         assert accepted_review_bytes == _correction_review_bytes(choice)
         if isinstance(choice.review, work_brief_models.LocalCorrectionSourceReview):
             if (failure := validate_local_correction_source_review(choice.review, validated_brief)) is not None:
@@ -2500,7 +2637,6 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             raise
         if not review_publication_surfaces:
             raise
-        assert review_publication_selector is not None
         return _after_infrastructure_failure(
             DispatchErrorCode.DISPATCH_PROMPT_PUBLICATION_FAILED,
             error,
@@ -2525,13 +2661,8 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         )
     invocation_surfaces = _merge_changed_surfaces(review_publication_surfaces, published_prompt.changed_surfaces)
     invocation_scope = _publication_scope(review_scope, published_prompt.aggregate_scope)
-    invocation_selector_facts = (
-        *review_selector_facts,
-        *(
-            (FailureFact("published_prompt_selector", published_prompt.reference.selector),)
-            if published_prompt.changed_surfaces
-            else ()
-        ),
+    invocation_selector_facts = review_selector_facts + _published_selector(
+        "published_prompt_selector", published_prompt.reference.selector, published_prompt.changed_surfaces
     )
     try:
         failure = recheck_dispatch_authority(
@@ -2564,19 +2695,6 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             invocation_selector_facts,
         )
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
-        checked_history = _validate_correction_history(
-            store, attempt.attempt_id, attempt.subject_revision, choice.correction_history_id
-        )
-        if checked_history is not None:
-            history_failure = checked_history.dispatch_failure()
-            return _after_publication_failure(
-                history_failure.code,
-                history_failure.message,
-                invocation_surfaces,
-                invocation_scope,
-                history_failure.details,
-                invocation_selector_facts,
-            )
         try:
             current_brief_bytes = artifacts.read(accepted_brief_reference)
         except ArtifactError as error:
@@ -2597,16 +2715,19 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 _fresh_review_details((), ()),
                 invocation_selector_facts,
             )
-        checked_start = _read_correction_start(store, artifacts, source_checkout_root, validated_brief, choice)
+        checked_start = _recheck_published_correction(
+            store,
+            artifacts,
+            source_checkout_root,
+            attempt,
+            validated_brief,
+            choice,
+            invocation_surfaces,
+            invocation_scope,
+            invocation_selector_facts,
+        )
         if isinstance(checked_start, DispatchFailure):
-            return _after_publication_failure(
-                checked_start.code,
-                checked_start.message,
-                invocation_surfaces,
-                invocation_scope,
-                checked_start.details,
-                invocation_selector_facts,
-            )
+            return checked_start
         assert correction_sources is not None
         if (
             failure := _recheck_correction_sources(

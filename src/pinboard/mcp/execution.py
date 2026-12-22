@@ -35,7 +35,12 @@ from pinboard.adapters.files.setting_resolution import (
     SettingResolutionError,
     UnusableLinkTarget,
 )
-from pinboard.adapters.sqlite.errors import SQLiteSchemaError, StorageError
+from pinboard.adapters.sqlite.errors import (
+    SQLiteReadOnlyError,
+    SQLiteSchemaError,
+    SQLiteWalRecoveryRequired,
+    StorageError,
+)
 from pinboard.diagnostic_codes import TraceEvent
 from pinboard.mcp import contracts
 from pinboard.mcp.contracts import JsonValue
@@ -372,6 +377,78 @@ def _schema_mismatch(error: SQLiteSchemaError, project_root: str) -> tuple[contr
     ), repair
 
 
+def _trace_preflight_effects(settings: SettingEffects, directory_created: bool) -> contracts.TracePreflightEffects:
+    return contracts.TracePreflightEffects(
+        settings.parent_creation,
+        settings.file_creation,
+        settings.key_write,
+        "confirmed" if directory_created else "none",
+    )
+
+
+type _RecoverableStorageError = SQLiteReadOnlyError | SQLiteWalRecoveryRequired
+
+
+def _storage_recovery(
+    error: _RecoverableStorageError,
+    operation: str,
+    trace_effects: contracts.TracePreflightEffects,
+    *,
+    target_ran: bool,
+    target_read_only: bool,
+) -> contracts.StorageRecoveryResult:
+    match error:
+        case SQLiteReadOnlyError(database_path=path):
+            code: Literal["SQLITE_READONLY", "SQLITE_WAL_RECOVERY_REQUIRED"] = "SQLITE_READONLY"
+            repair = (
+                "Grant the Pinboard MCP service write access only to the exact selected work root "
+                f"'{path.parent}' so SQLite can access the ledger and its sidecars. In Codex, use a "
+                "permission profile extending ':workspace' with a narrow write rule for that directory."
+            )
+        case SQLiteWalRecoveryRequired(database_path=path):
+            code = "SQLITE_WAL_RECOVERY_REQUIRED"
+            repair = error.recovery
+        case _ as unreachable:
+            assert_never(unreachable)
+    if target_ran and not target_read_only:
+        return contracts.StorageRecoveryUnconfirmed(
+            "pinboard-mcp-storage-recovery/v1",
+            "rejected",
+            code,
+            str(error),
+            str(path),
+            operation,
+            f"{repair} Inspect current Pinboard state for earlier effects before deciding whether to repeat the operation.",
+            trace_effects,
+            True,
+            None,
+            "unconfirmed",
+            "do-not-retry",
+            (),
+        )
+    return contracts.StorageRecoveryUnchanged(
+        "pinboard-mcp-storage-recovery/v1",
+        "rejected",
+        code,
+        str(error),
+        str(path),
+        operation,
+        repair,
+        trace_effects,
+        target_ran,
+        False,
+        "unchanged",
+        "correct-input",
+        (),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AutomaticCaptureStorageFailure:
+    error: _RecoverableStorageError
+    effects: contracts.TracePreflightEffects
+
+
 @dataclass(frozen=True, slots=True)
 class AutomaticCaptureResolution:
     capture: SemanticCapture | None
@@ -387,7 +464,7 @@ class AutomaticCapture:
 
     def resolve(  # noqa: C901, PLR0912, PLR0915 - one preflight owns settings, destination and partial effects
         self, project_root: str, arguments: dict[str, JsonValue]
-    ) -> AutomaticCaptureResolution | contracts.TracePreflightResult:
+    ) -> AutomaticCaptureResolution | AutomaticCaptureStorageFailure | contracts.TracePreflightResult:
         request = arguments.get("request")
         selected = request if isinstance(request, dict) else arguments
         work_root = selected.get("work_root")
@@ -427,6 +504,9 @@ class AutomaticCapture:
             except ValueError, OSError, FileIOError:
                 probe_effect = "unconfirmed"
                 raise
+        except (SQLiteReadOnlyError, SQLiteWalRecoveryRequired) as error:
+            # Item selection is the only SQLite read in trace preflight, before capture directory setup.
+            return AutomaticCaptureStorageFailure(error, _trace_preflight_effects(settings_effects, False))
         except (ValueError, OSError, FileIOError, StorageError) as error:
             if isinstance(error, StorageError) and error.invariant_violation:
                 raise
@@ -675,12 +755,7 @@ def _schema_unsupported(
             str(error.database_path),
             repair,
             mismatch,
-            contracts.TracePreflightEffects(
-                settings_effects.parent_creation,
-                settings_effects.file_creation,
-                settings_effects.key_write,
-                "confirmed" if trace_directory_created else "none",
-            ),
+            _trace_preflight_effects(settings_effects, trace_directory_created),
             False,
             "unchanged",
             "do-not-retry",
@@ -701,6 +776,7 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
     *,
     arguments: dict[str, JsonValue],
     capture: SemanticCapture | AutomaticCapture | None,
+    target_read_only: bool,
 ) -> dict[str, JsonValue]:
     project_id = hashlib.sha256(project_root.encode()).hexdigest()[:12]
     started = time.monotonic_ns()
@@ -735,6 +811,16 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
             resolved_capture = selected_capture.resolve(project_root, arguments)
             if isinstance(resolved_capture, contracts.TracePreflightResult):
                 return wire_content(resolved_capture)
+            if isinstance(resolved_capture, AutomaticCaptureStorageFailure):
+                return wire_content(
+                    _storage_recovery(
+                        resolved_capture.error,
+                        operation,
+                        resolved_capture.effects,
+                        target_ran=False,
+                        target_read_only=target_read_only,
+                    )
+                )
             selected_capture = resolved_capture.capture
             settings_effects = resolved_capture.settings_effects
             trace_directory_created = resolved_capture.directory_created
@@ -779,6 +865,7 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
         result: (
             TypedOperationResult[Result]
             | TypedOperationResult[contracts.SchemaUnsupportedResult]
+            | TypedOperationResult[contracts.StorageRecoveryResult]
             | ResultProjectionFailure
         )
         try:
@@ -786,6 +873,15 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
             result = callback(token)
         except SQLiteSchemaError as error:
             result = _schema_unsupported(error, project_root, settings_effects, trace_directory_created)
+        except (SQLiteReadOnlyError, SQLiteWalRecoveryRequired) as error:
+            recovery = _storage_recovery(
+                error,
+                operation,
+                _trace_preflight_effects(settings_effects, trace_directory_created),
+                target_ran=True,
+                target_read_only=target_read_only,
+            )
+            result = TypedOperationResult(recovery, recovery.effect, None)
         except OperationCancelled as error:
             capture_effect(
                 lambda selected: selected.unavailable(operation, captured_arguments, "interrupted", "cancelled", None),

@@ -1140,6 +1140,7 @@ class CandidateSnapshotTest(unittest.TestCase):
                 (ChangedSurface.IMMUTABLE_ARTIFACT,),
                 (),
                 AggregateViewScope.BOARD_ONLY,
+                RetryDisposition.DO_NOT_RETRY,
             ),
         )
         with (

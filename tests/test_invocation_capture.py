@@ -813,6 +813,7 @@ class McpCaptureTest(unittest.TestCase):
                     mutate_after_admission,
                     arguments=request,
                     capture=capture,
+                    target_read_only=False,
                 )
             )
             self.assertEqual(execution.wire_content(rejected), result)
@@ -839,6 +840,7 @@ class McpCaptureTest(unittest.TestCase):
                         lambda _token: (_ for _ in ()).throw(execution.OperationCancelled("stopped")),
                         arguments=request,
                         capture=capture,
+                        target_read_only=False,
                     )
                 )
             files = self.capture_files(directory)
@@ -875,6 +877,7 @@ class McpCaptureTest(unittest.TestCase):
                         self.committed_authority,
                         arguments={"request": {"operation": "acquire"}},
                         capture=capture,
+                        target_read_only=False,
                     )
                 )
 
@@ -938,6 +941,7 @@ class McpCaptureTest(unittest.TestCase):
                             self.committed_authority,
                             arguments={"request": {"operation": "acquire"}},
                             capture=capture,
+                            target_read_only=False,
                         )
                     )
 
@@ -974,6 +978,7 @@ class McpCaptureTest(unittest.TestCase):
                         self.committed_authority,
                         arguments={"request": {"operation": "acquire"}},
                         capture=capture,
+                        target_read_only=False,
                     )
                 )
 
@@ -1013,7 +1018,9 @@ class McpCaptureTest(unittest.TestCase):
                 *,
                 arguments: dict[str, execution.JsonValue],
                 capture: execution.SemanticCapture | None,
+                target_read_only: bool,
             ) -> dict[str, execution.JsonValue]:
+                self.assertIsInstance(target_read_only, bool)
                 self.assertIs(
                     capture,
                     None

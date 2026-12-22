@@ -22,7 +22,6 @@ import msgspec
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
-from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import decision_batches, stored_state, unblockers
 from pinboard.domain import decisions, work_models
 from pinboard.domain.history import CheckpointAcceptanceOutcome, TransitionReceiptOutcome
@@ -457,11 +456,8 @@ def inspect_v12_migration(path: Path, labels: LabelInput | None) -> tuple[str, s
     """Predict the exact v13 postimage of one verified v12 ledger and its labels without effects."""
 
     try:
-        source = sha256(path.read_bytes()).hexdigest()
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
+        source = sha256(migration_database.read_migration_image(path)).hexdigest()
+        with migration_database.migration_reader(path) as connection:
             database._verify_v12_schema(connection)
             database.verify_database_integrity(connection)
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:

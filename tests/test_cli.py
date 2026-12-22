@@ -9,7 +9,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +21,7 @@ from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import persistence as sqlite_persistence
+from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import SCHEMA_VERSION, initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -34,6 +37,7 @@ from pinboard.cli.entrypoint import main
 from pinboard.domain import authority_models, work_models
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
 from tests.artifact_support import write_revision
+from tests.domain_support import expect_success
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -525,6 +529,86 @@ class CliTest(unittest.TestCase):
         self.assertIn("OK WORK_STATE_VALID", stdout)
         self.assertEqual(1, calls)
 
+    def test_validate_keeps_its_snapshot_through_a_live_wal_commit(self) -> None:
+        project, work, store = self.initialized_state()
+        with store.write() as transaction:
+            self.assertEqual("wal", transaction.connection.execute("PRAGMA journal_mode").fetchone()[0])
+        before = store.validated_snapshot()
+        published = write_revision(
+            resolve_durable_roots(project),
+            NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent-validate", 1, ".txt", b"new evidence"),
+        )
+        snapshot_started = threading.Event()
+        original_read_project = sqlite_state._read_project
+        original_read_state = sqlite_state.read_state
+        snapshots: list[stored_state.StoredWorkState] = []
+
+        def accept_after_snapshot() -> None:
+            if not snapshot_started.wait(5):
+                raise AssertionError("Validation never started reading its snapshot.")
+            expect_success(store.accept_artifact_reference(work, published, SQLITE_NOW, None))
+
+        def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
+            snapshot = original_read_state(connection)
+            snapshots.append(snapshot)
+            return snapshot
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(accept_after_snapshot)
+
+            def read_project_then_wait(connection: sqlite3.Connection) -> stored_state.ProjectRecord:
+                record = original_read_project(connection)
+                snapshot_started.set()
+                writer.result(timeout=5)
+                return record
+
+            with (
+                patch.object(sqlite_state, "_read_project", side_effect=read_project_then_wait),
+                patch.object(sqlite_state, "read_state", side_effect=read_state),
+            ):
+                code, stdout, stderr = self.run_cli(
+                    "--project-root", str(project), "--work-root", str(work), "validate", "--json"
+                )
+        self.assertEqual(0, code, (stdout, stderr))
+        self.assertEqual([before], snapshots)
+        after = store.validated_snapshot()
+        self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
+        self.assertEqual((published.selector,), tuple(reference.selector for reference in after.artifact_references))
+
+    def test_wal_read_without_sidecar_access_reports_exact_export_recovery(self) -> None:
+        project, work, store = self.initialized_state()
+        with store.write() as transaction:
+            self.assertEqual("wal", transaction.connection.execute("PRAGMA journal_mode").fetchone()[0])
+        path = work / "state.sqlite3"
+        original = path.read_bytes()
+        self.assertEqual({"state.sqlite3"}, {entry.name for entry in work.iterdir() if entry.is_file()})
+        work.chmod(0o500)
+        try:
+            if os.access(work, os.W_OK):
+                self.skipTest("The current user can write through the directory permission bits.")
+            code, stdout, stderr = self.run_cli(
+                "--project-root", str(project), "--work-root", str(work), "export", "--json"
+            )
+        finally:
+            work.chmod(0o700)
+
+        self.assertEqual(12, code, (stdout, stderr))
+        result = self.json_object(json.loads(stdout))
+        self.assertEqual("SQLITE_READONLY", result["code"])
+        self.assertEqual("rejected", result["status"])
+        self.assertFalse(result["state_changed"])
+        self.assertEqual([], result["changed_surfaces"])
+        observed = {
+            entry["field"]: entry["value"]
+            for value in self.json_list(result["observed"])
+            if (entry := self.json_object(value))
+        }
+        self.assertEqual(str(path), observed["database_path"])
+        self.assertEqual("SQLITE_READONLY", observed["sqlite_error_code"])
+        self.assertIn(f"grants access to '{work}'", str(observed["permission_recovery"]))
+        self.assertEqual(original, path.read_bytes())
+        self.assertEqual({"state.sqlite3"}, {entry.name for entry in work.iterdir() if entry.is_file()})
+
     def test_initialization_and_view_rebuild_read_only_declared_projection_facts(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work = project / ".codex" / "work"
@@ -584,6 +668,7 @@ class CliTest(unittest.TestCase):
         self.run_git(repository, "add", "tracked.txt")
         self.run_git(repository, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
         self.run_git(repository, "worktree", "add", "-b", "diagnostic", str(linked))
+        SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
         before = {str(path.relative_to(work)): path.read_bytes() for path in work.rglob("*") if path.is_file()}
 
         result, stdout, stderr = self.run_cli(

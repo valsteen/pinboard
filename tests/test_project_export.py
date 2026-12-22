@@ -37,30 +37,24 @@ from pinboard.domain.identifiers import ArtifactRefId, ProposalId, TaskId, WorkI
 from pinboard.mcp import mutation_operations, server
 from tests.artifact_support import write_revision
 from tests.decision_support import project_decision_snapshot
+from tests.domain_support import expect_success
 from tests.native_support import call_native_tool
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store, test_definition
 
 
-def commit_item_after_project_read(
-    database: Path,
+def commit_artifact_after_project_read(
+    store: SQLiteWorkStore,
+    work: Path,
+    published: ArtifactRef,
     project_read: threading.Event,
     writer_finished: threading.Event,
-    writer_errors: list[AssertionError | sqlite3.Error],
+    writer_errors: list[AssertionError | StorageError],
 ) -> None:
     try:
         if not project_read.wait(5):
             raise AssertionError("The snapshot did not reach its first component read.")
-        connection = sqlite3.connect(database, isolation_level=None)
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("UPDATE project_meta SET revision = revision + 1")
-            connection.execute(
-                "UPDATE work_items SET next_action = 'committed-between-selects' WHERE item_id = 'work-a'"
-            )
-            connection.commit()
-        finally:
-            connection.close()
-    except (AssertionError, sqlite3.Error) as error:
+        expect_success(store.accept_artifact_reference(work, published, SQLITE_NOW, None))
+    except (AssertionError, StorageError) as error:
         writer_errors.append(error)
     finally:
         writer_finished.set()
@@ -376,13 +370,13 @@ class ProjectExportTest(unittest.TestCase):
     def test_installed_project_export_exports_one_strict_complete_read_only_snapshot(self) -> None:  # noqa: PLR0915 - one complete installed project export journey
         project, work, store, references = self.initialized_project()
         common = ("--project-root", str(project), "--work-root", str(work), "export", "--json")
+        state_before = store.validated_snapshot()
         database_before = (work / "state.sqlite3").read_bytes()
         files_before = {
             str(path.relative_to(work)): path.read_bytes()
             for path in sorted(work.rglob("*"))
             if path.is_file() and path.name != "state.sqlite3"
         }
-        state_before = store.validated_snapshot()
 
         result, stdout, stderr, statements = self.run_project_export_with_trace(common)
         self.assertEqual(0, result, stderr)
@@ -618,17 +612,15 @@ class ProjectExportTest(unittest.TestCase):
 
     def test_installed_project_export_keeps_one_revision_during_a_concurrent_commit(self) -> None:
         project, work, store, _references = self.initialized_project()
-        database = work / "state.sqlite3"
         before = store.validated_snapshot()
-        journal_connection = sqlite3.connect(database, isolation_level=None)
-        try:
-            self.assertEqual("wal", journal_connection.execute("PRAGMA journal_mode = WAL").fetchone()[0])
-        finally:
-            journal_connection.close()
+        published = write_revision(
+            resolve_durable_roots(project),
+            NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent-export", 1, ".txt", b"new evidence"),
+        )
 
         project_read = threading.Event()
         writer_finished = threading.Event()
-        writer_errors: list[AssertionError | sqlite3.Error] = []
+        writer_errors: list[AssertionError | StorageError] = []
         original_read_project = sqlite_state._read_project
 
         def read_project_then_wait(connection: sqlite3.Connection) -> stored_state.ProjectRecord:
@@ -639,8 +631,8 @@ class ProjectExportTest(unittest.TestCase):
             return record
 
         writer = threading.Thread(
-            target=commit_item_after_project_read,
-            args=(database, project_read, writer_finished, writer_errors),
+            target=commit_artifact_after_project_read,
+            args=(store, work, published, project_read, writer_finished, writer_errors),
         )
         writer.start()
         try:
@@ -663,13 +655,13 @@ class ProjectExportTest(unittest.TestCase):
         after = store.validated_snapshot()
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(
-            "committed-between-selects",
-            next(value.next_action for value in after.lifecycle.work_items if value.item_id == WorkItemId("work-a")),
+            published.selector,
+            next(value.selector for value in after.artifact_references if value.key == published.key),
         )
         self.assertEqual(before.lifecycle.project.revision, project_export.revision)
         self.assertEqual(
-            next(value.next_action for value in before.lifecycle.work_items if value.item_id == WorkItemId("work-a")),
-            next(value.next_action for value in project_export.work_items if value.item_id == "work-a"),
+            {value.selector for value in before.artifact_references},
+            {value.selector for value in project_export.artifact_references},
         )
 
     def test_project_export_application_boundary_accepts_multiple_batches(self) -> None:

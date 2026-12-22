@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,7 +32,8 @@ from pinboard.application.work_briefs import (
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
-from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests import test_dispatch
+from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
 from tests.sqlite_support import downgrade_to_v18
 from tests.support import JsonObject, JsonValue
 from tests.test_merge_delta_and_refresh_base import (
@@ -148,14 +150,15 @@ def _rebind_to_disposition(
             ),
         )
         assert not isinstance(accepted_review, DecisionFailure)
-        fixture.store.record_brief_review_binding(
+        seed_brief_review_binding(
+            roots.database_path,
             work_models.BriefReviewBinding(
                 accepted_brief.reference.artifact_ref_id,
                 AttemptId(updated_brief.attempt_id),
                 accepted_review.reference.artifact_ref_id,
                 accepted_brief.reference.artifact_ref_id,
                 work_models.BriefReviewBindingKind.DIRECT,
-            )
+            ),
         )
     assert (
         _project_transition(
@@ -202,6 +205,74 @@ def _make_correction_source_review(
 
 
 class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
+    def test_fresh_dispatch_reviews_the_current_brief_after_carried_coverage(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        initial = self.record_commissioned_review(fixture, fixture.candidate_revision, "before-refresh-reviewer")
+        prior_review_id = _as_int(_as_dict(initial["candidate_review"])["artifact_ref_id"])
+        base, candidate = _advance_target_and_merge(
+            fixture,
+            base_revision=fixture.brief.base_revision,
+            target_file="unrelated.txt",
+            target_content="A new target file.\n",
+        )
+        refreshed = _run_refresh_base(
+            fixture,
+            new_base_revision=base,
+            candidate=candidate,
+            prior_candidate_review_ref_id=prior_review_id,
+        )
+        self.assertEqual("committed", refreshed["status"], refreshed)
+        _, ready = _record_commissioned_ready(
+            self,
+            fixture,
+            {"kind": "merge-delta", "candidate_revision": candidate, "prior_candidate_review_ref_id": prior_review_id},
+            reviewer_task_id="after-refresh-reviewer",
+        )
+        self.assertEqual("recorded", ready["status"], ready)
+        active = _project_transition(
+            fixture,
+            "accept-review-and-continue",
+            fixture.brief.attempt_id,
+            {"candidate": candidate, "evidence": "Continue with the refreshed brief."},
+        )
+        self.assertEqual("committed", active["status"], active)
+        attempt = fixture.store.validated_snapshot().lifecycle.attempts[0]
+        carried = fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id)
+        assert carried is not None
+        self.assertEqual(work_models.BriefReviewBindingKind.CARRIED, carried.binding_kind)
+
+        action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
+        current_brief = struct_replace(
+            fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, base_revision=base
+        )
+        environment = struct_replace(test_dispatch.DispatchTest().environment(fixture.project), starting_revision=base)
+        dispatched = fixture.call_advertised_tool(
+            "pinboard_dispatch",
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "dispatch": {
+                    "kind": "reviewed",
+                    "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+                    "checkpoint_id": current_brief.checkpoint.checkpoint_id,
+                    "environment": msgspec.to_builtins(
+                        environment, enc_hook=test_dispatch.dispatch_environment_enc_hook
+                    ),
+                    "prompt": None,
+                    "brief_review": msgspec.json.decode(ready_review(current_brief)),
+                    "review_id": "direct-refreshed-review",
+                },
+            },
+        )
+        self.assertEqual("ready", dispatched["status"], dispatched)
+        direct = SQLiteWorkStore(fixture.work / "state.sqlite3").read_brief_review_binding(
+            attempt.brief_artifact_ref_id
+        )
+        assert direct is not None
+        self.assertEqual(work_models.BriefReviewBindingKind.DIRECT, direct.binding_kind)
+        self.assertEqual(attempt.brief_artifact_ref_id, direct.reviewed_brief_artifact_ref_id)
+        self.assertNotEqual(carried.review_artifact_ref_id, direct.review_artifact_ref_id)
+
     def test_no_refresh_base_history_join_workaround_remains_in_src(self) -> None:
         src_root = Path(__file__).resolve().parent.parent / "src"
         matches = [
@@ -1158,11 +1229,10 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
 
         db_path = fixture.work / "state.sqlite3"
         downgrade_to_v18(db_path)
-        with sqlite3.connect(db_path) as connection:
+        with closing(sqlite3.connect(db_path)) as connection, connection:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("DELETE FROM artifact_ownership WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
             connection.execute("DELETE FROM artifact_refs WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-            connection.commit()
 
         planned = schema_procedure.preview_schema(db_path)
         assert isinstance(planned, schema_procedure.PlannedSchema), planned
@@ -1243,11 +1313,10 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
 
         db_path = fixture.work / "state.sqlite3"
         downgrade_to_v18(db_path)
-        with sqlite3.connect(db_path) as connection:
+        with closing(sqlite3.connect(db_path)) as connection, connection:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("DELETE FROM artifact_ownership WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
             connection.execute("DELETE FROM artifact_refs WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-            connection.commit()
 
         planned = schema_procedure.preview_schema(db_path)
         assert isinstance(planned, schema_procedure.PlannedSchema), planned

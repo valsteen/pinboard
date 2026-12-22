@@ -49,11 +49,13 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifact_publication import (
+    RETRY_PUBLICATION,
     AcceptedEvidencePublication,
     ArtifactAcceptanceFailure,
     ArtifactWriteFailure,
     PublishedArtifactRejected,
     PublishedFailureDetails,
+    UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
 )
 from pinboard.application.ports import StaleWriteCode, WorkStore
@@ -1442,23 +1444,59 @@ def _brief_review_publication_failure(
         code = "ARTIFACT_PUBLICATION_FAILED"
         message = f"The review's immutable publication could not be completed. {failure.cause}"
         recovery = publication_recovery
-    record: contracts.BriefReviewInfrastructureFailure | contracts.BriefReviewInfrastructureUnchangedFailure
+    record: (
+        contracts.BriefReviewInfrastructureFailure
+        | contracts.BriefReviewBusyAfterPublication
+        | contracts.BriefReviewInfrastructureUnchangedFailure
+        | contracts.BriefReviewAcceptanceUnconfirmed
+    )
     match failure.details:
-        case PublishedFailureDetails():
-            record = contracts.BriefReviewInfrastructureFailure(
+        case UnconfirmedWriteDetails(changed_surfaces=surfaces):
+            record = contracts.BriefReviewAcceptanceUnconfirmed(
                 schema,
-                "failed-after-publication",
-                code,
-                message,
-                True,
-                "committed",
+                "write-outcome-unconfirmed",
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                str(failure.cause),
+                None,
+                "unconfirmed",
                 "do-not-retry",
-                ("immutable-artifact",),
+                ("immutable-artifact",) if surfaces else (),
                 (),
                 (),
                 failure.selector,
-                recovery,
+                acceptance_recovery,
             )
+        case PublishedFailureDetails(retry=retry):
+            if retry == RetryDisposition.RETRY_SAME_INPUT:
+                record = contracts.BriefReviewBusyAfterPublication(
+                    schema,
+                    "failed-after-publication",
+                    "STORAGE_BUSY",
+                    message,
+                    True,
+                    "committed",
+                    "retry-same-input",
+                    ("immutable-artifact",),
+                    (),
+                    (),
+                    failure.selector,
+                    RETRY_PUBLICATION,
+                )
+            else:
+                record = contracts.BriefReviewInfrastructureFailure(
+                    schema,
+                    "failed-after-publication",
+                    code,
+                    message,
+                    True,
+                    "committed",
+                    "do-not-retry",
+                    ("immutable-artifact",),
+                    (),
+                    (),
+                    failure.selector,
+                    recovery,
+                )
         case UnpublishedFailureDetails(retry=retry):
             record = contracts.BriefReviewInfrastructureUnchangedFailure(
                 schema,
@@ -1472,7 +1510,7 @@ def _brief_review_publication_failure(
                 (),
                 (),
                 failure.selector,
-                recovery,
+                RETRY_PUBLICATION if retry == RetryDisposition.RETRY_SAME_INPUT else recovery,
             )
         case _ as unreachable:
             assert_never(unreachable)

@@ -9,6 +9,7 @@ import msgspec
 from pinboard.adapters.files.errors import ArtifactError, FileIOError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.sqlite.database import SCHEMA_VERSION
+from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.migration.schema_ownership_v8 import inspect_current_schema_migration
 from pinboard.adapters.sqlite.migration.schema_procedure import (
     AppliedSchema,
@@ -125,7 +126,17 @@ def migrate_schema(
         return _failure(selected, str(path), requested_id, recovery)
     match selected:
         case PlannedSchema():
-            version, _, _ = inspect_current_schema_migration(path)
+            try:
+                version, _, _ = inspect_current_schema_migration(path)
+            except StorageError as error:
+                return _failure(
+                    SchemaProcedureFailure(
+                        f"Schema preview could not confirm the selected ledger: {error}", (), "correct-input"
+                    ),
+                    str(path),
+                    requested_id,
+                    recovery,
+                )
             write_json(
                 SchemaMigrationView(
                     "pinboard-schema-migration/v2",

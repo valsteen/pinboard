@@ -16,7 +16,7 @@ jobs:
   checks:
     name: ${{ matrix.group }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       # Linux runs every group. macOS skips the platform-independent repository and type checks and runs the

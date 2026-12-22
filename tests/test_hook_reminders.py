@@ -174,6 +174,23 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn(moved_main, context)
         self.assertIn("origin/main", context)
 
+    def test_ready_reviewed_head_warns_on_local_non_main_default_move(self) -> None:
+        fixture, head = self._ready_commit_fixture()
+        for args in (
+            ("branch", "trunk", head),
+            ("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"),
+        ):
+            subprocess.run(["git", *args], cwd=fixture.project, check=True, capture_output=True)
+
+        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git push origin"))
+        self.assertEqual((0, ""), (code, stderr))
+        decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
+        context = decoded.hook_specific_output.additional_context
+        self.assertIn("refs/heads/trunk", context)
+        self.assertIn(fixture.brief.base_revision, context)
+        self.assertIn(head, context)
+        self.assertIn("fresh independent review", context)
+
     def test_ready_reviewed_branch_warns_when_head_moved_past_reviewed_candidate(self) -> None:
         fixture, reviewed_head = self._ready_commit_fixture()
         _update_origin_main(fixture.project, fixture.brief.base_revision)

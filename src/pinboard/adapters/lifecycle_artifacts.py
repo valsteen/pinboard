@@ -1480,6 +1480,11 @@ def _validate_refresh_base_cross_boundary(
         partial(select_base_brief_source, source_checkout, new_base_revision),
         brief.checkpoint.reviewed_authorities,
     )
+    recovery = (
+        "Use return-for-correction, then pinboard_brief_draft_export with the updated base_revision and "
+        "refreshed reviewed_authorities. Use pinboard_brief_publish_file, obtain independent brief review, "
+        "then use rebind-attempt, submit-review, and obtain fresh candidate review."
+    )
     match authority_failure:
         case None:
             pass
@@ -1490,8 +1495,7 @@ def _validate_refresh_base_cross_boundary(
         ):
             return _unchanged(
                 f"Cannot read reviewed authority '{authority_id}' ('{selector}') at new base "
-                f"'{new_base_revision}': {reason} "
-                "Re-review the changed authority and publish a revised brief instead of refreshing base.",
+                f"'{new_base_revision}': {reason} {recovery}",
                 candidate=candidate,
             )
         case work_brief_models.ReviewedAuthorityDigestMismatch(
@@ -1503,8 +1507,7 @@ def _validate_refresh_base_cross_boundary(
             return DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
                 f"Reviewed authority '{authority_id}' ('{selector}') changed at new base "
-                f"'{new_base_revision}'. "
-                "Re-review the altered authority and publish a revised brief instead of refreshing base.",
+                f"'{new_base_revision}'. {recovery}",
                 FailureDetails(
                     observed=(
                         FailureFact("candidate", candidate),

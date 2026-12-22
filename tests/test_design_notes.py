@@ -17,7 +17,12 @@ from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import views
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewWarning
-from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.errors import (
+    SQLiteWalRecoveryRequired,
+    SQLiteWriteUnconfirmed,
+    StorageError,
+    StorageErrorCode,
+)
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import design_notes
 from pinboard.application.project_export import ProjectExportV11
@@ -434,6 +439,38 @@ class DesignNoteTest(CheckpointPackageSupport):
         self.assertEqual("published-with-warning", retry["status"], retry)
         self.assertEqual(["accepted-artifact-reference", "ledger"], retry["changed_surfaces"])
         self.assertEqual(1, len(fixture.store.validated_snapshot().design_notes))
+
+    def test_publication_reports_unconfirmed_acceptance_separately_from_the_file(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        native = self.enterContext(native_tools())
+        before = fixture.store.validated_snapshot()
+        request = self.request(fixture, "publish", note=self.note(fixture))
+        error = SQLiteWriteUnconfirmed(StorageErrorCode.OPERATION_FAILED, "Unable to verify the commit.")
+        with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=error):
+            first = self.design_call(native, request)
+            second = self.design_call(native, request)
+        self.assertEqual(["immutable-artifact"], first["changed_surfaces"])
+        self.assertEqual([], second["changed_surfaces"])
+        for response in (first, second):
+            self.assertEqual("write-outcome-unconfirmed", response["status"])
+            self.assertEqual("unconfirmed", response["effect"])
+            self.assertEqual("do-not-retry", response["retry"])
+            self.assertIsNone(response["state_changed"])
+        self.assertEqual(first["published_selector"], second["published_selector"])
+        self.assertTrue((fixture.work / str(first["published_selector"])).is_file())
+        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
+    def test_note_read_reports_wal_recovery_without_an_acceptance_effect(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        native = self.enterContext(native_tools())
+        database = fixture.work / "state.sqlite3"
+        error = SQLiteWalRecoveryRequired(database, database.with_name("state.sqlite3-wal"))
+        with patch("pinboard.adapters.sqlite.design_notes.database.open_database", side_effect=error):
+            read = self.design_call(native, self.request(fixture, "read"))
+        self.assertEqual("SQLITE_WAL_RECOVERY_REQUIRED", read["code"])
+        self.assertEqual(str(database), read["database_path"])
+        self.assertEqual("unchanged", read["effect"])
+        self.assertEqual([], read["changed_surfaces"])
 
     def test_publication_schema_couples_view_warnings_to_the_committed_status(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

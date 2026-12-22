@@ -62,17 +62,25 @@ class AcceptedEvidencePublication:
 type PublicationSurface = Literal[
     ChangedSurface.IMMUTABLE_ARTIFACT, ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER
 ]
+type PublicationRetry = Literal[RetryDisposition.RETRY_SAME_INPUT, RetryDisposition.DO_NOT_RETRY]
+RETRY_PUBLICATION = "SQLite did not commit this write. Retry the same request after contention clears."
 
 
 @dataclass(frozen=True, slots=True)
 class PublishedFailureDetails:
-    """Failure evidence after publication changed durable surfaces, so the caller must not retry or replay it."""
+    """Earlier confirmed effects and the retry disposition of the write that failed."""
 
     observed: tuple[FailureFact, ...]
     mismatches: tuple[FailureMismatch, ...]
     changed_surfaces: tuple[PublicationSurface, ...]
     alternatives: tuple[FailureAction, ...]
     aggregate_scope: AggregateViewScope
+    retry: PublicationRetry
+
+
+@dataclass(frozen=True, slots=True)
+class UnconfirmedWriteDetails(PublishedFailureDetails):
+    """Confirmed earlier surfaces when a later ledger write has an unknown outcome."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +89,7 @@ class UnpublishedFailureDetails:
 
     observed: tuple[FailureFact, ...]
     mismatches: tuple[FailureMismatch, ...]
-    retry: Literal[RetryDisposition.RETRY_SAME_INPUT, RetryDisposition.DO_NOT_RETRY]
+    retry: PublicationRetry
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,17 +163,27 @@ def publish_accepted_artifact(
     except WorkStoreError as error:
         if error.invariant_violation:
             raise
+        retry = RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY
+        surfaces: tuple[PublicationSurface, ...] = (ChangedSurface.IMMUTABLE_ARTIFACT,) if artifact_created else ()
+        if error.write_unconfirmed:
+            return ArtifactAcceptanceFailure(
+                published_reference.selector,
+                error,
+                UnconfirmedWriteDetails(
+                    selector_facts, (), surfaces, (), AggregateViewScope.BOARD_ONLY, RetryDisposition.DO_NOT_RETRY
+                ),
+            )
         return ArtifactAcceptanceFailure(
             published_reference.selector,
             error,
             PublishedFailureDetails(
-                selector_facts, (), (ChangedSurface.IMMUTABLE_ARTIFACT,), (), AggregateViewScope.BOARD_ONLY
+                selector_facts, (), (ChangedSurface.IMMUTABLE_ARTIFACT,), (), AggregateViewScope.BOARD_ONLY, retry
             )
             if artifact_created
             else UnpublishedFailureDetails(
                 selector_facts,
                 (),
-                RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY,
+                retry,
             ),
         )
     if isinstance(accepted, DecisionFailure):
@@ -179,6 +197,7 @@ def publish_accepted_artifact(
                     (ChangedSurface.IMMUTABLE_ARTIFACT,),
                     (),
                     AggregateViewScope.BOARD_ONLY,
+                    RetryDisposition.DO_NOT_RETRY,
                 ),
             )
         return accepted

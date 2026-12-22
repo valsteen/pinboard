@@ -22,7 +22,6 @@ from pinboard.adapters.sqlite.migration.schema_dependencies_v9 import _upgrade_v
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import project_v14_for_current_readers
 from pinboard.adapters.sqlite.migration.schema_membership_v11 import _upgrade_v11_connection
 from pinboard.adapters.sqlite.migration.schema_unblockers_v12 import project_v12_for_current_readers
-from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.state import read_compatibility_state
 from pinboard.application import (
     artifact_identity,
@@ -312,11 +311,8 @@ def _upgrade_v8_connection(connection: sqlite3.Connection, work_root: Path, expe
 def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
     """Observe exact supported identities and predict the next explicit advancement without effects."""
     try:
-        source = sha256(path.read_bytes()).hexdigest()
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
+        source = sha256(migration_database.read_migration_image(path)).hexdigest()
+        with migration_database.migration_reader(path) as connection:
             version = database._read_pinboard_schema_version(connection)
             if version == 6:
                 return migration_database.inspect_schema_migration(path)

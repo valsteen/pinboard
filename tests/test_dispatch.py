@@ -57,9 +57,11 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, Decisio
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, HostId, ReviewId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
+from tests.checkpoint_support import seed_brief_review_binding
 from tests.decision_support import discover_actions
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool, call_native_tool
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import SQLITE_DIGEST, SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
 from tests.work_brief_support import CHECKPOINT_ID, needs_correction_review, ready_review, work_a_brief
 
@@ -214,14 +216,15 @@ class DispatchTest(unittest.TestCase):
             store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
         )
         brief_ref_id = store.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id
-        store.record_brief_review_binding(
+        seed_brief_review_binding(
+            roots.database_path,
             work_models.BriefReviewBinding(
                 brief_ref_id,
                 AttemptId(brief.attempt_id),
                 accepted.reference.artifact_ref_id,
                 brief_ref_id,
                 work_models.BriefReviewBindingKind.DIRECT,
-            )
+            ),
         )
         before = store.validated_snapshot()
         rejected = self.native_dispatch(
@@ -936,7 +939,7 @@ class DispatchTest(unittest.TestCase):
             ready_failure = self.native_dispatch(project, roots, choice(action(), "new-ready"))
         self.assertEqual("failed-after-publication", ready_failure["status"])
         self.assertEqual(["immutable-artifact"], ready_failure["changed_surfaces"])
-        self.assertEqual("do-not-retry", ready_failure["retry"])
+        self.assertEqual("retry-same-input", ready_failure["retry"])
 
         accept_reference = SQLiteWorkStore.accept_artifact_reference
         acceptance_calls = 0
@@ -977,7 +980,7 @@ class DispatchTest(unittest.TestCase):
             ["immutable-artifact", "accepted-artifact-reference", "ledger"],
             prompt_failure["changed_surfaces"],
         )
-        self.assertEqual("do-not-retry", prompt_failure["retry"])
+        self.assertEqual("retry-same-input", prompt_failure["retry"])
         map_path = roots.work_root / "views" / "map.html"
         published_map = map_path.read_bytes()
         self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
@@ -1001,7 +1004,7 @@ class DispatchTest(unittest.TestCase):
             collision_failure = self.native_dispatch(project, roots, choice(action(), "new-collision"))
         self.assertEqual("failed-after-publication", collision_failure["status"])
         self.assertEqual(["immutable-artifact"], collision_failure["changed_surfaces"])
-        self.assertEqual("do-not-retry", collision_failure["retry"])
+        self.assertEqual("retry-same-input", collision_failure["retry"])
 
         with (
             patch.object(
@@ -1011,6 +1014,83 @@ class DispatchTest(unittest.TestCase):
         ):
             self.native_dispatch(project, roots, choice(action(), "assertion-must-propagate"))
         self.assertIsInstance(raised.exception.__cause__, AssertionError)
+
+    def test_reviewed_dispatch_retries_the_binding_and_refuses_a_competing_binding(self) -> None:
+        for competing in (False, True):
+            with self.subTest(competing=competing):
+                project, roots, store, brief, action, environment = self.initialized()
+                choice = self.dispatch_choice(action(), environment, ready_review(brief), "binding-review", None)
+                self.check_binding_busy(project, roots, store, brief, choice, competing)
+
+    def check_binding_busy(
+        self,
+        project: Path,
+        roots: DurableRoots,
+        store: SQLiteWorkStore,
+        brief: work_brief_models.WorkBrief,
+        choice: JsonObject,
+        competing: bool,
+    ) -> None:
+        bind = SQLiteWorkStore.record_dispatch_review_binding
+        brief_ref_id = store.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id
+
+        def block_commit(
+            writer: SQLiteWorkStore,
+            binding: work_models.BriefReviewBinding,
+            action: decision_models.DispatchAction,
+        ) -> DecisionResult[bool, DecisionFailureCode]:
+            with block_sqlite_commit(roots.database_path):
+                return bind(writer, binding, action)
+
+        with (
+            patch.object(SQLiteWorkStore, "record_dispatch_review_binding", autospec=True, side_effect=block_commit),
+        ):
+            failure = self.native_dispatch(project, roots, choice)
+        self.assertEqual("STORAGE_BUSY", failure["code"])
+        self.assertEqual("retry-same-input", failure["retry"])
+        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
+        self.assertIsNone(store.read_brief_review_binding(brief_ref_id))
+        observations = failure["observed"]
+        assert isinstance(observations, list)
+        review_selector = next(
+            value["value"]
+            for value in observations
+            if isinstance(value, dict) and value.get("field") == "binding_review_selector"
+        )
+        self.assertIsInstance(review_selector, str)
+        assert isinstance(review_selector, str)
+        self.assertEqual(ready_review(brief), (roots.work_root / review_selector).read_bytes())
+
+        if competing:
+            artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "different-review", 1, ".json", b"{}\n")
+            published = write_revision(roots, artifact)
+            accepted = expect_success(store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, None))
+            different = work_models.BriefReviewBinding(
+                brief_ref_id,
+                AttemptId(brief.attempt_id),
+                accepted.reference.artifact_ref_id,
+                brief_ref_id,
+                work_models.BriefReviewBindingKind.DIRECT,
+            )
+            seed_brief_review_binding(roots.database_path, different)
+            refused = self.native_dispatch(project, roots, choice)
+            self.assertEqual("STALE_ACTION", refused["code"])
+            self.assertEqual("unchanged", refused["effect"])
+            self.assertEqual("refresh-action", refused["retry"])
+            self.assertEqual(different, store.read_brief_review_binding(brief_ref_id))
+            return
+
+        result = self.native_dispatch(project, roots, choice)
+        self.assertEqual("ready", result["status"], result)
+        matched = store.read_brief_review_binding(brief_ref_id)
+        self.assertIsNotNone(matched)
+        assert matched is not None
+        review = store.read_artifact_reference_by_id(matched.review_artifact_ref_id)
+        assert review is not None
+        self.assertEqual(review_selector, review.selector)
+        self.assertEqual(matched, SQLiteWorkStore(roots.database_path).read_brief_review_binding(brief_ref_id))
+        unchanged = self.native_dispatch(project, roots, choice)
+        self.assertEqual([], unchanged["changed_surfaces"])
 
     def test_native_dispatch_preserves_review_publication_when_supplied_prompt_is_not_canonical(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
@@ -1478,7 +1558,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
         self.assertEqual(after_map, map_path.read_bytes())
         self.assertEqual("failed-after-publication", with_prior_effect["status"])
-        self.assertEqual("do-not-retry", with_prior_effect["retry"])
+        self.assertEqual("retry-same-input", with_prior_effect["retry"])
         self.assertEqual(
             ["immutable-artifact", "accepted-artifact-reference", "ledger"],
             with_prior_effect["changed_surfaces"],

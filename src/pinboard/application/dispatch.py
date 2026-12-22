@@ -193,7 +193,9 @@ def publish_dispatch_review(
         return DispatchFailure(
             DispatchRejectionCode.REVIEW_COLLISION,
             f"Ready review already differs; later evidence is preserved at '{rejected.selector}'.",
-            PublishedFailureDetails(observed, (), changed_surfaces, (), rejected_acceptance.aggregate_scope)
+            PublishedFailureDetails(
+                observed, (), changed_surfaces, (), rejected_acceptance.aggregate_scope, RetryDisposition.DO_NOT_RETRY
+            )
             if changed_surfaces
             else FailureDetails(
                 observed=observed,
@@ -253,7 +255,7 @@ def recheck_dispatch_authority(
     return DispatchFailure(
         DispatchRejectionCode.ACTION_UNAVAILABLE,
         "Dispatch authority changed during prompt preparation.",
-        PublishedFailureDetails((), mismatches, publication_surfaces, (), scope)
+        PublishedFailureDetails((), mismatches, publication_surfaces, (), scope, RetryDisposition.DO_NOT_RETRY)
         if publication_surfaces
         else FailureDetails(
             observed=(),

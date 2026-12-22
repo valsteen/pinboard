@@ -41,6 +41,7 @@ from pinboard.adapters.sqlite.database import (
     decode_row,
     open_database,
     require_one_changed_row,
+    rollback_write_failure,
     select_by_ids,
     stale_write,
     translate_database_error,
@@ -1404,7 +1405,7 @@ class SQLiteWorkTransaction:
             connection.execute("BEGIN IMMEDIATE")
         except sqlite3.Error as error:
             connection.close()
-            raise translate_database_error(error).with_database_path(self._path) from error
+            raise translate_database_error(error, uncommitted=True).with_database_path(self._path) from error
         self._connection = connection
         return self
 
@@ -1418,16 +1419,19 @@ class SQLiteWorkTransaction:
         connection = self._active_connection()
         try:
             if error is not None:
-                connection.rollback()
                 if isinstance(error, sqlite3.Error):
-                    raise translate_database_error(error).with_database_path(self._path) from error
+                    raise rollback_write_failure(connection, error, during_commit=False).with_database_path(
+                        self._path
+                    ) from error
+                connection.rollback()
                 return False
             if not self._rejected:
                 try:
                     connection.commit()
                 except sqlite3.Error as commit_error:
-                    connection.rollback()
-                    raise translate_database_error(commit_error).with_database_path(self._path) from commit_error
+                    raise rollback_write_failure(connection, commit_error, during_commit=True).with_database_path(
+                        self._path
+                    ) from commit_error
             return False
         finally:
             connection.close()

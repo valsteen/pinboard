@@ -13,12 +13,17 @@ from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.generated_views import refresh
 from pinboard.adapters.sqlite import design_notes as storage
-from pinboard.adapters.sqlite.errors import SQLiteSchemaError, StorageError
+from pinboard.adapters.sqlite.errors import (
+    SQLiteReadOnlyError,
+    SQLiteSchemaError,
+    SQLiteWalRecoveryRequired,
+    StorageError,
+)
 from pinboard.application import design_notes
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.mcp import common, execution
 from pinboard.mcp import design_note_contracts as contracts
-from pinboard.mcp.contracts import JsonValue
+from pinboard.mcp.contracts import DesignNoteAcceptanceUnconfirmed, JsonValue
 from pinboard.mcp.tool_names import DESIGN_NOTE_TOOL
 
 _SCHEMA = "pinboard-design-note-result/v1"
@@ -72,6 +77,25 @@ def _publish(
                 result.message,
                 "Inspect the named condition and read the current item definition and note history before another publication.",
                 result.current_pin,
+            )
+        case storage.PublicationUnconfirmed():
+            return execution.TypedOperationResult(
+                DesignNoteAcceptanceUnconfirmed(
+                    _SCHEMA,
+                    "write-outcome-unconfirmed",
+                    "ARTIFACT_ACCEPTANCE_FAILED",
+                    result.message,
+                    None,
+                    "unconfirmed",
+                    "do-not-retry",
+                    ("immutable-artifact",) if result.artifact_created else (),
+                    (),
+                    (),
+                    result.selector,
+                    "Read the note history for this item to verify whether this exact note was accepted before retrying.",
+                ),
+                "write-outcome-unconfirmed",
+                result.selector,
             )
         case storage.UnacceptedArtifact():
             return execution.TypedOperationResult(
@@ -292,7 +316,7 @@ def operate(
                 return _history(store, request)
             case _ as unreachable:
                 assert_never(unreachable)
-    except SQLiteSchemaError:
+    except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
         raise
     except (StorageError, ArtifactError, ValueError) as error:
         return _rejected(

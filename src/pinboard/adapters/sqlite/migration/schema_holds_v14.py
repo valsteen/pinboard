@@ -26,7 +26,6 @@ from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import upg
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
-from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.replacements import read_current_replacements
 from pinboard.application import stored_state, unblockers
 from pinboard.domain import work_models
@@ -233,11 +232,8 @@ def inspect_v14_migration(path: Path) -> tuple[str, tuple[PlannedHoldRelease, ..
     """Predict the exact v15 postimage and released holds of one verified v14 ledger without effects."""
 
     try:
-        source = sha256(path.read_bytes()).hexdigest()
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
+        source = sha256(migration_database.read_migration_image(path)).hexdigest()
+        with migration_database.migration_reader(path) as connection:
             database._verify_v14_schema(connection)
             database.verify_database_integrity(connection)
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:

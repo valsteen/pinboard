@@ -232,6 +232,13 @@ _PUBLISHED_SURFACE_SETS: list[JsonSchemaValue] = [
 type PublishedSurfaces = Annotated[
     tuple[JobPublicationSurface, ...], msgspec.Meta(min_length=1, extra_json_schema={"enum": _PUBLISHED_SURFACE_SETS})
 ]
+type DispatchPublishedSurfaces = Annotated[
+    tuple[JobPublicationSurface, ...],
+    msgspec.Meta(
+        min_length=1,
+        extra_json_schema={"enum": [*_PUBLISHED_SURFACE_SETS, ["ledger"], ["immutable-artifact", "ledger"]]},
+    ),
+]
 # A committed candidate review always accepts a reference, and may also create the review artifact.
 type ReviewRecordSurfaces = Annotated[
     tuple[JobPublicationSurface, ...],
@@ -2690,6 +2697,40 @@ class SchemaUnsupportedResult(msgspec.Struct, frozen=True, forbid_unknown_fields
     changed_surfaces: Empty
 
 
+class _StorageRecoveryResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-mcp-storage-recovery/v1"]
+    status: Literal["rejected"]
+    code: Literal["SQLITE_READONLY", "SQLITE_WAL_RECOVERY_REQUIRED"]
+    message: NonEmptyText
+    database_path: RootPath
+    operation: NonEmptyText
+    repair: NonEmptyText
+    trace_preflight_effects: TracePreflightEffects
+
+
+class StorageRecoveryUnchanged(_StorageRecoveryResult, frozen=True):
+    """A read-only callback or a failure before it ran, with trace effects reported separately."""
+
+    target_ran: bool
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["correct-input"]
+    changed_surfaces: Empty
+
+
+class StorageRecoveryUnconfirmed(_StorageRecoveryResult, frozen=True):
+    """The callback can write and did not report whether earlier effects committed."""
+
+    target_ran: Literal[True]
+    state_changed: None
+    effect: Literal["unconfirmed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: Empty
+
+
+type StorageRecoveryResult = StorageRecoveryUnchanged | StorageRecoveryUnconfirmed
+
+
 class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-execution-result/v1"]
     status: Literal["rejected"]
@@ -2979,18 +3020,60 @@ class TransitionRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True
     continuation: NonEmptyText
 
 
-class TransitionFailedAfterPublication(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _TransitionFailedAfterPublication[CodeT, RetryT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-transition-result/v1"]
     status: Literal["failed-after-publication"]
     action_id: ActionIdentity
-    code: NonEmptyText
+    code: CodeT
     message: NonEmptyText
     state_changed: Literal[True]
     effect: Literal["committed"]
-    retry: Literal["do-not-retry"]
+    retry: RetryT
     changed_surfaces: ArtifactSurface
     observed: Annotated[tuple[FailureObservation, ...], msgspec.Meta(min_length=1)]
     mismatches: tuple[FailureMismatch, ...]
+    continuation: NonEmptyText
+
+
+class TransitionFailedAfterPublication(
+    _TransitionFailedAfterPublication[NonEmptyText, Literal["do-not-retry"]], frozen=True
+):
+    pass
+
+
+class TransitionBusyAfterPublication(
+    _TransitionFailedAfterPublication[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
+):
+    mismatches: Empty
+
+
+class TransitionStorageBusy(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-mcp-transition-result/v1"]
+    status: Literal["infrastructure-failure"]
+    action_id: ActionIdentity
+    code: Literal["STORAGE_BUSY"]
+    message: NonEmptyText
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["retry-same-input"]
+    changed_surfaces: Empty
+    observed: tuple[FailureObservation, ...]
+    mismatches: Empty
+    continuation: NonEmptyText
+
+
+class TransitionWriteUnconfirmed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-mcp-transition-result/v1"]
+    status: Literal["write-outcome-unconfirmed"]
+    action_id: ActionIdentity
+    code: NonEmptyText
+    message: NonEmptyText
+    state_changed: None
+    effect: Literal["unconfirmed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: Annotated[tuple[Literal["immutable-artifact"], ...], msgspec.Meta(max_length=1)]
+    observed: tuple[FailureObservation, ...]
+    mismatches: Empty
     continuation: NonEmptyText
 
 
@@ -3403,14 +3486,14 @@ class BriefPublishedRejection(_PublishedBriefRejection, frozen=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
 
 
-class _InfrastructureFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _PublishedBriefInfrastructureFailure[CodeT, RetryT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["failed-after-publication"]
-    code: diagnostic_codes.PublicationInfrastructureFailureResultCode
+    code: CodeT
     message: NonEmptyText
     state_changed: Literal[True]
     effect: Literal["committed"]
-    retry: Literal["do-not-retry"]
+    retry: RetryT
     changed_surfaces: ArtifactSurface
     observed: Empty
     mismatches: Empty
@@ -3418,7 +3501,18 @@ class _InfrastructureFailure(msgspec.Struct, frozen=True, forbid_unknown_fields=
     recovery: NonEmptyText
 
 
-class BriefPublicationInfrastructureFailure(_InfrastructureFailure, frozen=True):
+class BriefPublicationInfrastructureFailure(
+    _PublishedBriefInfrastructureFailure[
+        diagnostic_codes.PublicationInfrastructureFailureResultCode, Literal["do-not-retry"]
+    ],
+    frozen=True,
+):
+    schema: Literal["pinboard-mcp-brief-publication-result/v1"]
+
+
+class BriefPublicationBusyAfterPublication(
+    _PublishedBriefInfrastructureFailure[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
+):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
 
 
@@ -3439,6 +3533,29 @@ class _InfrastructureUnchangedFailure(msgspec.Struct, frozen=True, forbid_unknow
 
 class BriefPublicationInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure, frozen=True):
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
+
+
+class _ArtifactAcceptanceUnconfirmed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: NonEmptyText
+    status: Literal["write-outcome-unconfirmed"]
+    code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
+    message: NonEmptyText
+    state_changed: None
+    effect: Literal["unconfirmed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: Annotated[tuple[Literal["immutable-artifact"], ...], msgspec.Meta(max_length=1)]
+    observed: Empty
+    mismatches: Empty
+    published_selector: NonEmptyText
+    recovery: NonEmptyText
+
+
+class BriefPublicationAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
+    schema: Literal["pinboard-mcp-brief-publication-result/v1"]
+
+
+class DesignNoteAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
+    schema: Literal["pinboard-design-note-result/v1"]
 
 
 class CorrectedBriefPublicationTarget(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -3597,11 +3714,26 @@ class BriefReviewPublishedRejection(_PublishedBriefRejection, frozen=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
-class BriefReviewInfrastructureFailure(_InfrastructureFailure, frozen=True):
+class BriefReviewInfrastructureFailure(
+    _PublishedBriefInfrastructureFailure[
+        diagnostic_codes.PublicationInfrastructureFailureResultCode, Literal["do-not-retry"]
+    ],
+    frozen=True,
+):
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+
+
+class BriefReviewBusyAfterPublication(
+    _PublishedBriefInfrastructureFailure[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
+):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
 class BriefReviewInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure, frozen=True):
+    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+
+
+class BriefReviewAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
 
 
@@ -3645,7 +3777,7 @@ class DispatchReady(_DispatchReady, frozen=True):
     state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
-    changed_surfaces: PublishedSurfaces
+    changed_surfaces: DispatchPublishedSurfaces
 
 
 class DispatchReadyUnchanged(_DispatchReady, frozen=True):
@@ -3681,7 +3813,7 @@ class ReplacementReadinessReady(_ReplacementReadiness, frozen=True):
     state_changed: Literal[True]
     effect: Literal["committed"]
     retry: Literal["do-not-retry"]
-    changed_surfaces: PublishedSurfaces
+    changed_surfaces: DispatchPublishedSurfaces
 
 
 class ReplacementReadinessUnchanged(_ReplacementReadiness, frozen=True):
@@ -3845,28 +3977,83 @@ class ReviewJobInfrastructureFailure(JobInfrastructureFailure, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
 
 
-class JobFailedAfterPublication(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _JobFailedAfterPublication[CodeT, RetryT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: NonEmptyText
     status: Literal["failed-after-publication"]
     attempt_id: PathComponent
-    code: NonEmptyText
+    code: CodeT
     message: NonEmptyText
     state_changed: Literal[True]
     effect: Literal["committed"]
-    retry: Literal["do-not-retry"]
+    retry: RetryT
     changed_surfaces: PublishedSurfaces
     observed: tuple[FailureObservation, ...]
     mismatches: tuple[FailureMismatch, ...]
 
 
-class DispatchFailedAfterPublication(JobFailedAfterPublication, frozen=True):
+class DispatchFailedAfterPublication(
+    _JobFailedAfterPublication[DispatchPublishedFailureCode, Literal["do-not-retry"]], frozen=True
+):
     schema: Literal["pinboard-mcp-dispatch-result/v1"]
-    code: DispatchPublishedFailureCode
+    changed_surfaces: DispatchPublishedSurfaces
 
 
-class ReviewJobFailedAfterPublication(JobFailedAfterPublication, frozen=True):
+class DispatchBusyAfterPublication(
+    _JobFailedAfterPublication[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
+):
+    schema: Literal["pinboard-mcp-dispatch-result/v1"]
+    changed_surfaces: DispatchPublishedSurfaces
+
+
+class ReviewJobFailedAfterPublication(
+    _JobFailedAfterPublication[ReviewJobPublishedFailureCode, Literal["do-not-retry"]], frozen=True
+):
     schema: Literal["pinboard-mcp-review-job-result/v2"]
-    code: ReviewJobPublishedFailureCode
+
+
+class ReviewJobBusyAfterPublication(
+    _JobFailedAfterPublication[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
+):
+    schema: Literal["pinboard-mcp-review-job-result/v2"]
+
+
+class _JobWriteUnconfirmed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: NonEmptyText
+    status: Literal["write-outcome-unconfirmed"]
+    attempt_id: PathComponent
+    code: NonEmptyText
+    message: NonEmptyText
+    state_changed: None
+    effect: Literal["unconfirmed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: tuple[JobPublicationSurface, ...]
+    observed: tuple[FailureObservation, ...]
+    mismatches: tuple[FailureMismatch, ...]
+
+
+class DispatchWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
+    schema: Literal["pinboard-mcp-dispatch-result/v1"]
+    code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
+    changed_surfaces: Annotated[
+        tuple[JobPublicationSurface, ...],
+        msgspec.Meta(
+            extra_json_schema={"enum": [[], *_PUBLISHED_SURFACE_SETS, ["ledger"], ["immutable-artifact", "ledger"]]}
+        ),
+    ]
+
+
+class DispatchBindingWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
+    schema: Literal["pinboard-mcp-dispatch-result/v1"]
+    code: Literal["DISPATCH_BINDING_FAILED"]
+    changed_surfaces: Annotated[
+        tuple[JobPublicationSurface, ...], msgspec.Meta(extra_json_schema={"enum": [[], *_PUBLISHED_SURFACE_SETS[1:]]})
+    ]
+
+
+class ReviewJobWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
+    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
+    changed_surfaces: Annotated[tuple[Literal["immutable-artifact"], ...], msgspec.Meta(max_length=1)]
 
 
 type DispatchResult = (
@@ -3878,6 +4065,9 @@ type DispatchResult = (
     | DispatchRejected
     | DispatchInfrastructureFailure
     | DispatchFailedAfterPublication
+    | DispatchBusyAfterPublication
+    | DispatchWriteUnconfirmed
+    | DispatchBindingWriteUnconfirmed
 )
 
 
@@ -3976,7 +4166,9 @@ type ReviewJobResult = (
     | ReviewJobInvalid
     | ReviewJobRejected
     | ReviewJobInfrastructureFailure
+    | ReviewJobWriteUnconfirmed
     | ReviewJobFailedAfterPublication
+    | ReviewJobBusyAfterPublication
 )
 
 
@@ -4103,7 +4295,9 @@ type BriefReviewResult = (
     | BriefReviewRejected
     | BriefReviewPublishedRejection
     | BriefReviewInfrastructureFailure
+    | BriefReviewBusyAfterPublication
     | BriefReviewInfrastructureUnchangedFailure
+    | BriefReviewAcceptanceUnconfirmed
 )
 
 
@@ -4163,7 +4357,9 @@ type BriefPublicationResult = (
     | BriefRejected
     | BriefPublishedRejection
     | BriefPublicationInfrastructureFailure
+    | BriefPublicationBusyAfterPublication
     | BriefPublicationInfrastructureUnchangedFailure
+    | BriefPublicationAcceptanceUnconfirmed
 )
 
 type PreparationAuthorityResult = (
@@ -4188,6 +4384,9 @@ type TransitionResult = (
     | TransitionCommittedStatusUnavailable
     | TransitionRejected
     | TransitionFailedAfterPublication
+    | TransitionBusyAfterPublication
+    | TransitionStorageBusy
+    | TransitionWriteUnconfirmed
 )
 
 type EvidenceReadResult = EvidenceReadPage | EvidenceReadRejected

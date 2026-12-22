@@ -3,25 +3,30 @@
 import asyncio
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+import msgspec
 from mcp import Client
 
 from pinboard.adapters.sqlite import database
+from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError
+from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state
 from pinboard.cli.entrypoint import main
-from pinboard.mcp import common, execution, server
+from pinboard.mcp import common, contracts, execution, server
 from tests.native_support import NativeTools
 from tests.support import SQLITE_NOW
 
 
 class NativeSchemaFailureTest(unittest.TestCase):
-    def world(self, version: int) -> tuple[Path, Path, NativeTools]:
+    def world(self, version: int | None) -> tuple[Path, Path, NativeTools]:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         project = Path(directory.name).resolve()
@@ -29,21 +34,27 @@ class NativeSchemaFailureTest(unittest.TestCase):
         work = project / ".pinboard"
         work.mkdir()
         (project / ".git/info/exclude").write_text("/.pinboard/\n")
-        with closing(sqlite3.connect(work / "state.sqlite3")) as connection, connection:
-            connection.executescript(
-                Path(database.__file__)
-                .with_name("migration")
-                .joinpath(f"schema_compatibility_v{version}.sql")
-                .read_text()
-            )
-            timestamp = SQLITE_NOW.isoformat()
-            connection.execute(
-                "INSERT INTO project_meta VALUES (1, 'pinboard', ?, 0, 1, ?, ?)", (version, timestamp, timestamp)
-            )
-            connection.executemany(
-                "INSERT INTO work_item_state_counts VALUES (?, 0)",
-                tuple((state.value,) for state in stored_state.StoredWorkItemState),
-            )
+        if version is None:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(["--project-root", str(project), "--work-root", str(work), "init", "--json"]))
+            with SQLiteWorkStore(work / "state.sqlite3").write() as transaction:
+                self.assertEqual("wal", transaction.connection.execute("PRAGMA journal_mode").fetchone()[0])
+        else:
+            with closing(sqlite3.connect(work / "state.sqlite3")) as connection, connection:
+                connection.executescript(
+                    Path(database.__file__)
+                    .with_name("migration")
+                    .joinpath(f"schema_compatibility_v{version}.sql")
+                    .read_text()
+                )
+                timestamp = SQLITE_NOW.isoformat()
+                connection.execute(
+                    "INSERT INTO project_meta VALUES (1, 'pinboard', ?, 0, 1, ?, ?)", (version, timestamp, timestamp)
+                )
+                connection.executemany(
+                    "INSERT INTO work_item_state_counts VALUES (?, 0)",
+                    tuple((state.value,) for state in stored_state.StoredWorkItemState),
+                )
         for child in ("artifacts/accepted.json", "views/board.md", "migration/retained.json"):
             destination = work / child
             destination.parent.mkdir(exist_ok=True)
@@ -244,4 +255,91 @@ class NativeSchemaFailureTest(unittest.TestCase):
         with self.assertLogs(level="ERROR") as diagnostics:
             asyncio.run(corrupt_read())
         self.assertIn("exact v9 schema", "\n".join(diagnostics.output))
+        self.assertEqual(before, self.board_files(work))
+
+    def test_wal_sidecar_permission_failure_reaches_advertised_sdk(self) -> None:
+        project, work, native = self.world(None)
+        path = work / "state.sqlite3"
+        overview: dict[str, common.JsonValue] = {
+            "project_root": str(project),
+            "work_root": str(work),
+            "max_items": 25,
+            "continuation": None,
+        }
+        acquire: dict[str, common.JsonValue] = {
+            "request": {
+                "project_root": str(project),
+                "work_root": str(work),
+                "operation": "acquire",
+                "attempt_id": "one-1",
+                "task_id": "test-worker",
+                "host_id": "test-host",
+                "ttl_seconds": 3600,
+            }
+        }
+        settings = work / "contributor-traces.config"
+        settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = off\n')
+        before = self.board_files(work)
+        self.assertFalse(path.with_name("state.sqlite3-wal").exists())
+        self.assertFalse(path.with_name("state.sqlite3-shm").exists())
+        mode = work.stat().st_mode & 0o777
+        work.chmod(0o500)
+        try:
+            if os.access(work, os.W_OK):
+                self.skipTest("The current user can write through the directory permission bits.")
+            for operation, arguments, result_type, effect, retry in (
+                ("pinboard_overview", overview, contracts.StorageRecoveryUnchanged, "unchanged", "correct-input"),
+                (
+                    "pinboard_attempt_authority",
+                    acquire,
+                    contracts.StorageRecoveryUnconfirmed,
+                    "unconfirmed",
+                    "do-not-retry",
+                ),
+            ):
+                with self.subTest(operation=operation):
+                    result = msgspec.convert(native.call_advertised_tool(operation, arguments), type=result_type)
+                    self.assertEqual("SQLITE_READONLY", result.code)
+                    self.assertEqual(str(path), result.database_path)
+                    self.assertEqual(operation, result.operation)
+                    self.assertIn(f"exact selected work root '{work}'", result.repair)
+                    self.assertTrue(result.target_ran)
+                    self.assertIs(False if effect == "unchanged" else None, result.state_changed)
+                    self.assertEqual(effect, result.effect)
+                    self.assertEqual(retry, result.retry)
+                    self.assertEqual((), result.changed_surfaces)
+                    self.assertEqual(before, self.board_files(work))
+        finally:
+            work.chmod(mode)
+
+    def test_sdk_storage_recovery_keeps_capture_and_preflight_effects(self) -> None:
+        project, work, native = self.world(None)
+        error = SQLiteReadOnlyError(work / "state.sqlite3")
+        settings = work / "contributor-traces.config"
+        roots = {"project_root": str(project), "work_root": str(work)}
+        before = self.board_files(work)
+        settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = on\n')
+        with patch.object(SQLiteWorkStore, "read_overview_page", side_effect=error):
+            traced = native.call_advertised_tool("pinboard_overview", {**roots, "max_items": 25, "continuation": None})
+        result = msgspec.convert(traced, type=contracts.StorageRecoveryUnchanged)
+        self.assertEqual("SQLITE_READONLY", result.code)
+        self.assertTrue(result.target_ran)
+        self.assertEqual("confirmed", result.trace_preflight_effects.trace_directory_creation)
+        captures = list((work / "invocation-traces").glob("*.json"))
+        self.assertEqual(1, len(captures))
+        self.assertEqual(traced, json.loads(captures[0].read_text())["result"]["value"])
+
+        settings.write_text('[item "one"]\nmode = off\n')
+        with patch.object(SQLiteWorkStore, "read_attempt_context", side_effect=error) as read:
+            preflight = native.call_advertised_tool(
+                "pinboard_attempt_inspect", {**roots, "attempt_id": "one-1", "reconciliation": None}
+            )
+        read.assert_called_once()
+        result = msgspec.convert(preflight, type=contracts.StorageRecoveryUnchanged)
+        self.assertEqual("SQLITE_READONLY", result.code)
+        self.assertEqual(str(error.database_path), result.database_path)
+        self.assertFalse(result.target_ran)
+        self.assertEqual("acknowledged", result.trace_preflight_effects.settings_mode_write)
+        self.assertEqual("none", result.trace_preflight_effects.trace_directory_creation)
+        self.assertEqual(captures, list((work / "invocation-traces").glob("*.json")))
         self.assertEqual(before, self.board_files(work))

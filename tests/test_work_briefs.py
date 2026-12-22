@@ -1136,10 +1136,10 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 self.assertEqual(
                     (
                         "failed-after-publication",
-                        "ARTIFACT_ACCEPTANCE_FAILED",
+                        "STORAGE_BUSY" if error.retryable else "ARTIFACT_ACCEPTANCE_FAILED",
                         True,
                         ["immutable-artifact"],
-                        "do-not-retry",
+                        "retry-same-input" if error.retryable else "do-not-retry",
                         selector,
                     ),
                     (

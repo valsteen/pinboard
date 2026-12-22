@@ -2,13 +2,17 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import msgspec
 
+from pinboard.adapters.files import file_io
 from pinboard.adapters.files.file_io import resolve_durable_roots
+from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import query_models, work_brief_models
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import AttemptId
@@ -259,6 +263,45 @@ def _create_orphan_commit(project: Path, branch_name: str, file_name: str) -> st
 
 
 class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
+    def test_refresh_base_reports_published_brief_when_snapshot_link_fails(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        _, review = _record_commissioned_ready(
+            self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+        )
+        prior_review = _as_int(_as_dict(review["candidate_review"])["artifact_ref_id"])
+        new_base, candidate = _advance_target_and_merge(
+            fixture,
+            base_revision=fixture.brief.base_revision,
+            target_file="unrelated_target.txt",
+            target_content="target change\n",
+        )
+        revision = fixture.brief.artifact_revision + 1
+        selector = f"artifacts/briefs/{fixture.brief.attempt_id}/{revision}.json"
+        database = fixture.work / "state.sqlite3"
+        before = SQLiteWorkStore(database).validated_snapshot()
+        evidence = fixture.work / "artifacts" / "evidence"
+        snapshots_before = set(evidence.rglob("*.json"))
+        link = os.link
+
+        def fail_snapshot(source: Path, destination: Path, *, follow_symlinks: bool) -> None:
+            if destination.is_relative_to(evidence):
+                raise OSError("Snapshot link unavailable.")
+            link(source, destination, follow_symlinks=follow_symlinks)
+
+        with patch.object(file_io.os, "link", side_effect=fail_snapshot):
+            failure = _run_refresh_base(
+                fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
+            )
+        self.assertEqual("failed-after-publication", failure["status"], failure)
+        self.assertEqual("STORAGE_IO_ERROR", failure["code"])
+        self.assertEqual("do-not-retry", failure["retry"])
+        self.assertEqual(["immutable-artifact"], failure["changed_surfaces"])
+        self.assertEqual([{"field": "published_artifact_selector", "value": selector}], failure["observed"])
+        self.assertIn("pinboard_attempt_inspect", _as_str(failure["continuation"]))
+        self.assertEqual(new_base, json.loads((fixture.work / selector).read_bytes())["base_revision"])
+        self.assertEqual(snapshots_before, set(evidence.rglob("*.json")))
+        self.assertEqual(before, SQLiteWorkStore(database).validated_snapshot())
+
     def test_review_job_emits_deterministic_verification_packet_in_response_and_prompt(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
         job = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})

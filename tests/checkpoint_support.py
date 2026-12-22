@@ -20,7 +20,9 @@ from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.root import read_working_tree_candidate
+from pinboard.adapters.sqlite.brief_lineage import upsert_brief_review_binding
 from pinboard.adapters.sqlite.database import initialize_database
+from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
@@ -50,6 +52,11 @@ from tests.native_support import call_advertised_tool, call_native_tool
 from tests.sqlite_support import sync_test_unblocker
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 from tests.work_brief_support import ready_review, work_a_brief
+
+
+def seed_brief_review_binding(database_path: Path, binding: work_models.BriefReviewBinding) -> None:
+    with SQLiteWorkTransaction(database_path) as transaction:
+        upsert_brief_review_binding(transaction.connection, binding)
 
 
 @contextlib.contextmanager
@@ -715,14 +722,15 @@ class CheckpointPackageSupport(unittest.TestCase):
             )
             if isinstance(accepted_review, DecisionFailure):
                 self.fail(str(accepted_review))
-            store.record_brief_review_binding(
+            seed_brief_review_binding(
+                roots.database_path,
                 work_models.BriefReviewBinding(
                     attempt.brief_artifact_ref_id,
                     AttemptId(brief.attempt_id),
                     accepted_review.reference.artifact_ref_id,
                     attempt.brief_artifact_ref_id,
                     work_models.BriefReviewBindingKind.DIRECT,
-                )
+                ),
             )
         attempt_root = roots.work_root / "attempts" / "work-a-1"
         attempt_root.mkdir(parents=True)

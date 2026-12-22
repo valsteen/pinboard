@@ -11,6 +11,58 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 
 
+def _require_single_file_image(path: Path) -> None:
+    if (wal := database.wal_file_with_data(path)) is not None:
+        raise StorageError(
+            StorageErrorCode.OPERATION_FAILED,
+            f"Cannot verify a standalone migration image for {path} while {wal} contains data. "
+            "Stop all users of the ledger and have SQLite finish recovery and close the database "
+            "with write access before requesting a fresh preview.",
+        )
+
+
+def read_migration_image(path: Path) -> bytes:
+    """Read exact main-file bytes only when the quiescent image can stand alone."""
+    _require_single_file_image(path)
+    content = path.read_bytes()
+    _require_single_file_image(path)
+    return content
+
+
+@contextmanager
+def migration_reader(path: Path) -> Generator[sqlite3.Connection]:
+    """Open the verified quiescent main image without creating WAL sidecars."""
+    _require_single_file_image(path)
+    with path.open("rb") as source:
+        wal_mode = database.header_uses_wal(source.read(20))
+    with closing(
+        sqlite3.connect(
+            database._build_database_uri(path, OpenMode.READ_ONLY, immutable=wal_mode),
+            uri=True,
+            isolation_level=None,
+        )
+    ) as connection:
+        database._configure_connection(connection)
+        yield connection
+        _require_single_file_image(path)
+
+
+def clean_reversal_sidecars(path: Path) -> bool:
+    """Let SQLite close an empty WAL generation before replacing its main file."""
+    _require_single_file_image(path)
+    sidecars = (path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm"))
+    if not any(sidecar.exists() for sidecar in sidecars):
+        return False
+    with migration_connection(path) as connection:
+        connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+    if any(sidecar.exists() for sidecar in sidecars):
+        raise StorageError(
+            StorageErrorCode.OPERATION_FAILED,
+            f"SQLite did not clear the WAL sidecars for {path}. Stop all ledger users before reversal.",
+        )
+    return True
+
+
 def _upgrade_v6_connection(connection: sqlite3.Connection) -> bool:
     connection.execute("BEGIN EXCLUSIVE")
     try:
@@ -72,11 +124,8 @@ def inspect_schema_migration(path: Path) -> tuple[int, str, str | None]:
     """Observe exact source bytes and the predicted v7 postimage without writing files."""
 
     try:
-        source_digest = sha256(path.read_bytes()).hexdigest()
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
+        source_digest = sha256(read_migration_image(path)).hexdigest()
+        with migration_reader(path) as connection:
             version = database._read_pinboard_schema_version(connection)
             if version == 7:
                 database._verify_v7_schema(connection)
@@ -103,10 +152,7 @@ def inspect_schema_migration(path: Path) -> tuple[int, str, str | None]:
 def current_schema_logical_digest(path: Path) -> str:
     """Hash a verified current or retained v7 postimage without changing its plan meaning."""
     try:
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
+        with migration_reader(path) as connection:
             version = database._read_pinboard_schema_version(connection)
             if version == database.SCHEMA_VERSION:
                 database._verify_current_schema(connection)
@@ -121,39 +167,29 @@ def current_schema_logical_digest(path: Path) -> str:
 def migrate_v6_database(path: Path) -> bool:
     """Upgrade one exact v6 ledger under an exclusive transaction; leave v7 unchanged."""
 
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = sqlite3.connect(
-            database._build_database_uri(path, OpenMode.READ_WRITE),
-            uri=True,
-            timeout=database.BUSY_TIMEOUT_MS / 1_000,
-            isolation_level=None,
-        )
+    with migration_connection(path) as connection:
         connection.row_factory = sqlite3.Row
-        database._configure_connection(connection)
-        connection.execute("PRAGMA synchronous = FULL")
         return _upgrade_v6_connection(connection)
-    except StorageError:
-        raise
-    except sqlite3.Error as error:
-        raise database.translate_database_error(error).with_database_path(path) from error
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 @contextmanager
 def migration_connection(path: Path) -> Generator[sqlite3.Connection]:
     """Own a durable predecessor connection while the selected advancement owns its transaction."""
-    with closing(
-        sqlite3.connect(database._build_database_uri(path, OpenMode.READ_WRITE), uri=True, isolation_level=None)
-    ) as connection:
-        database._configure_connection(connection)
-        connection.execute("PRAGMA synchronous = FULL")
-        try:
+    _require_single_file_image(path)
+    try:
+        with closing(
+            sqlite3.connect(
+                database._build_database_uri(path, OpenMode.READ_WRITE),
+                uri=True,
+                timeout=database.BUSY_TIMEOUT_MS / 1_000,
+                isolation_level=None,
+            )
+        ) as connection:
+            database._configure_connection(connection)
+            connection.execute("PRAGMA synchronous = FULL")
             yield connection
-        except sqlite3.Error as error:
-            raise database.translate_database_error(error).with_database_path(path) from error
+    except sqlite3.Error as error:
+        raise database.translate_database_error(error).with_database_path(path) from error
 
 
 def _upgrade_v7_connection(connection: sqlite3.Connection) -> bool:
@@ -209,12 +245,11 @@ def preview_label_free_migration[T](
     path: Path, upgrade: Callable[[sqlite3.Connection, str | None], T], label: str
 ) -> tuple[str, T, str]:
     try:
-        source = sha256(path.read_bytes()).hexdigest()
+        source = sha256(read_migration_image(path)).hexdigest()
         with (
-            closing(sqlite3.connect(database._build_database_uri(path, OpenMode.READ_ONLY), uri=True)) as ledger,
+            migration_reader(path) as ledger,
             closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation,
         ):
-            database._configure_connection(ledger)
             ledger.backup(simulation)
             database._configure_connection(simulation)
             effect = upgrade(simulation, None)
@@ -226,12 +261,5 @@ def preview_label_free_migration[T](
 
 
 def migrate_v7_database(path: Path) -> bool:
-    try:
-        with closing(
-            sqlite3.connect(database._build_database_uri(path, OpenMode.READ_WRITE), uri=True, isolation_level=None)
-        ) as connection:
-            database._configure_connection(connection)
-            connection.execute("PRAGMA synchronous = FULL")
-            return _upgrade_v7_connection(connection)
-    except sqlite3.Error as error:
-        raise database.translate_database_error(error).with_database_path(path) from error
+    with migration_connection(path) as connection:
+        return _upgrade_v7_connection(connection)

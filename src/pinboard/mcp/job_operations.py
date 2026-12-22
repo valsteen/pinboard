@@ -39,11 +39,13 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifact_publication import (
+    RETRY_PUBLICATION,
     ArtifactAcceptanceFailure,
     ArtifactWriteFailure,
     PublicationSurface,
     PublishedArtifactRejected,
     PublishedFailureDetails,
+    UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
     accepted_publication_surfaces,
     publish_accepted_artifact,
@@ -219,6 +221,7 @@ class _JobFailedAfterPublication:
     code: str
     message: str
     surfaces: tuple[PublicationSurface, ...]
+    retry: Literal["retry-same-input", "do-not-retry"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +238,9 @@ class _JobRejected[Code: DecisionFailureCode | dispatch_operations.DispatchError
     retry: RetryDisposition
 
 
+_STORAGE_BUSY: Literal["STORAGE_BUSY"] = "STORAGE_BUSY"
+
+
 # One job failure's outcome; each job tool projects it into its own result records.
 type _JobFailureOutcome[Code: DecisionFailureCode | dispatch_operations.DispatchErrorCode] = (
     _JobFailedAfterPublication | _JobInfrastructureFailure | _JobRejected[Code]
@@ -246,6 +252,43 @@ def _dispatch_job_failure(
 ) -> execution.TypedOperationResult[contracts.DispatchResult]:
     """Project one dispatch failure; published details mark a failure after publication, others changed nothing."""
     evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
+    if isinstance(failure, (ArtifactAcceptanceFailure, dispatch_operations.DispatchFailure)) and isinstance(
+        failure.details, UnconfirmedWriteDetails
+    ):
+        surfaces = _job_publication_surfaces(failure.details.changed_surfaces)
+        record: contracts.DispatchWriteUnconfirmed | contracts.DispatchBindingWriteUnconfirmed
+        match failure:
+            case ArtifactAcceptanceFailure():
+                record = contracts.DispatchWriteUnconfirmed(
+                    "pinboard-mcp-dispatch-result/v1",
+                    "write-outcome-unconfirmed",
+                    attempt_id,
+                    "ARTIFACT_ACCEPTANCE_FAILED",
+                    str(failure.cause) + evidence.suffix,
+                    None,
+                    "unconfirmed",
+                    "do-not-retry",
+                    surfaces,
+                    evidence.observed,
+                    evidence.mismatches,
+                )
+            case dispatch_operations.DispatchFailure():
+                record = contracts.DispatchBindingWriteUnconfirmed(
+                    "pinboard-mcp-dispatch-result/v1",
+                    "write-outcome-unconfirmed",
+                    attempt_id,
+                    "DISPATCH_BINDING_FAILED",
+                    failure.message + evidence.suffix,
+                    None,
+                    "unconfirmed",
+                    "do-not-retry",
+                    surfaces,
+                    evidence.observed,
+                    evidence.mismatches,
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+        return execution.TypedOperationResult(record, "write-outcome-unconfirmed", None)
     outcome: _JobFailureOutcome[DecisionFailureCode | dispatch_operations.DispatchErrorCode]
     match failure:
         case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
@@ -256,9 +299,19 @@ def _dispatch_job_failure(
             assert_never(unreachable)
     schema = "pinboard-mcp-dispatch-result/v1"
     match outcome:
+        case _JobFailedAfterPublication(retry="retry-same-input"):
+            return execution.TypedOperationResult(
+                contracts.DispatchBusyAfterPublication(
+                    schema, *_published_failure_fields(evidence, outcome, _STORAGE_BUSY, "retry-same-input")
+                ),
+                "committed-failure",
+                None,
+            )
         case _JobFailedAfterPublication():
             return execution.TypedOperationResult(
-                contracts.DispatchFailedAfterPublication(schema, *_published_failure_fields(evidence, outcome)),
+                contracts.DispatchFailedAfterPublication(
+                    schema, *_published_failure_fields(evidence, outcome, outcome.code, "do-not-retry")
+                ),
                 "committed-failure",
                 None,
             )
@@ -287,6 +340,24 @@ def _review_job_failure(
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     """Project one review-job failure; published details mark a failure after publication, others changed nothing."""
     evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
+    if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
+        return execution.TypedOperationResult(
+            contracts.ReviewJobWriteUnconfirmed(
+                "pinboard-mcp-review-job-result/v2",
+                "write-outcome-unconfirmed",
+                attempt_id,
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                str(failure.cause) + evidence.suffix,
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                ("immutable-artifact",) if failure.details.changed_surfaces else (),
+                evidence.observed,
+                evidence.mismatches,
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
     outcome: _JobFailureOutcome[JobDecisionCode]
     match failure:
         case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
@@ -297,9 +368,19 @@ def _review_job_failure(
             assert_never(unreachable)
     schema = "pinboard-mcp-review-job-result/v2"
     match outcome:
+        case _JobFailedAfterPublication(retry="retry-same-input"):
+            return execution.TypedOperationResult(
+                contracts.ReviewJobBusyAfterPublication(
+                    schema, *_published_failure_fields(evidence, outcome, _STORAGE_BUSY, "retry-same-input")
+                ),
+                "committed-failure",
+                None,
+            )
         case _JobFailedAfterPublication():
             return execution.TypedOperationResult(
-                contracts.ReviewJobFailedAfterPublication(schema, *_published_failure_fields(evidence, outcome)),
+                contracts.ReviewJobFailedAfterPublication(
+                    schema, *_published_failure_fields(evidence, outcome, outcome.code, "do-not-retry")
+                ),
                 "committed-failure",
                 None,
             )
@@ -325,27 +406,27 @@ type _FailureEvidenceFields = tuple[tuple[contracts.FailureObservation, ...], tu
 
 # The three field helpers below return the fields after the schema that each job failure outcome writes,
 # whichever job tool reports it.
-def _published_failure_fields(
-    evidence: _JobFailureEvidence, outcome: _JobFailedAfterPublication
+def _published_failure_fields[Code: str, Retry: Literal["retry-same-input", "do-not-retry"]](
+    evidence: _JobFailureEvidence, outcome: _JobFailedAfterPublication, code: Code, retry: Retry
 ) -> tuple[
     Literal["failed-after-publication"],
     str,
-    str,
+    Code,
     str,
     Literal[True],
     Literal["committed"],
-    Literal["do-not-retry"],
+    Retry,
     tuple[contracts.JobPublicationSurface, ...],
     *_FailureEvidenceFields,
 ]:
     return (
         "failed-after-publication",
         evidence.attempt_id,
-        outcome.code,
+        code,
         outcome.message,
         True,
         "committed",
-        "do-not-retry",
+        retry,
         _job_publication_surfaces(outcome.surfaces),
         evidence.observed,
         evidence.mismatches,
@@ -431,10 +512,14 @@ def _job_failure_evidence(
             ).decode(),
         ),
     )
-    suffix = (
-        ("" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}")
-        + " Inspect this attempt with inspection_tool and inspection_input in observed before choosing another action. Preserve any published selectors; do not replay after a committed or uncertain effect."
-    )
+    warning = "" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}"
+    if details is not None and details.retry == RetryDisposition.RETRY_SAME_INPUT:
+        suffix = f" {RETRY_PUBLICATION}{warning}"
+    else:
+        suffix = (
+            " Inspect this attempt with inspection_tool and inspection_input in observed before choosing another action. "
+            f"Preserve any published selectors; do not replay after a committed or uncertain effect.{warning}"
+        )
     return _JobFailureEvidence(attempt_id, suffix, observed, mismatches)
 
 
@@ -442,8 +527,8 @@ def _decision_failure_outcome[Code: DecisionFailureCode | dispatch_operations.Di
     code: Code, message: str, details: FailureDetails | PublishedFailureDetails | None
 ) -> _JobFailedAfterPublication | _JobRejected[Code]:
     match details:
-        case PublishedFailureDetails(changed_surfaces=surfaces):
-            return _JobFailedAfterPublication(code.value, message, surfaces)
+        case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
+            return _JobFailedAfterPublication(code.value, message, surfaces, common.publication_retry(retry))
         case FailureDetails(retry=retry):
             return _JobRejected(code, message, retry)
         case None:
@@ -464,8 +549,8 @@ def _artifact_failure_outcome(
             )
             message = str(failure.cause) + suffix
             match failure.details:
-                case PublishedFailureDetails(changed_surfaces=surfaces):
-                    return _JobFailedAfterPublication(code, message, surfaces)
+                case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
+                    return _JobFailedAfterPublication(code, message, surfaces, common.publication_retry(retry))
                 case UnpublishedFailureDetails(retry=retry):
                     return _JobInfrastructureFailure(code, message, common.publication_retry(retry))
                 case _ as unreachable:
@@ -475,6 +560,7 @@ def _artifact_failure_outcome(
                 DecisionFailureCode.ACTION_NOT_AVAILABLE.value,
                 failure.message + suffix,
                 failure.details.changed_surfaces,
+                "do-not-retry",
             )
         case _ as unreachable:
             assert_never(unreachable)

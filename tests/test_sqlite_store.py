@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -166,16 +167,35 @@ class SQLiteStoreTest(unittest.TestCase):
         )
 
     def test_schema_identity_initialization_and_reopen_contract(self) -> None:
-        path, store = self._store()
+        path, store = self._store(populated=False)
+        self.assertEqual({"state.sqlite3"}, {entry.name for entry in path.parent.iterdir() if entry.is_file()})
+        with closing(open_database(path, OpenMode.READ_ONLY)) as connection:
+            self.assertEqual(0, connection.execute("SELECT revision FROM project_meta").fetchone()[0])
+        for case in ("first writer", "established WAL"):
+            with self.subTest(case=case), store.write() as transaction:
+                connection = transaction.connection
+                self.assertEqual("wal", connection.execute("PRAGMA journal_mode").fetchone()[0])
+                self.assertEqual(10_000, connection.execute("PRAGMA busy_timeout").fetchone()[0])
+                self.assertEqual(2, connection.execute("PRAGMA synchronous").fetchone()[0])
+                self.assertEqual(1, connection.execute("PRAGMA foreign_keys").fetchone()[0])
+        initialize_store(store, complete_sqlite_state())
         self.assertEqual(complete_sqlite_state(), store.validated_snapshot())
-        connection = open_database(path, OpenMode.READ_ONLY)
-        try:
+        with closing(open_database(path, OpenMode.READ_ONLY)) as connection:
             self.assertEqual(1, connection.execute("PRAGMA foreign_keys").fetchone()[0])
-            self.assertEqual("delete", connection.execute("PRAGMA journal_mode").fetchone()[0])
+            self.assertEqual("wal", connection.execute("PRAGMA journal_mode").fetchone()[0])
             attempts = {row[1]: row for row in connection.execute("PRAGMA table_info(attempts)")}
             self.assertIsNone(attempts["brief_artifact_kind"][4])
-        finally:
-            connection.close()
+
+    def test_runtime_reads_committed_revision_from_wal_before_checkpoint(self) -> None:
+        path, store = self._store(populated=False)
+        with closing(open_database(path, OpenMode.READ_WRITE)) as writer:
+            writer.execute("PRAGMA wal_autocheckpoint = 0")
+            before = path.read_bytes()
+            with write_transaction(writer):
+                writer.execute("UPDATE project_meta SET revision = 1")
+            self.assertEqual(before, path.read_bytes())
+            self.assertGreater(path.with_name("state.sqlite3-wal").stat().st_size, 0)
+            self.assertEqual(1, store.validated_snapshot().lifecycle.project.revision)
 
     def test_retained_leases_require_their_exact_generation_anchor(self) -> None:
         path, store = self._store()
@@ -281,29 +301,25 @@ class SQLiteStoreTest(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
-        before_rejection = tuple(
-            (candidate.name, candidate.read_bytes())
-            for candidate in sorted(unsupported_wal.parent.iterdir())
-            if candidate.is_file()
-        )
 
-        with self.assertRaises(StorageError) as newer_error:
-            open_database(unsupported_wal, OpenMode.READ_WRITE)
+        def verify_unsupported_open_has_no_effect() -> None:
+            before = {path: path.read_bytes() for path in unsupported_wal.parent.iterdir() if path.is_file()}
+            for mode in (OpenMode.READ_ONLY, OpenMode.READ_WRITE):
+                with self.subTest(mode=mode), self.assertRaises(StorageError) as rejected:
+                    open_database(unsupported_wal, mode).close()
+                self.assertEqual(StorageErrorCode.SCHEMA_UNSUPPORTED, rejected.exception.code)
+                self.assertEqual(
+                    before, {path: path.read_bytes() for path in unsupported_wal.parent.iterdir() if path.is_file()}
+                )
 
-        self.assertEqual(StorageErrorCode.SCHEMA_UNSUPPORTED, newer_error.exception.code)
-        self.assertEqual(
-            before_rejection,
-            tuple(
-                (candidate.name, candidate.read_bytes())
-                for candidate in sorted(unsupported_wal.parent.iterdir())
-                if candidate.is_file()
-            ),
-        )
-        mode_probe = sqlite3.connect(unsupported_wal)
-        try:
+        verify_unsupported_open_has_no_effect()
+        with closing(sqlite3.connect(unsupported_wal)) as mode_probe:
             self.assertEqual("wal", mode_probe.execute("PRAGMA journal_mode").fetchone()[0])
-        finally:
-            mode_probe.close()
+            mode_probe.execute("PRAGMA ignore_check_constraints = ON")
+            mode_probe.execute("UPDATE project_meta SET revision = 1")
+            mode_probe.commit()
+            self.assertGreater(unsupported_wal.with_name("state.sqlite3-wal").stat().st_size, 0)
+            verify_unsupported_open_has_no_effect()
 
     def test_storage_error_contract_is_stable_across_real_failures(self) -> None:
         path, _store = self._store(populated=False)

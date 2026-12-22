@@ -63,6 +63,7 @@ class ContributorTraceTest(unittest.TestCase):
                         }
                     },
                     capture=execution.AutomaticCapture(common.select_capture_item),
+                    target_read_only=False,
                 )
             finally:
                 executor.shutdown()
@@ -812,6 +813,7 @@ class ContributorTraceTest(unittest.TestCase):
                         callback,
                         arguments=arguments,
                         capture=execution.AutomaticCapture(common.select_capture_item),
+                        target_read_only=False,
                     )
                 finally:
                     executor.shutdown()
@@ -866,7 +868,7 @@ class ContributorTraceTest(unittest.TestCase):
                 )
             finally:
                 os.chdir(original_cwd)
-            assert not isinstance(result, contracts.TracePreflightResult)
+            assert isinstance(result, execution.AutomaticCaptureResolution)
             self.assertIsNone(result.capture)
             self.assertFalse((work_root / "invocation-traces").exists())
 

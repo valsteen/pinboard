@@ -10,7 +10,14 @@ from typing import Literal
 from pinboard.adapters.files.artifacts import ArtifactRepository, OccupiedArtifactRevision, read_reference
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import artifacts, database, lifecycle
-from pinboard.adapters.sqlite.errors import SQLiteSchemaError, StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.errors import (
+    SQLiteReadOnlyError,
+    SQLiteSchemaError,
+    SQLiteWalRecoveryRequired,
+    SQLiteWriteUnconfirmed,
+    StorageError,
+    StorageErrorCode,
+)
 from pinboard.adapters.sqlite.models import OpenMode, ProjectRevisionRow
 from pinboard.application import design_note_publication, design_notes, stored_state
 from pinboard.application.artifact_publication import ArtifactWriteFailure
@@ -81,7 +88,14 @@ class UnacceptedArtifact:
     message: str
 
 
-type PublicationResult = Publication | PublicationRefused | UnacceptedArtifact
+@dataclass(frozen=True, slots=True)
+class PublicationUnconfirmed:
+    selector: str
+    message: str
+    artifact_created: bool
+
+
+type PublicationResult = Publication | PublicationRefused | UnacceptedArtifact | PublicationUnconfirmed
 
 
 class InvalidDesignNoteLink(StorageError):
@@ -367,9 +381,11 @@ class SQLiteDesignNotes:
                 return Publication(
                     design_notes.metadata(link, reference), reference.accepted_revision, published.created
                 )
-        except SQLiteSchemaError:
+        except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
             raise
         except (StorageError, ArtifactError, ValueError) as error:
+            if published is not None and isinstance(error, SQLiteWriteUnconfirmed):
+                return PublicationUnconfirmed(published.reference.selector, str(error), published.created)
             if published is not None and published.created:
                 return UnacceptedArtifact(published.reference.selector, str(error))
             return PublicationRefused("publication-failed", str(error), None)

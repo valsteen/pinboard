@@ -8,7 +8,7 @@ import msgspec
 
 from pinboard.application import design_notes
 from pinboard.domain.identifiers import WorkItemId
-from pinboard.mcp.contracts import JsonValue
+from pinboard.mcp.contracts import DesignNoteAcceptanceUnconfirmed, JsonValue
 
 type ItemId = Annotated[WorkItemId, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type LocalRef = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\x00\r\n]+\z")]
@@ -194,6 +194,7 @@ type Result = (
     | PublishedFromExistingBytes
     | PublishedFromExistingBytesWithWarning
     | ArtifactUnaccepted
+    | DesignNoteAcceptanceUnconfirmed
     | Rejected
     | ReadResult
     | HistoryResult

@@ -2,8 +2,10 @@
 
 import contextlib
 import sqlite3
+from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import msgspec
 
@@ -54,6 +56,25 @@ def advance_v19_to_current(path: Path) -> None:
     with migration_database.migration_connection(path) as connection:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+
+
+@contextlib.contextmanager
+def block_sqlite_commit(path: Path) -> Generator[None]:
+    """Hold a rollback-journal reader through a competing write's commit."""
+    configure_writes = sqlite_database._configure_writes
+
+    def configure_rollback_journal(connection: sqlite3.Connection, **_kwargs: str) -> None:
+        configure_writes(connection, journal="delete")
+
+    with (
+        contextlib.closing(sqlite3.connect(path, isolation_level=None)) as reader,
+        patch.object(sqlite_database, "BUSY_TIMEOUT_MS", 0),
+        patch.object(sqlite_database, "_configure_writes", new=configure_rollback_journal),
+    ):
+        configure_writes(reader, journal="delete")
+        reader.execute("BEGIN")
+        reader.execute("SELECT revision FROM project_meta").fetchone()
+        yield
 
 
 def downgrade_to_v18(path: Path) -> None:

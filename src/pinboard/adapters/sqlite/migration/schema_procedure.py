@@ -22,10 +22,12 @@ from pinboard.adapters.files.errors import ArtifactError, FileIOError, Immutable
 from pinboard.adapters.files.file_io import atomic_replace, create_immutable, ensure_child_directory
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.migration.database import (
+    clean_reversal_sidecars,
     current_schema_logical_digest,
     inspect_schema_migration,
     migrate_v6_database,
     migrate_v7_database,
+    read_migration_image,
 )
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import inspect_v15_migration, migrate_v15_database
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import migrate_v13_database
@@ -670,7 +672,7 @@ def _preview_v6_compatibility(
                 "correct-input",
             )
         return PlannedSchema(_identity(plan), plan)
-    except (OSError, ValueError, msgspec.ValidationError) as error:
+    except (OSError, StorageError, ValueError, msgspec.ValidationError) as error:
         return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
 
 
@@ -720,14 +722,14 @@ def _apply_v6_compatibility(path: Path, plan_id: str) -> SchemaApplication:  # n
                 return SchemaProcedureFailure(
                     "The v6 source changed since preview; request a new plan.", (), "correct-input"
                 )
-            ensure_child_directory(path.parent, "migration")
-            if create_immutable(folder / f"{plan_id}.json", _canonical(selected)):
-                changed.append("migration-evidence")
-            backup_bytes = path.read_bytes()
+            backup_bytes = read_migration_image(path)
             if sha256(backup_bytes).hexdigest() != selected.source_sha256:
                 return SchemaProcedureFailure(
                     "The v6 source changed before backup publication.", tuple(changed), "correct-input"
                 )
+            ensure_child_directory(path.parent, "migration")
+            if create_immutable(folder / f"{plan_id}.json", _canonical(selected)):
+                changed.append("migration-evidence")
             if create_immutable(folder / f"{plan_id}.v6", backup_bytes) and "migration-evidence" not in changed:
                 changed.append("migration-evidence")
             if sha256((folder / f"{plan_id}.v6").read_bytes()).hexdigest() != selected.source_sha256:
@@ -763,7 +765,7 @@ def _apply_v6_compatibility(path: Path, plan_id: str) -> SchemaApplication:  # n
         backup = (folder / f"{selected.forward_plan_id}.v6").read_bytes()
         if sha256(backup).hexdigest() != selected.backup_sha256:
             return SchemaProcedureFailure("The retained v6 backup is invalid.", (), "correct-input")
-        return _restore_predecessor(path, plan_id, selected, backup, 6, changed)
+        return _restore_predecessor(path, plan_id, selected, source, backup, 6, changed)
     except (FileIOError, StorageError, OSError, ValueError, msgspec.ValidationError) as error:
         if isinstance(error, ImmutableFilePublishedError) and "migration-evidence" not in changed:
             changed.append("migration-evidence")
@@ -1006,7 +1008,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 "correct-input",
             )
         return PlannedSchema(_identity(plan), plan)
-    except (OSError, ValueError, msgspec.ValidationError) as error:
+    except (OSError, StorageError, ValueError, msgspec.ValidationError) as error:
         return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
 
 
@@ -1141,16 +1143,16 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     (),
                     "correct-input",
                 )
-            ensure_child_directory(path.parent, "migration")
-            if create_immutable(folder / f"{plan_id}.json", _canonical(selected)):
-                changed.append("migration-evidence")
-            backup = path.read_bytes()
+            backup = read_migration_image(path)
             if sha256(backup).hexdigest() != selected.source_sha256:
                 return SchemaProcedureFailure(
                     f"The v{selected.source_version} source changed before backup publication.",
                     tuple(changed),
                     "correct-input",
                 )
+            ensure_child_directory(path.parent, "migration")
+            if create_immutable(folder / f"{plan_id}.json", _canonical(selected)):
+                changed.append("migration-evidence")
             if create_immutable(backup_path, backup) and "migration-evidence" not in changed:
                 changed.append("migration-evidence")
             if sha256(backup_path.read_bytes()).hexdigest() != selected.source_sha256:
@@ -1244,7 +1246,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
             return SchemaProcedureFailure(
                 f"The retained exact v{forward.source_version} backup is invalid.", (), "correct-input"
             )
-        return _restore_predecessor(path, plan_id, selected, backup, forward.source_version, changed)
+        return _restore_predecessor(path, plan_id, selected, source, backup, forward.source_version, changed)
     except (ArtifactError, FileIOError, StorageError, OSError, ValueError, msgspec.ValidationError) as error:
         if isinstance(error, ImmutableFilePublishedError) and "migration-evidence" not in changed:
             changed.append("migration-evidence")
@@ -1273,20 +1275,30 @@ def _restore_predecessor(
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan,
+    source: str,
     backup: bytes,
     version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
     changed: list[str],
 ) -> SchemaApplication:
-    """Publish the bound reverse plan, replace exact predecessor bytes and retain confirmed effects."""
+    """Clear SQLite's empty sidecars, then publish and restore the exact predecessor."""
+    if sha256(read_migration_image(path)).hexdigest() != source:
+        return SchemaProcedureFailure("The migrated ledger changed before reversal.", tuple(changed), "correct-input")
+    if clean_reversal_sidecars(path):
+        changed.append("ledger")
+        if sha256(read_migration_image(path)).hexdigest() != source:
+            return SchemaProcedureFailure(
+                "The migrated ledger changed during SQLite sidecar cleanup.", tuple(changed), "correct-input"
+            )
     if create_immutable(path.parent / "migration" / f"{plan_id}.json", _canonical(selected)):
         changed.append("migration-evidence")
     try:
         atomic_replace(path, backup)
     except FileIOError:
-        if path.read_bytes() == backup:
+        if "ledger" not in changed and path.read_bytes() == backup:
             changed.append("ledger")
         raise
-    changed.append("ledger")
+    if "ledger" not in changed:
+        changed.append("ledger")
     if sha256(path.read_bytes()).hexdigest() != selected.backup_sha256:
         return SchemaProcedureFailure(
             f"The restored v{version} bytes differ from the retained backup.", tuple(changed), "correct-input"

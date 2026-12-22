@@ -17,6 +17,10 @@ class StorageErrorCode(DescribedCode):
         "SCHEMA_UNSUPPORTED",
         "The stored ledger schema uses a schema or layout this installation does not support.",
     )
+    WAL_RECOVERY_REQUIRED = (
+        "SQLITE_WAL_RECOVERY_REQUIRED",
+        "The live ledger schema cannot be verified without recovering the WAL.",
+    )
     IO_ERROR = ("STORAGE_IO_ERROR", "The ledger read or write encountered a filesystem I/O failure.")
     READ_ONLY = (
         "SQLITE_READONLY",
@@ -52,9 +56,34 @@ class SQLiteReadOnlyError(StorageError):
         self.database_path = database_path
         super().__init__(
             StorageErrorCode.READ_ONLY,
-            f"SQLite could not write the Pinboard database at {database_path}; request write access only to "
+            f"SQLite needs write access to the Pinboard database at {database_path} or its sidecars; request access only to "
             f"{database_path.parent} and inspect current Pinboard state before retrying.",
             retryable=False,
+        )
+
+
+class SQLiteWriteUnconfirmed(StorageError):
+    """A runtime write whose transaction outcome SQLite could not establish."""
+
+    write_unconfirmed = True
+
+
+class SQLiteWalRecoveryRequired(StorageError):
+    """The side-effect-free open cannot establish the live schema from the main file."""
+
+    database_path: Path
+    recovery: str
+
+    def __init__(self, database_path: Path, wal_path: Path) -> None:
+        self.database_path = database_path
+        self.recovery = (
+            f"Stop all Pinboard processes using {database_path} and preserve the database and its sidecars "
+            "together. Follow 'Recover a quiescent WAL before preview' in INSTALL.md to have SQLite "
+            "checkpoint and close the ledger. Verify current state before resuming the interrupted operation."
+        )
+        super().__init__(
+            StorageErrorCode.WAL_RECOVERY_REQUIRED,
+            f"The main file does not establish the live schema while {wal_path} contains data. {self.recovery}",
         )
 
 

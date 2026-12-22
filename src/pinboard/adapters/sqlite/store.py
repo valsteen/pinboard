@@ -57,7 +57,6 @@ from pinboard.adapters.sqlite.database import (
     open_database,
     read_operation,
     select_by_ids,
-    write_transaction,
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
 from pinboard.adapters.sqlite.decision_reads import (
@@ -134,7 +133,16 @@ from pinboard.application.ports import ArtifactReferenceAcceptance, StaleWriteCo
 from pinboard.application.project_export import ProjectExportState
 from pinboard.domain import consolidation, decision_models, history, work_models
 from pinboard.domain import initiatives as initiative_models
-from pinboard.domain.errors import DecisionResult
+from pinboard.domain.errors import (
+    DecisionFailure,
+    DecisionFailureCode,
+    DecisionResult,
+    EffectDisposition,
+    FailureDetails,
+    FailureFact,
+    FailureMismatch,
+    RetryDisposition,
+)
 from pinboard.domain.identifiers import (
     ArtifactRefId,
     AttemptId,
@@ -1637,13 +1645,67 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
-    def record_brief_review_binding(self, binding: work_models.BriefReviewBinding) -> None:
-        connection = open_database(self._path, OpenMode.READ_WRITE)
-        try:
-            with write_transaction(connection):
-                upsert_brief_review_binding(connection, binding)
-        finally:
-            connection.close()
+    def record_dispatch_review_binding(
+        self, binding: work_models.BriefReviewBinding, action: decision_models.DispatchAction
+    ) -> DecisionResult[bool, StaleWriteCode]:
+        """Bind the selected active brief under the write lock, or reuse its exact binding."""
+        selected = action.capability
+        with SQLiteWorkTransaction(self._path) as transaction:
+            connection = transaction.connection
+            attempt = read_attempt_context(connection, selected.subject)
+            if (
+                not isinstance(attempt, NonterminalAttemptContextSelection)
+                or attempt.state != work_models.AttemptState.ACTIVE
+                or attempt.subject_revision != selected.subject_revision
+                or attempt.brief_artifact_ref_id != binding.brief_artifact_ref_id
+                or binding.attempt_id != selected.subject
+                or attempt.work_item.current_definition_revision != attempt.accepted_scope_revision
+                or attempt.work_item.current_definition_digest != attempt.accepted_scope_digest
+            ):
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                    "The selected dispatch action or accepted brief changed before binding.",
+                    FailureDetails(
+                        observed=(
+                            FailureFact("attempt_id", str(selected.subject)),
+                            FailureFact("selected_subject_revision", selected.subject_revision),
+                            FailureFact("selected_brief_artifact_ref_id", binding.brief_artifact_ref_id),
+                        ),
+                        mismatches=(),
+                        retry=RetryDisposition.REFRESH_ACTION,
+                        effect=EffectDisposition.UNCHANGED,
+                        changed_surfaces=(),
+                        alternatives=(),
+                    ),
+                )
+            current = read_brief_review_binding(connection, binding.brief_artifact_ref_id)
+            if current == binding:
+                return False
+            if current is not None and (
+                current.binding_kind == work_models.BriefReviewBindingKind.DIRECT
+                or current.reviewed_brief_artifact_ref_id == binding.brief_artifact_ref_id
+            ):
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                    "A different review binding is current for this brief. Inspect the attempt and its "
+                    "current correction, then select a fresh legal dispatch path.",
+                    FailureDetails(
+                        observed=(FailureFact("attempt_id", str(selected.subject)),),
+                        mismatches=(
+                            FailureMismatch(
+                                "binding_review_artifact_ref_id",
+                                binding.review_artifact_ref_id,
+                                current.review_artifact_ref_id,
+                            ),
+                        ),
+                        retry=RetryDisposition.REFRESH_ACTION,
+                        effect=EffectDisposition.UNCHANGED,
+                        changed_surfaces=(),
+                        alternatives=(),
+                    ),
+                )
+            upsert_brief_review_binding(connection, binding)
+            return True
 
     def read_parallel_preview(self, work_item_ids: tuple[WorkItemId, ...]) -> query_models.ParallelPreviewFacts | None:
         connection = open_database(self._path, OpenMode.READ_ONLY)

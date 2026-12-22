@@ -23,7 +23,7 @@ from pinboard.application.artifact_publication import ArtifactWriteCause, Artifa
 from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, BriefArtifactRef, NewArtifact
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import work_models
-from pinboard.domain.errors import ChangedSurface, FailureFact
+from pinboard.domain.errors import ChangedSurface, FailureFact, RetryDisposition
 
 _DIRECTORIES: Mapping[work_models.ArtifactKind, str] = MappingProxyType(
     {
@@ -147,6 +147,7 @@ def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPub
                     (ChangedSurface.IMMUTABLE_ARTIFACT,),
                     (),
                     AggregateViewScope.BOARD_ONLY,
+                    RetryDisposition.DO_NOT_RETRY,
                 ),
             )
         except FileIOError as error:

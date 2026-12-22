@@ -22,7 +22,7 @@ from pinboard.adapters.files.errors import (
 from pinboard.adapters.files.file_io import _sync_directory, create_immutable, resolve_durable_roots
 from pinboard.adapters.sqlite import database as sqlite_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.migration import schema_unblockers_v12
+from pinboard.adapters.sqlite.migration import schema_holds_v14, schema_unblockers_v12
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state
 from pinboard.application.artifacts import ArtifactPublication, NewArtifact
@@ -40,6 +40,33 @@ from tests.work_brief_support import work_a_brief
 
 
 class StorageMigrationTests(unittest.TestCase):
+    def test_predecessor_specific_preview_refuses_unproven_wal_image_without_effects(self) -> None:
+        for version in (12, 14):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory).resolve()
+                roots = resolve_durable_roots(project)
+                sqlite_database.initialize_database(roots, SQLITE_NOW)
+                path = roots.database_path
+                if version == 12:
+                    downgrade_to_v12(path)
+                else:
+                    downgrade_to_v14(path)
+                with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as writer:
+                    self.assertEqual("wal", writer.execute("PRAGMA journal_mode = WAL").fetchone()[0])
+                    writer.execute("UPDATE project_meta SET revision = revision + 1")
+                    # PASSIVE can backfill the whole WAL without truncating it.
+                    busy, frames, checkpointed = writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    self.assertEqual((0, frames), (busy, checkpointed))
+                    self.assertGreater(frames, 0)
+                    before = {entry: entry.read_bytes() for entry in path.parent.iterdir() if entry.is_file()}
+                    with self.assertRaisesRegex(StorageError, "Cannot verify a standalone migration image"):
+                        if version == 12:
+                            schema_unblockers_v12.inspect_v12_migration(path, None)
+                        else:
+                            schema_holds_v14.inspect_v14_migration(path)
+                    self.assertEqual(before, {entry: entry.read_bytes() for entry in before})
+                    self.assertFalse((path.parent / "migration").exists())
+
     def predecessor_rows(self, path: Path) -> tuple[str, ...]:
         with contextlib.closing(sqlite3.connect(path)) as connection:
             facts: list[str] = []

@@ -8,7 +8,7 @@ propagates; after a publication the error becomes a typed failure that names it.
 import hashlib
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -156,25 +156,30 @@ def _published_failure(
     *,
     storage_error: StorageError | None,
 ) -> PublishedTransitionFailure:
+    retry = (
+        RetryDisposition.RETRY_SAME_INPUT
+        if storage_error is not None and storage_error.retryable
+        else RetryDisposition.DO_NOT_RETRY
+    )
     return PublishedTransitionFailure(
         code,
         message,
         FailureDetails(
             observed=tuple(FailureFact("published_artifact_selector", value) for value in selectors),
             mismatches=(),
-            retry=RetryDisposition.DO_NOT_RETRY,
-            effect=EffectDisposition.COMMITTED,
-            changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
+            retry=retry,
+            effect=EffectDisposition.COMMITTED if selectors else EffectDisposition.UNCHANGED,
+            changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,) if selectors else (),
             alternatives=(),
         ),
         storage_error,
     )
 
 
-def _committed_decision_failure(
-    failure: DecisionFailure[TransitionFailureCode],
+def _committed_decision_failure[Code: DecisionFailureCode](
+    failure: DecisionFailure[Code],
     selectors: tuple[str, ...],
-) -> DecisionFailure[TransitionFailureCode]:
+) -> DecisionFailure[Code]:
     details = failure.details
     return DecisionFailure(
         failure.code,
@@ -210,7 +215,10 @@ def _publish_artifact(
     artifact: NewArtifact,
     created: list[str],
 ) -> ArtifactPublication | PublishedTransitionFailure:
-    publication = artifacts.publish(artifact)
+    try:
+        publication = artifacts.publish(artifact)
+    except ArtifactError as error:
+        return _publication_failure(error, tuple(created))
     if isinstance(publication, ArtifactWriteFailure):
         return _published_failure(
             publication.cause.code.value,
@@ -231,7 +239,7 @@ def _publication_terminal_result(
     """Classify the terminal commit against this invocation's exact new selectors."""
 
     if isinstance(result, StorageError):
-        if not created:
+        if not created and not result.retryable and not result.write_unconfirmed:
             raise result
         return _published_failure(result.code.value, str(result), created, storage_error=result)
     if isinstance(result, DecisionFailure):
@@ -1704,7 +1712,60 @@ def execute_artifact_transition(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> ArtifactTransitionResult:
-    """Execute the selected artifact-sensitive transition."""
+    """Revalidate and retry once when the exact transition write is known to have rolled back."""
+
+    def execute() -> ArtifactTransitionResult:
+        return _execute_artifact_transition(
+            source_checkout, work_root, store, artifacts, selected, operation_time, read_authorization_time
+        )
+
+    first = execute()
+    if not isinstance(first, PublishedTransitionFailure) or first.details.retry != RetryDisposition.RETRY_SAME_INPUT:
+        return first
+    selectors = tuple(fact.value for fact in first.details.observed if isinstance(fact.value, str))
+    try:
+        second = execute()
+    except (StorageError, ArtifactError) as error:
+        if not selectors or (
+            error.invariant_violation
+            if isinstance(error, StorageError)
+            else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+        ):
+            raise
+        # A read or verification failure during re-entry cannot grant another write retry.
+        return _published_failure(error.code.value, str(error), selectors, storage_error=None)
+    match second:
+        case ArtifactTransitionSuccess(published_selectors=created):
+            return replace(second, published_selectors=tuple(dict.fromkeys((*selectors, *created))))
+        case PublishedTransitionFailure(details=details):
+            if not selectors:
+                return second
+            return replace(
+                second,
+                details=replace(
+                    details,
+                    observed=tuple(dict.fromkeys((*first.details.observed, *details.observed))),
+                    effect=EffectDisposition.COMMITTED,
+                    changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
+                ),
+            )
+        case DecisionFailure():
+            return _committed_decision_failure(second, selectors) if selectors else second
+        case LandingRejection(failure=failure):
+            return _committed_decision_failure(failure, selectors) if selectors else second
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _execute_artifact_transition(
+    source_checkout: Path,
+    work_root: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    selected: SelectedArtifactTransition,
+    operation_time: datetime,
+    read_authorization_time: Callable[[], datetime],
+) -> ArtifactTransitionResult:
     match selected.command:
         case decision_models.SubmitReviewCommand() as command:
             return _submit_review(source_checkout, store, artifacts, command, operation_time, read_authorization_time)

@@ -23,7 +23,9 @@ from pinboard.adapters.files.root import CandidateRestoreSuccess, restore_workin
 from pinboard.adapters.sqlite import design_notes
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
+from pinboard.adapters.sqlite.database import open_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
@@ -660,6 +662,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             connection.commit()
         finally:
             connection.close()
+        open_database(fixture.work / "state.sqlite3", OpenMode.READ_ONLY).close()
         files_before = {
             path.relative_to(fixture.work).as_posix(): path.read_bytes()
             for path in fixture.work.rglob("*")
@@ -708,6 +711,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                     connection.commit()
                 finally:
                     connection.close()
+                open_database(fixture.work / "state.sqlite3", OpenMode.READ_ONLY).close()
                 files_before = {
                     path.relative_to(fixture.work).as_posix(): path.read_bytes()
                     for path in fixture.work.rglob("*")
@@ -743,6 +747,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                         "UPDATE transition_history SET subject_id = ? WHERE history_id = ?",
                         ("another-attempt", history_id),
                     )
+                open_database(fixture.work / "state.sqlite3", OpenMode.READ_ONLY).close()
                 before = {path: path.read_bytes() for path in fixture.work.rglob("*") if path.is_file()}
                 rejected = self.review_result(
                     fixture,

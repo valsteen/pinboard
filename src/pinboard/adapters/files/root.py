@@ -430,24 +430,24 @@ def resolve_local_ref_revision(cwd: Path, ref: str) -> str | None:
 def is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     """Return True when local Git records ancestor as an ancestor of descendant, without writes."""
 
-    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
-    result = subprocess.run(
-        ["git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant],
-        cwd=cwd,
-        capture_output=True,
-        check=False,
-    )
+    return _is_ancestor(cwd, ancestor, descendant, None)
+
+
+def _is_ancestor(cwd: Path, ancestor: str, descendant: str, env: dict[str, str] | None) -> bool:
+    result = _run_git_bytes(cwd, env, "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant)
     return result.returncode == 0
 
 
 def observe_commit_file_touches(cwd: Path, base: str, candidate: str) -> tuple[bytes, ...] | None:
     """Read Git's name-only paths for the local ancestor range, or report unknown."""
+    # Deny transports on Git versions that do not honor GIT_NO_LAZY_FETCH.
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     try:
-        if not is_ancestor(cwd, base, candidate):
+        if not _is_ancestor(cwd, base, candidate, env):
             return None
         paths = _git_bytes_env(
             cwd,
-            {**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            env,
             "--no-optional-locks",
             "log",
             "--format=",

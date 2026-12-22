@@ -5,8 +5,10 @@ import json
 import os
 import sqlite3
 import subprocess
+import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -388,6 +390,42 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual({"kind": "quiet"}, shape["signal"])
         self.assertIsNone(shape["retouch_hotspots"])
         self.assertEqual(0, shape["correction_return_count"])
+
+    def test_committed_review_does_not_fetch_a_missing_promisor_commit(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        remote = fixture.project
+        _git(remote, "branch", "base", fixture.brief.base_revision)
+        _git(remote, "config", "uploadpack.allowFilter", "true")
+        _git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        _git(
+            remote,
+            "clone",
+            "--no-local",
+            "--single-branch",
+            "--branch=base",
+            "--filter=blob:none",
+            "--no-checkout",
+            str(remote),
+            str(checkout),
+        )
+        _git(checkout, "config", "protocol.file.allow", "always")
+        self.assertEqual("true", _git(checkout, "config", "--get", "remote.origin.promisor"))
+        candidate = fixture.candidate_revision
+        object_query = ("cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+        before = _git(checkout, *object_query).splitlines()
+        self.assertIn(fixture.brief.base_revision, before)
+        self.assertNotIn(candidate, before)
+
+        job = self.review_result(
+            replace(fixture, project=checkout), {"kind": "initial", "candidate_revision": candidate}
+        )
+
+        self.assertEqual("ready", job["status"], job)
+        self.assertNotIn(candidate, _git(checkout, *object_query).splitlines())
+        packet = _as_dict(job["verification_packet"])
+        self.assertEqual(["tracked.txt"], packet["changed_files"])
+        self.assertIsNone(_as_dict(packet["diff_shape"])["retouch_hotspots"])
 
     def test_current_review_packet_counts_returns_and_commit_retouches_across_corrections(self) -> None:
         split_base = "first\n" + "middle\n" * 20 + "last\n"

@@ -27,6 +27,7 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
+from tests.native_support import native_tools
 from tests.sqlite_support import block_sqlite_commit
 from tests.support import JsonObject
 
@@ -561,6 +562,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
             "status": "current",
             "recorded_by": "review-owner",
         }
+        replacement_request = self.native_transition_request(fixture, replacement_action, relation)
         original_publish = ArtifactRepository.publish
         relation_state: list[stored_state.StoredWorkState] = []
 
@@ -569,12 +571,12 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         ) -> ArtifactPublication | ArtifactWriteFailure:
             publication = original_publish(repository, artifact)
             if artifact.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.PACKAGE) and not relation_state:
-                recorded = self.transition_result(fixture, replacement_action, relation)
+                recorded = replacement_client.call_native_tool(mcp_server.TRANSITION_TOOL, replacement_request)
                 self.assertEqual("committed", recorded["status"])
                 relation_state.append(SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
             return publication
 
-        with patch.object(ArtifactRepository, "publish", publish_then_record):
+        with native_tools() as replacement_client, patch.object(ArtifactRepository, "publish", publish_then_record):
             failure = self.transition_result(fixture, checkpoint_action, payload)
         self.assertEqual("failed-after-publication", failure["status"])
         self.assertEqual("ACTION_NOT_AVAILABLE", failure["code"])

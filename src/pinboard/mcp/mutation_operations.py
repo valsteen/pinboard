@@ -22,7 +22,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, FileIOError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
-from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.files.root import resolve_checkout_roots, resolve_source_checkout_root
 from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import (
     action_models,
@@ -902,10 +902,8 @@ def _transition(
     token.checkpoint()
     try:
         request = contracts.decode_transition_request(raw)
-        source_checkout = resolve_source_checkout_root(Path(request.project_root))
-        durable = common._require_initialized_durable(
-            resolve_shared_repository_root(source_checkout), Path(request.work_root)
-        )
+        source_checkout, shared_repository = resolve_checkout_roots(Path(request.project_root))
+        durable = common._require_initialized_durable(shared_repository, Path(request.work_root))
     except (msgspec.ValidationError, ValueError, OSError) as error:
         inner = raw.get("request")
         receipt = inner.get("receipt") if isinstance(inner, dict) else None
@@ -988,10 +986,8 @@ def _close(
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.CloseRequest, strict=True)
-        source_checkout = resolve_source_checkout_root(Path(request.project_root))
-        durable = common._require_initialized_durable(
-            resolve_shared_repository_root(source_checkout), Path(request.work_root)
-        )
+        source_checkout, shared_repository = resolve_checkout_roots(Path(request.project_root))
+        durable = common._require_initialized_durable(shared_repository, Path(request.work_root))
     except (msgspec.ValidationError, ValueError, OSError) as error:
         receipt = raw.get("receipt")
         raw_identity = receipt.get("action_id") if isinstance(receipt, dict) else None

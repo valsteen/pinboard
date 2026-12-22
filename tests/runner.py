@@ -4,16 +4,38 @@ import os
 import signal
 import subprocess
 import sys
-import threading
-from collections.abc import Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+import tempfile
+import unittest
+from collections.abc import Generator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
+from queue import Queue
+from time import perf_counter
+from typing import BinaryIO
 
-type TestResult = tuple[Path, subprocess.CompletedProcess[str]]
+import msgspec
+
+
+class TestTarget(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    path: str
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TestResult:
+    succeeded: bool
+    started: float
+    finished: float
+    output: str
+
 
 TEST_ROOT = Path(__file__).parent
 DEFAULT_JOBS = min(max(os.process_cpu_count() or 1, 1), 8)
 MAX_METHODS_PER_TARGET = 25
+# These tests manipulate sys.modules and assert what a CLI call loads.
+ISOLATED_MODULES = frozenset({"test_architecture_dependencies"})
 
 # Modules whose tests depend on operating-system behavior: file locks, SQLite contention, link and
 # path resolution, signals, child processes, shell scripts, Git, or installed plugin entry points.
@@ -33,6 +55,7 @@ PLATFORM_CONTRACT_MODULES = frozenset(
         "test_plugin_packaging",
         "test_project_export",
         "test_root",
+        "test_runner",
         "test_sqlite_concurrency",
         "test_sqlite_store",
         "test_storage_migration",
@@ -70,64 +93,168 @@ def _file_targets(test_root: Path, path: Path) -> tuple[int, tuple[tuple[str, ..
     return (size // len(targets)) * (size // method_count), targets
 
 
-def _run_target(path: Path, targets: tuple[str, ...], coverage: bool) -> TestResult:
+def _python_command(coverage: bool) -> list[str]:
     command = [sys.executable]
     if coverage:
         command.extend(("-m", "coverage", "run", "--parallel-mode"))
-    if targets:
-        command.extend(("-m", "unittest", "-v", *targets))
+    return command
+
+
+def _run_isolated(path: Path, coverage: bool) -> tuple[bool, str]:
+    command = [
+        *_python_command(coverage),
+        "-m",
+        "unittest",
+        "discover",
+        "-v",
+        "-s",
+        str(path.parent),
+        "-t",
+        str(path.parent.parent),
+        "-p",
+        path.name,
+    ]
+    result = subprocess.run(command, capture_output=True, check=False, cwd=path.parent.parent, text=True)
+    return result.returncode == 0, result.stdout + result.stderr
+
+
+def _serve_targets() -> int:
+    # Named chunks need the same import path that unittest discover sets for whole modules.
+    root = str(Path.cwd())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    # Keep test output, including writes to the original stdout descriptor, off the result pipe.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as responses:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        for line in sys.stdin.buffer:
+            target = msgspec.json.decode(line, type=TestTarget)
+            path = Path(target.path)
+            loader = unittest.TestLoader()
+            if target.names:
+                suite = loader.loadTestsFromNames(target.names)
+            else:
+                suite = loader.discover(str(path.parent), pattern=path.name, top_level_dir=str(path.parent.parent))
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            sys.stdout.flush()
+            responses.write(msgspec.json.encode(result.wasSuccessful()) + b"\n")
+            responses.flush()
+    return 0
+
+
+@dataclass(frozen=True)
+class _Worker:
+    process: subprocess.Popen[bytes]
+    log: BinaryIO
+
+    def run(self, path: Path, names: tuple[str, ...]) -> tuple[bool, str]:
+        stdin, stdout = self.process.stdin, self.process.stdout
+        assert stdin is not None and stdout is not None
+        start = self.log.tell()
+        with suppress(BrokenPipeError):
+            stdin.write(msgspec.json.encode(TestTarget(str(path), names)) + b"\n")
+            stdin.flush()
+        reply = stdout.readline()
+        if reply and msgspec.json.decode(reply, type=bool):
+            return True, ""
+        output = os.pread(self.log.fileno(), self.log.tell() - start, start).decode("utf-8", errors="replace")
+        if not reply:
+            output += f"Test worker exited with status {self.process.wait()} before reporting a result.\n"
+        return False, output
+
+
+@contextmanager
+def _start_worker(test_root: Path, coverage: bool) -> Generator[_Worker]:
+    command = [*_python_command(coverage), str(Path(__file__).resolve()), "--worker"]
+    with (
+        tempfile.TemporaryFile() as log,
+        subprocess.Popen(
+            command, cwd=test_root.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
+        ) as process,
+    ):
+        assert process.stdin is not None
+        try:
+            yield _Worker(process, log)
+        finally:
+            with suppress(BrokenPipeError):
+                process.stdin.close()
+        # A worker that died while running a target has already reported that exit.
+        if process.returncode is None and (status := process.wait()):
+            log.seek(0)
+            print(log.read().decode("utf-8", errors="replace"), end="")
+            raise RuntimeError(f"Test worker exited with status {status}")
+
+
+@dataclass
+class _WorkerSlot:
+    lifetime: ExitStack
+    worker: _Worker | None
+
+    def run(self, path: Path, names: tuple[str, ...], coverage: bool) -> tuple[bool, str]:
+        if self.worker is None:
+            self.worker = self.lifetime.enter_context(_start_worker(path.parent, coverage))
+        result = self.worker.run(path, names)
+        if self.worker.process.returncode is not None:
+            self.lifetime.close()
+            self.worker = None
+        return result
+
+
+def _run_target(path: Path, names: tuple[str, ...], coverage: bool, workers: Queue[_WorkerSlot]) -> TestResult:
+    started = perf_counter()
+    if path.stem in ISOLATED_MODULES:
+        succeeded, output = _run_isolated(path, coverage)
     else:
-        command.extend(
-            (
-                "-m",
-                "unittest",
-                "discover",
-                "-v",
-                "-s",
-                str(path.parent),
-                "-t",
-                str(path.parent.parent),
-                "-p",
-                path.name,
-            )
-        )
-    return path, subprocess.run(command, capture_output=True, check=False, cwd=path.parent.parent, text=True)
+        slot = workers.get()
+        try:
+            succeeded, output = slot.run(path, names, coverage)
+        finally:
+            workers.put(slot)
+    return TestResult(succeeded, started, perf_counter(), output)
 
 
 def run(test_root: Path, *, jobs: int, coverage: bool, modules: frozenset[str] | None) -> int:
+    test_root = test_root.resolve()
     paths = sorted(test_root.glob("test_*.py"))
     if modules is not None:
         if missing := sorted(modules - {path.stem for path in paths}):
             print(f"Selected test modules are missing from {test_root}: {', '.join(missing)}")
             return 1
         paths = [path for path in paths if path.stem in modules]
-    if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGHUP, signal.SIG_DFL)
-    plans = {path: _file_targets(test_root, path) for path in paths}
+    plans = {
+        path: (path.stat().st_size, ((),)) if path.stem in ISOLATED_MODULES else _file_targets(test_root, path)
+        for path in paths
+    }
     scheduled_paths = sorted(
         paths,
         key=lambda path: (plans[path][0], len(plans[path][1])),
         reverse=True,
     )
-    with ThreadPoolExecutor(max_workers=jobs) as executor:
-        futures_by_path: dict[Path, list[Future[TestResult]]] = {path: [] for path in paths}
-        for path in scheduled_paths:
-            for targets in plans[path][1]:
-                futures_by_path[path].append(executor.submit(_run_target, path, targets, coverage))
-        results_by_path = {path: [future.result()[1] for future in futures_by_path[path]] for path in paths}
-
     failed = False
-    for path in paths:
-        file_results = results_by_path[path]
-        file_failed = any(result.returncode != 0 for result in file_results)
-        failed |= file_failed
-        print(f"[{'FAIL' if file_failed else 'PASS'}] {path.name}")
-        if file_failed:
-            for result in file_results:
-                if result.returncode:
-                    for output in (result.stdout, result.stderr):
-                        if output:
-                            print(output, end="" if output.endswith("\n") else "\n")
+    results_by_path: dict[Path, list[TestResult]] = {path: [] for path in paths}
+    with ExitStack() as stack:
+        workers: Queue[_WorkerSlot] = Queue()
+        shared_targets = sum(len(plan[1]) for path, plan in plans.items() if path.stem not in ISOLATED_MODULES)
+        for _ in range(min(jobs, shared_targets)):
+            workers.put(_WorkerSlot(stack.enter_context(ExitStack()), None))
+        executor = stack.enter_context(ThreadPoolExecutor(max_workers=jobs))
+        futures = {
+            executor.submit(_run_target, path, names, coverage, workers): path
+            for path in scheduled_paths
+            for names in plans[path][1]
+        }
+        for future in as_completed(futures):
+            path = futures[future]
+            results = results_by_path[path]
+            results.append(future.result())
+            if len(results) < len(plans[path][1]):
+                continue
+            file_failed = any(not result.succeeded for result in results)
+            failed |= file_failed
+            elapsed = max(result.finished for result in results) - min(result.started for result in results)
+            print(f"[{'FAIL' if file_failed else 'PASS'}] {path.name} ({elapsed:.2f}s)", flush=True)
+            for result in results:
+                if not result.succeeded and result.output:
+                    print(result.output, end="" if result.output.endswith("\n") else "\n", flush=True)
     return int(failed)
 
 
@@ -156,4 +283,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    if sys.argv[1:] == ["--worker"]:
+        raise SystemExit(_serve_targets())
     raise SystemExit(main())

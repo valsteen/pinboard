@@ -39,7 +39,7 @@ from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_advertised_tool, native_tools
+from tests.native_support import native_tools
 from tests.sqlite_support import _insert_lifecycle
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -865,12 +865,14 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
 
         with (
             patch.object(lifecycle_artifacts.service, "preflight_covered_completion", side_effect=controlled_preflight),
+            native_tools() as delayed_client,
+            native_tools() as winning_client,
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
-            delayed = pool.submit(call_advertised_tool, mcp_server.TRANSITION_TOOL, delayed_request)
+            delayed = pool.submit(delayed_client.call_advertised_tool, mcp_server.TRANSITION_TOOL, delayed_request)
             try:
                 self.assertTrue(entered.wait(10), "completion did not reach preflight")
-                committed = call_advertised_tool(mcp_server.TRANSITION_TOOL, request)
+                committed = winning_client.call_advertised_tool(mcp_server.TRANSITION_TOOL, request)
                 self.assertEqual("committed", committed["status"], committed)
                 winner = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
             finally:

@@ -16,7 +16,7 @@ import msgspec
 
 from pinboard.adapters.files import git_config
 from pinboard.adapters.files.errors import RootError
-from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.files.root import resolve_checkout_roots
 from pinboard.adapters.files.setting_resolution import (
     SettingEffects,
     SettingResolution,
@@ -38,8 +38,7 @@ class ContributorTraceSettings(msgspec.Struct, frozen=True, forbid_unknown_field
 
 def _project_data_root(project_root: Path, work_root: Path | None) -> Path | None:
     try:
-        checkout = resolve_source_checkout_root(project_root)
-        shared_repository = resolve_shared_repository_root(checkout)
+        _, shared_repository = resolve_checkout_roots(project_root)
     except RootError:
         return None
     data_root = work_root.absolute() if work_root is not None else shared_repository / ".pinboard"

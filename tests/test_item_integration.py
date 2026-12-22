@@ -1250,15 +1250,9 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def test_integration_resolves_source_checkout_once(self) -> None:
         fixture = self.checkpoint_fixture()
         git(fixture.project, "branch", "main", fixture.brief.base_revision)
-        with (
-            patch.object(
-                mcp_common, "resolve_source_checkout_root", wraps=root.resolve_source_checkout_root
-            ) as resolve,
-            patch("pinboard.mcp.read_operations.resolve_source_checkout_root", create=True) as second_resolve,
-        ):
+        with patch.object(root, "_run_git_path_query", wraps=root._run_git_path_query) as resolve:
             self.presence(fixture, "main", "content-not-present")
         self.assertEqual(1, resolve.call_count)
-        second_resolve.assert_not_called()
 
     def test_unwritable_temporary_directory_is_a_typed_git_checkout_rejection(self) -> None:
         fixture = self.checkpoint_fixture()

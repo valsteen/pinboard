@@ -4660,6 +4660,7 @@ class McpTransportTest(unittest.TestCase):
                 target,
                 arguments=arguments,
                 capture=capture,
+                target_read_only=False,
             )
 
         def hold_second(_token: mcp_execution.CancellationToken) -> None:
@@ -5401,6 +5402,7 @@ class McpTransportTest(unittest.TestCase):
                         project,
                         arguments={"project_root": "/project"},
                         capture=mcp_execution.SemanticCapture(Path(directory)),
+                        target_read_only=False,
                     )
                 )
             self.assertIs(error, raised.exception)
@@ -5494,6 +5496,7 @@ class McpTransportTest(unittest.TestCase):
                     lambda _token: mcp_execution.TypedOperationResult(record, "committed", "3"),
                     arguments=arguments,
                     capture=mcp_execution.SemanticCapture(Path(directory)),
+                    target_read_only=False,
                 )
             )
 

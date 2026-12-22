@@ -579,6 +579,7 @@ def _register_preview_and_confirm[Request: msgspec.Struct, Result: msgspec.Struc
             partial(contract.operate, arguments),
             arguments=arguments,
             capture=None if request.get("operation") == "preview" else capture,
+            target_read_only=request.get("operation") == "preview",
         )
 
 
@@ -611,6 +612,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ORDER.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -627,6 +629,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(PARALLEL_PREVIEW.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -643,6 +646,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(BRIEF_CONTRACT.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -661,6 +665,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(OBLIGATION_COVERAGE.operate, arguments),
             arguments=arguments,
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -679,6 +684,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: BRIEF_SOURCES.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -697,6 +703,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: EVIDENCE_READ.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -714,6 +721,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(FIXTURE_REVIEW.operate, {"request": request}),
             arguments={"request": request},
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -732,6 +740,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: BRIEF_SOURCE_PLAN_OUTPUT.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=None,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -748,6 +757,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ITEM_DEFINITION.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -764,6 +774,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(BRIEF_REVIEW.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=request.get("operation") == "status",
         )
 
     @server.tool(
@@ -780,6 +791,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ITEM_STATUS.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(name=PR_REVIEW.name, description=PR_REVIEW.description)
@@ -795,6 +807,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: PR_REVIEW.operate(arguments, token, profile),
             arguments=arguments,
             capture=capture,
+            target_read_only=request.get("operation") in ("status", "actions"),
         )
 
     @server.tool(
@@ -824,6 +837,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(PROPOSAL_CREATE.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -845,6 +859,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(BRIEF_PUBLISH.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -890,6 +905,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: BRIEF_PUBLISH_FILE.operate(arguments, token, read_brief),
             arguments=arguments,
             capture=selected_capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -907,6 +923,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(BRIEF_DRAFT_EXPORT.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -925,6 +942,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ROOT_DISCOVERY.operate, arguments),
             arguments=arguments,
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -951,6 +969,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: OVERVIEW.operate(arguments, token, profile),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(name=QUERY.name, description=QUERY.description, annotations=READ_ONLY_ANNOTATIONS)
@@ -966,6 +985,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: QUERY.operate(arguments, token, profile),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -986,6 +1006,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             lambda token: ACTIONS.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1013,6 +1034,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ATTEMPT_INSPECT.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1037,6 +1059,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(RETURN_CONTEXT.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1064,6 +1087,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(CORRECTION_CONTEXT.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1092,6 +1116,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(BRIEF_LOOKUP.operate, arguments),
             arguments=arguments,
             capture=None,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1123,6 +1148,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ARTIFACT_VERIFY.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(
@@ -1142,6 +1168,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(PREPARATION_AUTHORITY.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=request.get("operation") == "status",
         )
 
     @server.tool(
@@ -1161,6 +1188,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(ATTEMPT_AUTHORITY.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=request.get("operation") == "status",
         )
 
     @server.tool(
@@ -1179,6 +1207,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(TRANSITION.operate, {"request": request}),
             arguments={"request": request},
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(
@@ -1211,6 +1240,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(CLOSE.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(name=DISPATCH.name, description=DISPATCH.description)
@@ -1225,6 +1255,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(DISPATCH.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(name=CANDIDATE_OBSERVE.name, description=CANDIDATE_OBSERVE.description)
@@ -1243,6 +1274,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(CANDIDATE_OBSERVE.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=True,
         )
 
     @server.tool(name=CANDIDATE_RESTORE.name, description=CANDIDATE_RESTORE.description)
@@ -1264,6 +1296,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(CANDIDATE_RESTORE.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     @server.tool(name=REVIEW_JOB.name, description=REVIEW_JOB.description)
@@ -1278,6 +1311,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(REVIEW_JOB.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=False,
         )
 
     _register_preview_and_confirm(
@@ -1301,6 +1335,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             partial(INITIATIVE.operate, arguments),
             arguments=arguments,
             capture=capture,
+            target_read_only=request.get("operation") in ("read", "roadmap", "live-summary"),
         )
 
     _install_boundary_contracts(server)

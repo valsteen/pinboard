@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -6,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timedelta, tzinfo
 from itertools import count
@@ -40,7 +42,8 @@ from pinboard.application.artifact_publication import ArtifactAcceptanceFailure,
 from pinboard.application.brief_source_models import BriefSourceFailure, parse_authority_selector
 from pinboard.application.dispatch_models import DispatchArtifactPort
 from pinboard.application.ports import WorkStore
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
+from pinboard.domain.errors import DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import AttemptId, CheckpointId, HistoryId, ReviewId
 from pinboard.mcp import contracts, server
 from pinboard.mcp import execution as mcp_execution
@@ -48,8 +51,9 @@ from pinboard.mcp import job_operations as mcp_jobs
 from pinboard.mcp.contracts import JsonValue
 from tests import test_dispatch
 from tests.candidate_diff_support import historical_candidate_diffs
-from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
 from tests.native_support import native_tools
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 from tests.work_brief_support import (
     correction_dispatch_review,
@@ -62,6 +66,166 @@ EXTERNAL_AUTHORITY = "# Architecture\n\n## Contract\n\nChanged outside the attem
 
 
 class CorrectionSourceReviewTest(CheckpointPackageSupport):
+    def test_correction_dispatch_recovers_after_binding_and_prompt_contention(self) -> None:
+        self.fixed_native_time()
+        fixture = self.correction_fixture(review_condition="missing")
+        _, choice = self.submit_and_return(fixture, "binding-contention", committed=True)
+        binding_failure = self.dispatch_binding_busy(fixture, choice)
+        self.assertEqual(
+            ["immutable-artifact", "accepted-artifact-reference", "ledger"], binding_failure["changed_surfaces"]
+        )
+        attempt = fixture.store.validated_snapshot().lifecycle.attempts[0]
+        self.assertIsNone(fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id))
+        accept = SQLiteWorkStore.accept_artifact_reference
+
+        def block_prompt[**Params, Result](operation: Callable[Params, Result]) -> Callable[Params, Result]:
+            def commit(*args: Params.args, **kwargs: Params.kwargs) -> Result:
+                with block_sqlite_commit(fixture.work / "state.sqlite3"):
+                    return operation(*args, **kwargs)
+
+            return commit
+
+        # The correction and plain review references already exist, so only the prompt tries acceptance.
+        with patch.object(
+            SQLiteWorkStore, "accept_artifact_reference", autospec=True, side_effect=block_prompt(accept)
+        ):
+            prompt_failure = self.dispatch_native(fixture, choice)
+        self.assertEqual("STORAGE_BUSY", prompt_failure["code"])
+        self.assertEqual("retry-same-input", prompt_failure["retry"])
+        self.assertEqual(["immutable-artifact", "ledger"], prompt_failure["changed_surfaces"])
+        facts = tuple(self.json_object(fact) for fact in self.json_array(prompt_failure["observed"]))
+        self.assertEqual(
+            {"binding_review_selector", "published_artifact_selector", "inspection_tool", "inspection_input"},
+            {fact["field"] for fact in facts},
+        )
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        binding = fresh.read_brief_review_binding(attempt.brief_artifact_ref_id)
+        self.assertIsNotNone(binding)
+        ready = self.dispatch_native(fixture, choice)
+        self.assertEqual("ready", ready["status"], ready)
+        self.assertEqual(["accepted-artifact-reference", "ledger"], ready["changed_surfaces"])
+        self.assertEqual(binding, fresh.read_brief_review_binding(attempt.brief_artifact_ref_id))
+        self.assertEqual([], self.dispatch_native(fixture, choice)["changed_surfaces"])
+        self.assert_divergent_dispatch_refused(fixture, choice)
+
+    def test_late_correction_reads_report_committed_effects_under_sqlite_contention(self) -> None:
+        self.fixed_native_time()
+        for read in ("_validate_correction_history", "_read_correction_start"):
+            for invocation in (2, 3):
+                with self.subTest(read=read, invocation=invocation):
+                    fixture = self.correction_fixture(review_condition="missing")
+                    _, choice = self.submit_and_return(fixture, "late-read", committed=True)
+                    self.check_late_correction_read(fixture, choice, read, invocation)
+
+    def check_late_correction_read(
+        self, fixture: CheckpointFixture, choice: JsonObject, read: str, invocation: int
+    ) -> None:
+        database = fixture.work / "state.sqlite3"
+        calls = 0
+
+        def block_read[**Params, Result](operation: Callable[Params, Result]) -> Callable[Params, Result]:
+            def blocked(*args: Params.args, **kwargs: Params.kwargs) -> Result:
+                nonlocal calls
+                calls += 1
+                if calls == invocation:
+                    with (
+                        contextlib.closing(sqlite3.connect(database, isolation_level=None)) as other,
+                        patch("pinboard.adapters.sqlite.database.BUSY_TIMEOUT_MS", 0),
+                    ):
+                        self.assertEqual("delete", other.execute("PRAGMA journal_mode = DELETE").fetchone()[0])
+                        other.execute("BEGIN EXCLUSIVE")
+                        return operation(*args, **kwargs)
+                return operation(*args, **kwargs)
+
+            return blocked
+
+        operation = (
+            block_read(dispatch_operations._validate_correction_history)
+            if read == "_validate_correction_history"
+            else block_read(dispatch_operations._read_correction_start)
+        )
+        with patch.object(dispatch_operations, read, side_effect=operation):
+            failure = self.dispatch_native(fixture, choice)
+        self.assertEqual(invocation, calls)
+        self.assertEqual("DISPATCH_REVIEW_READ_FAILED", failure["code"], failure)
+        self.assertEqual(("committed", "do-not-retry"), (failure["effect"], failure["retry"]))
+        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
+        observed = {
+            fact["field"]: fact["value"]
+            for entry in self.json_array(failure["observed"])
+            for fact in (self.json_object(entry),)
+        }
+        published = {"published_review_selector", "published_ready_review_selector", "binding_review_selector"}
+        if invocation == 3:
+            published.add("published_prompt_selector")
+        self.assertEqual(published | {"inspection_tool", "inspection_input"}, observed.keys())
+        fresh = SQLiteWorkStore(database)
+        snapshot = fresh.validated_snapshot()
+        binding = fresh.read_brief_review_binding(snapshot.lifecycle.attempts[0].brief_artifact_ref_id)
+        assert binding is not None
+        reference = fresh.read_artifact_reference_by_id(binding.review_artifact_ref_id)
+        assert reference is not None
+        self.assertEqual(reference.selector, observed["binding_review_selector"])
+        self.assertLessEqual(
+            {observed[key] for key in published}, {value.selector for value in snapshot.artifact_references}
+        )
+        inspection = fixture.call_native_tool(
+            server.ATTEMPT_INSPECT_TOOL, self.json_object(json.loads(str(observed["inspection_input"])))
+        )
+        self.assertEqual("ok", inspection["status"], inspection)
+
+    def assert_divergent_dispatch_refused(self, fixture: CheckpointFixture, choice: JsonObject) -> None:
+        database = fixture.work / "state.sqlite3"
+        fresh = SQLiteWorkStore(database)
+        state = fresh.validated_snapshot()
+        attempt = state.lifecycle.attempts[0]
+        binding = fresh.read_brief_review_binding(attempt.brief_artifact_ref_id)
+        assert binding is not None
+        other = next(
+            ref
+            for ref in state.artifact_references
+            if ref.kind == work_models.ArtifactKind.EVIDENCE and ref.artifact_ref_id != binding.review_artifact_ref_id
+        )
+        competing = dataclasses.replace(binding, review_artifact_ref_id=other.artifact_ref_id)
+        seed_brief_review_binding(database, competing)
+        rejected = self.dispatch_native(fixture, choice)
+        self.assertEqual(
+            ("STALE_ACTION", "unchanged", "refresh-action"),
+            (rejected["code"], rejected["effect"], rejected["retry"]),
+            rejected,
+        )
+        self.assertEqual([], rejected["changed_surfaces"])
+        self.assertEqual(competing, fresh.read_brief_review_binding(attempt.brief_artifact_ref_id))
+
+    def dispatch_binding_busy(
+        self, fixture: CheckpointFixture, choice: JsonObject, *, begin: bool = False
+    ) -> JsonObject:
+        bind = SQLiteWorkStore.record_dispatch_review_binding
+
+        def blocked(
+            writer: SQLiteWorkStore,
+            binding: work_models.BriefReviewBinding,
+            action: decision_models.DispatchAction,
+        ) -> DecisionResult[bool, DecisionFailureCode]:
+            if begin:
+                with (
+                    contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3", isolation_level=None)) as other,
+                    patch("pinboard.adapters.sqlite.database.BUSY_TIMEOUT_MS", 0),
+                ):
+                    other.execute("BEGIN IMMEDIATE")
+                    return bind(writer, binding, action)
+            with block_sqlite_commit(fixture.work / "state.sqlite3"):
+                return bind(writer, binding, action)
+
+        with patch.object(SQLiteWorkStore, "record_dispatch_review_binding", autospec=True, side_effect=blocked):
+            failure = self.dispatch_native(fixture, choice)
+        self.assertEqual(
+            "STORAGE_BUSY" if self.json_array(failure["changed_surfaces"]) else "DISPATCH_BINDING_FAILED",
+            failure["code"],
+        )
+        self.assertEqual("retry-same-input", failure["retry"])
+        return failure
+
     def test_brief_entry_refuses_an_owner_no_runtime_can_issue(self) -> None:
         self.fixed_native_time()
         fixture = self.correction_fixture()

@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -14,20 +15,108 @@ from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from pinboard.adapters.files import artifacts as artifact_files
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, FileIOError, FileIOErrorCode
+from pinboard.adapters.files.root import read_working_tree_candidate
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import artifact_identity, query_models, stored_state
+from pinboard.application import artifact_identity, candidate_snapshots, query_models, service, stored_state
 from pinboard.application.artifact_publication import ArtifactWriteFailure
 from pinboard.application.artifacts import ArtifactPublication, NewArtifact
 from pinboard.domain import work_models
+from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import JsonObject
 
 
 class NativeCheckpointEffectsTest(CheckpointPackageSupport):
+    def test_submit_review_reuses_timestamped_snapshot_on_in_process_retry(self) -> None:
+        fixture = self.checkpoint_fixture()
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, "return-for-correction:work-a-1"),
+            {"reason": "Exercise reviewed candidate resubmission."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        lease = self.native_attempt_acquire(fixture, "busy-submission-worker")
+        action = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+        candidate = read_working_tree_candidate(fixture.project).identity
+        before = fixture.store.validated_snapshot()
+        snapshots_before = set((fixture.work / "artifacts" / "evidence").rglob("*.json"))
+        commits = 0
+
+        def block_first_commit[**Params, Result](commit: Callable[Params, Result]) -> Callable[Params, Result]:
+            def blocked(*args: Params.args, **kwargs: Params.kwargs) -> Result:
+                nonlocal commits
+                commits += 1
+                if commits == 1:
+                    with block_sqlite_commit(fixture.work / "state.sqlite3"):
+                        return commit(*args, **kwargs)
+                return commit(*args, **kwargs)
+
+            return blocked
+
+        with patch.object(
+            service,
+            "decide_and_commit_review_submission",
+            side_effect=block_first_commit(service.decide_and_commit_review_submission),
+        ):
+            result = self.transition_result(fixture, action, {"candidate": candidate})
+        self.assertEqual("committed", result["status"], result)
+        self.assertEqual(2, commits)
+        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], result["changed_surfaces"])
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        state = fresh.validated_snapshot()
+        self.assertEqual(len(before.transition_receipts) + 1, len(state.transition_receipts))
+        accepted = fresh.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
+        assert accepted is not None
+        path = fixture.work / accepted.reference.selector
+        self.assertEqual({path}, set((fixture.work / "artifacts" / "evidence").rglob("*.json")) - snapshots_before)
+        snapshot = candidate_snapshots.decode_candidate_snapshot(path.read_bytes())
+        assert accepted.candidate_recorded_at is not None
+        self.assertEqual(accepted.candidate_recorded_at.isoformat(), snapshot.recorded_at)
+
+    def test_checkpoint_busy_commit_retries_exact_artifacts_and_one_receipt(self) -> None:
+        fixture = self.checkpoint_fixture()
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "busy-checkpoint-reviewer")
+        action = self.project_action(fixture, "accept-checkpoint:work-a-1")
+        payload = self.json_object(json.loads(fixture.payload.read_bytes()))
+        before = fixture.store.validated_snapshot()
+        with block_sqlite_commit(fixture.work / "state.sqlite3"):
+            failure = self.transition_result(fixture, action, payload)
+        self.assertEqual(
+            ("failed-after-publication", "STORAGE_BUSY", "retry-same-input", True, ["immutable-artifact"]),
+            (
+                failure["status"],
+                failure["code"],
+                failure["retry"],
+                failure["state_changed"],
+                failure["changed_surfaces"],
+            ),
+        )
+        selectors = tuple(str(self.json_object(value)["value"]) for value in self.json_array(failure["observed"]))
+        self.assertEqual(4, len(selectors))
+        published = {selector: (fixture.work / selector).read_bytes() for selector in selectors}
+        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
+        with block_sqlite_commit(fixture.work / "state.sqlite3"):
+            reused = self.transition_result(fixture, action, payload)
+        self.assertEqual(
+            ("infrastructure-failure", "STORAGE_BUSY", False, []),
+            (reused["status"], reused["code"], reused["state_changed"], reused["changed_surfaces"]),
+        )
+        recovered = self.transition_result(fixture, action, payload)
+        self.assertEqual("committed", recovered["status"], recovered)
+        self.assertEqual(["accepted-artifact-reference", "ledger"], recovered["changed_surfaces"])
+        persisted = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        self.assertEqual(len(before.transition_receipts) + 1, len(persisted.transition_receipts))
+        self.assertEqual(published, {selector: (fixture.work / selector).read_bytes() for selector in selectors})
+        replayed = self.transition_result(fixture, action, payload)
+        self.assertEqual("rejected", replayed["status"], replayed)
+        self.assertEqual(persisted, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
     def test_checkpoint_rejects_uncommissioned_or_changed_evidence_before_publication(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))

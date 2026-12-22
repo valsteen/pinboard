@@ -38,11 +38,13 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifact_publication import (
+    RETRY_PUBLICATION,
     AcceptedArtifactPublication,
     ArtifactAcceptanceFailure,
     ArtifactWriteFailure,
     PublishedArtifactRejected,
     PublishedFailureDetails,
+    UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
 )
 from pinboard.application.mutation_models import (
@@ -421,21 +423,52 @@ def _brief_publication_failed(
     )
     schema = "pinboard-mcp-brief-publication-result/v1"
     match failure.details:
-        case PublishedFailureDetails():
-            result = contracts.BriefPublicationInfrastructureFailure(
+        case UnconfirmedWriteDetails(changed_surfaces=surfaces):
+            result = contracts.BriefPublicationAcceptanceUnconfirmed(
                 schema,
-                "failed-after-publication",
-                code,
-                message,
-                True,
-                "committed",
+                "write-outcome-unconfirmed",
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                str(failure.cause),
+                None,
+                "unconfirmed",
                 "do-not-retry",
-                ("immutable-artifact",),
+                ("immutable-artifact",) if surfaces else (),
                 (),
                 (),
                 failure.selector,
-                recovery,
+                "Inspect the accepted reference with pinboard_brief_lookup and confirm the ledger outcome before continuing.",
             )
+        case PublishedFailureDetails(retry=retry):
+            if retry == RetryDisposition.RETRY_SAME_INPUT:
+                result = contracts.BriefPublicationBusyAfterPublication(
+                    schema,
+                    "failed-after-publication",
+                    "STORAGE_BUSY",
+                    message,
+                    True,
+                    "committed",
+                    "retry-same-input",
+                    ("immutable-artifact",),
+                    (),
+                    (),
+                    failure.selector,
+                    RETRY_PUBLICATION,
+                )
+            else:
+                result = contracts.BriefPublicationInfrastructureFailure(
+                    schema,
+                    "failed-after-publication",
+                    code,
+                    message,
+                    True,
+                    "committed",
+                    "do-not-retry",
+                    ("immutable-artifact",),
+                    (),
+                    (),
+                    failure.selector,
+                    recovery,
+                )
         case UnpublishedFailureDetails(retry=retry):
             result = contracts.BriefPublicationInfrastructureUnchangedFailure(
                 schema,
@@ -449,7 +482,7 @@ def _brief_publication_failed(
                 (),
                 (),
                 failure.selector,
-                recovery,
+                RETRY_PUBLICATION if retry == RetryDisposition.RETRY_SAME_INPUT else recovery,
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -1031,7 +1064,7 @@ def _apply_transition(
             store, artifacts, selected, operation_time, lambda: datetime.now(UTC)
         )
     if isinstance(committed, lifecycle_artifacts.PublishedTransitionFailure):
-        return _transition_failed_after_publication(identity, committed.code, committed.message, committed.details)
+        return _artifact_transition_failure(identity, committed)
     if isinstance(committed, lifecycle_artifacts.LandingRejection):
         return _transition_rejected(identity, committed.failure, role=receipt.role, continuation=committed.continuation)
     if isinstance(committed, DecisionFailure):
@@ -1291,12 +1324,80 @@ def _brief_replacement_notice(command: decision_models.TransitionCommand) -> str
             return ""
 
 
+def _artifact_transition_failure(
+    identity: contracts.ActionIdentity, failure: lifecycle_artifacts.PublishedTransitionFailure
+) -> execution.TypedOperationResult[contracts.TransitionResult]:
+    if failure.storage_error is not None and failure.storage_error.write_unconfirmed:
+        return execution.TypedOperationResult(
+            contracts.TransitionWriteUnconfirmed(
+                "pinboard-mcp-transition-result/v1",
+                "write-outcome-unconfirmed",
+                identity,
+                failure.code,
+                failure.message,
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                ("immutable-artifact",) if failure.details.changed_surfaces else (),
+                _observations(failure.details),
+                (),
+                _transition_current_state_route(identity.kind, item_status_returned=False),
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
+    return _transition_failed_after_publication(identity, failure.code, failure.message, failure.details)
+
+
 def _transition_failed_after_publication(
     identity: contracts.ActionIdentity,
     code: str,
     message: str,
     details: FailureDetails,
 ) -> execution.TypedOperationResult[contracts.TransitionResult]:
+    retrying = details.retry == RetryDisposition.RETRY_SAME_INPUT
+    retry_instruction = (
+        f"{RETRY_PUBLICATION} Pinboard rechecks the supplied action and any candidate evidence. "
+        "A new invocation can publish a new timestamped snapshot."
+    )
+    if details.effect == EffectDisposition.UNCHANGED:
+        return execution.TypedOperationResult(
+            contracts.TransitionStorageBusy(
+                "pinboard-mcp-transition-result/v1",
+                "infrastructure-failure",
+                identity,
+                "STORAGE_BUSY",
+                message,
+                False,
+                "unchanged",
+                "retry-same-input",
+                (),
+                _observations(details),
+                (),
+                retry_instruction,
+            ),
+            "infrastructure-failure",
+            None,
+        )
+    if retrying:
+        return execution.TypedOperationResult(
+            contracts.TransitionBusyAfterPublication(
+                "pinboard-mcp-transition-result/v1",
+                "failed-after-publication",
+                identity,
+                "STORAGE_BUSY",
+                message,
+                True,
+                "committed",
+                "retry-same-input",
+                ("immutable-artifact",),
+                _observations(details),
+                (),
+                retry_instruction,
+            ),
+            "failed-after-publication",
+            None,
+        )
     return execution.TypedOperationResult(
         contracts.TransitionFailedAfterPublication(
             "pinboard-mcp-transition-result/v1",

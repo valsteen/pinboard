@@ -45,6 +45,7 @@ class WorkStoreError(RuntimeError):
 
     retryable = False
     invariant_violation = False
+    write_unconfirmed = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +233,9 @@ class WorkStore(GeneratedViewReader, Protocol):
         self, attempt_id: AttemptId
     ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]: ...
 
-    def record_brief_review_binding(self, binding: work_models.BriefReviewBinding) -> None: ...
+    def record_dispatch_review_binding(
+        self, binding: work_models.BriefReviewBinding, action: decision_models.DispatchAction
+    ) -> DecisionResult[bool, StaleWriteCode]: ...
 
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts: ...
 

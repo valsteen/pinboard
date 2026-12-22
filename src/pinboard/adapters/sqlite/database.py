@@ -21,14 +21,20 @@ from datetime import datetime
 from functools import cache
 from itertools import batched
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 from urllib.parse import quote
 
 import msgspec
 
 from pinboard.adapters.files.errors import FileIOError
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
-from pinboard.adapters.sqlite.errors import SQLiteSchemaError, StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.errors import (
+    SQLiteSchemaError,
+    SQLiteWalRecoveryRequired,
+    SQLiteWriteUnconfirmed,
+    StorageError,
+    StorageErrorCode,
+)
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import stored_state
 from pinboard.application.ports import StaleWriteCode
@@ -37,7 +43,7 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 APPLICATION: Final = "pinboard"
 SCHEMA_VERSION: Final = 20
 SCHEMA_ID = "sqlite-v20"
-BUSY_TIMEOUT_MS = 2_000
+BUSY_TIMEOUT_MS = 10_000
 _PREDECESSOR_SCHEMA_DIRECTORY = Path(__file__).with_name("migration")
 
 
@@ -94,21 +100,36 @@ def _build_database_uri(path: Path, mode: OpenMode, *, immutable: bool = False) 
     return f"file:{quote(str(path.absolute()), safe='/')}?mode={mode.value}{immutable_query}"
 
 
-def translate_database_error(error: sqlite3.Error, *, opening: bool = False) -> StorageError:
+def header_uses_wal(prefix: bytes) -> bool:
+    """Read the SQLite format's write and read version bytes."""
+    return prefix[18:20] == b"\x02\x02"
+
+
+def wal_file_with_data(path: Path) -> Path | None:
+    """Observe WAL bytes without opening SQLite or inferring uncheckpointed frames."""
+    wal = path.with_name(f"{path.name}-wal")
+    try:
+        return wal if wal.stat().st_size else None
+    except FileNotFoundError:
+        return None
+
+
+def translate_database_error(error: sqlite3.Error, *, opening: bool = False, uncommitted: bool = False) -> StorageError:
     message = str(error).lower()
     if isinstance(error, sqlite3.IntegrityError):
         return StorageError(
             StorageErrorCode.INVARIANT_VIOLATION,
             "SQLite rejected a relational invariant while persisting a domain decision.",
         )
-    if "locked" in message or "busy" in message:
+    primary_code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    if primary_code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         return StorageError(
             StorageErrorCode.BUSY,
-            "SQLite remained busy for the bounded wait; rediscover the action before retrying.",
-            retryable=True,
+            "SQLite remained busy for the bounded wait.",
+            retryable=uncommitted and primary_code == sqlite3.SQLITE_BUSY,
         )
-    if "readonly" in message:
-        return StorageError(StorageErrorCode.READ_ONLY, "SQLite rejected a write to a read-only database.")
+    if primary_code == sqlite3.SQLITE_READONLY or (primary_code == 0 and "readonly" in message):
+        return StorageError(StorageErrorCode.READ_ONLY, "SQLite requires write access to the ledger or its sidecars.")
     if any(
         value in message
         for value in ("disk i/o", "database or disk is full", "permission", "unable to open database file")
@@ -119,17 +140,47 @@ def translate_database_error(error: sqlite3.Error, *, opening: bool = False) -> 
     return StorageError(StorageErrorCode.OPERATION_FAILED, "The SQLite storage operation failed.")
 
 
+def rollback_write_failure(
+    connection: sqlite3.Connection, error: sqlite3.Error, *, during_commit: bool
+) -> StorageError:
+    """Classify a write failure only after observing SQLite roll back the active transaction."""
+    was_active = connection.in_transaction
+    try:
+        connection.rollback()
+    except sqlite3.Error as rollback_error:
+        return SQLiteWriteUnconfirmed(
+            StorageErrorCode.OPERATION_FAILED,
+            f"SQLite could not confirm rollback after a write failure: {rollback_error}. Inspect current state.",
+        )
+    if during_commit and (not was_active or connection.in_transaction):
+        return SQLiteWriteUnconfirmed(
+            StorageErrorCode.OPERATION_FAILED,
+            f"SQLite could not establish whether the write committed: {error}. Inspect current state.",
+        )
+    return translate_database_error(error, uncommitted=was_active and not connection.in_transaction)
+
+
 def _configure_connection(connection: sqlite3.Connection) -> None:
     connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    timeout = connection.execute("PRAGMA busy_timeout").fetchone()
+    if timeout is None or timeout[0] != BUSY_TIMEOUT_MS:
+        raise StorageError(StorageErrorCode.INVALID_STATE, "SQLite could not set the ledger busy timeout.")
     connection.execute("PRAGMA foreign_keys = ON")
     enabled = connection.execute("PRAGMA foreign_keys").fetchone()
     if enabled is None or enabled[0] != 1:
         raise StorageError(StorageErrorCode.INVALID_STATE, "SQLite foreign-key enforcement is unavailable.")
 
 
-def _configure_writes(connection: sqlite3.Connection) -> None:
-    connection.execute("PRAGMA journal_mode = DELETE")
+def _configure_writes(connection: sqlite3.Connection, *, journal: Literal["wal", "delete"]) -> None:
+    observed = connection.execute("PRAGMA journal_mode").fetchone()
+    if observed is None or observed[0] != journal:
+        observed = connection.execute(f"PRAGMA journal_mode = {journal}").fetchone()
+        if observed is None or observed[0] != journal:
+            raise StorageError(StorageErrorCode.OPERATION_FAILED, f"SQLite could not select {journal} journal mode.")
     connection.execute("PRAGMA synchronous = FULL")
+    synchronous = connection.execute("PRAGMA synchronous").fetchone()
+    if synchronous is None or synchronous[0] != 2:
+        raise StorageError(StorageErrorCode.INVALID_STATE, "SQLite could not configure FULL synchronous writes.")
 
 
 def _read_pinboard_schema_version(connection: sqlite3.Connection) -> int:
@@ -141,7 +192,7 @@ def _read_pinboard_schema_version(connection: sqlite3.Connection) -> int:
             raise StorageError(StorageErrorCode.INVALID_STATE, "The database has no current project metadata.")
         rows = connection.execute("SELECT application, schema_version FROM project_meta").fetchall()
     except sqlite3.Error as error:
-        raise translate_database_error(error, opening=True) from error
+        raise translate_database_error(error, opening=True, uncommitted=True) from error
     if len(rows) != 1:
         raise StorageError(StorageErrorCode.INVALID_STATE, "The database must contain exactly one metadata row.")
     try:
@@ -627,7 +678,8 @@ def initialize_database(roots: DurableRoots, now: datetime) -> None:
         connection = sqlite3.connect(staging, timeout=BUSY_TIMEOUT_MS / 1_000, isolation_level=None)
         try:
             _configure_connection(connection)
-            _configure_writes(connection)
+            # Publish a fully initialized standalone inode at the final name.
+            _configure_writes(connection, journal="delete")
             connection.executescript(read_schema_bytes().decode("utf-8"))
             with write_transaction(connection):
                 timestamp = now.isoformat()
@@ -681,7 +733,7 @@ def _open_verified_database(
         _configure_connection(connection)
         _verify_current_schema(connection)
         if configure_writes:
-            _configure_writes(connection)
+            _configure_writes(connection, journal="wal")
         return connection
     except StorageError as error:
         if connection is not None:
@@ -692,18 +744,36 @@ def _open_verified_database(
     except sqlite3.Error as error:
         if connection is not None:
             connection.close()
-        raise translate_database_error(error, opening=True).with_database_path(path) from error
+        raise translate_database_error(error, opening=True, uncommitted=True).with_database_path(path) from error
 
 
 def open_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
     try:
         with path.open("rb") as database_file:
-            # SQLite header bytes 18-19 identify WAL mode; rejected WAL opens must not create sidecars.
-            wal_mode = database_file.read(20)[18:20] == b"\x02\x02"
+            before_probe = os.fstat(database_file.fileno())
+            wal_mode = header_uses_wal(database_file.read(20))
+            # Check the published schema before a normal WAL open can create sidecars.
+            try:
+                _open_verified_database(path, OpenMode.READ_ONLY, configure_writes=False, immutable=wal_mode).close()
+            except SQLiteSchemaError as error:
+                # An interrupted supported migration can commit its schema to WAL before checkpointing.
+                if wal_mode and error.migration_supported and (wal := wal_file_with_data(path)) is not None:
+                    raise SQLiteWalRecoveryRequired(path, wal) from error
+                raise
+            except StorageError as error:
+                if (
+                    wal_mode
+                    and error.code == StorageErrorCode.INVALID_STATE
+                    and os.fstat(database_file.fileno()).st_mtime_ns != before_probe.st_mtime_ns
+                ):
+                    raise StorageError(
+                        StorageErrorCode.BUSY,
+                        "The main file changed during the side-effect-free schema check.",
+                        retryable=True,
+                    ) from error
+                raise
     except OSError as error:
         raise StorageError(StorageErrorCode.IO_ERROR, "SQLite could not read the work database header.") from error
-    preflight = _open_verified_database(path, OpenMode.READ_ONLY, configure_writes=False, immutable=wal_mode)
-    preflight.close()
     return _open_verified_database(path, mode, configure_writes=mode == OpenMode.READ_WRITE)
 
 
@@ -725,18 +795,16 @@ def read_operation(connection: sqlite3.Connection) -> Generator[sqlite3.Connecti
 def write_transaction(connection: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     try:
         connection.execute("BEGIN IMMEDIATE")
-        try:
-            yield connection
-        except sqlite3.Error as error:
-            connection.rollback()
-            raise translate_database_error(error) from error
-        except Exception:
-            connection.rollback()
-            raise
-        try:
-            connection.commit()
-        except sqlite3.Error as error:
-            connection.rollback()
-            raise translate_database_error(error) from error
     except sqlite3.Error as error:
-        raise translate_database_error(error) from error
+        raise translate_database_error(error, uncommitted=True) from error
+    try:
+        yield connection
+    except sqlite3.Error as error:
+        raise rollback_write_failure(connection, error, during_commit=False) from error
+    except Exception:
+        connection.rollback()
+        raise
+    try:
+        connection.commit()
+    except sqlite3.Error as error:
+        raise rollback_write_failure(connection, error, during_commit=True) from error

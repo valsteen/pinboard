@@ -10,12 +10,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 
 import msgspec
 
 from pinboard.adapters.sqlite.database import open_database
 from pinboard.adapters.sqlite.errors import StorageError
-from pinboard.adapters.sqlite.migration import schema_procedure
+from pinboard.adapters.sqlite.migration import schema_procedure, schema_queue_revision_v19
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import (
     candidate_snapshots,
@@ -26,6 +27,8 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.cli.entrypoint import main as cli_main
+from pinboard.mcp.contracts import StorageRecoveryUnchanged
+from tests.native_support import call_advertised_tool
 
 CORPUS_ROOT = Path(__file__).resolve().parent / "fixtures" / "predecessor_corpus"
 ARTIFACTS_DIR = CORPUS_ROOT / "artifacts"
@@ -295,6 +298,167 @@ class PredecessorSqliteV18BoardTest(TestCase):
         self.assertEqual(contents["revision"], contents["queue_revision"])
         self.assertEqual("pinboard-completion-review-package/v3", contents["completion_packages"][0]["schema"])
         self.reverse_queue_migration(db_path, forward, prior)
+
+    def test_wal_v19_backup_and_reverse_preserve_exact_bytes(self) -> None:
+        project, work = self._copy_frozen_v18_board()
+        database = work / "state.sqlite3"
+        database.write_bytes(SQLITE_V19_DATABASE.read_bytes())
+        wal = work / "state.sqlite3-wal"
+        shm = work / "state.sqlite3-shm"
+        common = ["--project-root", str(project), "--work-root", str(work)]
+
+        with contextlib.closing(sqlite3.connect(database, isolation_level=None)) as writer:
+            self.assertEqual("wal", writer.execute("PRAGMA journal_mode = WAL").fetchone()[0])
+            writer.execute("PRAGMA wal_autocheckpoint = 0")
+            source = schema_procedure.preview_schema(database)
+            assert isinstance(source, schema_procedure.PlannedSchema), source
+            main_bytes = database.read_bytes()
+            writer.execute("UPDATE project_meta SET revision = revision + 1")
+            self.assertEqual(main_bytes, database.read_bytes())
+            pending = {path: path.read_bytes() for path in (database, wal, shm)}
+            for arguments in ((), ("--apply", source.plan_id)):
+                code, output, error = _run_cli([*common, "migrate-schema", *arguments, "--json"])
+                self.assertEqual(11, code, (output, error))
+                failure = json.loads(output)
+                self.assertIn(str(wal), failure["message"])
+                self.assertEqual([], failure["changed_surfaces"])
+                self.assertEqual(pending, {path: path.read_bytes() for path in pending})
+                self.assertFalse((work / "migration").exists())
+
+        predecessor = database.read_bytes()
+        self.assertNotEqual(main_bytes, predecessor)
+        code, output, error = _run_cli([*common, "migrate-schema", "--json"])
+        self.assertEqual(0, code, (output, error))
+        forward = json.loads(output)["plan_id"]
+        self.assertEqual(predecessor, database.read_bytes())
+        self.assertFalse(wal.exists())
+        self.assertFalse(shm.exists())
+        self.assertEqual(0, _run_cli([*common, "migrate-schema", "--apply", forward, "--json"])[0])
+        self.assertEqual(predecessor, (work / "migration" / f"{forward}.v19").read_bytes())
+        self.assertEqual(0, _run_cli([*common, "validate", "--json"])[0])
+        self.assertEqual(0, _run_cli([*common, "export", "--json"])[0])
+
+        code, output, error = _run_cli([*common, "migrate-schema", "--reverse", forward, "--json"])
+        self.assertEqual(0, code, (output, error))
+        reverse = json.loads(output)["plan_id"]
+        with contextlib.closing(open_database(database, OpenMode.READ_ONLY)):
+            self.assertEqual(0, wal.stat().st_size)
+            self.assertTrue(shm.is_file())
+        sidecars = {path: path.read_bytes() for path in (wal, shm) if path.exists()}
+        code, output, error = _run_cli([*common, "migrate-schema", "--reverse", forward, "--json"])
+        self.assertEqual(0, code, (output, error))
+        self.assertEqual(sidecars, {path: path.read_bytes() for path in sidecars})
+        self.assertEqual(0, _run_cli([*common, "migrate-schema", "--apply", reverse, "--json"])[0])
+        self.assertEqual(predecessor, database.read_bytes())
+        self.assertFalse(wal.exists())
+        self.assertFalse(shm.exists())
+
+    def test_wal_v19_reverse_preserves_later_commits(self) -> None:
+        project, work = self._copy_frozen_v18_board()
+        database = work / "state.sqlite3"
+        database.write_bytes(SQLITE_V19_DATABASE.read_bytes())
+        common = ["--project-root", str(project), "--work-root", str(work)]
+        forward = self.apply_queue_migration(database)
+        code, output, error = _run_cli([*common, "migrate-schema", "--reverse", forward, "--json"])
+        self.assertEqual(0, code, (output, error))
+        reverse = json.loads(output)["plan_id"]
+        wal = work / "state.sqlite3-wal"
+        shm = work / "state.sqlite3-shm"
+        with contextlib.closing(open_database(database, OpenMode.READ_WRITE)) as writer:
+            writer.execute("PRAGMA wal_autocheckpoint = 0")
+            writer.execute("UPDATE project_meta SET revision = revision + 1")
+            revision = writer.execute("SELECT revision FROM project_meta").fetchone()[0]
+            pending = {path: path.read_bytes() for path in (database, wal, shm)}
+            code, output, error = _run_cli([*common, "migrate-schema", "--apply", reverse, "--json"])
+            self.assertEqual(11, code, (output, error))
+            self.assertEqual([], json.loads(output)["changed_surfaces"])
+            self.assertEqual(pending, {path: path.read_bytes() for path in pending})
+        self.assertEqual(11, _run_cli([*common, "migrate-schema", "--reverse", forward, "--json"])[0])
+        self.assertEqual(11, _run_cli([*common, "migrate-schema", "--apply", reverse, "--json"])[0])
+        with contextlib.closing(open_database(database, OpenMode.READ_ONLY)) as reader:
+            self.assertEqual(revision, reader.execute("SELECT revision FROM project_meta").fetchone()[0])
+
+    def assert_pending_wal_export_refusal(self, common: list[str], database: Path) -> None:
+        status, output, error = _run_cli([*common, "export", "--json"])
+        self.assertEqual(12, status, (output, error))
+        refusal = json.loads(output)
+        self.assertEqual("SQLITE_WAL_RECOVERY_REQUIRED", refusal["code"])
+        self.assertEqual([], refusal["changed_surfaces"])
+        observed = {entry["field"]: entry["value"] for entry in refusal["observed"]}
+        self.assertEqual(str(database), observed["database_path"])
+        self.assertIn("Recover a quiescent WAL before preview", observed["storage_recovery"])
+
+    def test_interrupted_wal_migration_reports_unverified_schema_without_effects(self) -> None:
+        project, work = self._copy_frozen_v18_board()
+        database = work / "state.sqlite3"
+        database.write_bytes(SQLITE_V19_DATABASE.read_bytes())
+        common = ["--project-root", str(project), "--work-root", str(work)]
+        upgrade = schema_queue_revision_v19._upgrade_v19_connection
+
+        def interrupt_after_commit(connection: sqlite3.Connection, expected: str | None) -> bool:
+            migrated = upgrade(connection, expected)
+            if expected is not None and migrated:
+                raise RuntimeError("Interrupted after migration commit")
+            return migrated
+
+        def files() -> dict[Path, bytes]:
+            return {path: path.read_bytes() for path in work.rglob("*") if path.is_file()}
+
+        # A second open connection keeps the WAL after the migration connection closes.
+        with contextlib.closing(sqlite3.connect(database, isolation_level=None)) as keeper:
+            self.assertEqual("wal", keeper.execute("PRAGMA journal_mode = WAL").fetchone()[0])
+            self.assertEqual(19, keeper.execute("SELECT schema_version FROM project_meta").fetchone()[0])
+            prior = database.read_bytes()
+            status, output, error = _run_cli([*common, "migrate-schema", "--json"])
+            self.assertEqual(0, status, (output, error))
+            plan = json.loads(output)["plan_id"]
+            with (
+                patch.object(schema_queue_revision_v19, "_upgrade_v19_connection", side_effect=interrupt_after_commit),
+                self.assertRaisesRegex(RuntimeError, "Interrupted after migration commit"),
+            ):
+                _run_cli([*common, "migrate-schema", "--apply", plan, "--json"])
+            self.assertEqual(prior, database.read_bytes())
+            self.assertEqual(prior, (work / "migration" / f"{plan}.v19").read_bytes())
+            self.assertEqual(20, keeper.execute("SELECT schema_version FROM project_meta").fetchone()[0])
+            pending = files()
+
+            status, output, error = _run_cli([*common, "validate", "--json"])
+            self.assertEqual(10, status, (output, error))
+            diagnostic = json.loads(output)["diagnostics"][0]
+            self.assertEqual("SQLITE_WAL_RECOVERY_REQUIRED", diagnostic["code"])
+            self.assertEqual(str(database), diagnostic["path"])
+            self.assertIn("Recover a quiescent WAL before preview", diagnostic["message"])
+            self.assertNotIn("sqlite-v19", diagnostic["message"])
+            self.assertEqual(pending, files())
+
+            self.assert_pending_wal_export_refusal(common, database)
+            self.assertEqual(pending, files())
+
+            result = msgspec.convert(
+                call_advertised_tool(
+                    "pinboard_overview",
+                    {"project_root": str(project), "work_root": str(work), "max_items": 25, "continuation": None},
+                ),
+                type=StorageRecoveryUnchanged,
+            )
+            self.assertEqual("SQLITE_WAL_RECOVERY_REQUIRED", result.code)
+            self.assertEqual(str(database), result.database_path)
+            self.assertEqual("unchanged", result.effect)
+            self.assertIn("Recover a quiescent WAL before preview", result.repair)
+            self.assertEqual(pending, files())
+
+            status, output, error = _run_cli([*common, "migrate-schema", "--json"])
+            self.assertEqual(11, status, (output, error))
+            self.assertEqual([], json.loads(output)["changed_surfaces"])
+            self.assertEqual(pending, files())
+            self.assertEqual((0, 0, 0), keeper.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+
+        status, output, error = _run_cli([*common, "migrate-schema", "--apply", plan, "--json"])
+        self.assertEqual(0, status, (output, error))
+        self.assertEqual(("unchanged", "sqlite-v20"), (json.loads(output)["status"], json.loads(output)["authority"]))
+        self.assertEqual(0, _run_cli([*common, "validate", "--json"])[0])
+        self.assertEqual(0, _run_cli([*common, "export", "--json"])[0])
+        self.reverse_queue_migration(database, plan, prior)
 
     def test_corrupt_historical_v2_correction_review_refuses_migration(self) -> None:
         _project_root, work_root = self._copy_frozen_v18_board()

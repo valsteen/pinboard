@@ -10,7 +10,7 @@ from pinboard.adapters.files.errors import (
     ViewRefreshErrorCode,
 )
 from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, StorageError
+from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, SQLiteWalRecoveryRequired, StorageError
 from pinboard.application import work_brief_models
 from pinboard.application.work_brief_models import ReviewEvidenceFailure as ReviewEvidenceFailure  # noqa: ICN003
 from pinboard.application.work_brief_models import WorkBriefFailure as WorkBriefFailure  # noqa: ICN003
@@ -45,7 +45,13 @@ def storage_failure_details(
     prior_observations: tuple[FailureFact, ...],
 ) -> FailureDetails:
     observations = prior_observations
-    if roots is not None and not isinstance(error, SQLiteReadOnlyError):
+    if isinstance(error, SQLiteWalRecoveryRequired):
+        observations += (
+            FailureFact("database_path", str(error.database_path)),
+            FailureFact("operation", operation),
+            FailureFact("storage_recovery", error.recovery),
+        )
+    elif roots is not None and not isinstance(error, SQLiteReadOnlyError):
         observations += (
             FailureFact("database_path", str(DurableRoots(roots.work.parent, (roots.work.name,)).database_path)),
             FailureFact("operation", operation),

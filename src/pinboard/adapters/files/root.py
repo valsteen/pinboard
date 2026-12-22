@@ -98,6 +98,31 @@ type TargetContentObservation = ReviewedDiffPresent | ReviewedDiffAbsent | Targe
 
 
 @dataclass(frozen=True, slots=True)
+class TargetBaseUnknown:
+    """Local Git did not establish the target's relation to the reviewed base."""
+
+
+@dataclass(frozen=True, slots=True)
+class TargetBaseCurrent:
+    """The available target refs are covered by the attempt's base or its own branch."""
+
+
+@dataclass(frozen=True, slots=True)
+class TargetBaseLinearAdvance:
+    ref: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class TargetBaseDiverged:
+    ref: str
+    revision: str
+
+
+type TargetBaseFreshness = TargetBaseUnknown | TargetBaseCurrent | TargetBaseLinearAdvance | TargetBaseDiverged
+
+
+@dataclass(frozen=True, slots=True)
 class LandingRange:
     target_revision: str
     target_depths: work_models.LandingTargetDepths
@@ -416,28 +441,135 @@ def resolve_local_ref_revision(cwd: Path, ref: str) -> str | None:
     """Resolve one local Git ref to its commit SHA without network access or writes, or None if absent."""
 
     _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
-    result = subprocess.run(
+    result = _read_local_commit_ref(cwd, ref)
+    value = result.stdout.strip()
+    return value if result.returncode == 0 and value else None
+
+
+def _read_local_commit_ref(cwd: Path, ref: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
         cwd=cwd,
         text=True,
         capture_output=True,
         check=False,
     )
-    value = result.stdout.strip()
-    return value if result.returncode == 0 and value else None
 
 
 def is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     """Return True when local Git records ancestor as an ancestor of descendant, without writes."""
 
-    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    return _git_ancestry(cwd, ancestor, descendant, None).returncode == 0
+
+
+def _default_target_branch(cwd: Path) -> str | None:
+    origin_prefix = "refs/remotes/origin/"
     result = subprocess.run(
-        ["git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant],
+        ["git", "--no-optional-locks", "symbolic-ref", "--quiet", f"{origin_prefix}HEAD"],
         cwd=cwd,
+        text=True,
         capture_output=True,
         check=False,
     )
-    return result.returncode == 0
+    match result.returncode:
+        case 0:
+            target = result.stdout.strip()
+            return (target.removeprefix(origin_prefix) or None) if target.startswith(origin_prefix) else None
+        case 1:
+            # The fallback only produces an observation if one of its usable refs resolves.
+            return "main"
+        case _:
+            return None
+
+
+def _observe_target_ref(
+    cwd: Path, ref: str, base_revision: str, covered_by: tuple[str, ...]
+) -> TargetBaseFreshness | None:
+    result = _read_local_commit_ref(cwd, ref)
+    revision = result.stdout.strip()
+    if result.returncode == 1:
+        return None
+    if result.returncode != 0 or not revision:
+        return TargetBaseUnknown()
+    for covering_revision in covered_by:
+        match _git_ancestry(cwd, revision, covering_revision, None).returncode:
+            case 0:
+                return TargetBaseCurrent()
+            case 1:
+                continue
+            case _:
+                return TargetBaseUnknown()
+    match _git_ancestry(cwd, base_revision, revision, None).returncode:
+        case 0:
+            return TargetBaseLinearAdvance(ref, revision)
+        case 1:
+            return TargetBaseDiverged(ref, revision)
+        case _:
+            return TargetBaseUnknown()
+
+
+def observe_target_base_freshness(
+    cwd: Path, *, attempt_branch: str, base_revision: str, head_revision: str
+) -> TargetBaseFreshness:
+    """Compare the reviewed base with local target refs using only available Git objects."""
+    try:
+        _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+        default_branch = _default_target_branch(cwd)
+        if default_branch is None:
+            return TargetBaseUnknown()
+        remote_ref = f"refs/remotes/origin/{default_branch}"
+        if attempt_branch == default_branch:
+            remote = _observe_target_ref(cwd, remote_ref, base_revision, (base_revision, head_revision))
+            return remote or TargetBaseUnknown()
+        remote = _observe_target_ref(cwd, remote_ref, base_revision, (base_revision,))
+        local = _observe_target_ref(cwd, f"refs/heads/{default_branch}", base_revision, (base_revision,))
+        match local, remote:
+            case (TargetBaseUnknown(), _) | (_, TargetBaseUnknown()):
+                return TargetBaseUnknown()
+            case (TargetBaseLinearAdvance() | TargetBaseDiverged()) as moved_local, (
+                TargetBaseLinearAdvance() | TargetBaseDiverged()
+            ) as moved_remote:
+                match _git_ancestry(cwd, moved_local.revision, moved_remote.revision, None).returncode:
+                    case 0:
+                        return moved_remote
+                    case 1:
+                        return moved_local
+                    case _:
+                        return TargetBaseUnknown()
+            case (TargetBaseLinearAdvance() | TargetBaseDiverged()) as moved_local, TargetBaseCurrent() | None:
+                return moved_local
+            case TargetBaseCurrent() | None, _:
+                return remote or local or TargetBaseUnknown()
+            case _ as unreachable:
+                assert_never(unreachable)
+    except OSError, RootError:
+        return TargetBaseUnknown()
+
+
+def observe_commit_file_touches(cwd: Path, base: str, candidate: str) -> tuple[bytes, ...] | None:
+    """Read Git's name-only paths for the local ancestor range, or report unknown."""
+    # Deny transports on Git versions that do not honor GIT_NO_LAZY_FETCH.
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    try:
+        if _git_ancestry(cwd, base, candidate, env).returncode != 0:
+            return None
+        paths = _git_bytes_env(
+            cwd,
+            env,
+            "--no-optional-locks",
+            "log",
+            "--format=",
+            "--no-notes",
+            "--no-show-signature",
+            "--name-only",
+            "-z",
+            f"{base}..{candidate}",
+            "--",
+            unavailable_message=f"Cannot observe commit path touches at '{cwd}'.",
+        )
+    except RootError, OSError:
+        return None
+    return tuple(path for path in paths.split(b"\0") if path)
 
 
 def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -> bytes:
@@ -511,10 +643,10 @@ def resolve_target_commit(cwd: Path, target: str) -> str | TargetUnresolved:
     )
 
 
-def _git_ancestry(cwd: Path, ancestor: str, descendant: str) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd, capture_output=True, check=False
-    )
+def _git_ancestry(
+    cwd: Path, ancestor: str, descendant: str, env: dict[str, str] | None
+) -> subprocess.CompletedProcess[bytes]:
+    return _run_git_bytes(cwd, env, "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant)
 
 
 def read_landing_range(
@@ -946,7 +1078,7 @@ def restore_commit_candidate(
         return CandidateRestoreRejection("candidate-diff-mismatch", branch, head)
     if head == candidate:
         return CandidateRestoreSuccess(False, candidate)
-    if _git_ancestry(cwd, preimage_revision, candidate).returncode != 0:
+    if _git_ancestry(cwd, preimage_revision, candidate, None).returncode != 0:
         return CandidateRestoreRejection("non-fast-forward", branch, head)
     advanced = subprocess.run(["git", "merge", "--ff-only", candidate], cwd=cwd, capture_output=True, check=False)
     if advanced.returncode != 0:

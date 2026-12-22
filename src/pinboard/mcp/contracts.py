@@ -3827,7 +3827,7 @@ class ReplacementReadinessUnchanged(_ReplacementReadiness, frozen=True):
 
 
 class _ReviewJobReady(PublishedJobReady, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
     candidate_recovery: CandidateRecoveryPresent
@@ -3888,7 +3888,7 @@ class ReviewJobReadyUnchanged(_ReviewJobReady, frozen=True):
 
 
 class _CandidateReviewRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     status: Literal["recorded"]
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
@@ -3927,7 +3927,7 @@ class DispatchInvalid(_InvalidReadRequest, frozen=True):
 
 
 class ReviewJobInvalid(_InvalidReadRequest, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     code: diagnostic_codes.ReviewJobInvalidCode
 
 
@@ -3951,7 +3951,7 @@ class DispatchRejected(JobRejected, frozen=True):
 
 
 class ReviewJobRejected(JobRejected, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     code: DecisionFailureCode
 
 
@@ -3974,7 +3974,7 @@ class DispatchInfrastructureFailure(JobInfrastructureFailure, frozen=True):
 
 
 class ReviewJobInfrastructureFailure(JobInfrastructureFailure, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
 
 
 class _JobFailedAfterPublication[CodeT, RetryT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4008,13 +4008,13 @@ class DispatchBusyAfterPublication(
 class ReviewJobFailedAfterPublication(
     _JobFailedAfterPublication[ReviewJobPublishedFailureCode, Literal["do-not-retry"]], frozen=True
 ):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
 
 
 class ReviewJobBusyAfterPublication(
     _JobFailedAfterPublication[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
 ):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
 
 
 class _JobWriteUnconfirmed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4051,7 +4051,7 @@ class DispatchBindingWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
 
 
 class ReviewJobWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
     changed_surfaces: Annotated[tuple[Literal["immutable-artifact"], ...], msgspec.Meta(max_length=1)]
 
@@ -4072,7 +4072,7 @@ type DispatchResult = (
 
 
 class LandingDifferenceObserved(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     status: Literal["landing-difference-observed"]
     subject: work_brief_models.LandingDifferenceSubject
     target_revision: action_models.FullGitCommit
@@ -4085,7 +4085,7 @@ class LandingDifferenceObserved(msgspec.Struct, frozen=True, forbid_unknown_fiel
 
 
 class _LandingDifferenceCommissioned(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     status: Literal["landing-difference-commissioned"]
     subject: work_brief_models.LandingDifferenceSubject
     target_revision: action_models.FullGitCommit
@@ -4119,7 +4119,7 @@ class LandingDifferenceCommissionedUnchanged(_LandingDifferenceCommissioned, fro
 
 
 class _LandingDifferenceRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v2"]
+    schema: Literal["pinboard-mcp-review-job-result/v3"]
     status: Literal["landing-difference-recorded"]
     artifact_ref_id: PositiveInt
     selector: NonEmptyText

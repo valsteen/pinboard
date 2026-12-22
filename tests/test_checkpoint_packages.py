@@ -1047,7 +1047,22 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIn(str(self.json_object(note["metadata"])["selector"]), prompt)
         self.assertNotEqual(previous_map, map_path.read_bytes())
         self.assertEqual(3, receipt_reads.call_count)
-        self.assertTrue(git_calls.call_args_list)
+        shape = self.json_object(self.json_object(job["verification_packet"])["diff_shape"])
+        self.assertEqual(1, shape["correction_return_count"])
+        self.assertIsNone(shape["retouch_hotspots"])
+
+        # This fixture names an unavailable commit. Allow one exact ancestry
+        # check and verify that it does not lead to a history log read.
+        ancestry_check = [
+            "git",
+            "--no-optional-locks",
+            "merge-base",
+            "--is-ancestor",
+            fixture.brief.base_revision,
+            "b" * 40,
+        ]
+        commands = [call.args[0] for call in git_calls.call_args_list]
+        self.assertEqual(1, commands.count(ancestry_check), commands)
         allowed_git_prefixes = (
             ["rev-parse", "--path-format=absolute"],
             ["rev-parse", "--verify"],
@@ -1055,8 +1070,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             ["--no-optional-locks", "status"],
         )
         self.assertTrue(
-            all(call.args[0][1:3] in allowed_git_prefixes for call in git_calls.call_args_list),
-            [call.args[0] for call in git_calls.call_args_list],
+            all(command == ancestry_check or command[1:3] in allowed_git_prefixes for command in commands),
+            commands,
         )
 
     def package_failure_codes(self, fixture: AcceptedPackageFixture) -> tuple[str, str]:

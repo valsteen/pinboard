@@ -316,6 +316,11 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
         self.assertFalse(rejected["state_changed"])
         self.assertEqual([], rejected["changed_surfaces"])
+        self.assertRegex(
+            _as_str(rejected["message"]),
+            r"return-for-correction.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
+            r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
+        )
         mismatches = rejected["mismatches"]
         assert isinstance(mismatches, list) and len(mismatches) == 1
         mismatch = _as_dict(mismatches[0])

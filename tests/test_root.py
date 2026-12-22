@@ -23,10 +23,15 @@ from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
     MergeDeltaFacts,
     MergeDeltaUnavailable,
+    TargetBaseCurrent,
+    TargetBaseDiverged,
+    TargetBaseLinearAdvance,
+    TargetBaseUnknown,
     classify_checkout,
     ensure_git_exclude,
     observe_checkout_identity,
     observe_merge_delta,
+    observe_target_base_freshness,
     read_current_head_candidate,
     resolve_checkout_roots,
     resolve_shared_repository_root,
@@ -56,6 +61,104 @@ class RootResolutionTest(unittest.TestCase):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             result = main(arguments)
         return result, stdout.getvalue(), stderr.getvalue()
+
+    def commit_marker(self, repository: Path, message: str) -> str:
+        self.run_git(
+            repository,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            message,
+        )
+        return self.run_git(repository, "rev-parse", "HEAD").strip()
+
+    def test_target_freshness_uses_the_non_main_default_and_prefers_the_furthest_ref(self) -> None:
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.run_git(repository, "init", "-b", "trunk")
+        base = self.commit_marker(repository, "accepted base")
+        nearer = self.commit_marker(repository, "nearer target")
+        further = self.commit_marker(repository, "further target")
+        self.run_git(repository, "update-ref", "refs/heads/main", further)
+        self.run_git(repository, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+
+        for local, remote, selected_ref in (
+            (nearer, further, "refs/remotes/origin/trunk"),
+            (further, further, "refs/remotes/origin/trunk"),
+            (further, nearer, "refs/heads/trunk"),
+        ):
+            with self.subTest(local=local, remote=remote):
+                self.run_git(repository, "update-ref", "refs/heads/trunk", local)
+                self.run_git(repository, "update-ref", "refs/remotes/origin/trunk", remote)
+                self.assertEqual(
+                    TargetBaseLinearAdvance(selected_ref, further),
+                    observe_target_base_freshness(
+                        repository, attempt_branch="feature", base_revision=base, head_revision=base
+                    ),
+                )
+        self.run_git(repository, "update-ref", "refs/heads/trunk", base)
+        self.run_git(repository, "update-ref", "refs/remotes/origin/trunk", base)
+        self.assertEqual(
+            TargetBaseCurrent(),
+            observe_target_base_freshness(repository, attempt_branch="feature", base_revision=base, head_revision=base),
+        )
+
+    def test_target_freshness_filters_the_attempts_own_default_branch_work(self) -> None:
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.run_git(repository, "init", "-b", "main")
+        before_base = self.commit_marker(repository, "prior target")
+        base = self.commit_marker(repository, "accepted base")
+        head = self.commit_marker(repository, "attempt work on main")
+
+        self.assertEqual(
+            TargetBaseLinearAdvance("refs/heads/main", head),
+            observe_target_base_freshness(repository, attempt_branch="feature", base_revision=base, head_revision=base),
+        )
+        self.assertEqual(
+            TargetBaseUnknown(),
+            observe_target_base_freshness(repository, attempt_branch="main", base_revision=base, head_revision=head),
+        )
+        for remote in (before_base, base, head):
+            with self.subTest(remote=remote):
+                self.run_git(repository, "update-ref", "refs/remotes/origin/main", remote)
+                self.assertEqual(
+                    TargetBaseCurrent(),
+                    observe_target_base_freshness(
+                        repository, attempt_branch="main", base_revision=base, head_revision=head
+                    ),
+                )
+        self.run_git(repository, "switch", "-c", "upstream", base)
+        advanced = self.commit_marker(repository, "upstream advance")
+        self.run_git(repository, "update-ref", "refs/remotes/origin/main", advanced)
+        self.assertEqual(
+            TargetBaseLinearAdvance("refs/remotes/origin/main", advanced),
+            observe_target_base_freshness(repository, attempt_branch="main", base_revision=base, head_revision=head),
+        )
+
+    def test_target_freshness_distinguishes_divergence_from_an_unavailable_ref_or_ancestry(self) -> None:
+        repository = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.run_git(repository, "init", "-b", "feature")
+        common = self.commit_marker(repository, "common")
+        base = self.commit_marker(repository, "accepted base")
+        self.assertEqual(
+            TargetBaseUnknown(),
+            observe_target_base_freshness(repository, attempt_branch="feature", base_revision=base, head_revision=base),
+        )
+        self.run_git(repository, "switch", "-c", "main", common)
+        divergent = self.commit_marker(repository, "divergent target")
+        self.assertEqual(
+            TargetBaseDiverged("refs/heads/main", divergent),
+            observe_target_base_freshness(repository, attempt_branch="feature", base_revision=base, head_revision=base),
+        )
+        self.assertEqual(
+            TargetBaseUnknown(),
+            observe_target_base_freshness(
+                repository, attempt_branch="feature", base_revision="0" * 40, head_revision=base
+            ),
+        )
 
     def test_linked_worktree_owns_sources_while_the_repository_owns_the_default_ledger(self) -> None:  # noqa: PLR0915 - one linked-worktree journey
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))

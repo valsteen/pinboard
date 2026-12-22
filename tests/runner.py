@@ -48,6 +48,7 @@ PLATFORM_CONTRACT_MODULES = frozenset(
         "test_codex_hook",
         "test_contributor_traces",
         "test_design_notes",
+        "test_diff_shape",
         "test_git_config",
         "test_invocation_capture",
         "test_launcher",

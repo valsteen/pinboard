@@ -139,6 +139,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     checkout,
                     _sample_attempt(state, candidate_revision=head),
                     no_verdict,
+                    None,
                     True,
                     False,
                 )
@@ -162,6 +163,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     decision_batch=_sample_decision_batch(),
                 ),
                 no_verdict,
+                None,
                 True,
                 False,
             )
@@ -182,7 +184,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
                 reason = codex_hook._attempt_stop_reason(
-                    "work-a", "feature/work-a", head, checkout, attempt, verdict, True, False
+                    "work-a", "feature/work-a", head, checkout, attempt, verdict, None, True, False
                 )
                 self.assertIsNotNone(reason)
                 assert reason is not None
@@ -192,30 +194,30 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
         self.assertIsNone(
             codex_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", head, checkout, attempt, matching_ready, True, False
+                "work-a", "feature/work-a", head, checkout, attempt, matching_ready, None, True, False
             )
         )
 
         # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
         stale_head_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, True, False
+            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, None, True, False
         )
         self.assertIsNotNone(stale_head_reason)
 
         # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
         mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
         mismatched_reason = codex_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, True, False
+            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, None, True, False
         )
         self.assertIsNotNone(mismatched_reason)
 
-        # Session-id fallback from another checkout fails open silently for working-tree candidates.
+        # A recorded working-tree verdict stays quiet when the attempt branch tip is unavailable.
         wt_candidate = "working-tree-state-sha256:" + ("d" * 64)
         wt_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=wt_candidate)
         wt_ready = query_models.ReadyReviewVerdict(wt_candidate, _sample_review_artifact())
         self.assertIsNone(
             codex_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, False, False
+                "work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, None, False, False
             )
         )
 
@@ -231,7 +233,15 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         for verdict in verdicts:
             with self.subTest(verdict=type(verdict).__name__):
                 reason = codex_hook._attempt_stop_reason(
-                    "work-a", attempt.branch, "a" * 40, Path("/nonexistent/checkout"), attempt, verdict, True, False
+                    "work-a",
+                    attempt.branch,
+                    "a" * 40,
+                    Path("/nonexistent/checkout"),
+                    attempt,
+                    verdict,
+                    None,
+                    True,
+                    False,
                 )
                 self.assertIsNone(reason)
 
@@ -285,6 +295,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                         Path("/nonexistent/checkout"),
                         status,
                         verdict,
+                        None,
                         True,
                         reply_requests_input,
                     )
@@ -292,7 +303,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
 
 
 class CodexStopHookTest(CheckpointPackageSupport):
-    def _ready_commit_fixture(self) -> tuple[CheckpointFixture, str]:
+    def _ready_commit_fixture(self, *, terminal: bool) -> tuple[CheckpointFixture, str]:
         fixture = self.checkpoint_fixture()
         _link_default_board(fixture)
         self.transition_result(
@@ -300,6 +311,8 @@ class CodexStopHookTest(CheckpointPackageSupport):
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Commit candidate for Stop hook review test."},
         )
+        if terminal:
+            fixture = self.terminalize_brief(fixture)
         head = _commit_change(fixture.project, "tracked.txt", "committed-ready\n", "Commit reviewed candidate")
         lease = self.native_attempt_acquire(fixture, "worker-commit")
         submission = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
@@ -359,7 +372,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
     def test_review_with_ready_verdict_stays_silent_on_conversational_handover_summary_and_draft_pr_replies(
         self,
     ) -> None:
-        fixture, _head = self._ready_commit_fixture()
+        fixture, _head = self._ready_commit_fixture(terminal=True)
         db_before = (fixture.work / "state.sqlite3").read_bytes()
 
         for label, message in (
@@ -394,6 +407,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Submit working-tree candidate for Stop hook review test."},
         )
+        fixture = self.terminalize_brief(fixture)
         (fixture.project / "tracked.txt").write_text("working-tree-ready\n", encoding="utf-8")
         observed = fixture.call_advertised_tool(
             "pinboard_candidate_observe",
@@ -511,7 +525,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
 
     def _linked_worktree_fixture(self, fixture: CheckpointFixture) -> tuple[CheckpointFixture, Path]:
         _link_default_board(fixture)
-        worktree_dir = fixture.project.parent / "linked-wt-work-a"
+        worktree_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "linked-wt-work-a"
         subprocess.run(["git", "checkout", "--", "."], cwd=fixture.project, check=True, capture_output=True, text=True)
         subprocess.run(
             ["git", "checkout", "-B", "main", fixture.brief.base_revision],
@@ -660,6 +674,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Return to active for linked-worktree session_id fallback test."},
         )
+        worktree_fixture = self.terminalize_brief(worktree_fixture)
         code, stdout, stderr = _run_codex_stop(
             _codex_stop_payload(fixture.project, "Returned work-a-1 to active state.", session_id=owner_session)
         )
@@ -696,7 +711,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual("block", stale_decoded.decision)
         self.assertIn("review", stale_decoded.reason)
 
-    def test_session_id_fallback_fails_open_for_working_tree_candidate_from_main_checkout(self) -> None:
+    def test_ready_working_tree_routes_linear_move_to_full_review_in_both_stop_lookup_paths(self) -> None:
         fixture = self.checkpoint_fixture()
         worktree_fixture, worktree_dir = self._linked_worktree_fixture(fixture)
         self.transition_result(
@@ -704,6 +719,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Submit working-tree candidate in linked worktree."},
         )
+        worktree_fixture = self.terminalize_brief(worktree_fixture)
         (worktree_dir / "tracked.txt").write_text("worktree-uncommitted-ready\n", encoding="utf-8")
         observed = fixture.call_advertised_tool(
             "pinboard_candidate_observe",
@@ -727,3 +743,97 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 )
             ),
         )
+        moved = _commit_change(fixture.project, "target.txt", "target advance\n", "Advance local main")
+        for checkout, session_id in ((worktree_dir, None), (fixture.project, fixture.brief.owner_task_id)):
+            with self.subTest(checkout=checkout):
+                result, stdout, stderr = _run_codex_stop(
+                    _codex_stop_payload(checkout, "The working-tree candidate is ready.", session_id=session_id)
+                )
+                self.assertEqual((0, ""), (result, stderr))
+                output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
+                self.assertIn(fixture.brief.base_revision, output.reason)
+                self.assertIn(moved, output.reason)
+                self.assertIn("refs/heads/main", output.reason)
+                self.assertIn("advanced", output.reason)
+                self.assertIn("return-for-correction", output.reason)
+                self.assertIn("rebind", output.reason)
+                self.assertIn("resubmit", output.reason)
+                self.assertIn("fresh full candidate review", output.reason)
+                self.assertNotIn("refresh-base", output.reason)
+                self.assertNotIn("merge-delta", output.reason)
+
+    def test_ready_continuing_checkpoint_reminds_both_paths_on_status_and_questions(self) -> None:
+        fixture, _ = self._ready_commit_fixture(terminal=False)
+        _, worktree_dir = self._linked_worktree_fixture(fixture)
+        for checkout, session_id in ((worktree_dir, None), (fixture.project, fixture.brief.owner_task_id)):
+            for message in ("Checkpoint 1 is ready.", "Should I accept Checkpoint 1?", "Waiting for your go-ahead."):
+                with self.subTest(checkout=checkout, message=message):
+                    code, stdout, stderr = _run_codex_stop(
+                        _codex_stop_payload(checkout, message, session_id=session_id)
+                    )
+                    self.assertEqual((0, ""), (code, stderr))
+                    output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
+                    self.assertEqual("block", output.decision)
+                    self.assertIn("accept-checkpoint", output.reason)
+                    self.assertIn("next declared checkpoint", output.reason)
+                    capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
+                    self.assertEqual((0, "", ""), _run_codex_stop(capped))
+
+    def test_ready_terminal_stop_distinguishes_linear_and_diverged_moves_and_allows_questions(self) -> None:
+        for kind in ("linear", "diverged"):
+            with self.subTest(kind=kind):
+                fixture, _ = self._ready_commit_fixture(terminal=True)
+                _, worktree_dir = self._linked_worktree_fixture(fixture)
+                if kind == "linear":
+                    moved = _commit_change(fixture.project, "target.txt", "target advance\n", "Advance main")
+                    ref = "refs/heads/main"
+                else:
+                    moved = subprocess.run(
+                        [
+                            "git",
+                            "-c",
+                            "user.name=Pinboard Tests",
+                            "-c",
+                            "user.email=pinboard@example.invalid",
+                            "commit-tree",
+                            f"{fixture.brief.base_revision}^{{tree}}",
+                            "-m",
+                            "Diverged target",
+                        ],
+                        cwd=fixture.project,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip()
+                    ref = "refs/remotes/origin/main"
+                    subprocess.run(
+                        ["git", "update-ref", ref, moved], cwd=fixture.project, check=True, capture_output=True
+                    )
+
+                for checkout, session_id in ((worktree_dir, None), (fixture.project, fixture.brief.owner_task_id)):
+                    with self.subTest(checkout=checkout):
+                        payload = _codex_stop_payload(checkout, "Candidate review is ready.", session_id=session_id)
+                        code, stdout, stderr = _run_codex_stop(payload)
+                        self.assertEqual((0, ""), (code, stderr))
+                        output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
+                        self.assertEqual("block", output.decision)
+                        self.assertIn(f"{ref} ", output.reason)
+                        self.assertIn(moved, output.reason)
+                        self.assertIn("inspecting conflict hunks", output.reason)
+                        self.assertIn("resolving non-ambiguous conflicts", output.reason)
+                        self.assertIn("return-for-correction", output.reason)
+                        self.assertIn("rebind", output.reason)
+                        if kind == "linear":
+                            self.assertIn("advanced", output.reason)
+                            self.assertIn("clean resulting commit", output.reason)
+                            self.assertIn("refresh-base", output.reason)
+                            self.assertIn("merge-delta", output.reason)
+                        else:
+                            self.assertIn("diverged", output.reason)
+                            self.assertNotIn("refresh-base", output.reason)
+                        for message in (
+                            "Which behavior should this conflict keep?",
+                            "Waiting for your decision on the hunks.",
+                        ):
+                            question = _codex_stop_payload(checkout, message, session_id=session_id)
+                            self.assertEqual((0, "", ""), _run_codex_stop(question))

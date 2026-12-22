@@ -554,6 +554,7 @@ class ReviewJobContextFacts:
     checkpoint_candidate_reference: stored_state.ArtifactReference | None
     correction_receipt: stored_state.StoredTransitionReceipt | None
     returned_candidate_snapshot: ReturnedCandidateSnapshotFacts | None
+    correction_return_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -999,16 +1000,21 @@ def ready_reviewed_merge_readiness(
         case work_brief_models.ContinueCheckpointDisposition():
             guidance = (
                 f"Independent ready review covers continuing checkpoint candidate {candidate_revision} on base "
-                f"{base_revision}. This is an intermediate checkpoint with remaining work; do not invite landing "
-                "or mark a PR ready yet. Advance to the next checkpoint step (accept-checkpoint / "
-                "accept-review-and-continue) or state the next checkpoint step and any pending decision."
+                f"{base_revision}. Keep any PR draft and do not invite landing. Accept the reviewed checkpoint "
+                "and advance to the next checkpoint step in this turn, subject to any explicit hold, unresolved "
+                "decision, or missing access."
             )
         case work_brief_models.TerminalCheckpointDisposition() | work_brief_models.FinalHumanStepsDisposition():
             guidance = (
                 f"Independent ready review covers candidate {candidate_revision} on base {base_revision}. "
                 f"Closeout next step: verify the target branch has not moved past {base_revision} "
-                f"(and any PR head matches {candidate_revision}); if the target moved, refresh onto current "
-                "target and obtain a fresh review before marking a PR ready or inviting merge. Otherwise, report "
+                f"(and any PR head matches {candidate_revision}). If the target moved, sync the attempt branch, "
+                "inspect the conflict hunks, resolve non-ambiguous conflicts and obtain fresh review in this turn. "
+                "Use refresh-base and independent merge-delta review for a linear move with ready review of the "
+                "prior Git commit, unchanged reviewed authorities, and a clean resulting commit. Otherwise use "
+                "return-for-correction, rebind after any required new-base brief review, resubmit, and obtain fresh "
+                "full candidate review. Keep any PR draft until fresh review covers the result. "
+                "With current target and review coverage, report "
                 "what changed, review coverage, and agreed work left (or none), recommend an available draft PR, "
                 "and offer permitted direct merge."
             )

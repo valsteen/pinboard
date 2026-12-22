@@ -1,7 +1,7 @@
 import contextlib
 import io
-import subprocess
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -26,8 +26,9 @@ class RunnerTest(unittest.TestCase):
             self.assertIn("[PASS] test_pass.py", output.getvalue())
 
             (test_root / "test_fail.py").write_text(
-                "import unittest\n\nclass FailingTest(unittest.TestCase):\n"
-                "    def test_fails(self):\n        self.assertEqual(1, 2)\n",
+                "import os\nimport unittest\n\nclass FailingTest(unittest.TestCase):\n"
+                "    def test_fails(self):\n        os.write(1, b'raw diagnostic\\n')\n"
+                "        self.assertEqual(1, 2)\n",
                 encoding="utf-8",
             )
 
@@ -35,7 +36,9 @@ class RunnerTest(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(1, runner.run(test_root, jobs=2, coverage=False, modules=None))
             captured = output.getvalue()
-            self.assertLess(captured.index("[FAIL] test_fail.py"), captured.index("[PASS] test_pass.py"))
+            self.assertRegex(captured, r"\[FAIL\] test_fail\.py \(\d+\.\d{2}s\)")
+            self.assertIn("[PASS] test_pass.py", captured)
+            self.assertIn("raw diagnostic", captured)
             self.assertIn("AssertionError: 1 != 2", captured)
 
             output = io.StringIO()
@@ -61,7 +64,37 @@ class RunnerTest(unittest.TestCase):
             runner.main(["--platform-contract", "--coverage"])
         self.assertEqual(2, partial_coverage.exception.code)
 
-    def test_large_module_splits_into_isolated_subprocesses_and_preserves_file_reporting(self) -> None:
+    def test_worker_exit_fails_its_module_and_runs_the_next_module(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            test_root = root / "tests"
+            test_root.mkdir()
+            (test_root / "__init__.py").touch()
+            marker = root / "independent-test-ran"
+            (test_root / "test_crash.py").write_text(
+                "import os\nimport unittest\n\n"
+                "class CrashingTest(unittest.TestCase):\n"
+                "    def test_exits_before_reporting(self):\n"
+                "        os._exit(7)\n" + "# Run this larger module first.\n" * 10,
+                encoding="utf-8",
+            )
+            (test_root / "test_independent.py").write_text(
+                "from pathlib import Path\nimport unittest\n\n"
+                "class IndependentTest(unittest.TestCase):\n"
+                f"    def test_runs(self):\n        Path({str(marker)!r}).touch()\n",
+                encoding="utf-8",
+            )
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(1, runner.run(test_root, jobs=1, coverage=False, modules=None))
+            captured = output.getvalue()
+            self.assertIn("[FAIL] test_crash.py", captured)
+            self.assertIn("Test worker exited with status 7 before reporting a result.", captured)
+            self.assertIn("[PASS] test_independent.py", captured)
+            self.assertTrue(marker.is_file())
+
+    def test_large_module_reports_once_after_all_chunks_finish(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             test_root = root / "tests"
@@ -88,10 +121,10 @@ class RunnerTest(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(0, runner.run(test_root, jobs=2, coverage=False, modules=None))
             captured = output.getvalue()
-            self.assertEqual(["[PASS] test_large.py", "[PASS] test_small.py"], captured.strip().splitlines())
+            self.assertEqual(1, captured.count("[PASS] test_large.py"))
+            self.assertEqual(1, captured.count("[PASS] test_small.py"))
             recorded_files = tuple(pid_dir.iterdir())
             self.assertEqual(method_count, len(recorded_files))
-            self.assertGreaterEqual(len({path.name.rsplit("_", 1)[-1] for path in recorded_files}), 2)
             self.assertEqual({str(root.resolve())}, {path.read_text(encoding="utf-8") for path in recorded_files})
 
             (test_root / "test_large.py").write_text(
@@ -106,16 +139,64 @@ class RunnerTest(unittest.TestCase):
             failed_output = output.getvalue()
             self.assertEqual(1, failed_output.count("[FAIL] test_large.py"))
             self.assertIn("split shard failed", failed_output)
-            self.assertLess(failed_output.index("[FAIL] test_large.py"), failed_output.index("[PASS] test_small.py"))
+            self.assertIn("[PASS] test_small.py", failed_output)
+
+    def test_worker_reuses_one_process_and_runs_selected_module_in_a_fresh_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            test_root = root / "tests"
+            test_root.mkdir()
+            (test_root / "__init__.py").touch()
+            for name in ("test_first", "test_second", "test_isolated"):
+                pid = root / name
+                (test_root / f"{name}.py").write_text(
+                    "import os\nfrom pathlib import Path\nimport unittest\n\n"
+                    "class ProcessTest(unittest.TestCase):\n"
+                    f"    def test_process(self):\n        Path({str(pid)!r}).write_text(str(os.getpid()))\n",
+                    encoding="utf-8",
+                )
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                unittest.mock.patch.object(runner, "ISOLATED_MODULES", frozenset({"test_isolated"})),
+            ):
+                self.assertEqual(0, runner.run(test_root, jobs=1, coverage=False, modules=None))
+            shared_pid = (root / "test_first").read_text()
+            self.assertEqual(shared_pid, (root / "test_second").read_text())
+            self.assertNotEqual(shared_pid, (root / "test_isolated").read_text())
+
+    def test_reports_a_finished_module_before_waiting_for_other_modules(self) -> None:
+        fast_reported = threading.Event()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            test_root = Path(temporary_directory) / "tests"
+            test_root.mkdir()
+            (test_root / "test_fast.py").touch()
+            (test_root / "test_slow.py").touch()
+
+            def run_target(path: Path, *_unused: object) -> runner.TestResult:
+                finished = path.name == "test_fast.py" or fast_reported.wait(timeout=10)
+                return runner.TestResult(finished, 1.0, 3.0, "")
+
+            def print_result(line: str, *, flush: bool) -> None:
+                if line == "[PASS] test_fast.py (2.00s)" and flush:
+                    fast_reported.set()
+
+            with (
+                unittest.mock.patch.object(runner, "_run_target", side_effect=run_target),
+                unittest.mock.patch("builtins.print", side_effect=print_result) as output,
+            ):
+                self.assertEqual(0, runner.run(test_root, jobs=2, coverage=False, modules=None))
+            self.assertEqual(
+                ["[PASS] test_fast.py (2.00s)", "[PASS] test_slow.py (2.00s)"],
+                [call.args[0] for call in output.call_args_list],
+            )
 
     def test_platform_contract_selection_names_existing_modules(self) -> None:
-        def passing_target(path: Path, _targets: tuple[str, ...], _coverage: bool) -> runner.TestResult:
-            return path, subprocess.CompletedProcess([], 0, "", "")
-
         output = io.StringIO()
         with (
             contextlib.redirect_stdout(output),
-            unittest.mock.patch.object(runner, "_run_target", side_effect=passing_target) as run_target,
+            unittest.mock.patch.object(
+                runner, "_run_target", return_value=runner.TestResult(True, 0.0, 0.0, "")
+            ) as run_target,
         ):
             self.assertEqual(
                 0, runner.run(runner.TEST_ROOT, jobs=2, coverage=False, modules=runner.PLATFORM_CONTRACT_MODULES)

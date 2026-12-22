@@ -68,6 +68,7 @@ class NativeSchemaFailureTest(unittest.TestCase):
                 execution.AutomaticCapture(common.select_capture_item),
             )
         )
+        self.addCleanup(native.close)
         return project, work, native
 
     def board_files(self, work: Path) -> dict[Path, tuple[bytes, int]]:

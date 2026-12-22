@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import hashlib
 import io
@@ -16,7 +15,6 @@ from typing import Literal, override
 from unittest.mock import patch
 
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
-from mcp_types import CallToolResult
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import database as sqlite_database
@@ -46,10 +44,10 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.domain.proposal_models import CreateProposalOperation
 from pinboard.mcp import common as mcp_common
-from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.decision_support import discover_actions
 from tests.domain_support import expect_success
+from tests.native_support import call_native_tool
 from tests.sqlite_support import sync_test_unblocker
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 from tests.test_proposals import proposal as proposal_input
@@ -319,12 +317,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         return result, stdout.getvalue(), stderr.getvalue()
 
     def native(self, tool: str, project: str, work: str, request: dict[str, JsonValue]) -> JsonObject:
-        executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
-        server = mcp_server.create_server(
-            executor,
-            mcp_execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256),
-        )
-        arguments = {"project_root": project, "work_root": work, **request}
+        arguments: JsonObject = {"project_root": project, "work_root": work, **request}
         if tool in {
             mcp_server.ATTEMPT_AUTHORITY_TOOL,
             mcp_server.PREPARATION_AUTHORITY_TOOL,
@@ -334,14 +327,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             mcp_server.PARALLEL_PREVIEW_TOOL,
         }:
             arguments = {"request": arguments}
-        try:
-            result = asyncio.run(server.call_tool(tool, arguments))
-            assert isinstance(result, CallToolResult) and isinstance(result.structured_content, dict)
-            self.assertFalse(result.is_error)
-            content: JsonObject = result.structured_content
-            return content
-        finally:
-            executor.shutdown()
+        return call_native_tool(tool, arguments)
 
     def json_object(self, value: JsonValue) -> JsonObject:
         if not isinstance(value, dict):
@@ -1849,10 +1835,6 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assertEqual(mcp_common.ATTEMPT_LEASE_RECOVERY, observed["next_step"])
         self.assertEqual(mcp_server.ATTEMPT_AUTHORITY_TOOL, observed["next_step_tool"])
 
-        executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
-        transport = mcp_server.create_server(
-            executor, mcp_execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256)
-        )
         request: JsonObject = {
             "project_root": str(project),
             "work_root": str(work),
@@ -1861,12 +1843,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             "payload": {"reason": "Waiting on a human decision.", "unblocker": HOLD_UNBLOCKER},
             **lease,
         }
-        try:
-            result = asyncio.run(transport.call_tool(mcp_server.TRANSITION_TOOL, {"request": request}))
-        finally:
-            executor.shutdown()
-        assert isinstance(result, CallToolResult) and isinstance(result.structured_content, dict)
-        transition = result.structured_content
+        transition = call_native_tool(mcp_server.TRANSITION_TOOL, {"request": request})
         self.assertEqual("rejected", transition["status"])
         self.assertEqual(False, transition["state_changed"])
         self.assertEqual(mcp_common.ATTEMPT_LEASE_RECOVERY, transition["continuation"])

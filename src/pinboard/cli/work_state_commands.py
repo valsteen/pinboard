@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pinboard.adapters.files.errors import ArtifactError, RootError, RootErrorCode, ViewRefreshErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
-from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.files.root import resolve_checkout_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import ports, stored_state, work_brief_models
 from pinboard.cli import cli_commands, work_views
@@ -53,8 +53,7 @@ def resolve_roots(selection: cli_commands.RootSelection) -> cli_commands.Resolve
         require_project_root_directory(project_argument)
     selected_checkout = Path.cwd() if project_argument is None else project_argument
     try:
-        source_checkout = resolve_source_checkout_root(selected_checkout)
-        shared_repository = resolve_shared_repository_root(source_checkout)
+        source_checkout, shared_repository = resolve_checkout_roots(selected_checkout)
     except RootError as error:
         if project_argument is None or error.code != RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE:
             raise

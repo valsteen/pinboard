@@ -695,6 +695,7 @@ class McpJobsTest(CheckpointPackageSupport):
             capture=mcp_execution.AutomaticCapture(mcp_common.select_capture_item),
         )
         native = NativeTools(server)
+        self.addCleanup(native.close)
         with (project / ".git" / "info" / "exclude").open("a") as exclusions:
             exclusions.write("\n/.pinboard/\n")
         settings = work / "contributor-traces.config"

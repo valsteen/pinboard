@@ -1,9 +1,11 @@
 """Shared checkpoint fixtures through native workflow boundaries and retained CLI checks."""
 
+import atexit
 import contextlib
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -11,6 +13,7 @@ import unittest
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Literal, assert_never
 from unittest.mock import patch
@@ -47,6 +50,7 @@ from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
+from tests import work_brief_support
 from tests.artifact_support import write_revision
 from tests.native_support import call_advertised_tool, call_native_tool
 from tests.sqlite_support import sync_test_unblocker
@@ -122,7 +126,8 @@ class CheckpointPackageSupport(unittest.TestCase):
         self.assertEqual(0, result, f"{stdout}\n{stderr}")
         return self.json_object(json.loads(stdout))
 
-    def commit_all(self, project: Path, message: str) -> str:
+    @staticmethod
+    def commit_all(project: Path, message: str, *options: str) -> str:
         subprocess.run(["git", "add", "--all"], cwd=project, check=True, capture_output=True)
         subprocess.run(
             [
@@ -134,6 +139,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                 "commit",
                 "-m",
                 message,
+                *options,
             ],
             cwd=project,
             check=True,
@@ -142,6 +148,18 @@ class CheckpointPackageSupport(unittest.TestCase):
         return subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=project, check=True, capture_output=True, text=True
         ).stdout.strip()
+
+    @staticmethod
+    @cache
+    def _checkpoint_template() -> tuple[Path, str]:
+        directory = tempfile.TemporaryDirectory()
+        atexit.register(directory.cleanup)
+        project = Path(directory.name)
+        work_brief_support.work_a_brief(project)
+        subprocess.run(["git", "init", "-b", "codex/work-a"], cwd=project, check=True, capture_output=True)
+        (project / ".git" / "info" / "exclude").write_text("/.pinboard/\n", encoding="utf-8")
+        (project / "tracked.txt").write_text("base\n", encoding="utf-8")
+        return project, CheckpointPackageSupport.commit_all(project, "base")
 
     def native_actions(
         self,
@@ -374,7 +392,8 @@ class CheckpointPackageSupport(unittest.TestCase):
     ) -> None:
         self.transition_json(fixture, action, payload)
 
-    def local_brief(self, project: Path) -> work_brief_models.WorkBrief:
+    @staticmethod
+    def local_brief(project: Path) -> work_brief_models.WorkBrief:
         candidate = work_a_brief(project)
         checkpoint = candidate.checkpoint
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
@@ -599,17 +618,18 @@ class CheckpointPackageSupport(unittest.TestCase):
             ),
         )
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        template, base_revision = self._checkpoint_template()
+        shutil.copytree(template, project, dirs_exist_ok=True)
+        # A case can customize its brief without changing the worker's Git template.
         brief = self.local_brief(project) if local else work_a_brief(project)
         if checkpoint_id is not None:
             brief = replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, checkpoint_id=checkpoint_id))
-        subprocess.run(["git", "init", "-b", "codex/work-a"], cwd=project, check=True, capture_output=True)
-        (project / ".git" / "info" / "exclude").write_text("/.pinboard/\n", encoding="utf-8")
         tracked = project / "tracked.txt"
-        tracked.write_text("base\n", encoding="utf-8")
         for relative, contents in base_files:
             (project / relative).parent.mkdir(parents=True, exist_ok=True)
             (project / relative).write_text(contents, encoding="utf-8")
-        base_revision = self.commit_all(project, "base")
+        if base_files:
+            base_revision = self.commit_all(project, "base", "--amend")
         preimage_revision = base_revision
         if committed_context:
             (project / "context.txt").write_text("committed surrounding state\n", encoding="utf-8")

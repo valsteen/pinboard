@@ -5,7 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinboard.adapters.files.root import CurrentHeadCandidate, observe_commit_file_touches, read_current_head_candidate
+from pinboard.adapters.files.root import (
+    CurrentHeadCandidate,
+    observe_commit_file_touches,
+    read_current_head_candidate,
+    read_working_tree_candidate,
+)
 from pinboard.application.diff_shape import (
     DiffShapeElevated,
     DiffShapeQuiet,
@@ -16,6 +21,7 @@ from pinboard.application.diff_shape import (
     ScatteredFile,
     analyze_diff,
 )
+from tests.checkpoint_support import CheckpointPackageSupport
 
 
 def _git(project: Path, *arguments: str) -> str:
@@ -102,6 +108,96 @@ class DiffShapeTest(unittest.TestCase):
             analysis.summary,
         )
 
+    def test_gitlink_pointer_updates_count_outer_paths_in_all_captured_formats(self) -> None:
+        project = self.git_checkout()
+        nested_project = self.git_checkout()
+        (nested_project / "content.txt").write_text("before\n", encoding="utf-8")
+        _commit(nested_project, "first submodule revision")
+        paths = ("pkg/first", "pkg/has b spaces", "pkg/line\nbreak", 'pkg/quote"é', "pkg/last")
+        for number, path in enumerate(paths):
+            _git(
+                project,
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--name",
+                f"link-{number}",
+                str(nested_project),
+                path,
+            )
+        # This real text patch starts with the same words as Git's synthetic pointer hunk.
+        ordinary = project / "z.txt"
+        ordinary.write_text("Subproject commit " + "1" * 40 + "\n", encoding="utf-8")
+        base = _commit(project, "outer base")
+        _git(nested_project, "mv", "content.txt", "renamed.txt")
+        (nested_project / "new.txt").write_text("nested addition\n", encoding="utf-8")
+        _commit(nested_project, "second submodule revision")
+        for path in paths:
+            _git(project / path, "fetch", "origin")
+            _git(project / path, "checkout", "FETCH_HEAD")
+        ordinary.write_text("Subproject commit " + "2" * 40 + "\n", encoding="utf-8")
+        candidate = _commit(project, "outer updates")
+        for submodule_format in ("short", "log", "diff"):
+            with self.subTest(submodule_format=submodule_format):
+                _git(project, "config", "diff.submodule", submodule_format)
+                observed = read_current_head_candidate(project, candidate, base, excluded_untracked_paths=())
+                assert isinstance(observed, CurrentHeadCandidate)
+                analysis = analyze_diff(observed.diff, None, 0)
+                self.assertEqual(tuple(sorted((*paths, "z.txt"))), analysis.changed_files)
+                self.assertEqual(
+                    DiffShapeSummary(
+                        6,
+                        1,
+                        1,
+                        1,
+                        0,
+                        (DirectoryCluster("pkg", 5),),
+                        (),
+                        None,
+                        DiffShapeElevated((DiffShapeTrigger.SAME_DIRECTORY_FANOUT,)),
+                    ),
+                    analysis.summary,
+                )
+
+        _git(project, "config", "diff.submodule", "short")
+        (project / paths[0] / "renamed.txt").write_text("dirty submodule\n", encoding="utf-8")
+        analysis = analyze_diff(read_working_tree_candidate(project).diff, None, 0)
+        self.assertEqual(paths[:1], analysis.changed_files)
+        self.assertEqual(DiffShapeSummary(1, 0, 0, 0, 0, (), (), None, DiffShapeQuiet()), analysis.summary)
+
+    def test_inline_patch_distinguishes_a_gitlink_from_a_replacement_directory(self) -> None:
+        project = self.git_checkout()
+        nested_project = self.git_checkout()
+        (nested_project / "content.txt").write_text("nested\n", encoding="utf-8")
+        gitlink_revision = _commit(nested_project, "nested revision")
+        _git(project, "-c", "protocol.file.allow=always", "submodule", "add", str(nested_project), "pkg/link")
+        link = _commit(project, "Gitlink")
+        _git(project, "update-index", "--force-remove", "pkg/link")
+        replacement = project / "pkg" / "link" / "content.txt"
+        replacement.write_text("outer\n", encoding="utf-8")
+        blob = _git(project, "hash-object", "-w", "pkg/link/content.txt")
+        _git(project, "update-index", "--add", "--cacheinfo", f"100644,{blob},pkg/link/content.txt")
+        _git(project, "config", "diff.submodule", "diff")
+        _git(project, "commit", "-m", "replace Gitlink")
+        directory = _git(project, "rev-parse", "HEAD")
+        observed = read_current_head_candidate(project, directory, link, excluded_untracked_paths=())
+        assert isinstance(observed, CurrentHeadCandidate), observed
+        analysis = analyze_diff(observed.diff, None, 0)
+        self.assertEqual(("pkg/link", "pkg/link/content.txt"), analysis.changed_files)
+        self.assertEqual(DiffShapeSummary(2, 1, 1, 0, 0, (), (), None, DiffShapeQuiet()), analysis.summary)
+
+        _git(project, "update-index", "--force-remove", "pkg/link/content.txt")
+        replacement.write_text("nested\n", encoding="utf-8")
+        _git(project, "update-index", "--add", "--cacheinfo", f"160000,{gitlink_revision},pkg/link")
+        _git(project, "commit", "-m", "restore Gitlink")
+        restored = _git(project, "rev-parse", "HEAD")
+        observed = read_current_head_candidate(project, restored, directory, excluded_untracked_paths=())
+        assert isinstance(observed, CurrentHeadCandidate), observed
+        analysis = analyze_diff(observed.diff, None, 0)
+        self.assertEqual(("pkg/link", "pkg/link/content.txt"), analysis.changed_files)
+        self.assertEqual(DiffShapeSummary(2, 1, 0, 1, 0, (), (), None, DiffShapeQuiet()), analysis.summary)
+
     def test_thresholds_are_independent_and_report_ranked_evidence(self) -> None:
         below = (
             _repeated_hunks("pkg/z", 7)
@@ -175,3 +271,39 @@ class DiffShapeTest(unittest.TestCase):
         self.assertIsNone(observe_commit_file_touches(project, candidate, base))
         self.assertIsNone(observe_commit_file_touches(project, "f" * 40, candidate))
         self.assertIsNone(observe_commit_file_touches(project / "missing", base, candidate))
+
+
+class GitlinkReviewPacketTest(CheckpointPackageSupport):
+    def test_native_review_job_elevates_gitlink_fanout_from_a_log_snapshot(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        history_id = self.return_for_correction(fixture, "Review the Gitlink update.", "gitlinks")
+        (fixture.project / "return-gitlinks.json").unlink()
+        _git(fixture.project, "config", "diff.submodule", "log")
+        paths = [f"pkg/module-{number}" for number in range(5)]
+        for path in paths:
+            (fixture.project / path).mkdir(parents=True)
+            _git(fixture.project, "update-index", "--add", "--cacheinfo", f"160000,{fixture.candidate_revision},{path}")
+        (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
+        _git(fixture.project, "add", "tracked.txt")
+        _git(fixture.project, "commit", "-m", "Gitlink-only candidate against the base")
+        candidate = self.submit_review(fixture, "base", "gitlink-worker")
+        job = self.review_result(
+            fixture, {"kind": "correction", "candidate_revision": candidate, "correction_history_id": history_id}
+        )
+        self.assertEqual("ready", job["status"], job)
+        packet = self.json_object(job["verification_packet"])
+        self.assertEqual(paths, packet["changed_files"])
+        self.assertEqual(
+            {
+                "signal": {"kind": "elevated", "triggers": ["same-directory-fanout"]},
+                "changed_file_count": 5,
+                "total_hunks": 0,
+                "total_added_lines": 0,
+                "total_deleted_lines": 0,
+                "correction_return_count": 1,
+                "directory_clusters": [{"directory": "pkg", "changed_file_count": 5}],
+                "scattered_files": [],
+                "retouch_hotspots": [{"path": "tracked.txt", "touch_count": 2}],
+            },
+            packet["diff_shape"],
+        )

@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import sys
-from collections.abc import Callable, Iterator, Sequence
-from copy import deepcopy
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from dataclasses import dataclass
 from functools import cache, partial
 from pathlib import Path
-from typing import Any, TypeForm, assert_never  # noqa: TID251 - SDK middleware exposes raw protocol mappings
+from typing import Any, TypedDict, TypeForm, Unpack, assert_never, cast  # noqa: TID251 - SDK middleware exposes raw protocol mappings
 
 import anyio
 import msgspec
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.tools.base import Tool
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.types import ToolAnnotations
 
 from pinboard import __version__
@@ -561,15 +564,44 @@ async def _single_evidence_representation(ctx: ServerRequestContext[Any, Any], c
             assert_never(unreachable)
 
 
-def _register_request_tool[Request: msgspec.Struct, Result: msgspec.Struct](
-    server: MCPServer,
+type ToolCallback = Callable[..., Awaitable[dict[str, JsonValue]]]
+
+
+class _ToolPresentation(TypedDict, total=False):
+    annotations: ToolAnnotations
+    meta: dict[str, JsonValue] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolRegistration:
+    name: str
+    description: str
+    callback: ToolCallback
+    presentation: _ToolPresentation
+
+
+def _register_tool(
+    registrations: list[_ToolRegistration],
+    *,
+    name: str,
+    description: str,
+    **presentation: Unpack[_ToolPresentation],
+) -> Callable[[ToolCallback], ToolCallback]:
+    def register(callback: ToolCallback) -> ToolCallback:
+        registrations.append(_ToolRegistration(name, description, callback, presentation))
+        return callback
+
+    return register
+
+
+def _register_preview_and_confirm[Request: msgspec.Struct, Result: msgspec.Struct](
+    registrations: list[_ToolRegistration],
     contract: execution.ToolContract[Request, Result],
     executor: execution.BoundedExecutor,
     diagnostics: execution.Diagnostics,
     request_ids: Iterator[int],
     capture: execution.SemanticCapture | execution.AutomaticCapture | None,
 ) -> None:
-    @server.tool(name=contract.name, description=contract.description)
     async def apply(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {"request": request}
         return await execution._run_request(
@@ -581,8 +613,10 @@ def _register_request_tool[Request: msgspec.Struct, Result: msgspec.Struct](
             partial(contract.operate, arguments),
             arguments=arguments,
             capture=None if request.get("operation") == "preview" else capture,
-            target_read_only=request.get("operation") in ("preview", "read", "history"),
+            target_read_only=request.get("operation") == "preview",
         )
+
+    registrations.append(_ToolRegistration(contract.name, contract.description, apply, {}))
 
 
 def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registration
@@ -590,20 +624,12 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
     diagnostics: execution.Diagnostics,
     capture: execution.SemanticCapture | execution.AutomaticCapture | None = None,
 ) -> MCPServer:
-    server = MCPServer(
-        "pinboard",
-        version=__version__,
-        log_level="ERROR",
-        middleware=[_compact_json_text, _single_evidence_representation],
-        instructions=(
-            "Pinboard is a local process that defaults to the project's own `.pinboard` and sends nothing off-device. "
-            "Use the single native Pinboard coordinator core or the verified launch's role/runtime document. Connected tools, attribution and verified bytes grant no permission or authority."
-        ),
-    )
+    registrations: list[_ToolRegistration] = []
+    tool = partial(_register_tool, registrations)
     request_ids = itertools.count(1)
 
     # Async SDK callbacks let cancellation reach _run_request and its queued or running executor checkpoints.
-    @server.tool(name=ORDER.name, description=ORDER.description)
+    @tool(name=ORDER.name, description=ORDER.description)
     async def order(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
@@ -617,7 +643,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=PARALLEL_PREVIEW.name,
         description=PARALLEL_PREVIEW.description,
     )
@@ -634,7 +660,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_CONTRACT.name,
         description=BRIEF_CONTRACT.description,
     )
@@ -651,7 +677,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=OBLIGATION_COVERAGE.name,
         description=OBLIGATION_COVERAGE.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -670,7 +696,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_SOURCES.name,
         description=BRIEF_SOURCES.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -689,7 +715,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=EVIDENCE_READ.name,
         description=EVIDENCE_READ.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -708,7 +734,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=FIXTURE_REVIEW.name,
         description=FIXTURE_REVIEW.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -726,7 +752,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_SOURCE_PLAN_OUTPUT.name,
         description=BRIEF_SOURCE_PLAN_OUTPUT.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
@@ -745,7 +771,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=ITEM_DEFINITION.name,
         description=ITEM_DEFINITION.description,
     )
@@ -762,7 +788,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_REVIEW.name,
         description=BRIEF_REVIEW.description,
     )
@@ -779,7 +805,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") == "status",
         )
 
-    @server.tool(
+    @tool(
         name=ITEM_STATUS.name,
         description=ITEM_STATUS.description,
     )
@@ -796,7 +822,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(name=PR_REVIEW.name, description=PR_REVIEW.description)
+    @tool(name=PR_REVIEW.name, description=PR_REVIEW.description)
     async def pr_review(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         arguments: dict[str, JsonValue] = {"request": request}
@@ -812,7 +838,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") in ("status", "actions"),
         )
 
-    @server.tool(
+    @tool(
         name=PROPOSAL_CREATE.name,
         description=PROPOSAL_CREATE.description,
     )
@@ -842,7 +868,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_PUBLISH.name,
         description=BRIEF_PUBLISH.description,
     )
@@ -864,7 +890,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_PUBLISH_FILE.name,
         description=BRIEF_PUBLISH_FILE.description,
     )
@@ -910,7 +936,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_DRAFT_EXPORT.name,
         description=BRIEF_DRAFT_EXPORT.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
@@ -928,7 +954,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=ROOT_DISCOVERY.name,
         description=ROOT_DISCOVERY.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -947,7 +973,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=OVERVIEW.name,
         description=OVERVIEW.description,
         meta=OVERVIEW.meta,
@@ -974,7 +1000,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(name=QUERY.name, description=QUERY.description, annotations=READ_ONLY_ANNOTATIONS)
+    @tool(name=QUERY.name, description=QUERY.description, annotations=READ_ONLY_ANNOTATIONS)
     async def query(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {"request": request}
         profile = _client_profile(ctx)
@@ -990,7 +1016,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=ACTIONS.name,
         description=ACTIONS.description,
     )
@@ -1011,7 +1037,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=ATTEMPT_INSPECT.name,
         description=ATTEMPT_INSPECT.description,
     )
@@ -1039,7 +1065,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=RETURN_CONTEXT.name,
         description=RETURN_CONTEXT.description,
     )
@@ -1064,7 +1090,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=CORRECTION_CONTEXT.name,
         description=CORRECTION_CONTEXT.description,
     )
@@ -1092,7 +1118,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=BRIEF_LOOKUP.name,
         description=BRIEF_LOOKUP.description,
         annotations=READ_ONLY_ANNOTATIONS,
@@ -1121,7 +1147,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=ARTIFACT_VERIFY.name,
         description=ARTIFACT_VERIFY.description,
     )
@@ -1153,7 +1179,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(
+    @tool(
         name=PREPARATION_AUTHORITY.name,
         description=PREPARATION_AUTHORITY.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
@@ -1173,7 +1199,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") == "status",
         )
 
-    @server.tool(
+    @tool(
         name=ATTEMPT_AUTHORITY.name,
         description=ATTEMPT_AUTHORITY.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
@@ -1193,7 +1219,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") == "status",
         )
 
-    @server.tool(
+    @tool(
         name=TRANSITION.name,
         description=TRANSITION.description,
     )
@@ -1212,7 +1238,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(
+    @tool(
         name=CLOSE.name,
         description=CLOSE.description,
         meta=CLOSE.meta,
@@ -1245,7 +1271,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(name=DISPATCH.name, description=DISPATCH.description)
+    @tool(name=DISPATCH.name, description=DISPATCH.description)
     async def dispatch_job(project_root: str, work_root: str, dispatch: dict[str, JsonValue]) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root, "dispatch": dispatch}
         return await execution._run_request(
@@ -1260,7 +1286,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(name=CANDIDATE_OBSERVE.name, description=CANDIDATE_OBSERVE.description)
+    @tool(name=CANDIDATE_OBSERVE.name, description=CANDIDATE_OBSERVE.description)
     async def candidate_observe(project_root: str, work_root: str, attempt_id: str) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {
             "project_root": project_root,
@@ -1279,7 +1305,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=True,
         )
 
-    @server.tool(name=CANDIDATE_RESTORE.name, description=CANDIDATE_RESTORE.description)
+    @tool(name=CANDIDATE_RESTORE.name, description=CANDIDATE_RESTORE.description)
     async def candidate_restore(
         project_root: str, work_root: str, attempt_id: str, candidate: str
     ) -> dict[str, JsonValue]:
@@ -1301,7 +1327,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    @server.tool(name=REVIEW_JOB.name, description=REVIEW_JOB.description)
+    @tool(name=REVIEW_JOB.name, description=REVIEW_JOB.description)
     async def review_job(project_root: str, work_root: str, review: dict[str, JsonValue]) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root, "review": review}
         return await execution._run_request(
@@ -1316,13 +1342,30 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=False,
         )
 
-    _register_request_tool(server, consolidation_operations.CONSOLIDATE, executor, diagnostics, request_ids, capture)
+    _register_preview_and_confirm(
+        registrations, consolidation_operations.CONSOLIDATE, executor, diagnostics, request_ids, capture
+    )
 
-    _register_request_tool(server, cancellation_operations.CANCEL, executor, diagnostics, request_ids, capture)
+    _register_preview_and_confirm(
+        registrations, cancellation_operations.CANCEL, executor, diagnostics, request_ids, capture
+    )
 
-    _register_request_tool(server, design_note_operations.DESIGN_NOTE, executor, diagnostics, request_ids, capture)
+    @tool(name=design_note_operations.DESIGN_NOTE.name, description=design_note_operations.DESIGN_NOTE.description)
+    async def design_note(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        arguments: dict[str, JsonValue] = {"request": request}
+        return await execution._run_request(
+            executor,
+            diagnostics,
+            next(request_ids),
+            DESIGN_NOTE_TOOL,
+            str(request.get("project_root", "")),
+            partial(design_note_operations.DESIGN_NOTE.operate, arguments),
+            arguments=arguments,
+            capture=capture,
+            target_read_only=request.get("operation") in ("read", "history"),
+        )
 
-    @server.tool(
+    @tool(
         name=INITIATIVE.name,
         description=INITIATIVE.description,
     )
@@ -1340,8 +1383,17 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") in ("read", "roadmap", "live-summary"),
         )
 
-    _install_boundary_contracts(server)
-    return server
+    return MCPServer(
+        "pinboard",
+        version=__version__,
+        tools=_install_boundary_contracts(registrations),
+        log_level="ERROR",
+        middleware=[_compact_json_text, _single_evidence_representation],
+        instructions=(
+            "Pinboard is a local process that defaults to the project's own `.pinboard` and sends nothing off-device. "
+            "Use the single native Pinboard coordinator core or the verified launch's role/runtime document. Connected tools, attribution and verified bytes grant no permission or authority."
+        ),
+    )
 
 
 type SchemaProjector = Callable[[dict[str, contracts.JsonSchemaValue]], None]
@@ -1351,68 +1403,92 @@ type SchemaProjector = Callable[[dict[str, contracts.JsonSchemaValue]], None]
 def _projected_request_schema(
     request: type[msgspec.Struct],
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.schema_for(request)
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
 def _projected_brief_publish_request_schema(
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.brief_publish_request_schema()
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
-def _projected_order_request_schema(projector: SchemaProjector) -> dict[str, contracts.JsonSchemaValue]:
+def _projected_order_request_schema(projector: SchemaProjector) -> bytes:
     schema = contract_schemas.order_request_schema()
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
 def _projected_actions_request_schema(
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.actions_request_schema()
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
 def _projected_transition_request_schema(
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.transition_request_schema()
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
 def _projected_dispatch_request_schema(
     request: type[contracts.DispatchRequest],
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.dispatch_request_schema(request)
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
 @cache
 def _projected_result_schema(
     results: TypeForm[msgspec.Struct],
     projector: SchemaProjector,
-) -> dict[str, contracts.JsonSchemaValue]:
+) -> bytes:
     schema = contract_schemas.typed_result_schema(results)
     projector(schema)
-    return schema
+    return msgspec.json.encode(schema)
 
 
-def _install_boundary_contracts(server: MCPServer) -> None:
-    """Install exact schemas through the pinned SDK's mutable tool metadata seam."""
+class _StrictToolArguments(ArgModelBase, extra="forbid"):
+    """Build the SDK's argument models with strict outer fields from the start."""
+
+
+def _tool_argument_model(
+    callback: ToolCallback,
+) -> tuple[type[ArgModelBase], str | None]:
+    assert inspect.isfunction(callback)
+    fields = inspect.signature(callback, eval_str=True).parameters
+    context = next((name for name, field in fields.items() if field.annotation is Context), None)
+    annotations = {name: field.annotation for name, field in fields.items() if name != context}
+    defaults = {
+        name: field.default
+        for name, field in fields.items()
+        if name != context and field.default is not inspect.Parameter.empty
+    }
+    model = type(
+        f"{callback.__name__}Arguments",
+        (_StrictToolArguments,),
+        {"__module__": callback.__module__, "__annotations__": annotations, **defaults},
+    )
+    return cast(type[ArgModelBase], model), context
+
+
+def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[Tool]:
+    """Build SDK tools from the projected schemas without generating fallback schemas."""
     projector = contract_schemas.project_regex_patterns
     definitions = (
         (
@@ -1601,14 +1677,32 @@ def _install_boundary_contracts(server: MCPServer) -> None:
             _projected_result_schema(REVIEW_JOB.results, projector),
         ),
     )
-    for name, input_schema, output_schema in definitions:
-        tool = server._tool_manager.get_tool(name)
-        if tool is None:
-            raise RuntimeError(f"MCP tool '{name}' was not registered.")
-        tool.parameters = deepcopy(input_schema)
-        tool.fn_metadata.output_schema = deepcopy(output_schema)
-        tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
-        tool.fn_metadata.arg_model.model_rebuild(force=True)
+    schemas = {name: (input_schema, output_schema) for name, input_schema, output_schema in definitions}
+    tools: list[Tool] = []
+    for registration in registrations:
+        input_schema, output_schema = schemas[registration.name]
+        argument_model, context = _tool_argument_model(registration.callback)
+        # Decode the immutable cache into a fresh schema graph for each server.
+        # The SDK still validates arguments, converts the dict result and publishes the exact schemas.
+        metadata = FuncMetadata(
+            arg_model=argument_model,
+            output_schema=msgspec.json.decode(output_schema),
+            output_model=dict[str, JsonValue],
+        )
+        tools.append(
+            Tool(
+                fn=registration.callback,
+                name=registration.name,
+                description=registration.description,
+                parameters=msgspec.json.decode(input_schema),
+                fn_metadata=metadata,
+                is_async=True,
+                context_kwarg=context,
+                annotations=registration.presentation.get("annotations"),
+                meta=registration.presentation.get("meta"),
+            )
+        )
+    return tools
 
 
 def _capture_from_arguments(arguments: Sequence[str]) -> execution.SemanticCapture | None:

@@ -1173,7 +1173,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
 
     def assert_interleaved_receipt(self, stage: str) -> None:
         # The callback starts a competing native request while the outer executor is occupied.
-        fixture = self.active_fixture()
+        fixture = self.native_fixture(self.active_fixture())
+        competing_fixture = self.native_fixture(fixture)
         action = self.project_action(fixture, "pause:work-a-1")
         competing = self.project_action(fixture, "block-item:work-c")
         before = fixture.store.validated_snapshot()
@@ -1195,7 +1196,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             interleaved = True
             if owns_competitor and stage == "before":
                 result = self.transition_result(
-                    fixture,
+                    competing_fixture,
                     competing,
                     {"unblocker": {"kind": "outside-condition", "condition": "Resume after current evidence."}},
                 )
@@ -1211,7 +1212,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             )
             if owns_competitor and stage == "after":
                 result = self.transition_result(
-                    fixture,
+                    competing_fixture,
                     competing,
                     {"unblocker": {"kind": "outside-condition", "condition": "Resume after current evidence."}},
                 )

@@ -10,7 +10,7 @@ from typing import Literal, assert_never
 from pinboard.adapters import dispatch_operations
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
-from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.files.root import resolve_checkout_roots
 from pinboard.adapters.generated_views import refresh as _refresh_affected_views
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -43,8 +43,7 @@ def _resolve_durable(project_root: str, work_root: str) -> DurableRoots:
 
 
 def resolve_mcp_roots(project_root: str, work_root: str) -> tuple[Path, DurableRoots]:
-    source_checkout = resolve_source_checkout_root(Path(project_root))
-    shared_repository = resolve_shared_repository_root(source_checkout)
+    source_checkout, shared_repository = resolve_checkout_roots(Path(project_root))
     return source_checkout, _require_initialized_durable(shared_repository, Path(work_root))
 
 

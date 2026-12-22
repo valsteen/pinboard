@@ -1664,8 +1664,7 @@ def _discover_roots(
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.RootDiscoveryRequest, strict=True)
-        checkout = root.resolve_source_checkout_root(Path(request.project_root))
-        shared_repository = root.resolve_shared_repository_root(checkout)
+        checkout, shared_repository = root.resolve_checkout_roots(Path(request.project_root))
         explicit = request.work_root
         if explicit is None:
             selected = file_io.discover_work_root(shared_repository, None)

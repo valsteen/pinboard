@@ -28,6 +28,7 @@ from pinboard.adapters.files.root import (
     observe_checkout_identity,
     observe_merge_delta,
     read_current_head_candidate,
+    resolve_checkout_roots,
     resolve_shared_repository_root,
     resolve_source_checkout_root,
 )
@@ -155,6 +156,36 @@ class RootResolutionTest(unittest.TestCase):
         (linked / ".codex").mkdir()
         (linked / ".codex" / "config.toml").write_text('model = "gpt-5"\n', encoding="utf-8")
         self.assertEqual("?? .codex/config.toml\n", self.run_git(linked, "status", "--short", "--untracked-files=all"))
+
+    def test_combined_root_query_preserves_newlines_in_checkout_paths(self) -> None:
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        primary = temporary / "primary\n--max-age=946684800"
+        linked = temporary / "linked\n--min-age=946684800"
+        self.run_git(temporary, "init", "-b", "main", str(primary))
+        self.run_git(
+            primary,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "initial",
+            "--allow-empty",
+        )
+        self.run_git(primary, "worktree", "add", "-b", "linked", str(linked))
+        nested = linked / "nested"
+        nested.mkdir()
+
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            self.assertEqual((linked, primary), resolve_checkout_roots(nested))
+            self.assertEqual(1, git.call_count)
+        for checkout, expected in (
+            (primary, work_models.CheckoutSelection.MAIN),
+            (nested, work_models.CheckoutSelection.ISOLATED),
+        ):
+            with self.subTest(checkout=checkout):
+                self.assertEqual(expected, classify_checkout(checkout))
 
     def check_stdio_root_discovery(self, temporary: Path, repository: Path, linked: Path) -> None:
         external = temporary / "external"

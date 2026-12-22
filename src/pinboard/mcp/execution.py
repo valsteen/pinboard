@@ -27,7 +27,7 @@ from pinboard import __version__
 from pinboard.adapters.files import contributor_traces, git_config
 from pinboard.adapters.files.errors import FileIOError, ImmutableFilePublishedError
 from pinboard.adapters.files.file_io import create_immutable
-from pinboard.adapters.files.root import resolve_shared_repository_root, resolve_source_checkout_root
+from pinboard.adapters.files.root import resolve_checkout_roots
 from pinboard.adapters.files.setting_resolution import (
     DanglingLink,
     SeedNotReadBack,
@@ -486,7 +486,7 @@ class AutomaticCapture:
             resource = Path(work_root) if settings.item_overrides else settings_path
             item_id = (
                 self._select_item(
-                    resolve_shared_repository_root(resolve_source_checkout_root(Path(project_root))),
+                    resolve_checkout_roots(Path(project_root))[1],
                     work_root,
                     arguments,
                 )

@@ -55,6 +55,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                         execution.AutomaticCapture(common.select_capture_item),
                     )
                 )
+                self.addCleanup(native.close)
                 roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
                 traces = fixture.work / "invocation-traces"
                 for tool, fields in (
@@ -586,8 +587,10 @@ class McpFileInputsTest(CheckpointPackageSupport):
             execution.AutomaticCapture(common.select_capture_item),
         )
         before = fixture.store.validated_snapshot()
+        native = NativeTools(transport)
+        self.addCleanup(native.close)
         with patch.object(file_io, "read_verified_input", side_effect=AssertionError("Target read ran")):
-            refused = NativeTools(transport).call_advertised_tool(
+            refused = native.call_advertised_tool(
                 server.BRIEF_PUBLISH_FILE_TOOL,
                 {
                     "project_root": str(fixture.project),

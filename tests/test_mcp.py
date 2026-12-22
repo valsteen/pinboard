@@ -79,7 +79,7 @@ from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import action
-from tests.native_support import call_native_tool, native_tools
+from tests.native_support import NativeTools, call_native_tool, native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, complete_sqlite_state, initialize_store, status_artifacts
 from tests.test_proposals import proposal as proposal_input
 from tests.work_brief_support import example_work_brief, needs_correction_review, work_a_brief, work_c_brief
@@ -382,13 +382,14 @@ class BoundedExecutorTest(unittest.TestCase):
 
     def test_shutdown_joins_workers_and_rejects_new_work(self) -> None:
         executor = mcp_execution.BoundedExecutor(worker_count=2, unfinished_limit=2)
-        admitted = executor.submit(lambda _token: "done")
-        assert not isinstance(admitted, mcp_execution.ExecutorSaturated)
-        self.assertEqual("done", _run_async(admitted.result()))
-        executor.shutdown()
-        self.assertFalse(
-            any(thread.name.startswith(mcp_execution.THREAD_NAME_PREFIX) for thread in threading.enumerate())
-        )
+        try:
+            admitted = executor.submit(lambda _token: threading.current_thread())
+            assert not isinstance(admitted, mcp_execution.ExecutorSaturated)
+            worker = _run_async(admitted.result())
+            self.assertIsNot(worker, threading.current_thread())
+        finally:
+            executor.shutdown()
+        self.assertFalse(worker.is_alive())
         with self.assertRaises(mcp_execution.ExecutorClosed):
             executor.submit(lambda _token: None)
 
@@ -1786,6 +1787,7 @@ class McpTransportTest(unittest.TestCase):
                     patch.object(mcp_common, "_resolve_durable") as resolve,
                     patch.object(mcp_reads, "resolve_source_checkout_root") as read_source,
                     patch.object(mcp_mutations, "resolve_source_checkout_root") as mutation_source,
+                    patch.object(mcp_mutations, "resolve_checkout_roots") as mutation_roots,
                 ):
                     result = handler(raw, mcp_execution.CancellationToken())
                     content = mcp_execution.wire_content(result.record)
@@ -1795,6 +1797,7 @@ class McpTransportTest(unittest.TestCase):
                     resolve.assert_not_called()
                     read_source.assert_not_called()
                     mutation_source.assert_not_called()
+                    mutation_roots.assert_not_called()
 
     def _project(self, *, committed_base: bool = False) -> tuple[tempfile.TemporaryDirectory[str], Path, DurableRoots]:
         """Initialize work-a; a committed base checks out its branch on a real commit that the attempt binds."""
@@ -2099,8 +2102,8 @@ class McpTransportTest(unittest.TestCase):
             patch.object(ArtifactRepository, "publish", publish_then_expire),
             patch.object(
                 mcp_mutations,
-                "resolve_source_checkout_root",
-                wraps=mcp_mutations.resolve_source_checkout_root,
+                "resolve_checkout_roots",
+                wraps=mcp_mutations.resolve_checkout_roots,
             ) as resolve_source,
         ):
             clock.now.side_effect = current_time
@@ -2507,7 +2510,7 @@ class McpTransportTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises((msgspec.ValidationError, ValueError)):
                 contracts.decode_transition_request({"request": invalid})
         with (
-            patch.object(mcp_mutations, "resolve_source_checkout_root") as resolve_source,
+            patch.object(mcp_mutations, "resolve_checkout_roots") as resolve_source,
             patch.object(mcp_common, "_resolve_durable") as resolve_durable,
         ):
             for invalid in (unknown_payload, retired_completion):
@@ -5344,15 +5347,23 @@ class McpTransportTest(unittest.TestCase):
                 None,
             )
 
+        observe_candidate = mcp_server.CANDIDATE_OBSERVE.operate
+
         def unadvertised_observed(
-            _arguments: Mapping[str, contracts.JsonValue],
-            _token: mcp_execution.CancellationToken,
-        ) -> mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]:
+            arguments: Mapping[str, contracts.JsonValue],
+            token: mcp_execution.CancellationToken,
+        ) -> (
+            mcp_execution.TypedOperationResult[contracts.CandidateObservationResult]
+            | mcp_execution.ResultProjectionFailure
+        ):
+            if arguments["attempt_id"] == "missing":
+                return observe_candidate(arguments, token)
             return candidate_result()
 
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         arguments: dict[str, contracts.JsonValue] = {
-            "project_root": "/project",
-            "work_root": "/work",
+            "project_root": str(temporary),
+            "work_root": str(temporary / ".pinboard"),
             "attempt_id": "attempt-1",
         }
         try:
@@ -5369,13 +5380,15 @@ class McpTransportTest(unittest.TestCase):
                     executor,
                     mcp_execution.Diagnostics(io.StringIO(), event_limit=8, line_limit=256),
                 )
-
-                async def call_narrow_tool() -> None:
-                    async with Client(narrow_server) as client:
-                        with self.assertRaisesRegex(RuntimeError, "Invalid structured content returned by tool"):
-                            await client.call_tool(mcp_server.CANDIDATE_OBSERVE_TOOL, arguments)
-
-                _run_async(call_narrow_tool())
+                native = NativeTools(narrow_server)
+                try:
+                    valid_request = arguments | {"attempt_id": "missing"}
+                    rejected = native.call_advertised_tool(mcp_server.CANDIDATE_OBSERVE_TOOL, valid_request)
+                    self.assertEqual("CANDIDATE_GIT_UNAVAILABLE", rejected["code"])
+                    with self.assertRaisesRegex(RuntimeError, "Invalid structured content returned by tool"):
+                        native.call_advertised_tool(mcp_server.CANDIDATE_OBSERVE_TOOL, arguments)
+                finally:
+                    native.close()
         finally:
             executor.shutdown()
 

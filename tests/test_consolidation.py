@@ -1036,6 +1036,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         original_settings = settings.read_bytes() if settings.exists() else None
         settings.write_text("[trace]\nmode = invalid\n")
         executor = execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
+        self.addCleanup(executor.shutdown)
         try:
             native = NativeTools(
                 mcp_server.create_server(
@@ -1044,11 +1045,11 @@ class ConsolidationTest(CheckpointPackageSupport):
                     execution.AutomaticCapture(mcp_common.select_capture_item),
                 )
             )
+            self.addCleanup(native.close)
             refused = native.call_advertised_tool(
                 mcp_server.CONSOLIDATE_TOOL, self.confirm_request(fixture, selection, preview)
             )
         finally:
-            executor.shutdown()
             if original_settings is None:
                 settings.unlink()
             else:

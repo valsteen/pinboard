@@ -1,5 +1,6 @@
 import fcntl
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -186,10 +187,10 @@ def _verify_checkout_directory_links(cwd: Path, code: RootErrorCode) -> None:
             assert_never(unreachable)
 
 
-def _run_git_path_query(cwd: Path, selector: str, unavailable_message: str) -> Path:
+def _run_git_path_query(cwd: Path, selectors: tuple[str, ...], unavailable_message: str) -> str:
     _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE)
     result = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", selector],
+        ["git", "rev-parse", "--path-format=absolute", *selectors],
         cwd=cwd,
         text=True,
         capture_output=True,
@@ -200,15 +201,10 @@ def _run_git_path_query(cwd: Path, selector: str, unavailable_message: str) -> P
             RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE,
             result.stderr.strip() or unavailable_message,
         )
-    return Path(result.stdout.strip()).resolve()
+    return result.stdout
 
 
-def _resolve_git_common_directory(cwd: Path) -> Path:
-    common_directory = _run_git_path_query(
-        cwd,
-        "--git-common-dir",
-        f"'{cwd}' is not inside a Git repository.",
-    )
+def _validated_git_common_directory(common_directory: Path) -> Path:
     if common_directory.name != ".git":
         raise RootError(
             RootErrorCode.PROJECT_GIT_LAYOUT_UNSUPPORTED,
@@ -217,20 +213,69 @@ def _resolve_git_common_directory(cwd: Path) -> Path:
     return common_directory
 
 
+def _resolve_git_common_directory(cwd: Path) -> Path:
+    output = _run_git_path_query(cwd, ("--git-common-dir",), f"'{cwd}' is not inside a Git repository.")
+    return _validated_git_common_directory(Path(output.strip()).resolve())
+
+
 def resolve_source_checkout_root(cwd: Path) -> Path:
-    return _run_git_path_query(
+    output = _run_git_path_query(cwd, ("--show-toplevel",), f"'{cwd}' is not inside a Git checkout.")
+    return Path(output.strip()).resolve()
+
+
+def _resolve_checkout_git_paths(cwd: Path) -> tuple[Path, Path, Path]:
+    # rev-parse writes literal newlines inside paths, including with --sq. The two
+    # copies have equal lengths and differ only at the two inserted date flags.
+    # A matching line inside a path appears unchanged in both copies.
+    since = "--since=2000-01-01T00:00:00Z"
+    until = "--until=2000-01-01T00:00:00Z"
+    output = _run_git_path_query(
         cwd,
-        "--show-toplevel",
+        (
+            "--show-toplevel",
+            since,
+            "--git-common-dir",
+            since,
+            "--git-dir",
+            "--show-toplevel",
+            until,
+            "--git-common-dir",
+            until,
+            "--git-dir",
+        ),
         f"'{cwd}' is not inside a Git checkout.",
     )
+    separator = "\n--max-age=946684800\n"
+    half = len(output) // 2
+    first, second = output[:half], output[half:]
+    boundaries = [
+        match.start()
+        for match in re.finditer(f"(?={re.escape(separator)})", first)
+        if second.startswith("\n--min-age=946684800\n", match.start())
+    ]
+    if len(boundaries) != 2:
+        raise RootError(
+            RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE,
+            f"Cannot resolve the Git directory for '{cwd}'.",
+        )
+    common_start, git_start = boundaries
+    source_root = Path(first[:common_start].strip()).resolve()
+    common_directory = Path(first[common_start + len(separator) : git_start].strip()).resolve()
+    git_directory = Path(first[git_start + len(separator) :].strip()).resolve()
+    return source_root, _validated_git_common_directory(common_directory), git_directory
+
+
+def resolve_checkout_roots(cwd: Path) -> tuple[Path, Path]:
+    """Resolve the source checkout and the repository containing its shared Git state."""
+
+    source_root, common_directory, _git_directory = _resolve_checkout_git_paths(cwd)
+    return source_root, common_directory.parent
 
 
 def classify_checkout(cwd: Path) -> work_models.CheckoutSelection:
     """Classify one supported Git checkout without relying on its current branch name."""
 
-    source_root = resolve_source_checkout_root(cwd)
-    common_directory = _resolve_git_common_directory(cwd)
-    git_directory = _run_git_path_query(cwd, "--git-dir", f"Cannot resolve the Git directory for '{cwd}'.")
+    source_root, common_directory, git_directory = _resolve_checkout_git_paths(cwd)
     primary_root = common_directory.parent.resolve()
     if source_root == primary_root and git_directory == common_directory:
         return work_models.CheckoutSelection.MAIN

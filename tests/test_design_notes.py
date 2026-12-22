@@ -378,13 +378,11 @@ class DesignNoteTest(CheckpointPackageSupport):
     def item_status_with_root_discovery(self, native: NativeTools, request: JsonObject) -> JsonObject:
         with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
             status = native.call_advertised_tool(tool_names.ITEM_STATUS_TOOL, request)
-        self.assertEqual(
-            [
-                ["git", "rev-parse", "--path-format=absolute", "--show-toplevel"],
-                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            ],
-            [call.args[0] for call in git.call_args_list],
-        )
+        self.assertEqual(1, git.call_count)
+        command = git.call_args.args[0]
+        self.assertEqual(["git", "rev-parse"], command[:2])
+        self.assertIn("--show-toplevel", command)
+        self.assertIn("--git-common-dir", command)
         return status
 
     def publish_from_file(self, native: NativeTools, fixture: CheckpointFixture, note: JsonObject) -> None:

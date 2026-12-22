@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import contextlib
 import hashlib
@@ -13,7 +12,6 @@ from typing import Literal
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace as replace_struct
 
@@ -183,6 +181,20 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
 
         return fixture
+
+    def test_checkpoint_fixture_copies_the_git_base_independently_of_the_test_ledger(self) -> None:
+        first = self.checkpoint_fixture()
+        committed = self.commit_all(first.project, "mutated first fixture")
+        (first.work / "state.sqlite3").unlink()
+        first.payload.write_text("changed first fixture", encoding="utf-8")
+
+        second = self.checkpoint_fixture()
+        self.assertEqual(first.brief.base_revision, second.brief.base_revision)
+        self.assertNotEqual(committed, second.brief.base_revision)
+        self.assertEqual(first.candidate_revision, second.candidate_revision)
+        self.assertTrue((second.work / "state.sqlite3").is_file())
+        self.assertFalse((first.work / "state.sqlite3").exists())
+        self.assertNotEqual(first.payload.read_bytes(), second.payload.read_bytes())
 
     def test_v3_and_v4_briefs_keep_cross_boundary_package_provenance(self) -> None:
         for version in (3, 4):
@@ -891,13 +903,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             self.assertIsInstance(raised.exception.__cause__, ArtifactError)
             before = fixture.store.validated_snapshot()
             with native_tools() as native:
-
-                async def scenario(arguments: JsonObject) -> None:
-                    async with Client(native.server) as client:
-                        response = await client.call_tool(mcp_server.REVIEW_JOB_TOOL, arguments)
-                        self.assertTrue(response.is_error)
-
-                asyncio.run(scenario(arguments))
+                response = native.advertised_reply(mcp_server.REVIEW_JOB_TOOL, arguments)
+                self.assertTrue(response.is_error)
             self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_review_job_keeps_selected_return_and_current_review_independent(self) -> None:

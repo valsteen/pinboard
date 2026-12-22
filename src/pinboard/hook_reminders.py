@@ -75,8 +75,7 @@ class CheckoutBranchOwners:
 
 def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
     """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
-    source_checkout = git_root.resolve_source_checkout_root(checkout_dir)
-    shared_root = git_root.resolve_shared_repository_root(source_checkout)
+    source_checkout, shared_root = git_root.resolve_checkout_roots(checkout_dir)
     work_root = shared_root / ".pinboard"
     if not work_root.is_dir():
         return None

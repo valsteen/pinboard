@@ -229,13 +229,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
         markdown_views = tuple(
-            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v20" in view.read_text()
+            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v21" in view.read_text()
         )
         self.assertTrue(markdown_views)
         for view in markdown_views:
             current = view.read_text()
-            self.assertIn("authority: sqlite-v20", current)
-            stale = current.replace("authority: sqlite-v20", "authority: sqlite-v12")
+            self.assertIn("authority: sqlite-v21", current)
+            stale = current.replace("authority: sqlite-v21", "authority: sqlite-v12")
             view.write_text(stale)
             self.assertEqual(stale, view.read_text())
         downgrade_to_v12(path)
@@ -297,16 +297,21 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         lineage = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
         self.assertEqual("sqlite-v19", lineage["authority"])
         intermediate_v19 = path.read_bytes()
+        queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+        queue_migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
+        self.assertEqual("sqlite-v20", queue_migrated["authority"])
+        self.assertIsNone(queue_migrated["warning"])
+        intermediate_v20 = path.read_bytes()
         design_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
         current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
-        self.assertEqual("sqlite-v20", current["authority"])
+        self.assertEqual("sqlite-v21", current["authority"])
         self.assertIsNone(current["warning"])
         for view in markdown_views:
-            self.assertIn("authority: sqlite-v20", view.read_text())
+            self.assertIn("authority: sqlite-v21", view.read_text())
             self.assertNotIn("authority: sqlite-v12", view.read_text())
         self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual(20, self.json_object(exported["project"])["schema_version"])
+        self.assertEqual(21, self.json_object(exported["project"])["schema_version"])
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"])
         self.assertNotIn(
@@ -314,7 +319,8 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             [self.json_object(value)["code"] for value in self.json_array(validated["diagnostics"])],
         )
         for forward, authority, restored in (
-            (design_plan, "sqlite-v19", intermediate_v19),
+            (design_plan, "sqlite-v20", intermediate_v20),
+            (queue_plan, "sqlite-v19", intermediate_v19),
             (lineage_plan, "sqlite-v18", intermediate_v18),
             (checkpoint_plan, "sqlite-v17", intermediate_v17),
             (behavioral_plan, "sqlite-v16", intermediate_v16),
@@ -335,6 +341,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", behavioral_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", checkpoint_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
         changed = self.transition_result(
             fixture,
@@ -363,11 +370,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 downgrade_to_v18(path)
                 lineage_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
+                queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
                 plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 with patch("pinboard.cli.migration.schema_migration.work_views.rebuild", side_effect=failure):
                     migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
                 self.assertEqual(
-                    ("migrated", "committed", "do-not-retry", True, "sqlite-v20"),
+                    ("migrated", "committed", "do-not-retry", True, "sqlite-v21"),
                     (
                         migrated["status"],
                         migrated["effect"],

@@ -20,7 +20,7 @@ from pinboard.adapters.files.models import UnavailableViewRefresh, ViewWarning
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import design_notes
-from pinboard.application.project_export import ProjectExportV10
+from pinboard.application.project_export import ProjectExportV11
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import tool_names
@@ -112,11 +112,15 @@ class DesignNoteTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         native = self.enterContext(native_tools())
         job_request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+        first_page = fixture.store.read_overview_page(0, 1)
         before = self.review_result(fixture, job_request)
         self.assertEqual("ready", before["status"], before)
         original_reference = self.json_object(before["prompt_reference"])
         original_path = fixture.work / str(original_reference["selector"])
         original = original_path.read_bytes()
+        after_commission = fixture.store.read_overview_page(0, 1)
+        self.assertNotEqual(first_page.revision, after_commission.revision)
+        self.assertEqual(first_page.queue_revision, after_commission.queue_revision)
 
         published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
         metadata = self.json_object(published["metadata"])
@@ -128,6 +132,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             later = self.review_result(fixture, job_request)
             self.assertEqual("ready", later["status"], later)
             self.assertEqual(original, original_path.read_bytes())
+            self.assertEqual(first_page.queue_revision, fixture.store.read_overview_page(0, 1).queue_revision)
             prompt_reference = self.json_object(later["prompt_reference"])
             prompt = (fixture.work / str(prompt_reference["selector"])).read_bytes()
             self.assertEqual(sha256(prompt).hexdigest(), prompt_reference["sha256"])
@@ -358,7 +363,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        portable = msgspec.json.decode(exported, type=ProjectExportV10)
+        portable = msgspec.json.decode(exported, type=ProjectExportV11)
         self.assertEqual(fresh_store.validated_snapshot().design_notes, portable.design_notes)
         contents = next(
             value for value in portable.artifact_contents if value.artifact_ref_id == reference.artifact_ref_id

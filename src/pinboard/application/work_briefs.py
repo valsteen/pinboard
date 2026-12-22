@@ -28,7 +28,7 @@ from pinboard.application.artifacts import (
     NewArtifact,
     WorkBriefIdentity,
 )
-from pinboard.application.brief_source_models import BriefSourceFailure, BriefSourcePlan, authority_selector
+from pinboard.application.brief_source_models import BriefSourceFailure, BriefSourcePlan, parse_authority_selector
 from pinboard.application.brief_sources import BriefSourceSelector
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.domain import work_models
@@ -539,7 +539,8 @@ def validate_reviewed_authority_digests(
     authorities: tuple[work_brief_models.ReviewedAuthority, ...],
 ) -> work_brief_models.ReviewedAuthorityValidationFailure | None:
     for authority in authorities:
-        selected = select_source(authority_selector(authority.selector), True)
+        selector = parse_authority_selector(authority.selector)
+        selected = selector if isinstance(selector, BriefSourceFailure) else select_source(selector, True)
         if isinstance(selected, BriefSourceFailure):
             return work_brief_models.ReviewedAuthoritySelectionFailure(
                 authority.authority_id,

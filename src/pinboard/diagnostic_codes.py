@@ -115,9 +115,25 @@ type IntegrationCandidateEvidenceInvalidCode = Annotated[
     CodeMeanings(((0, "The candidate evidence for the integration read failed validation for this operation."),)),
 ]
 
+type RootDiscoveryInvalidCode = Annotated[
+    Literal["ROOT_DISCOVERY_INVALID"],
+    CodeMeanings(((0, "The selected Git checkout or work-root path could not be resolved."),)),
+]
+
 type OverviewRejectedCode = Annotated[
     Literal["OVERVIEW_INVALID"],
     CodeMeanings(((0, "The board overview request failed validation for this operation."),)),
+]
+
+type QueryRejectedCode = Annotated[
+    Literal["QUERY_INVALID", "QUERY_CONTINUATION_INVALID", "QUERY_RESULT_TOO_LARGE"],
+    CodeMeanings(
+        (
+            (0, "The focused planning query or its roots failed validation."),
+            (1, "The query continuation no longer binds the selected filters, root, revision and sort key."),
+            (2, "A complete focused planning row cannot fit the host envelope."),
+        )
+    ),
 ]
 
 type ActionsInvalidCode = Annotated[

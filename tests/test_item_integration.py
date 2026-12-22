@@ -1337,7 +1337,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         git(fixture.project, "branch", "main", fixture.candidate_revision)
         integrated = self.presence(fixture, "main", "content-present")
 
-        def inspect(phase: str, effects: tuple[str, str, str]) -> JsonObject:
+        def inspect(cleanup_pending: bool, permissions: JsonObject) -> JsonObject:
             inspected = fixture.call_advertised_tool(
                 mcp_server.ATTEMPT_INSPECT_TOOL,
                 {
@@ -1346,13 +1346,8 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                     "reconciliation": {
                         "target_revision": integrated["target_revision"],
                         "relation": "candidate-integrated",
-                        "phase": phase,
-                        "effects": [
-                            {"effect": effect, "status": status}
-                            for effect, status in zip(
-                                ("source-checkout", "shared-work-root", "git-metadata"), effects, strict=True
-                            )
-                        ],
+                        "cleanup_pending": cleanup_pending,
+                        "permissions": permissions,
                     },
                 },
             )
@@ -1363,8 +1358,8 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             patch.object(root, "observe_reviewed_diff_at_target", side_effect=AssertionError("no content check")),
             patch.object(root, "resolve_target_commit", side_effect=AssertionError("no target resolution")),
         ):
-            cleanup = inspect("cleanup", ("allowed", "not-required", "allowed"))
-            terminal = inspect("terminal", ("not-required", "allowed", "not-required"))
+            cleanup = inspect(True, {"source-checkout": "allowed", "git-metadata": "allowed"})
+            terminal = inspect(False, {"shared-work-root": "allowed"})
             overview = fixture.call_advertised_tool(
                 mcp_server.OVERVIEW_TOOL, self.roots(fixture) | {"max_items": 25, "continuation": None}
             )

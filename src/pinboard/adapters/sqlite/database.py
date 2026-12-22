@@ -35,8 +35,8 @@ from pinboard.application.ports import StaleWriteCode
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 
 APPLICATION: Final = "pinboard"
-SCHEMA_VERSION: Final = 20
-SCHEMA_ID = "sqlite-v20"
+SCHEMA_VERSION: Final = 21
+SCHEMA_ID = "sqlite-v21"
 BUSY_TIMEOUT_MS = 2_000
 _PREDECESSOR_SCHEMA_DIRECTORY = Path(__file__).with_name("migration")
 
@@ -48,6 +48,18 @@ def decode_row[Record](row: sqlite3.Row, record_type: type[Record]) -> Record:
         return msgspec.convert(dict(row), type=record_type, strict=True)
     except msgspec.ValidationError as error:
         raise StorageError(StorageErrorCode.INVALID_STATE, f"Stored row is invalid: {error}") from error
+
+
+class _ProjectRevisions(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    revision: int
+    queue_revision: int
+
+
+def read_project_revisions(connection: sqlite3.Connection) -> _ProjectRevisions:
+    return decode_row(
+        connection.execute("SELECT revision, queue_revision FROM project_meta WHERE singleton = 1").fetchone(),
+        _ProjectRevisions,
+    )
 
 
 def select_by_ids(
@@ -416,8 +428,27 @@ def _verify_v19_schema(connection: sqlite3.Connection) -> None:
         raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v19 schema.")
 
 
+@cache
+def _build_v20_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.executescript(
+            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v20.sql").read_text(encoding="utf-8")
+        )
+        return _read_schema_signature(connection)
+
+
+def _verify_v20_schema(connection: sqlite3.Connection) -> None:
+    if (
+        _read_pinboard_schema_version(connection) != 20
+        or _read_schema_signature(connection) != _build_v20_schema_signature()
+    ):
+        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v20 schema.")
+
+
 def _verify_predecessor_schema(connection: sqlite3.Connection, version: int, database_file: str) -> None:  # noqa: C901, PLR0912 - exact supported predecessor schema versions
-    if version == 19:
+    if version == 20:
+        _verify_v20_schema(connection)
+    elif version == 19:
         _verify_v19_schema(connection)
     elif version == 18:
         _verify_v18_schema(connection)
@@ -622,8 +653,8 @@ def initialize_database(roots: DurableRoots, now: datetime) -> None:
                 connection.execute(
                     """
                     INSERT INTO project_meta (
-                        singleton, application, schema_version, revision, host_epoch, created_at, updated_at
-                    ) VALUES (1, ?, ?, 0, 1, ?, ?)
+                        singleton, application, schema_version, revision, queue_revision, host_epoch, created_at, updated_at
+                    ) VALUES (1, ?, ?, 0, 0, 1, ?, ?)
                     """,
                     (APPLICATION, SCHEMA_VERSION, timestamp, timestamp),
                 )

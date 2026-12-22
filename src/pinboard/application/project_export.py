@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Literal, assert_never
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -31,7 +31,14 @@ class ContentEncoding(Enum):
     BASE64 = "base64"
 
 
-class ProjectExportProjectV10(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProjectExportProjectV11(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    application: Literal["pinboard"]
+    schema_version: Literal[21]
+    created_at: str
+    updated_at: str
+
+
+class ProjectExportProjectV20(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     application: Literal["pinboard"]
     schema_version: Literal[20]
     created_at: str
@@ -291,14 +298,14 @@ class ProjectExportTransition(msgspec.Struct, frozen=True, forbid_unknown_fields
         released_receipt_compatibility.decode_released_action_kind(self.action_kind)
 
 
-class ProjectExportItemArtifactLinkV10(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProjectExportItemArtifactLinkV11(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: str
     artifact_ref_id: int
     role: work_models.ArtifactKind
     position: int
 
 
-class ProjectExportArtifactReferenceV10(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProjectExportArtifactReferenceV11(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: int
     logical_name: str
     revision: int
@@ -555,17 +562,18 @@ class _ProjectExport[
     off_roadmap_episodes: tuple[initiative_records.OffRoadmapEpisodeRecord, ...]
 
 
-class ProjectExportV10(
+class ProjectExportV11(
     _ProjectExport[
-        Literal["pinboard-project-export/v10"],
-        Literal["sqlite-v20"],
-        ProjectExportProjectV10,
-        ProjectExportItemArtifactLinkV10,
-        ProjectExportArtifactReferenceV10,
+        Literal["pinboard-project-export/v11"],
+        Literal["sqlite-v21"],
+        ProjectExportProjectV11,
+        ProjectExportItemArtifactLinkV11,
+        ProjectExportArtifactReferenceV11,
     ],
     frozen=True,
 ):
-    schema: Literal["pinboard-project-export/v10"]
+    schema: Literal["pinboard-project-export/v11"]
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     design_notes: tuple[note_models.DesignNoteLink, ...]
 
 
@@ -574,6 +582,7 @@ class ProjectExportState:
     """One batch of exported relations without local-only authority state."""
 
     lifecycle: stored_state.LifecycleRecords
+    queue_revision: int
     proposals: stored_state.ProposalRecords
     replacements: stored_state.ReplacementRecords
     artifact_references: tuple[stored_state.ArtifactReference, ...]
@@ -616,7 +625,7 @@ def merge_project_export_batches(  # noqa: PLR0915 - collect every relation from
     planned_replacements = list(replacements.planned_replacements)
     replacement_dispositions = list(replacements.dispositions)
     for batch in iterator:
-        if batch.lifecycle.project != lifecycle.project:
+        if batch.lifecycle.project != lifecycle.project or batch.queue_revision != first.queue_revision:
             raise ValueError("Project export batches do not share one project revision.")
         work_items.extend(batch.lifecycle.work_items)
         dependencies.extend(batch.lifecycle.dependencies)
@@ -654,6 +663,7 @@ def merge_project_export_batches(  # noqa: PLR0915 - collect every relation from
             brief_derivations=tuple(brief_derivations),
             brief_review_bindings=tuple(brief_review_bindings),
         ),
+        first.queue_revision,
         stored_state.ProposalRecords(tuple(proposal_values), tuple(evidence), tuple(freshness)),
         stored_state.ReplacementRecords(tuple(planned_replacements), tuple(replacement_dispositions)),
         tuple(artifact_references),
@@ -668,8 +678,8 @@ def project_artifact_reference(
     reference: stored_state.ArtifactReference,
     *,
     media_type: str,
-) -> ProjectExportArtifactReferenceV10:
-    return ProjectExportArtifactReferenceV10(
+) -> ProjectExportArtifactReferenceV11:
+    return ProjectExportArtifactReferenceV11(
         int(reference.artifact_ref_id),
         reference.key,
         reference.revision,
@@ -708,7 +718,7 @@ def _project_proposal_relation(value: stored_state.StoredProposal) -> ProjectExp
             assert_never(unreachable)
 
 
-def _project_item_artifact_links(state: ProjectExportState) -> tuple[ProjectExportItemArtifactLinkV10, ...]:
+def _project_item_artifact_links(state: ProjectExportState) -> tuple[ProjectExportItemArtifactLinkV11, ...]:
     attempts = {str(value.attempt_id): value for value in state.lifecycle.attempts}
     item_ids = {str(value.item_id) for value in state.lifecycle.work_items}
     references = {value.artifact_ref_id: value for value in state.artifact_references}
@@ -726,11 +736,11 @@ def _project_item_artifact_links(state: ProjectExportState) -> tuple[ProjectExpo
             links.append((item_id, int(transition.artifact_ref_id), references[transition.artifact_ref_id].kind))
 
     positions: dict[tuple[str, work_models.ArtifactKind], int] = {}
-    unique: list[ProjectExportItemArtifactLinkV10] = []
+    unique: list[ProjectExportItemArtifactLinkV11] = []
     for item_id, artifact_ref_id, role in dict.fromkeys(links):
         key = item_id, role
         position = positions.get(key, 0)
-        unique.append(ProjectExportItemArtifactLinkV10(item_id, artifact_ref_id, role, position))
+        unique.append(ProjectExportItemArtifactLinkV11(item_id, artifact_ref_id, role, position))
         positions[key] = position + 1
     return tuple(unique)
 
@@ -768,11 +778,11 @@ def _project_amendment(value: stored_state.StoredAttemptAmendment) -> ProjectExp
 
 def project_export_from_state(
     state: ProjectExportState,
-    artifact_references: tuple[ProjectExportArtifactReferenceV10, ...],
+    artifact_references: tuple[ProjectExportArtifactReferenceV11, ...],
     artifact_contents: tuple[ProjectExportArtifactContent, ...],
     checkpoint_packages: tuple[ProjectExportCheckpointPackageV3, ...],
     completion_packages: tuple[ProjectExportCompletionReviewPackage, ...],
-) -> ProjectExportV10:
+) -> ProjectExportV11:
     """Project one already-loaded export selection without outer effects."""
 
     pending_proposals = tuple(value for value in state.proposals.proposals if value.disposition is None)
@@ -789,13 +799,13 @@ def project_export_from_state(
     proposal_freshness = {
         proposal_id: tuple(assumptions) for proposal_id, assumptions in proposal_freshness_groups.items()
     }
-    return ProjectExportV10(
-        "pinboard-project-export/v10",
-        "sqlite-v20",
+    return ProjectExportV11(
+        "pinboard-project-export/v11",
+        "sqlite-v21",
         state.lifecycle.project.revision,
-        ProjectExportProjectV10(
+        ProjectExportProjectV11(
             state.lifecycle.project.application,
-            20,
+            21,
             state.lifecycle.project.created_at.isoformat(),
             state.lifecycle.project.updated_at.isoformat(),
         ),
@@ -958,11 +968,12 @@ def project_export_from_state(
         completion_packages,
         tuple(initiative_records.initiative_record(value) for value in state.initiatives),
         tuple(initiative_records.off_roadmap_episode_record(value) for value in state.off_roadmap_episodes),
+        state.queue_revision,
         state.design_notes,
     )
 
 
-# The released v9 models stay here because the frozen manifest binds ProjectExport's module and class.
+# The frozen v9 and v10 manifests bind these model names and their component schemas.
 class ArtifactKind(Enum):
     REQUIREMENTS = "requirements"
     BRIEF = "brief"
@@ -1012,4 +1023,14 @@ class ProjectExport(
     schema: Literal["pinboard-project-export/v9"]
 
 
-CompatibilityProjectExportV9 = ProjectExport
+class ProjectExportV10(
+    _ProjectExport[
+        Literal["pinboard-project-export/v10"],
+        Literal["sqlite-v20"],
+        ProjectExportProjectV20,
+        ProjectExportItemArtifactLink,
+        ProjectExportArtifactReference,
+    ],
+    frozen=True,
+):
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]

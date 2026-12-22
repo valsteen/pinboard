@@ -1,6 +1,7 @@
 import hashlib
 from pathlib import Path
 
+import msgspec
 from msgspec.structs import replace
 
 from pinboard.application import work_brief_models
@@ -13,7 +14,7 @@ from pinboard.application.work_briefs import (
 )
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
-from tests.support import SQLITE_DIGEST, test_definition
+from tests.support import SQLITE_DIGEST, JsonObject, test_definition
 
 CHECKPOINT_ID = "typed-json-cutover"
 
@@ -184,6 +185,20 @@ def work_c_brief() -> work_brief_models.WorkBrief:
             ),
         ),
     )
+
+
+def set_correction_contract_review(review: JsonObject, contract_bytes: bytes) -> None:
+    contract: JsonObject = msgspec.json.decode(contract_bytes)
+    review["reviewer_task_id"] = contract.pop("reviewer_task_id")
+    del contract["schema"]
+    review["contract_review"] = contract
+
+
+def correction_dispatch_review(review: work_brief_models.CorrectionSourceReview) -> JsonObject:
+    raw: JsonObject = msgspec.json.decode(msgspec.json.encode(review))
+    raw["schema"] = "pinboard-dispatch-correction-source-review/v1"
+    set_correction_contract_review(raw, msgspec.json.encode(review.contract_review))
+    return raw
 
 
 def ready_review(

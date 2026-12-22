@@ -265,8 +265,11 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
             def accepted(
                 operation: str, payload_name: str, payload: object, revision: int, actor: str = "project-owner"
             ) -> contracts.PrReviewSuccess:
+                before = store.read_overview_page(0, 1).queue_revision
                 result = action(operation, payload_name, payload, revision, actor)
                 self.assertEqual("committed", result["status"])
+                fresh = SQLiteWorkStore(roots.database_path)
+                self.assertEqual(before + int(operation == "close"), fresh.read_overview_page(0, 1).queue_revision)
                 return msgspec.convert(result, type=contracts.PrReviewSuccess, strict=True)
 
             brief = pr_reviews.ReviewBrief(

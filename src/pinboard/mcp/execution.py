@@ -261,9 +261,13 @@ def settings_recovery(  # noqa: C901, PLR0912, PLR0915 - one boundary distinguis
     if isinstance(cause, git_config.ReadFailed | git_config.WriteUnconfirmed):
         command = f"git config --file {shlex.quote(str(error.path))} --null --list"
         match cause.cause:
-            case git_config.WorkingDirectoryUnavailable():
+            case git_config.WorkingDirectoryUnavailable(directory=None):
                 resource = "MCP service working directory"
                 repair = "Restart or reconnect the Pinboard MCP service from an existing plugin directory, then retry the same request."
+                retry = "retry-same-input"
+            case git_config.WorkingDirectoryUnavailable(directory=directory):
+                resource = str(directory)
+                repair = f"Restore access to the selected settings directory {directory}, then retry the same request."
                 retry = "retry-same-input"
             case git_config.LaunchFailed():
                 resource = "Git executable"

@@ -14,7 +14,7 @@ from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifact_ownership
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
-from pinboard.adapters.sqlite.database import initialize_database
+from pinboard.adapters.sqlite.database import SCHEMA_VERSION, initialize_database
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -29,7 +29,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV10
+from pinboard.application.project_export import ProjectExportV11
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
@@ -86,7 +86,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                         continue
                     self.assertEqual(0, code, preview)
                     self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-                    for _step in range(11):
+                    for _step in range(SCHEMA_VERSION - 9):
                         next_step = self.run_json_cli(*fixture.common, "migrate-schema")
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(next_step["plan_id"]))
                     after = SQLiteWorkStore(path).validated_snapshot()
@@ -121,7 +121,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         contents = {value.artifact_ref_id: artifacts.read(value) for value in before.artifact_references}
         path = fixture.work / "state.sqlite3"
         StorageMigrationTests().downgrade_v8(path)
-        for _step in range(12):
+        for _step in range(SCHEMA_VERSION - 8):
             step = schema_procedure.preview_schema(path)
             assert isinstance(step, schema_procedure.PlannedSchema), step
             self.assertIsInstance(schema_procedure.apply_schema(path, step.plan_id), schema_procedure.AppliedSchema)
@@ -600,7 +600,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV10)
+        portable = msgspec.json.decode(exported, type=ProjectExportV11)
         self.assertEqual(1, len(portable.checkpoint_packages))
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
@@ -872,7 +872,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                     exported = self.run_cli(*common, "export", "--json")
                 self.assertEqual((0, 0), (valid[0], exported[0]), (valid, exported[1][:500], exported[2]))
                 self.assertTrue(json.loads(valid[1])["valid"])
-                package = msgspec.json.decode(exported[1], type=ProjectExportV10)
+                package = msgspec.json.decode(exported[1], type=ProjectExportV11)
                 self.assertEqual(originals, [row.content.encode() for row in package.artifact_contents])
                 self.assertEqual(originals, [(roots.work_root / ref.selector).read_bytes() for ref in references])
 

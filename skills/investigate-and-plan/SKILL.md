@@ -33,6 +33,6 @@ Load these references only when the active pass needs them:
 - [references/evidence-and-tracing.md](references/evidence-and-tracing.md) — check what mocks, fixtures, and narrow tests actually prove; trace one supported value end-to-end; simulate a sibling change; preserve independent decision gates.
 - [references/structural-consolidation.md](references/structural-consolidation.md) — audit semantic ownership candidates, synonymous representations, closed vocabularies, exhaustive dispatch, structural residue, and explicit test seams.
 - [references/backlog-and-handover.md](references/backlog-and-handover.md) — produce tracker-agnostic active-session handovers and architecture-rich follow-up tickets or prompts (works for Jira, Linear, GitHub Issues, or standalone prompts without Pinboard).
-- [references/pinboard-routing.md](references/pinboard-routing.md) — inspect or route work against a live Pinboard board.
+- [references/pinboard-routing.md](references/pinboard-routing.md) — apply the whole-item dependency check before recommending Pinboard work, including plans without live routing. Inspect the live board only when the task calls for it.
 
 Optional sibling skills (`$maintaining-agent-guidance`, `$repository-readiness`, `$slop-cleanup`, `$technical-writing`, `$pinboard`) deepen specialized work when installed. Every optional link carries a one-line inline fallback so this skill works standalone if copied without sibling skills or Pinboard.

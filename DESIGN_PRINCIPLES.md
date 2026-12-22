@@ -36,11 +36,9 @@ MCP decodes strict request records and correlates typed results before applicati
 
 Treat logs and diagnostics as agent-facing interfaces when designing or changing an operation. Use stable event codes, a correlation identifier across participating processes, before and after identities, effect and retry disposition, and a short human message. Keep the code catalog at one owner; guidance refers to those codes rather than depending on message wording.
 
-During feature implementation and review, assess each supported caller-visible outcome on the changed path as a fresh agent would, from the context available to its caller. Include success, expected refusal, malformed input, warnings, interruption and uncertain effects where they exist. Establish what happened to the named subject, which values came from the caller or a prior result, whether anything committed, and whether the outcome ends the request or needs another step; for a representative native success and expected rejection, also identify the entry preconditions, the retry or authority limit, and one supported next action or exact current-action lookup. A continuation names a supported action or exact discovery read whose arguments the caller can obtain; unavailable capability or authority requires a precise permission request or human diagnosis. When adding an agent-facing expected failure, make its installed result name the failed resource or condition, truthful effect and retry disposition, and one safe executable next step, exact permission request, or plain human diagnosis. Put that follow-up at the earliest boundary that has the facts. Preserve effect and retry limits, especially after possible committed work, and never suggest replay after a possible committed effect.
+When adding an agent-facing expected failure, make its installed result name the failed resource or condition, truthful effect and retry disposition, and one safe executable next step, exact permission request, or plain human diagnosis. Put that follow-up at the earliest boundary that has the facts, and never suggest replay after a possible committed effect.
 
-Confirm these claims from the advertised result and a focused behavior check. Trace the outcome from its decision or effect owner through the installed presentation. Verify that causes, resource identities, repair instructions and argument provenance survive that projection; a useful inner record alone does not prove a useful response. For native tools, exercise the advertised operation through the real SDK client and its output-schema validation, including an affected preflight as well as the target callback. When a schema change retains supported predecessors, include an exact predecessor that ordinary operations must refuse, and verify the caller receives its schema identities, truthful effects and supported explicit recovery or diagnosis without automatic migration. For new or changed follow-ups, construct and check the advertised next call using only original caller context, advertised results and public contracts. Fixture setup may use internal helpers; consumer request construction must not use them to manufacture otherwise unavailable inputs. Use a fresh-agent scenario only when this deterministic evidence leaves a real route ambiguity.
-
-This review stays within accepted scope. It does not authorize new recovery behavior, a repository-wide audit, or a command-wide rewrite to close one gap.
+Verify that causes, resource identities, repair instructions and argument provenance survive projection through the installed presentation. For native tools, exercise the advertised operation through the real SDK client and its output-schema validation, including an affected preflight as well as the target callback. When a schema change retains supported predecessors, verify that ordinary operations refuse an exact predecessor with its schema identities, truthful effects and explicit recovery without automatic migration. This stays within accepted scope and does not authorize new recovery behavior or repository-wide audits.
 
 Provide one diagnostic read that explains selected mode and configuration, versions, unfinished procedures, and recent events. Keep full validation distinct from ordinary reads. Recovery uses ordinary, previewable operations rather than hand-editing storage. Explain which state Pinboard owns and can recover, and which adjacent state it can only warn about or require the human to address first.
 
@@ -155,9 +153,9 @@ Generics and protocols are useful when they preserve exact types across a real r
 
 Exhaustiveness belongs at an owner that must distinguish a real closed family or convert an independently required wire, storage, or presentation shape. It is not a quota for every layer traversed by that family. After one owner has selected a concrete alternative, pass that typed value directly until another owner has a different decision or representation to own.
 
-Treat all consumers of a shared persisted or protocol invariant as one closed family. An unchanged sibling needs a stated domain distinction or an approved limitation row to justify different behavior. When changing the invariant, test a matrix of the same accepted and rejected values through every consumer, including rechecks. When an upstream verifier can prove a condition, have it issue a witness carrying the checked facts. Callers must never choose a verified or unverified flag themselves.
+When changing a shared persisted or protocol invariant, test the same valid and stale values at the changed invariant owner and any sibling consumer whose behavior depends on the changed representation. An unchanged sibling needs a stated domain distinction or an approved limitation row to justify different behavior. Keep this distinct from the state-partitioned producer-to-wire-to-schema matrix rule in [Make impossible states unrepresentable](#make-impossible-states-unrepresentable). When an upstream verifier can prove a condition, have it issue a witness carrying the checked facts; callers must never choose a verified or unverified flag themselves.
 
-To measure change amplification, and whenever a command or variant family crosses several production owners, trace one representative supported value from its supported entry point to its effect, then simulate adding one sibling or changing one setting. Record every place a developer must discover and every place they must edit, and record repeated decisions and independently required conversions separately from imports and source size. A site earns retention when it adds validation, policy, protocol conversion, presentation, or an effect; a route enum, conversion table, wrapper variant, or exhaustive branch that only restates an already selected fact is duplicate ownership. Remove a repeat only when one owner already carries its meaning; the cheapest falsifier is a concrete consumer or boundary that still needs the distinction.
+Keep an exhaustive or conversion site when it adds validation, policy, protocol conversion, presentation, or an effect; a route enum, conversion table, wrapper variant, or exhaustive branch that only restates an already selected fact is duplicate ownership. Remove a repeat only when one owner already carries its meaning; the cheapest falsifier is a concrete consumer or boundary that still needs the distinction.
 
 Use that result to collapse same-meaning remaps and improve names and direct call paths, and stop at the [fixed point](#collapse-to-a-fixed-point). The target is a navigable closed design: each necessary distinction is explicit once per owner, and a developer can predict the next owner without reconstructing a parallel routing system.
 
@@ -214,7 +212,7 @@ Use named arguments and role-specific names when same-shaped values cross a mean
 
 Review guide and code in both directions. Change whichever tells the less accurate story until vocabulary, order, effects, and exits agree. A fresh reader should be able to trace one real path from the overview; if not, repair the earliest misleading owner: code first, current-story documentation second, recurring contributor guidance last.
 
-Ordinary delivery uses one representative path. Repository Readiness offers the stronger repository-wide lens only when explicitly selected: enumerate every supported runtime, agent, documentation, tooling, packaging, CI, and test-evidence surface; derive each distinct narrative shape; reconcile code and documentation; give each shape a plain-language trace and the sibling simulation in [Make exhaustive sites earn their place](#make-exhaustive-sites-earn-their-place); close its eight semantic receipt categories; then repeat the inventory once. A repository-wide claim requires that fresh pass to find no new candidate.
+Ordinary delivery uses one representative path. Repository Readiness offers the stronger repository-wide lens only when explicitly selected: enumerate every supported runtime, agent, documentation, tooling, packaging, CI, and test-evidence surface; derive each distinct narrative shape; reconcile code and documentation; give each shape a plain-language trace; close its eight semantic receipt categories; then repeat the inventory once. A repository-wide claim requires that fresh pass to find no new candidate.
 
 Story ambiguity does not authorize behavior change. Check accepted requirements, observable tests, and consumers; when intent remains unresolved, name the product question and prefer behavior-preserving structure or vocabulary. Stop ordinary work when the representative path is coherent, matching siblings use the same grammar, and another refactor would only restate a distinction or add ceremony. Use the complete-surface fixed point only for an explicitly selected repository-wide pass.
 
@@ -237,29 +235,15 @@ Use a reversible pilot before applying a new decomposition broadly:
 1. Identify the decision surface and one repetitive family around it.
 2. State the proposed function and module contract, including hidden effects it forbids.
 3. Move the smallest representative family and preserve observable behavior.
-4. Measure the result on the [independent axes](#evaluate-the-result-on-independent-axes).
-5. Stop if the extraction duplicates legality, adds dynamic indirection, or makes the effect contract harder to see.
-6. If it succeeds, apply the same ownership rule to every matching family.
-7. Recompute producers, consumers, imports, callers, dead variants, tests, and documentation after each collapse.
-8. Recount every affected closed family. Treat a one-member vocabulary or variant hierarchy as a cleanup candidate: replace it with the concrete value or result it now represents unless an independently owned external or persisted contract requires that exact singleton shape.
-9. Repeat until a fresh pass finds no matching residue.
+4. Stop if the extraction duplicates legality, adds dynamic indirection, or makes the effect contract harder to see.
+5. If it succeeds, apply the same ownership rule to every matching family.
+6. Recompute producers, consumers, imports, callers, dead variants, tests, and documentation after each collapse.
+7. Recount every affected closed family. Treat a one-member vocabulary or variant hierarchy as a cleanup candidate: replace it with the concrete value or result it now represents unless an independently owned external or persisted contract requires that exact singleton shape.
+8. Repeat until a fresh pass finds no matching residue.
 
 Stop when another fold would erase a product distinction, scatter one exhaustive decision, create a generic dumping ground, or add more conversion machinery than the invalid states, repeated decisions, or repeated ownership it removes.
 
 Duplication matches prompt an ownership review, not automatic consolidation. Share repeated behavior only when a reversible pilot gives a real decision, invariant or conversion one clearer owner. Do not move code across an ownership or layer boundary merely to lower the count, and do not abstract independent tests, required boundary shapes, or exhaustive closed-family branches merely to silence the detector. Retain an exact independently reviewed occurrence when sharing would weaken a required boundary shape or couple independent decisions. Name the concrete owners, required distinction and falsifying evidence; recompute the matched occurrences and direct residue after the last fold. Byte certification preserves that reviewed occurrence identity, not the truth of the semantic judgment.
-
-### Evaluate the result on independent axes
-
-Do not use one metric as a proxy for architecture quality. File size, total lines, function length, imports, and duplication counts are separate signals, not objectives; a reduction helps only when it concentrates real alternatives or removes repetition without hiding control flow. Never trade clear layer ownership for a smaller function or a lower count. Report at least:
-
-- where the core decisions are and how many places own them;
-- which expected outcomes are explicit result paths;
-- which boundary conversions remain and where they live;
-- production dependency direction and import fan-out;
-- source lines by thematic owner and in total;
-- observable behavior, concurrency, rollback, and fresh-reload evidence.
-
-A successful change may reduce the orchestration file while increasing explicit result propagation. That trade is acceptable only when the new lines make control flow or ownership clearer and no smaller plain-Python expression preserves the same guarantees.
 
 ## Decisions and evidence
 
@@ -299,7 +283,7 @@ Machinery is supported only when it traces to a current product root and a real 
 
 Give one durable concept one canonical owner and name. Preserve different complete names for genuinely different product roles, including source and target, affected and replacement, supplied and resolved, observed and locked, current and historical, or input and accepted output. When an independently required wire, storage, presentation, or compatibility shape uses another spelling, keep one named exhaustive conversion at that boundary rather than spreading the duplicate vocabulary through the domain.
 
-Trace a candidate to its supported root, actual producer and consumer, retained data or protocol responsibility, accepted authority, and cheapest falsifying observation. Keep relational roles and nominal identities distinct when their consumers need them. Remove repeated enforcement only when an earlier owner guarantees the same fact; checks combining independent sources or current state have a separate responsibility. Measure change amplification with the sibling simulation in [Make exhaustive sites earn their place](#make-exhaustive-sites-earn-their-place). Investigate and Plan's [structural consolidation and semantic ownership](skills/investigate-and-plan/references/structural-consolidation.md) and [evidence and tracing](skills/investigate-and-plan/references/evidence-and-tracing.md) own the shared audit and tracing lenses, while Slop Cleanup's [reachability inventory](skills/slop-cleanup/references/reachability-inventory.md) owns the applied cleanup inventory.
+Trace a candidate to its supported root, actual producer and consumer, retained data or protocol responsibility, accepted authority, and cheapest falsifying observation. Keep relational roles and nominal identities distinct when their consumers need them. Remove repeated enforcement only when an earlier owner guarantees the same fact; checks combining independent sources or current state have a separate responsibility. Investigate and Plan's [structural consolidation and semantic ownership](skills/investigate-and-plan/references/structural-consolidation.md) and [evidence and tracing](skills/investigate-and-plan/references/evidence-and-tracing.md) own the shared audit and tracing lenses, while Slop Cleanup's [reachability inventory](skills/slop-cleanup/references/reachability-inventory.md) owns the applied cleanup inventory.
 
 A retained exception names its present responsibility and falsifiable reopening condition. An independently required translation, supported retained data, independently changing external consumer or protocol, or accepted product or assurance obligation with a current consequence can justify it. Historical intent, possible future use, analyzer limits and test-only reachability cannot. Keep consequential unresolved decisions open; finish an audit only after its fresh declared-root inventory has no new in-scope selectors and every candidate has a supported disposition.
 
@@ -314,20 +298,12 @@ Treat a limitation as an implemented constraint or operating assumption with a p
 
 A limitation is material when its consequence meaningfully changes supported scale, resource growth, correctness, durability, compatibility, deployment, platform support, trust, or the cost of removing a foundational constraint later. Use concrete evidence and the supported product boundary; do not invent numerical thresholds or adversarial scenarios.
 
+For trusted-local filesystem work, distinguish an ordinary caller or environment error from a hand-corrupted filesystem entry or a compound failure involving an unrelated path. A fixture can use a supported path name and still model an unsupported condition. When the OS, Git, or SQLite rejects that unsupported condition without mutating state, dismiss it outright rather than logging it as an observation or adding guards. A real incident on a supported path is the basis for reconsidering per-tool prechecks, degraded fallbacks, or synthetic symlink matrices. Ordinary errors such as a wrong or uninitialized root, a missing selected file, or a deleted working directory still need their supported handling and tests. Evaluate broken links at the shared adapter that owns the selected path.
+
 Before choosing a local remedy, trace the proposed change to the foundation that creates the pressure. A patch that preserves, masks, or deepens an unacknowledged material limitation still requires the architecture decision even if its own diff is small; fixing one symptom does not settle the foundation that produces it. A genuinely bounded local correction that leaves the foundation and its consequences unchanged proceeds without a checkpoint.
 
 A guard against a scenario outside the supported boundary widens the product obligation. Bring it to the human for the same architecture decision as acknowledging a material limitation before adding the guard.
 
-When a proposed change would introduce, widen, preserve, mask, or deepen an unacknowledged material limitation, the task that owns the outcome pauses before implementation and presents the decision in this order:
-
-**Architecture checkpoint**
-
-1. State the concrete current and proposed behavior, affected supported paths, operational or maintenance consequences, and observable reopening condition.
-2. Distinguish what the decision enables from what remains outside accepted scope.
-3. Give a recommendation and its evidence.
-
-**Practical consequence: state plainly what accepting this exact limitation means for the product and future work.**
-
-Ask a familiar approval question about that exact decision, such as “Do you want me to proceed with this limitation?” An ordinary explicit answer is sufficient; never require the human to repeat a legalistic acknowledgement phrase. Silence or generic authority for the surrounding task is not acceptance. Approval covers only the stated limitation and does not authorize adjacent features, hardening, or cleanup.
+When a proposed change would introduce, widen, preserve, mask, or deepen an unacknowledged material limitation, pause before implementation and obtain explicit human approval. State the concrete behavior change, affected supported paths, practical consequence, reopening condition, what remains outside scope, and your recommendation. Silence or generic authority for the surrounding task is not acceptance, and approval covers only that stated limitation.
 
 Once accepted, record the limitation as current truth in `ARCHITECTURE.md` in the same candidate that implements or preserves it, including its consequence and reopening condition. Keep the reusable method here and automatic routing in `AGENTS.md`; do not duplicate the limitations inventory or full procedure in those layers. Reopen an accepted limitation only when its recorded consequence or trigger changes materially.

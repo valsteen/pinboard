@@ -54,13 +54,13 @@ def _read_and_encode_artifacts(
     artifacts: ArtifactRepository,
 ) -> (
     tuple[
-        tuple[project_export.ProjectExportArtifactReferenceV10, ...],
+        tuple[project_export.ProjectExportArtifactReferenceV11, ...],
         tuple[project_export.ProjectExportArtifactContent, ...],
         Mapping[ArtifactRefId, bytes],
     ]
     | ExportMediaFailure
 ):
-    projected_references: list[project_export.ProjectExportArtifactReferenceV10] = []
+    projected_references: list[project_export.ProjectExportArtifactReferenceV11] = []
     encoded_contents: list[project_export.ProjectExportArtifactContent] = []
     verified_artifacts: dict[ArtifactRefId, bytes] = {}
     for reference in state.artifact_references:

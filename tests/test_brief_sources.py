@@ -34,9 +34,11 @@ from pinboard.application.brief_sources import (
     select_brief_source_bytes,
 )
 from pinboard.mcp import execution as mcp_execution
-from pinboard.mcp import server
+from pinboard.mcp import read_operations, server
 from tests.native_support import call_native_tool, native_tools
 from tests.support import JsonObject, JsonValue
+
+DELIVERY = brief_sources.BriefSourceDelivery(32_000, read_operations._measure_brief_source_batch)
 
 
 def expect_brief_source_success[T](result: BriefSourceResult[T]) -> T:
@@ -99,10 +101,18 @@ class BriefSourcesTest(unittest.TestCase):
                 select_source,
                 self.manifest(BriefSourceRequest("authority", "authority.md", ("contract",))),
                 500,
+                delivery=DELIVERY,
             )
         )
 
-        rendered = expect_brief_source_success(render_brief_source_batch(select_source, plan, 0))
+        rendered = expect_brief_source_success(
+            render_brief_source_batch(
+                select_source,
+                plan,
+                0,
+                delivery=DELIVERY,
+            )
+        )
 
         self.assertEqual(2, len(selections))
         self.assertTrue(selections[0][1])
@@ -149,13 +159,21 @@ class BriefSourcesTest(unittest.TestCase):
                         BriefSourceRequest("acceptance", "acceptance.txt", ("acceptance",)),
                     ),
                     max_batch_bytes=400,
+                    delivery=DELIVERY,
                 )
             )
 
             rendered_batches = tuple(
                 (
                     batch,
-                    expect_brief_source_success(render_brief_source_batch(source_selector(project), plan, batch.index)),
+                    expect_brief_source_success(
+                        render_brief_source_batch(
+                            source_selector(project),
+                            plan,
+                            batch.index,
+                            delivery=DELIVERY,
+                        )
+                    ),
                 )
                 for batch in plan.batches
             )
@@ -306,7 +324,7 @@ class BriefSourcesTest(unittest.TestCase):
                                 },
                             )
                             self.assertEqual(BriefSourceErrorCode.LINE_TOO_LARGE.value, oversized["code"])
-                            self.assertIn("501 presented bytes; limit is 500", str(oversized["message"]))
+                            self.assertIn("501 payload bytes; max_batch_bytes is 500", str(oversized["message"]))
                             changed = await call(
                                 client,
                                 server.BRIEF_SOURCES_TOOL,
@@ -336,7 +354,13 @@ class BriefSourcesTest(unittest.TestCase):
                 BriefSourceRequest("section", "source.md#Contract", ("acceptance",)),
             )
             expect_brief_source_failure(
-                plan_brief_sources(None, source_selector(project), overlapping, max_batch_bytes=500),
+                plan_brief_sources(
+                    None,
+                    source_selector(project),
+                    overlapping,
+                    max_batch_bytes=500,
+                    delivery=DELIVERY,
+                ),
                 BriefSourceErrorCode.SELECTOR_OVERLAP,
             )
 
@@ -347,6 +371,7 @@ class BriefSourcesTest(unittest.TestCase):
                     source_selector(project),
                     self.manifest(BriefSourceRequest("binary", "binary.dat", ("contract",))),
                     max_batch_bytes=500,
+                    delivery=DELIVERY,
                 ),
                 BriefSourceErrorCode.SOURCE_NOT_UTF8,
             )
@@ -357,6 +382,7 @@ class BriefSourcesTest(unittest.TestCase):
                     source_selector(project),
                     self.manifest(BriefSourceRequest("source", "source.md", ("contract",))),
                     max_batch_bytes=8,
+                    delivery=DELIVERY,
                 ),
                 BriefSourceErrorCode.LINE_TOO_LARGE,
             )
@@ -367,16 +393,84 @@ class BriefSourcesTest(unittest.TestCase):
                     source_selector(project),
                     self.manifest(BriefSourceRequest("source", "source.md", ("contract",))),
                     max_batch_bytes=500,
+                    delivery=DELIVERY,
                 )
             )
             expect_brief_source_failure(
-                render_brief_source_batch(source_selector(project), plan, 1), BriefSourceErrorCode.BATCH_NOT_FOUND
+                render_brief_source_batch(
+                    source_selector(project),
+                    plan,
+                    1,
+                    delivery=DELIVERY,
+                ),
+                BriefSourceErrorCode.BATCH_NOT_FOUND,
             )
 
             (project / "source.md").write_text("# Source\n\nChanged.\n", encoding="utf-8")
             expect_brief_source_failure(
-                render_brief_source_batch(source_selector(project), plan, 0), BriefSourceErrorCode.SOURCE_CHANGED
+                render_brief_source_batch(
+                    source_selector(project),
+                    plan,
+                    0,
+                    delivery=DELIVERY,
+                ),
+                BriefSourceErrorCode.SOURCE_CHANGED,
             )
+
+    def test_line_interval_uses_heading_coordinates_and_original_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            self.run_git(project, "init", "--quiet")
+            source = project / "source.md"
+            source.write_bytes("# A\r\nfirst\u2028# B\r\nfinal".encode())
+            request = BriefSourceRequest("selected", "/lines/3-4:source.md", ("contract",))
+            manifest = self.manifest_value(request)
+            plan = self.sources(project, "plan", manifest=manifest, max_batch_bytes="host-profile")
+            view = msgspec.convert(plan, type=BriefSourcePlanView, strict=True)
+            selected = view.sources[0]
+            raw = b"# B\r\nfinal"
+            self.assertEqual((3, 4), (selected.start_line, selected.end_line))
+            self.assertEqual(
+                (len(raw), hashlib.sha256(raw).hexdigest()), (selected.selected_byte_count, selected.selected_sha256)
+            )
+            self.assertFalse(selected.segments[-1].ends_with_newline)
+            emitted = self.sources(project, "emit", plan=plan, batch_index=0)
+            self.assertIn(raw.decode(), str(emitted["text"]))
+
+            for other in ("source.md", "source.md#B", "/lines/2-3:source.md"):
+                with self.subTest(other=other):
+                    result = self.sources(
+                        project,
+                        "plan",
+                        manifest=self.manifest_value(request, BriefSourceRequest("other", other, ("contract",))),
+                        max_batch_bytes="host-profile",
+                    )
+                    self.assertEqual("BRIEF_SOURCE_SELECTOR_OVERLAP", result["code"], result)
+            adjacent = self.sources(
+                project,
+                "plan",
+                manifest=self.manifest_value(request, BriefSourceRequest("above", "source.md#A", ("contract",))),
+                max_batch_bytes="host-profile",
+            )
+            self.assertIn("batches", adjacent)
+            for interval in ("0-3", "3-2", "4-5"):
+                with self.subTest(interval=interval):
+                    rejected_manifest: JsonObject = {
+                        "schema": "pinboard-brief-sources/v1",
+                        "sources": [
+                            {
+                                "authority_id": "invalid",
+                                "selector": f"/lines/{interval}:source.md",
+                                "families": ["contract"],
+                            }
+                        ],
+                    }
+                    result = self.sources(project, "plan", manifest=rejected_manifest, max_batch_bytes="host-profile")
+                    self.assertIn(interval, str(result["message"]))
+                    self.assertEqual("unchanged", result["effect"])
+            source.write_bytes("# A\r\nfirst\u2028# B\r\nother".encode())
+            changed = self.sources(project, "emit", plan=plan, batch_index=0)
+            self.assertEqual("BRIEF_SOURCE_CHANGED", changed["code"])
 
     def test_native_plans_and_emits_an_empty_selected_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -404,16 +498,21 @@ class BriefSourcesTest(unittest.TestCase):
             for index in range(16):
                 name = f"source-{index:02}.md"
                 size = 8_000 if index < 15 else 11_985
-                (project / name).write_bytes(b"x" * (size - 1) + b"\n")
+                full, last = divmod(size, 500)
+                (project / name).write_bytes((b"x" * 499 + b"\n") * full + b"x" * last)
                 requests.append(BriefSourceRequest(f"source-{index:02}", name, ("contract",)))
             manifest = self.manifest_value(*requests)
-            plan = self.sources(project, "plan", manifest=manifest, max_batch_bytes=24_000)
+            rejected = self.sources(project, "plan", manifest=manifest, max_batch_bytes=24_000)
+            self.assertEqual("BRIEF_SOURCE_PLAN_INVALID", rejected["code"])
             plan_path = project / "plan.json"
             receipt = self.sources(
                 project, "plan-to-file", manifest=manifest, max_batch_bytes=24_000, destination=str(plan_path)
             )
-            canonical = msgspec.json.format(msgspec.json.encode(plan, order="sorted"), indent=2) + b"\n"
-            self.assertEqual(canonical, plan_path.read_bytes())
+            saved_bytes = plan_path.read_bytes()
+            plan: JsonObject = msgspec.json.decode(saved_bytes)
+            valid = msgspec.json.decode(saved_bytes, type=BriefSourcePlanView, strict=True)
+            canonical = msgspec.json.format(msgspec.json.encode(valid, order="sorted"), indent=2) + b"\n"
+            self.assertEqual(canonical, saved_bytes)
             self.assertGreater(len(canonical), 512)
             self.assertLess(len(msgspec.json.encode(receipt)), 512)
             self.assertEqual("pinboard-brief-source-plan-output/v1", receipt["schema"])
@@ -536,6 +635,7 @@ class BriefSourcesTest(unittest.TestCase):
                         BriefSourceRequest("second", second.name, ("acceptance",)),
                     ),
                     max_batch_bytes=350,
+                    delivery=DELIVERY,
                 )
             )
             read_paths: list[Path] = []
@@ -546,7 +646,14 @@ class BriefSourcesTest(unittest.TestCase):
                 return original_read_bytes(path)
 
             with patch.object(Path, "read_bytes", autospec=True, side_effect=tracked_read_bytes):
-                rendered = expect_brief_source_success(render_brief_source_batch(source_selector(project), plan, 0))
+                rendered = expect_brief_source_success(
+                    render_brief_source_batch(
+                        source_selector(project),
+                        plan,
+                        0,
+                        delivery=DELIVERY,
+                    )
+                )
 
         self.assertIn(b"authority=first", rendered)
         self.assertNotIn(b"authority=second", rendered)

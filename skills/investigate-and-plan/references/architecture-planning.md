@@ -25,6 +25,8 @@ For a selected item's warmup, apply all four axes to the item's promised outcome
 
 ## Stage 2 — Clarify and reframe collaboratively
 
+Before recommending work planned for Pinboard, apply the [whole-item dependency check](pinboard-routing.md#plan-dependencies-before-recommending-work) to each proposed outcome in both directions. Use the stated outcomes for a planning-only discussion and name any missing fact that could change the order.
+
 Present observed facts with checkable locators, the structural root cause, the sibling footprint, and concrete options with their structural tradeoffs. Give each open human decision a recommendation grounded in ownership, invariants, composability, and reversibility. Pause for alignment before drafting execution handovers or tickets. For a known-item warmup, use [the one-item proposal](pinboard-routing.md#architecture-warmup-for-one-item) to include diagnosis, clarification and the draft saved handoff in one read-only proposal.
 
 Apply these checks during clarification:

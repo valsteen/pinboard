@@ -157,7 +157,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual((value,), exported.initiatives)
         code, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
-        package = msgspec.json.decode(output, type=project_export.ProjectExportV10)
+        package = msgspec.json.decode(output, type=project_export.ProjectExportV11)
         self.assertEqual((initiative_records.initiative_record(value),), package.initiatives)
         result = self.operation(fixture, "read", {"initiative_id": "workflow"})
         self.assertEqual("ok", result["status"], result)
@@ -167,9 +167,70 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual(value.assessments[0].judgment, self.read(fixture).assessments[0].judgment)
         self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
 
+    def test_overview_cursor_keeps_order_across_page_placement_changes(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        request: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "max_items": 2,
+            "continuation": None,
+        }
+        first = call_advertised_tool("pinboard_overview", request)
+        self.create(fixture)
+        fields: JsonObject = {
+            "initiative_id": "observations",
+            "title": "Collect workflow observations",
+            "goal": "Understand tool usage",
+            "rationale": "Link observations to work",
+            "success_signal": "The project has verified usage examples",
+            "project_references": ["docs/vision.md"],
+        }
+        created = self.mutate(fixture, "create", fields)
+        self.assertEqual("committed", created["status"], created)
+        for initiative in ("observations", "workflow"):
+            added = self.mutate(
+                fixture,
+                "member-add",
+                {
+                    "item_id": "work-c",
+                    "initiative_id": initiative,
+                    "expected_revision": 1,
+                },
+            )
+            self.assertEqual("committed", added["status"], added)
+        marked = self.operation(
+            fixture,
+            "mark-off-roadmap",
+            {
+                "item_id": "zz-proposal-a",
+                "expected_disposition_revision": 0,
+                "human": "Project owner",
+                "date": "2026-10-18",
+                "reason": "Discuss separately from the workflow",
+                "actor_task_id": "initiative-test",
+                "actor_host_id": "local",
+            },
+        )
+        self.assertEqual("committed", marked["status"], marked)
+        next_page = call_advertised_tool("pinboard_overview", request | {"continuation": first["continuation"]})
+        self.assertEqual(first["queue_revision"], next_page["queue_revision"])
+        self.assertNotEqual(first["revision"], next_page["revision"])
+        self.assertEqual(0, first["initiative_count"])
+        self.assertEqual(2, next_page["initiative_count"])
+        self.assertEqual(1, next_page["off_roadmap_count"])
+        rows = [self.json_object(value) for value in self.json_array(next_page["items"])]
+        self.assertEqual(["work-c", "zz-proposal-a"], [row["item_id"] for row in rows])
+        self.assertEqual({"kind": "initiative", "initiative_ids": ["observations", "workflow"]}, rows[0]["placement"])
+        self.assertEqual({"kind": "off-roadmap"}, rows[1]["placement"])
+        self.assertEqual(
+            {"kind": "unassigned"},
+            self.json_object(self.json_array(first["items"])[0])["placement"],
+        )
+
     def test_explicit_creation_intents_and_off_roadmap_lifecycle_reload_atomically(self) -> None:  # noqa: PLR0915 - one end-to-end disposition lifecycle
         fixture = self.checkpoint_fixture(local=True)
         self.create(fixture)
+        initial_queue = fixture.store.read_overview_page(0, 1).queue_revision
 
         assigned = proposal()
         assigned["proposal_id"] = "assigned-proposal"
@@ -190,6 +251,9 @@ class InitiativeTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", created["status"], created)
+        self.assertEqual(
+            initial_queue + 1, SQLiteWorkStore(fixture.work / "state.sqlite3").read_overview_page(0, 1).queue_revision
+        )
 
         off_roadmap = proposal()
         off_roadmap["proposal_id"] = "off-roadmap-proposal"
@@ -208,6 +272,9 @@ class InitiativeTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", created_off_roadmap["status"], created_off_roadmap)
+        self.assertEqual(
+            initial_queue + 2, SQLiteWorkStore(fixture.work / "state.sqlite3").read_overview_page(0, 1).queue_revision
+        )
 
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         workflow = reloaded.initiatives[0]
@@ -780,6 +847,98 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual((1, 1), (reloaded.totals.delivered, reloaded.totals.superseded))
         self.assertEqual(3, len(self.read(fixture).memberships))
         self.assertIsNotNone(self.read(fixture).memberships[0].removed)
+
+    def test_live_summary_projects_current_initiatives_and_live_placements(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.create(fixture)
+        empty = self.mutate(
+            fixture,
+            "create",
+            {
+                "initiative_id": "empty",
+                "title": "No live members",
+                "goal": "Preserve the goal",
+                "rationale": "Future planning",
+                "success_signal": "A later signal",
+                "project_references": [],
+            },
+        )
+        self.assertEqual("committed", empty["status"], empty)
+        for expected, operation, item in (
+            (1, "member-add", "work-c"),
+            (2, "member-remove", "work-c"),
+            (3, "member-add", "work-b"),
+            (4, "member-add", "intake-work"),
+        ):
+            changed = self.mutate(fixture, operation, {"expected_revision": expected, "item_id": item})
+            self.assertEqual("committed", changed["status"], changed)
+        removed = next(member.removed for member in self.read(fixture).memberships if member.item_id == "work-c")
+        assert removed is not None
+        off_roadmap = self.operation(
+            fixture,
+            "mark-off-roadmap",
+            {
+                "item_id": "work-c",
+                "expected_disposition_revision": removed.project_revision,
+                "human": "Owner",
+                "reason": "Independent work",
+                "date": "2026-10-16",
+                "actor_task_id": "initiative-test",
+                "actor_host_id": "local",
+            },
+        )
+        self.assertEqual("committed", off_roadmap["status"], off_roadmap)
+        with patch.object(initiative_storage, "read_roadmap", side_effect=AssertionError("read full history")):
+            live = self.operation(fixture, "live-summary", {})
+        summaries = [self.json_object(value) for value in self.json_array(live["initiatives"])]
+        self.assertEqual(1, self.read(fixture).revisions[-1].revision)
+        self.assertEqual(
+            [
+                {
+                    "initiative_id": "empty",
+                    "revision": 1,
+                    "title": "No live members",
+                    "goal": "Preserve the goal",
+                    "success_signal": "A later signal",
+                    "live_member_ids": [],
+                },
+                {
+                    "initiative_id": "workflow",
+                    "revision": 5,
+                    "title": "A reliable workflow",
+                    "goal": "Finish the observed workflow",
+                    "success_signal": "The owner observes a complete workflow",
+                    "live_member_ids": ["intake-work"],
+                },
+            ],
+            summaries,
+        )
+        self.assertEqual(["work-c"], live["off_roadmap"])
+        self.assertEqual(["work-a", "zz-proposal-a"], live["unassigned"])
+        full = self.operation(fixture, "roadmap", {})
+        workflow = self.json_object(self.json_array(full["initiatives"])[1])
+        self.assertEqual(3, len(self.json_array(workflow["memberships"])))
+        self.assertIn("work-b", [self.json_object(row)["item_id"] for row in self.json_array(full["items"])])
+        for placement, expected in (
+            ("initiative", ["intake-work"]),
+            ("unassigned", ["work-a", "zz-proposal-a"]),
+            ("off-roadmap", ["work-c"]),
+        ):
+            query = call_advertised_tool(
+                mcp_server.QUERY_TOOL,
+                {
+                    "request": {
+                        "project_root": str(fixture.project),
+                        "work_root": str(fixture.work),
+                        "placement": placement,
+                    }
+                },
+            )
+            self.assertEqual(expected, [self.json_object(row)["item_id"] for row in self.json_array(query["items"])])
+        rebound = self.mutate(
+            fixture, "member-add", {"expected_revision": summaries[1]["revision"], "item_id": "work-c"}
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
 
     def test_concurrent_stale_initiative_changes_reject_without_partial_effect(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

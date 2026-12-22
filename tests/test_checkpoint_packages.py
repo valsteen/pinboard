@@ -35,7 +35,7 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV10
+from pinboard.application.project_export import ProjectExportV11
 from pinboard.application.work_briefs import (
     canonical_checkpoint_review_package_bytes,
     canonical_completion_review_package_bytes,
@@ -466,7 +466,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         project_export = msgspec.json.decode(
             self.run_cli(*fixture.common, "export", "--json")[1],
-            type=ProjectExportV10,
+            type=ProjectExportV11,
             strict=True,
         )
         self.assertEqual(fixture.candidate_revision, project_export.checkpoint_packages[0].candidate)
@@ -1098,8 +1098,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
-        self.assertEqual("pinboard-project-export/v10", project_export.schema)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV11, strict=True)
+        self.assertEqual("pinboard-project-export/v11", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual(1, len(project_export.checkpoint_packages))
         exported = project_export.checkpoint_packages[0]
@@ -1150,7 +1150,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertTrue(validation["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                portable = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
+                portable = msgspec.json.decode(stdout, type=ProjectExportV11, strict=True)
                 self.assertEqual(checkpoint_id, portable.checkpoint_packages[0].checkpoint.id)
                 self.assertEqual((), portable.completion_packages)
                 self.assertEqual(
@@ -1411,7 +1411,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         export_result, export_stdout, export_stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, export_result, export_stderr)
-        portable = msgspec.json.decode(export_stdout, type=ProjectExportV10, strict=True)
+        portable = msgspec.json.decode(export_stdout, type=ProjectExportV11, strict=True)
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
             int(checkpoint_receipt.history_id), portable.completion_packages[0].checkpoint_coverage[0].history_id
@@ -1817,7 +1817,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV11, strict=True)
         self.assertEqual(fixture.brief.checkpoint.checkpoint_id, project_export.checkpoint_packages[0].checkpoint.id)
 
     def test_local_package_validates_without_a_ready_review(self) -> None:
@@ -1827,7 +1827,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV10, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV11, strict=True)
         self.assertEqual("local-package", project_export.checkpoint_packages[0].checkpoint.id)
 
 

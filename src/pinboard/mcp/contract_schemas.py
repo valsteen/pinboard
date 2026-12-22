@@ -11,13 +11,16 @@ from pinboard.application import action_models, dispatch_models
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN
 from pinboard.mcp.contracts import (
-    ActionsEnvelope,
+    ActionsRequest,
     BriefPublishRequest,
     DispatchRequest,
     ExecutorBusyResult,
     JsonSchemaValue,
+    OrderRequest,
+    PlaceOrderRequest,
     SchemaUnsupportedResult,
     SmallBriefPublishRequest,
+    SubjectActionsRequest,
     TracePreflightResult,
     TransitionRequest,
     _committed_transition_surfaces,
@@ -165,15 +168,8 @@ def dispatch_request_schema(request: type[DispatchRequest]) -> dict[str, JsonSch
     return deepcopy(_cached_dispatch_request_schema(request))
 
 
-def actions_request_schema() -> dict[str, JsonSchemaValue]:
-    """Return the exact role-discriminated action request schema."""
-
-    return schema_for(ActionsEnvelope)
-
-
-@cache
-def _cached_transition_request_schema() -> dict[str, JsonSchemaValue]:
-    schemas, definitions = msgspec.json.schema_components(get_args(TransitionRequest.__value__))
+def _wrapped_request_schema(*members: TypeForm[msgspec.Struct]) -> dict[str, JsonSchemaValue]:
+    schemas, definitions = msgspec.json.schema_components(members)
     return {
         "type": "object",
         "additionalProperties": False,
@@ -181,6 +177,26 @@ def _cached_transition_request_schema() -> dict[str, JsonSchemaValue]:
         "properties": {"request": {"oneOf": list[JsonSchemaValue](schemas)}},
         "$defs": definitions,
     }
+
+
+@cache
+def _cached_order_request_schema() -> dict[str, JsonSchemaValue]:
+    return _wrapped_request_schema(OrderRequest, PlaceOrderRequest)
+
+
+def order_request_schema() -> dict[str, JsonSchemaValue]:
+    """Advertise unchanged replacement input alongside strict placement input."""
+    return deepcopy(_cached_order_request_schema())
+
+
+def actions_request_schema() -> dict[str, JsonSchemaValue]:
+    """Advertise the existing all/exact request and the disjoint focused subject request."""
+    return _wrapped_request_schema(ActionsRequest, SubjectActionsRequest)
+
+
+@cache
+def _cached_transition_request_schema() -> dict[str, JsonSchemaValue]:
+    return _wrapped_request_schema(*get_args(TransitionRequest.__value__))
 
 
 def transition_request_schema() -> dict[str, JsonSchemaValue]:

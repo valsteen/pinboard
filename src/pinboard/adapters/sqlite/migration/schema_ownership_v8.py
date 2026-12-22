@@ -325,7 +325,7 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
             else:
                 database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, 16, 17, 18, 19, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, 17, 18, 19, 20, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

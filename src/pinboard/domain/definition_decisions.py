@@ -61,13 +61,17 @@ def validate_added_dependencies(
         message = (
             f"Started item '{work_item_id}' cannot add prerequisites: {', '.join(targets)}. "
             "Continue independent work and check the current owners of unfinished obligations. "
-            "Ask the human before assigning uncovered work to a whole-item follow-up."
+            "Ask the human before assigning uncovered work to a follow-up with whole-item prerequisites. "
+            "Do not recreate the wait in prose or a hold."
         )
     elif any(isinstance(value, work_models.CheckpointDependency) for value in added):
         code = DecisionFailureCode.ITEM_DEFINITION_INVALID
         message = (
             f"Item '{work_item_id}' can add only whole-item prerequisites: {', '.join(targets)}. "
-            "Inspect the current definition and use the exact producer item ID for each new prerequisite."
+            "If any part of the outcome needs unfinished producer work, use the whole producer's exact item ID "
+            "before the dependent starts. Keep independent work free to start. "
+            "Use checkpoints for progress within an item. Do not recreate the wait in prose or a hold. "
+            "If a separately deliverable split would unlock substantial parallel work, ask the human before changing scope."
         )
     else:
         return None

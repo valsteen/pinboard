@@ -88,7 +88,7 @@ from pinboard.domain.identifiers import (
     WorkItemId,
 )
 from pinboard.domain.ledger import LedgerSnapshot
-from pinboard.domain.ordering import OrderDecisionCode
+from pinboard.domain.ordering import OrderDecisionCode, ReplaceOrder
 from pinboard.mcp import common, contracts, execution, host_profiles, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
 
@@ -869,12 +869,18 @@ def _source_reader(
     return partial(select_base_brief_source, checkout, revision)
 
 
+def _measure_brief_source_batch(payload: brief_sources.BriefSourceBatchPayload) -> int:
+    content: dict[str, JsonValue] = {**payload}
+    return host_profiles.envelope_size(content, host_profiles.Representation.STRUCTURED_AND_TEXT)
+
+
 def _plan_sources(
     checkout: Path,
     request: contracts.BriefSourcesPlanRequest
     | contracts.BriefSourcesPlanToFileRequest
     | contracts.BriefSourcesRevisionRequest
     | contracts.BriefSourcesRevisionToFileRequest,
+    delivery: brief_sources.BriefSourceDelivery,
 ) -> brief_source_models.BriefSourceResult[brief_source_models.BriefSourcePlan]:
     match request:
         case contracts.BriefSourcesPlanRequest() | contracts.BriefSourcesPlanToFileRequest():
@@ -889,11 +895,29 @@ def _plan_sources(
     reader = _source_reader(checkout, revision)
     if isinstance(reader, brief_source_models.BriefSourceFailure):
         return reader
-    return brief_sources.plan_brief_sources(revision, reader, request.manifest, request.max_batch_bytes)
+    max_batch_bytes = host_profiles.effective_budget(request.max_batch_bytes, delivery.max_envelope_bytes)
+    return brief_sources.plan_brief_sources(revision, reader, request.manifest, max_batch_bytes, delivery)
+
+
+def _brief_source_batch_rejected(
+    batch: brief_source_models.BriefSourceFailure, revision: str | None
+) -> contracts.BriefSourcesRejected:
+    message = batch.message
+    if batch.code == brief_source_models.BriefSourceErrorCode.SOURCE_CHANGED:
+        operation = "plan" if revision is None else "plan-revision"
+        message += f" Re-plan the original selected manifest through pinboard_brief_sources operation {operation} with the same project_root/work_root and revision if applicable and restart at batch_index:0. If saving the plan, use pinboard_brief_source_plan_output operation {operation}-to-file with a fresh explicit destination and preserve the previous plan."
+    if batch.code == brief_source_models.BriefSourceErrorCode.PLAN_INVALID:
+        operation = "plan-to-file" if revision is None else "plan-revision-to-file"
+        message += (
+            f" Re-plan the same manifest with pinboard_brief_source_plan_output operation {operation}, "
+            "the same roots and revision if applicable, max_batch_bytes:'host-profile', and a fresh authorized "
+            "destination. Use emit-file with that plan_path and batch_index:0."
+        )
+    return _brief_sources_rejected(_source_error_code(batch.code), message)
 
 
 def _brief_sources(
-    raw: Mapping[str, JsonValue], token: execution.CancellationToken
+    raw: Mapping[str, JsonValue], token: execution.CancellationToken, profile: host_profiles.HostProfile
 ) -> execution.TypedOperationResult[contracts.BriefSourcesResult]:
     """Plan or emit checkout or Git sources without an output write."""
     token.checkpoint()
@@ -910,22 +934,29 @@ def _brief_sources(
             _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
         )
     token.checkpoint()
+    delivery = brief_sources.BriefSourceDelivery(
+        host_profiles.measured_page_bytes(profile), _measure_brief_source_batch
+    )
     match request:
         case contracts.BriefSourcesPlanRequest() | contracts.BriefSourcesRevisionRequest():
-            source_plan = _plan_sources(source_checkout, request)
+            source_plan = _plan_sources(source_checkout, request, delivery)
             if isinstance(source_plan, brief_source_models.BriefSourceFailure):
                 return execution.TypedOperationResult(
                     _brief_sources_rejected(_source_error_code(source_plan.code), source_plan.message), "rejected", None
                 )
             plan = brief_source_codec.project_brief_source_plan(source_plan)
-            presented_bytes = len(msgspec.json.encode(plan))
-            if presented_bytes > brief_sources.MAX_PRESENTED_BATCH_BYTES:
+            presented_bytes = host_profiles.envelope_size(
+                execution.wire_content(plan), host_profiles.Representation.STRUCTURED_AND_TEXT
+            )
+            if presented_bytes > delivery.max_envelope_bytes:
+                operation = "plan-to-file" if source_plan.revision is None else "plan-revision-to-file"
                 return execution.TypedOperationResult(
                     _brief_sources_rejected(
                         "BRIEF_SOURCE_PLAN_INVALID",
-                        f"Read-only plan requires {presented_bytes} presented bytes; limit is "
-                        f"{brief_sources.MAX_PRESENTED_BATCH_BYTES}. Split the manifest into smaller source selections "
-                        "and plan and read each selection independently without publishing a plan.",
+                        f"The complete inline plan requires {presented_bytes} SDK result bytes; "
+                        f"the current host limit is {delivery.max_envelope_bytes}. "
+                        f"Pass the same request to pinboard_brief_source_plan_output with operation '{operation}' "
+                        "and an explicit authorized destination, then use emit-file with that plan_path and batch_index:0.",
                     ),
                     "rejected",
                     None,
@@ -962,15 +993,11 @@ def _brief_sources(
     batch = (
         reader
         if isinstance(reader, brief_source_models.BriefSourceFailure)
-        else brief_sources.render_brief_source_batch(reader, source_plan, request.batch_index)
+        else brief_sources.render_brief_source_batch(reader, source_plan, request.batch_index, delivery)
     )
     if isinstance(batch, brief_source_models.BriefSourceFailure):
-        message = batch.message
-        if batch.code == brief_source_models.BriefSourceErrorCode.SOURCE_CHANGED:
-            operation = "plan" if source_plan.revision is None else "plan-revision"
-            message += f" Re-plan the original selected manifest through pinboard_brief_sources operation {operation} with the same project_root/work_root and revision if applicable and restart at batch_index:0. If saving the plan, use pinboard_brief_source_plan_output operation {operation}-to-file with a fresh explicit destination and preserve the previous plan."
         return execution.TypedOperationResult(
-            _brief_sources_rejected(_source_error_code(batch.code), message), "rejected", None
+            _brief_source_batch_rejected(batch, source_plan.revision), "rejected", None
         )
     payload = brief_sources.brief_source_batch_payload(
         request.batch_index, source_plan.batches[request.batch_index].content_byte_count, batch
@@ -979,7 +1006,7 @@ def _brief_sources(
 
 
 def _brief_source_plan_output(
-    raw: Mapping[str, JsonValue], token: execution.CancellationToken
+    raw: Mapping[str, JsonValue], token: execution.CancellationToken, profile: host_profiles.HostProfile
 ) -> execution.TypedOperationResult[contracts.BriefSourcePlanOutputMcpResult]:
     token.checkpoint()
     try:
@@ -994,7 +1021,10 @@ def _brief_source_plan_output(
             _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
         )
     token.checkpoint()
-    source_plan = _plan_sources(source_checkout, request)
+    delivery = brief_sources.BriefSourceDelivery(
+        host_profiles.measured_page_bytes(profile), _measure_brief_source_batch
+    )
+    source_plan = _plan_sources(source_checkout, request, delivery)
     if isinstance(source_plan, brief_source_models.BriefSourceFailure):
         return execution.TypedOperationResult(
             _brief_sources_rejected(_source_error_code(source_plan.code), source_plan.message), "rejected", None
@@ -1589,19 +1619,98 @@ def _brief_draft_export(
     return execution.TypedOperationResult(unchanged, "unchanged", None)
 
 
-def _read_overview(
+def _discover_roots(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
+) -> execution.TypedOperationResult[contracts.RootDiscoveryResult]:
+    """Resolve Git and path identities without opening a ledger or running trace preflight."""
+    token.checkpoint()
+    try:
+        request = msgspec.convert(raw, type=contracts.RootDiscoveryRequest, strict=True)
+        checkout = root.resolve_source_checkout_root(Path(request.project_root))
+        shared_repository = root.resolve_shared_repository_root(checkout)
+        explicit = request.work_root
+        if explicit is None:
+            selected = file_io.discover_work_root(shared_repository, None)
+            default_work_root = str(selected)
+        else:
+            selected = file_io.discover_work_root(shared_repository, Path(explicit))
+            try:
+                default_work_root = str(file_io.discover_work_root(shared_repository, None))
+            except OSError, FileIOError:
+                default_work_root = None
+    except (msgspec.ValidationError, ValueError, OSError, RootError, FileIOError) as error:
+        return execution.TypedOperationResult(
+            contracts.RootDiscoveryRejected(
+                "pinboard-root-discovery/v1",
+                "rejected",
+                "ROOT_DISCOVERY_INVALID",
+                f"Cannot discover Pinboard roots: {error}. Supply an existing Git checkout as project_root and "
+                "pass work_root null for the default, or repair the named path and retry.",
+                False,
+                "unchanged",
+                "correct-input",
+                (),
+            ),
+            "rejected",
+            None,
+        )
+    return execution.TypedOperationResult(
+        contracts.RootDiscoverySuccess(
+            "pinboard-root-discovery/v1",
+            "ok",
+            str(checkout),
+            str(shared_repository),
+            default_work_root,
+            str(selected),
+            "default" if explicit is None else "explicit",
+            False,
+            "unchanged",
+            "safe-to-repeat",
+            (),
+        ),
+        "ok",
+        None,
+    )
+
+
+def _overview_page_fits(page: query_models.DiscoveryPage) -> bool:
+    content = execution.wire_content(page)
+    return host_profiles.envelope_size(content, host_profiles.Representation.STRUCTURED_AND_TEXT) <= page.max_bytes
+
+
+def _fit_overview_labels(page: query_models.DiscoveryPage) -> query_models.DiscoveryPage | None:
+    """Find the longest uniform title prefix fitting this selection's complete envelope."""
+    lower = 32
+    upper = max(len(item.label) for item in page.items) - 1
+    selected = None
+    while lower <= upper:
+        length = (lower + upper) // 2
+        candidate = msgspec.structs.replace(
+            page, items=tuple(msgspec.structs.replace(item, label=item.label[:length]) for item in page.items)
+        )
+        if _overview_page_fits(candidate):
+            selected = candidate
+            lower = length + 1
+        else:
+            upper = length - 1
+    return selected
+
+
+def _read_overview(
+    raw: Mapping[str, JsonValue],
+    token: execution.CancellationToken,
+    profile: host_profiles.HostProfile,
 ) -> execution.TypedOperationResult[contracts.OverviewResult]:
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.OverviewRequest, strict=True)
     except msgspec.ValidationError:
         return _overview_rejected(
-            "Cannot read overview: use valid project_root and work_root, max_items from 1 to 25, and continuation null to restart."
+            "Cannot read overview: use valid project_root and work_root, max_items from 1 to 200, and continuation null to restart."
         )
     try:
         durable = common._resolve_durable(request.project_root, request.work_root)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, RootError, FileIOError) as error:
         diagnostic = str(error)
         return _overview_rejected(
             diagnostic
@@ -1614,21 +1723,25 @@ def _read_overview(
     after = 0 if cursor is None else cursor.after_position
     facts = store.read_overview_page(after, request.max_items)
     if cursor is not None and (
-        cursor.revision != facts.revision
+        cursor.queue_revision != facts.queue_revision
         or cursor.work_root != str(durable.work_root)
         or cursor.after_position >= facts.total_items
     ):
         return _overview_rejected(
-            "Overview continuation is stale or invalid for this board. Restart pinboard_overview with the same roots, max_items from 1 to 25, and continuation null; discard the previous partial traversal."
+            "Overview continuation is stale or invalid for this board. Restart pinboard_overview with the same roots, max_items from 1 to 200, and continuation null; discard the previous partial traversal."
         )
     token.checkpoint()
     items = facts.items
+    max_bytes = host_profiles.measured_page_bytes(profile)
+    target_items = min(host_profiles.overview_target_items(profile), len(items))
+    board = views.board_pages(durable.work_root)
     while True:
         last = after if not items else items[-1].position
         page = query_models.DiscoveryPage(
-            "pinboard-overview/v10",
-            "sqlite-v20",
+            "pinboard-overview/v11",
+            "sqlite-v21",
             facts.revision,
+            facts.queue_revision,
             items,
             facts.total_items,
             facts.initiative_count,
@@ -1637,19 +1750,21 @@ def _read_overview(
             facts.next_unstarted,
             None
             if last == facts.total_items
-            else query_models.OverviewCursor(facts.revision, last, str(durable.work_root)),
+            else query_models.OverviewCursor(facts.queue_revision, last, str(durable.work_root)),
             request.max_items,
-            8000,
-            "summaries-use-item-status-and-item-definition-for-full-facts",
-            views.board_pages(durable.work_root),
+            max_bytes,
+            "same-queue-revision-current-page-facts-use-item-status-and-initiative",
+            board,
         )
-        content = msgspec.to_builtins(page)
-        assert isinstance(content, dict)
-        if host_profiles.envelope_size(content, host_profiles.Representation.STRUCTURED_AND_TEXT) <= page.max_bytes:
+        if _overview_page_fits(page):
             return execution.TypedOperationResult(page, "ok", facts.revision)
+        if items and len(items) == target_items and (compact := _fit_overview_labels(page)) is not None:
+            return execution.TypedOperationResult(compact, "ok", facts.revision)
         if len(items) <= 1:
             return _overview_rejected(
-                "The selected overview row or board metadata cannot fit the 8000-byte envelope. No state changed. Use pinboard_item_status operation item and pinboard_item_definition operation current for the selected identity; report an unavailable discovery identity to the human."
+                f"The overview row at position {items[0].position} cannot fit the {max_bytes}-byte host page. If its identity is known, use pinboard_item_status operation item and pinboard_initiative for placement. Otherwise ask the human to identify that queue entry."
+                if items
+                else f"Overview metadata cannot fit the {max_bytes}-byte host page. Ask the human to inspect the selected work root."
             )
         items = items[:-1]
 
@@ -1713,28 +1828,34 @@ def _order(
     """Decode human-authorized order, commit under the shared lock, then refresh selected views."""
     token.checkpoint()
     try:
-        request = msgspec.convert(raw, type=contracts.OrderEnvelope, strict=True).request
+        # The published replacement leaf predates a tagged union. Select the leaf before decoding it exactly.
+        supplied = raw.get("request")
+        order = supplied.get("order") if isinstance(supplied, dict) else None
+        request = (
+            msgspec.convert(raw, type=contracts.PlaceOrderEnvelope, strict=True).request
+            if isinstance(order, dict) and order.get("schema") == "pinboard-live-order-place/v1"
+            else msgspec.convert(raw, type=contracts.OrderEnvelope, strict=True).request
+        )
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _order_rejected("ORDER_INVALID", f"Cannot decode order request: {error}", None, None)
     recovery = contracts.OrderRecovery(
         "pinboard_overview",
-        contracts.OverviewRequest(request.project_root, request.work_root, 25, None),
+        contracts.OverviewRequest(request.project_root, request.work_root, 200, None),
         "current-state-only-not-caller-commit-proof",
     )
     store = common.compose_store(durable)
     now = datetime.now(UTC)
     token.checkpoint()
-    committed = service.reorder(
-        store,
-        request.order.expected_order,
-        request.order.requested_order,
-        TaskId(request.actor_task_id),
-        HostId(request.actor_host_id),
-        now,
+    selected = (
+        ReplaceOrder(request.order.expected_order, request.order.requested_order)
+        if isinstance(request, contracts.OrderRequest)
+        else request.order
     )
-    if isinstance(committed, DecisionFailure):
-        return _order_rejected(_order_rejected_code(committed.code), committed.message, committed.details, recovery)
+    result = service.apply_order(store, selected, TaskId(request.actor_task_id), HostId(request.actor_host_id), now)
+    if isinstance(result, DecisionFailure):
+        return _order_rejected(_order_rejected_code(result.code), result.message, result.details, recovery)
+    committed = result.effect
     refreshed = common._refresh_affected_views(
         durable,
         store,
@@ -1761,8 +1882,32 @@ def _order(
     )
     revision = committed.receipt.project_revision
     receipt = (revision, int(committed.receipt.history_id), True, "committed", "do-not-retry", ("ledger",))
+    if isinstance(request, contracts.PlaceOrderRequest):
+        after = result.change.after
+        positions = {item: index for index, item in enumerate(after)}
+        placements = tuple(_placed_item(after, positions[move.item_id]) for move in request.order.moves)
+        if warning is None:
+            return execution.TypedOperationResult(
+                contracts.PlacementCommitted(
+                    "pinboard-mcp-order-placement-result/v1", placements, "committed", *receipt, None, recovery
+                ),
+                "committed",
+                str(revision),
+            )
+        return execution.TypedOperationResult(
+            contracts.PlacementCommittedWithWarning(
+                "pinboard-mcp-order-placement-result/v1",
+                placements,
+                "committed-with-warning",
+                *receipt,
+                warning,
+                recovery,
+            ),
+            "committed-warning",
+            str(revision),
+        )
     schema = "pinboard-mcp-order-result/v1"
-    order = request.order.requested_order
+    order = result.change.after
     if warning is None:
         return execution.TypedOperationResult(
             contracts.OrderCommitted(schema, order, "committed", *receipt, None, recovery), "committed", str(revision)
@@ -1771,6 +1916,15 @@ def _order(
         contracts.OrderCommittedWithWarning(schema, order, "committed-with-warning", *receipt, warning, recovery),
         "committed-warning",
         str(revision),
+    )
+
+
+def _placed_item(after: tuple[WorkItemId, ...], index: int) -> contracts.PlacedItem:
+    return contracts.PlacedItem(
+        after[index],
+        index + 1,
+        after[index - 1] if index else None,
+        after[index + 1] if index + 1 < len(after) else None,
     )
 
 
@@ -1850,6 +2004,22 @@ def _parallel_preview(
     )
 
 
+def _action_discovery_subject(
+    reference: contracts.ActionIdentity | contracts.ActionSubject | None,
+) -> tuple[decision_models.ActionSubjectKind, str] | None:
+    match reference:
+        case contracts.ActionIdentity(kind, subject):
+            return decision_models.action_semantics(kind).subject_kind, subject
+        case contracts.ItemActionSubject(item_id):
+            return decision_models.ActionSubjectKind.ITEM, item_id
+        case contracts.AttemptActionSubject(attempt_id):
+            return decision_models.ActionSubjectKind.ATTEMPT, attempt_id
+        case None:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _action_failure_details(
     failure: DecisionFailure[
         Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.ATTEMPT_LEASE_REQUIRED]
@@ -1858,7 +2028,7 @@ def _action_failure_details(
     lease_id: LeaseId | None,
     generation: int | None,
     action_id: ActionId | None,
-    selected_action: contracts.ActionIdentity | None,
+    reference: contracts.ActionIdentity | contracts.ActionSubject | None,
     project_root: str,
     work_root: str,
 ) -> FailureDetails:
@@ -1868,30 +2038,21 @@ def _action_failure_details(
         FailureFact("generation", generation),
         FailureFact("action_id", action_id),
     )
+    subject = _action_discovery_subject(reference)
+    if subject is not None:
+        observations += (FailureFact("subject_kind", subject[0].value), FailureFact("subject_id", subject[1]))
     inspection_tool = tool_names.OVERVIEW_TOOL
     inspection_input: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root}
     match role:
         case decision_models.Role.WORKER:
-            if (
-                selected_action is not None
-                and decision_models.action_semantics(selected_action.kind).subject_kind
-                == decision_models.ActionSubjectKind.ATTEMPT
-            ):
+            if subject is not None and subject[0] == decision_models.ActionSubjectKind.ATTEMPT:
                 inspection_tool = tool_names.ATTEMPT_AUTHORITY_TOOL
-                inspection_input = {
-                    "request": {**inspection_input, "operation": "status", "attempt_id": selected_action.subject}
-                }
+                inspection_input = {"request": {**inspection_input, "operation": "status", "attempt_id": subject[1]}}
             note = common.ATTEMPT_LEASE_RECOVERY
         case decision_models.Role.PREPARER:
-            if (
-                selected_action is not None
-                and decision_models.action_semantics(selected_action.kind).subject_kind
-                == decision_models.ActionSubjectKind.ITEM
-            ):
+            if subject is not None and subject[0] == decision_models.ActionSubjectKind.ITEM:
                 inspection_tool = tool_names.PREPARATION_AUTHORITY_TOOL
-                inspection_input = {
-                    "request": {**inspection_input, "operation": "status", "item_id": selected_action.subject}
-                }
+                inspection_input = {"request": {**inspection_input, "operation": "status", "item_id": subject[1]}}
             note = "Read pinboard_preparation_authority operation status for your accepted item's item_id before starting preparation again; do not borrow a conflicting lease."
         case decision_models.Role.PROJECT | decision_models.Role.OBSERVER:
             note = "Use current subject facts to rediscover only the intended supported action; discovery grants no mutation or human-decision authority."
@@ -1931,7 +2092,7 @@ def _action_failure_details(
             assert_never(unreachable)
 
 
-def _action_roots(request: contracts.ActionsRequest) -> DurableRoots:
+def _action_roots(request: contracts.ActionsRequest | contracts.SubjectActionsRequest) -> DurableRoots:
     """The intake advisory needs no saved board; all state-backed actions keep the initialized-root boundary."""
     if (
         isinstance(request, contracts.ProjectActionsRequest)
@@ -1945,6 +2106,38 @@ def _action_roots(request: contracts.ActionsRequest) -> DurableRoots:
     return common._resolve_durable(request.project_root, request.work_root)
 
 
+def _actions_actor(
+    request: contracts.ActionsRequest | contracts.SubjectActionsRequest,
+) -> tuple[decision_models.Role, LeaseId | None, int | None]:
+    match request:
+        case contracts.ObserverActionsRequest() | contracts.ObserverSubjectActionsRequest():
+            return decision_models.Role.OBSERVER, None, None
+        case contracts.ProjectActionsRequest() | contracts.ProjectSubjectActionsRequest():
+            return decision_models.Role.PROJECT, None, None
+        case (
+            contracts.WorkerActionsRequest(lease_id=lease_id, generation=generation)
+            | contracts.WorkerSubjectActionsRequest(lease_id=lease_id, generation=generation)
+        ):
+            return decision_models.Role.WORKER, LeaseId(lease_id), generation
+        case (
+            contracts.PreparerActionsRequest(lease_id=lease_id, generation=generation)
+            | contracts.PreparerSubjectActionsRequest(lease_id=lease_id, generation=generation)
+        ):
+            return decision_models.Role.PREPARER, LeaseId(lease_id), generation
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _action_subject(subject: contracts.ActionSubject) -> actions.ActionSubject:
+    match subject:
+        case contracts.ItemActionSubject(item_id):
+            return actions.ItemActionSubject(WorkItemId(item_id))
+        case contracts.AttemptActionSubject(attempt_id):
+            return actions.AttemptActionSubject(AttemptId(attempt_id))
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _read_actions(
     raw: Mapping[str, JsonValue],
     token: execution.CancellationToken,
@@ -1952,15 +2145,21 @@ def _read_actions(
 ) -> execution.TypedOperationResult[contracts.ActionsResult]:
     token.checkpoint()
     try:
-        request = msgspec.convert(raw, type=contracts.ActionsEnvelope, strict=True).request
+        request_raw = raw.get("request")
+        request = (
+            msgspec.convert(raw, type=contracts.SubjectActionsEnvelope, strict=True).request
+            if isinstance(request_raw, dict) and "subject" in request_raw
+            else msgspec.convert(raw, type=contracts.ActionsEnvelope, strict=True).request
+        )
         durable = _action_roots(request)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
+    except (msgspec.ValidationError, ValueError, OSError, RootError, FileIOError) as error:
         return execution.TypedOperationResult(
             contracts.ActionsInvalid(
                 "pinboard-mcp-actions-result/v1",
                 "rejected",
                 "ACTIONS_INVALID",
-                f"Cannot discover actions: {error}",
+                f"Cannot discover actions: {error}. Use initialized roots and supply one subject selector, "
+                "one action_id, or neither for all actions.",
                 False,
                 "unchanged",
                 "correct-input",
@@ -1971,29 +2170,22 @@ def _read_actions(
             "rejected",
             None,
         )
+    selected_role, selected_lease, selected_generation = _actions_actor(request)
     match request:
-        case contracts.ObserverActionsRequest(action_id=selected_action_id):
-            selected_role = decision_models.Role.OBSERVER
-            selected_lease = None
-            selected_generation = None
-        case contracts.ProjectActionsRequest(action_id=selected_action_id):
-            selected_role = decision_models.Role.PROJECT
-            selected_lease = None
-            selected_generation = None
-        case contracts.WorkerActionsRequest(
-            lease_id=selected_lease_value,
-            generation=selected_generation,
-            action_id=selected_action_id,
+        case (
+            contracts.ObserverSubjectActionsRequest(subject=wire_subject)
+            | contracts.ProjectSubjectActionsRequest(subject=wire_subject)
+            | contracts.WorkerSubjectActionsRequest(subject=wire_subject)
+            | contracts.PreparerSubjectActionsRequest(subject=wire_subject)
         ):
-            selected_role = decision_models.Role.WORKER
-            selected_lease = LeaseId(selected_lease_value)
-        case contracts.PreparerActionsRequest(
-            lease_id=selected_lease_value,
-            generation=selected_generation,
-            action_id=selected_action_id,
+            selected_action_id = None
+        case (
+            contracts.ObserverActionsRequest(action_id=selected_action_id)
+            | contracts.ProjectActionsRequest(action_id=selected_action_id)
+            | contracts.WorkerActionsRequest(action_id=selected_action_id)
+            | contracts.PreparerActionsRequest(action_id=selected_action_id)
         ):
-            selected_role = decision_models.Role.PREPARER
-            selected_lease = LeaseId(selected_lease_value)
+            wire_subject = None
         case _ as unreachable:
             assert_never(unreachable)
     token.checkpoint()
@@ -2002,6 +2194,7 @@ def _read_actions(
         if selected_action_id is None
         else ActionId(f"{selected_action_id.kind.value}:{selected_action_id.subject}")
     )
+    selection = selected_action if wire_subject is None else _action_subject(wire_subject)
     store = common.compose_store(durable)
     selected = actions.select_current_actions(
         store,
@@ -2009,7 +2202,7 @@ def _read_actions(
         observed_at=datetime.now(UTC),
         lease_id=selected_lease,
         generation=selected_generation,
-        action_id=selected_action,
+        selection=selection,
     )
     if isinstance(selected, routing.RouteClassificationRequired):
         return _actions_rejected(selected)
@@ -2034,17 +2227,40 @@ def _read_actions(
                     selected_lease,
                     selected_generation,
                     selected_action,
-                    selected_action_id,
+                    selected_action_id if wire_subject is None else wire_subject,
                     request.project_root,
                     request.work_root,
                 ),
             )
         )
     token.checkpoint()
+    artifacts = ArtifactRepository(durable)
+    if wire_subject is not None:
+        identities: list[contracts.ActionIdentity] = []
+        for action in selected.actions:
+            if isinstance(action, decision_models.CompleteAction) and not isinstance(
+                _completion_availability(store, artifacts, action.capability.subject), actions.EligibleCompletion
+            ):
+                continue
+            identities.append(contracts.ActionIdentity(action.kind, action.capability.subject))
+        return execution.TypedOperationResult(
+            contracts.SubjectActionsSuccess(
+                "pinboard-mcp-subject-actions-result/v1",
+                "ok",
+                wire_subject,
+                tuple(identities),
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+            ),
+            "ok",
+            None,
+        )
     return _project_actions(
         selected,
         store,
-        ArtifactRepository(durable),
+        artifacts,
         request.project_root,
         request.work_root,
         selected_role,
@@ -2251,20 +2467,7 @@ def _mcp_action(
     identity = contracts.ActionIdentity(projected.kind, projected.subject)
     invocation = contracts.action_invocation(projected, project_root, work_root)
     if isinstance(action, decision_models.CompleteAction) and focused:
-        try:
-            completion = actions.completion_input_contract(store, artifacts, action, projected.semantics)
-        except ArtifactError as error:
-            return actions.AcceptedEvidenceDamaged(
-                f"Accepted attempt brief could not be verified: {error}. Report the exact accepted brief and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",
-                (FailureFact("attempt_id", str(action.capability.subject)),),
-                (
-                    FailureMismatch(
-                        "accepted_brief_bytes",
-                        "match the accepted selector, size, and SHA-256",
-                        "unreadable or mismatched",
-                    ),
-                ),
-            )
+        completion = _completion_availability(store, artifacts, action.capability.subject)
         if isinstance(completion, query_models.CompletionCandidateRequired):
             return _completion_warning(
                 completion.attempt_id,
@@ -2284,7 +2487,7 @@ def _mcp_action(
             projected.lease_id,
             projected.generation,
             projected.semantics,
-            completion,
+            actions.completion_input_contract(completion, projected.semantics),
             invocation,
             procedure,
         )
@@ -2344,6 +2547,26 @@ def _close_coverage_unavailable(
             return _CloseCoverageUnavailable(failure.code, failure.message, observed)
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _completion_availability(
+    store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
+) -> actions.CompletionAvailability:
+    """Translate artifact read failures for both focused completion selectors."""
+    try:
+        return actions.read_completion_availability(store, artifacts, attempt_id)
+    except ArtifactError as error:
+        return actions.AcceptedEvidenceDamaged(
+            f"Accepted attempt brief could not be verified: {error}. Report the exact accepted brief and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",
+            (FailureFact("attempt_id", str(attempt_id)),),
+            (
+                FailureMismatch(
+                    "accepted_brief_bytes",
+                    "match the accepted selector, size, and SHA-256",
+                    "unreadable or mismatched",
+                ),
+            ),
+        )
 
 
 def _completion_warning(
@@ -2581,12 +2804,14 @@ def _pending_relation(relation: query_models.PendingCandidateRelation) -> contra
             assert_never(unreachable)
 
 
-def _recoverable_status(status: query_models.RecoverableEffectStatus) -> Literal["denied", "unknown"]:
+def _recoverable_status(status: query_models.RecoverableEffectStatus) -> Literal["denied", "unknown", "missing"]:
     match status:
         case query_models.RuntimeEffectStatus.DENIED:
             return "denied"
         case query_models.RuntimeEffectStatus.UNKNOWN:
             return "unknown"
+        case None:
+            return "missing"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -2826,17 +3051,11 @@ def _candidate_lineage_for_disposition(
     reconciliation: query_models.AttemptReconciliation | None,
 ) -> query_models.CandidateLineage | contracts.AttemptBriefInvalid | None:
     if (
-        reconciliation is None
-        or not ready_review
-        or reconciliation.relation
-        not in (
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
+        not ready_review
+        or not isinstance(
+            reconciliation, query_models.PendingOnAcceptedBase | query_models.PendingOnSquashEquivalentBase
         )
-        or any(
-            observation.status in (query_models.RuntimeEffectStatus.DENIED, query_models.RuntimeEffectStatus.UNKNOWN)
-            for observation in reconciliation.effects
-        )
+        or queries.pending_disposition_permission(reconciliation) is not None
     ):
         return None
     evidence = candidate_evidence.read_candidate_evidence(
@@ -3030,7 +3249,9 @@ def _read_attempt_inspection(
                 "pinboard-mcp-attempt-inspection-result/v2",
                 "rejected",
                 "ATTEMPT_INSPECT_INVALID",
-                f"Cannot inspect attempt: {error}",
+                f"Cannot inspect attempt: {error}. Use reconciliation:null for ordinary inspection. "
+                "For a resumed review, resend target_revision and relation, the applicable permissions as a mapping "
+                "from effect names to allowed, denied or unknown, and cleanup_pending only for candidate-integrated.",
                 False,
                 "unchanged",
                 "correct-input",

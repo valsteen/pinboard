@@ -429,6 +429,31 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         ordered = call_advertised_tool(mcp_server.ORDER_TOOL, order)
         with _views(warned=True):
             ordered_warned = call_advertised_tool(mcp_server.ORDER_TOOL, order)
+        placement: JsonObject = {
+            "request": roots
+            | {
+                "actor_task_id": "contract-owner",
+                "actor_host_id": "local",
+                "order": {"schema": "pinboard-live-order-place/v1", "moves": [{"target": "top", "item_id": live[0]}]},
+            }
+        }
+        placed = call_advertised_tool(mcp_server.ORDER_TOOL, placement)
+        with _views(warned=True):
+            placed_warned = call_advertised_tool(mcp_server.ORDER_TOOL, placement)
+        placement_rejected = call_advertised_tool(
+            mcp_server.ORDER_TOOL,
+            {
+                "request": roots
+                | {
+                    "actor_task_id": "contract-owner",
+                    "actor_host_id": "local",
+                    "order": {
+                        "schema": "pinboard-live-order-place/v1",
+                        "moves": [{"target": "top", "item_id": "absent"}],
+                    },
+                }
+            },
+        )
         preparation = roots | {"item_id": "work-c"}
         started = call_advertised_tool(
             mcp_server.PREPARATION_AUTHORITY_TOOL,
@@ -510,6 +535,13 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         return {
             "OrderCommitted": (mcp_server.ORDER_TOOL, contracts.OrderCommitted, ordered),
             "OrderCommittedWithWarning": (mcp_server.ORDER_TOOL, contracts.OrderCommittedWithWarning, ordered_warned),
+            "PlacementCommitted": (mcp_server.ORDER_TOOL, contracts.PlacementCommitted, placed),
+            "PlacementCommittedWithWarning": (
+                mcp_server.ORDER_TOOL,
+                contracts.PlacementCommittedWithWarning,
+                placed_warned,
+            ),
+            "OrderRejected": (mcp_server.ORDER_TOOL, contracts.OrderRejected, placement_rejected),
             "PreparationAuthorityCommitted": (authority, contracts.PreparationAuthorityCommitted, started),
             "PreparationAuthorityCommittedWithWarning": (
                 authority,

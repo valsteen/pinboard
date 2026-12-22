@@ -2,10 +2,10 @@
 
 import hashlib
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Final, Literal, Protocol, TypedDict
+from typing import Final, Literal, Protocol, TypedDict, assert_never
 
 import msgspec
 
@@ -20,13 +20,16 @@ from pinboard.application.brief_source_models import (
     BriefSourceRequest,
     BriefSourceResult,
     BriefSourceSegment,
+    HeadingSelector,
+    LineRangeSelector,
     PlannedBriefSource,
     SelectedBriefSource,
-    authority_selector,
+    WholeFileSelector,
+    parse_authority_selector,
 )
 
 MARKDOWN_HEADING: Final = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-MAX_PRESENTED_BATCH_BYTES: Final = 16_000
+_TEXT_BREAK = re.compile(rb"\r\n|[\n\r\x0b\x0c\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9]")
 
 
 class BriefSourceSelector(Protocol):
@@ -90,7 +93,7 @@ def observe_brief_source_bytes(
     raw: bytes,
     require_utf8: bool,
 ) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource:
-    if selector.heading is None:
+    if isinstance(selector, WholeFileSelector):
         if require_utf8:
             try:
                 raw.decode("utf-8")
@@ -108,14 +111,36 @@ def observe_brief_source_bytes(
     except UnicodeDecodeError:
         return BriefSourceFailure(
             BriefSourceErrorCode.SOURCE_NOT_UTF8,
-            f"Heading-selected authority '{selector.relative_path}' is not UTF-8 text.",
+            f"Selected authority '{selector.relative_path}' is not UTF-8 text.",
         )
-    text_lines = tuple(text.splitlines())
-    heading_range = _find_heading_range(text_lines, selector.heading, selector.relative_path)
-    if isinstance(heading_range, (BriefSourceFailure, AbsentBriefSource)):
-        return heading_range
-    start, end = heading_range
-    selected_lines = tuple(BriefSourceLine(index + 1, f"{text_lines[index]}\n".encode()) for index in range(start, end))
+    match selector:
+        case HeadingSelector(heading=heading):
+            text_lines = tuple(text.splitlines())
+            heading_range = _find_heading_range(text_lines, heading, selector.relative_path)
+            if isinstance(heading_range, (BriefSourceFailure, AbsentBriefSource)):
+                return heading_range
+            start, end = heading_range
+            selected_lines = tuple(
+                BriefSourceLine(index + 1, f"{text_lines[index]}\n".encode()) for index in range(start, end)
+            )
+        case LineRangeSelector(first=first, last=last):
+            # Use the same logical line breaks as heading selection, preserving the original byte slices.
+            stops = [0, *(match.end() for match in _TEXT_BREAK.finditer(raw))]
+            if stops[-1] != len(raw):
+                stops.append(len(raw))
+            if last >= len(stops):
+                return BriefSourceFailure(
+                    BriefSourceErrorCode.SELECTOR_INVALID,
+                    f"Authority '{selector.relative_path}' has {len(stops) - 1} lines; "
+                    f"requested lines {first}-{last} are out of range. "
+                    "Select an interval entirely within the file and re-plan.",
+                )
+            start, end = first - 1, last
+            selected_lines = tuple(
+                BriefSourceLine(index + 1, raw[stops[index] : stops[index + 1]]) for index in range(start, end)
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
     return SelectedBriefSource(
         selector,
         b"".join(line.content for line in selected_lines),
@@ -129,12 +154,16 @@ def observe_brief_source_bytes(
 def _reject_overlap(
     request: BriefSourceRequest,
     selected: SelectedBriefSource,
-    prior_ranges: Sequence[tuple[str, PurePosixPath, int, int]],
+    prior_ranges: Sequence[tuple[str, PurePosixPath, int, int, bool]],
 ) -> BriefSourceFailure | None:
-    for prior_id, prior_path, prior_start, prior_end in prior_ranges:
+    for prior_id, prior_path, prior_start, prior_end, prior_whole_file in prior_ranges:
         if selected.selector.relative_path != prior_path:
             continue
-        if max(selected.start_line, prior_start) <= min(selected.end_line, prior_end):
+        if (
+            selected.whole_file
+            or prior_whole_file
+            or max(selected.start_line, prior_start) <= min(selected.end_line, prior_end)
+        ):
             return BriefSourceFailure(
                 BriefSourceErrorCode.SELECTOR_OVERLAP,
                 f"Authorities '{prior_id}' and '{request.authority_id}' select overlapping lines in "
@@ -165,6 +194,7 @@ def _append_source_segments(
     request: BriefSourceRequest,
     selected: SelectedBriefSource,
     max_batch_bytes: int,
+    delivery: BriefSourceDelivery,
     batches: list[BriefSourceBatch],
     current_batch: list[tuple[BriefSourceSegment, bytes]],
 ) -> BriefSourceResult[tuple[BriefSourceSegment, ...]]:
@@ -179,7 +209,7 @@ def _append_source_segments(
         candidate_lines = (*current_segment_lines, *new_lines)
         candidate = _compose_segment(request, len(segments), candidate_lines)
         content = b"".join(line.content for line in candidate_lines)
-        if _presented_size(len(batches), (*current_batch, (candidate, content))) > max_batch_bytes:
+        if _batch_oversize(len(batches), (*current_batch, (candidate, content)), max_batch_bytes, delivery) is not None:
             if current_segment_lines:
                 segment = _compose_segment(request, len(segments), tuple(current_segment_lines))
                 segments.append(segment)
@@ -190,8 +220,8 @@ def _append_source_segments(
                 current_batch.clear()
             candidate = _compose_segment(request, len(segments), new_lines)
             content = b"".join(line.content for line in new_lines)
-            size = _presented_size(len(batches), ((candidate, content),))
-            if size > max_batch_bytes:
+            oversize = _batch_oversize(len(batches), ((candidate, content),), max_batch_bytes, delivery)
+            if oversize is not None:
                 selection = (
                     f"Line {new_lines[0].number} selected by '{request.authority_id}'"
                     if new_lines
@@ -199,8 +229,9 @@ def _append_source_segments(
                 )
                 return BriefSourceFailure(
                     BriefSourceErrorCode.LINE_TOO_LARGE,
-                    f"{selection} requires {size} presented bytes; limit is {max_batch_bytes}. "
-                    f"Use a shorter selector, split this line or raise the limit (maximum {MAX_PRESENTED_BATCH_BYTES}).",
+                    f"{selection} {oversize}. Retry the same planning operation with max_batch_bytes "
+                    "set to 'host-profile' if the requested payload ceiling was lower. If the SDK envelope is too "
+                    "large for the current host, use the same manifest on a supported host whose measured budget fits.",
                 )
         current_segment_lines.extend(new_lines)
     segment = _compose_segment(request, len(segments), tuple(current_segment_lines))
@@ -231,7 +262,7 @@ def _render_segments(segments: tuple[tuple[BriefSourceSegment, bytes], ...]) -> 
     return b"".join(rendered)
 
 
-class _BriefSourceBatchPricing(TypedDict, closed=True):
+class BriefSourceBatchPayload(TypedDict, closed=True):
     schema: Literal["pinboard-brief-source-batch/v1"]
     batch_index: int
     content_byte_count: int
@@ -240,8 +271,8 @@ class _BriefSourceBatchPricing(TypedDict, closed=True):
     text: str
 
 
-def brief_source_batch_payload(index: int, content_byte_count: int, rendered: bytes) -> _BriefSourceBatchPricing:
-    payload: _BriefSourceBatchPricing = {
+def brief_source_batch_payload(index: int, content_byte_count: int, rendered: bytes) -> BriefSourceBatchPayload:
+    payload: BriefSourceBatchPayload = {
         "schema": "pinboard-brief-source-batch/v1",
         "batch_index": index,
         "content_byte_count": content_byte_count,
@@ -254,11 +285,27 @@ def brief_source_batch_payload(index: int, content_byte_count: int, rendered: by
     return payload
 
 
-def _presented_size(index: int, segments: tuple[tuple[BriefSourceSegment, bytes], ...]) -> int:
+@dataclass(frozen=True, slots=True)
+class BriefSourceDelivery:
+    max_envelope_bytes: int
+    measure_envelope: Callable[[BriefSourceBatchPayload], int]
+
+
+def _batch_oversize(
+    index: int,
+    segments: tuple[tuple[BriefSourceSegment, bytes], ...],
+    max_batch_bytes: int,
+    delivery: BriefSourceDelivery,
+) -> str | None:
     rendered = _render_segments(segments)
-    return brief_source_batch_payload(index, sum(len(content) for _, content in segments), rendered)[
-        "presented_byte_count"
-    ]
+    payload = brief_source_batch_payload(index, sum(len(content) for _, content in segments), rendered)
+    presented_byte_count = payload["presented_byte_count"]
+    if presented_byte_count > max_batch_bytes:
+        return f"requires {presented_byte_count} payload bytes; max_batch_bytes is {max_batch_bytes}"
+    envelope_bytes = delivery.measure_envelope(payload)
+    if envelope_bytes > delivery.max_envelope_bytes:
+        return f"requires {envelope_bytes} SDK result bytes; the current host limit is {delivery.max_envelope_bytes}"
+    return None
 
 
 def _compose_batch(index: int, segments: tuple[BriefSourceSegment, ...]) -> BriefSourceBatch:
@@ -281,22 +328,31 @@ def plan_brief_sources(
     select_source: BriefSourceSelector,
     manifest: BriefSourceManifest,
     max_batch_bytes: int,
+    delivery: BriefSourceDelivery,
 ) -> BriefSourceResult[BriefSourcePlan]:
-    max_batch_bytes = min(max_batch_bytes, MAX_PRESENTED_BATCH_BYTES)
-    selected_ranges: list[tuple[str, PurePosixPath, int, int]] = []
+    selected_ranges: list[tuple[str, PurePosixPath, int, int, bool]] = []
     planned_sources: list[PlannedBriefSource] = []
     batches: list[BriefSourceBatch] = []
     current_batch: list[tuple[BriefSourceSegment, bytes]] = []
     for request in manifest.sources:
-        selected = select_source(authority_selector(request.selector), True)
+        selector = parse_authority_selector(request.selector)
+        if isinstance(selector, BriefSourceFailure):
+            return selector
+        selected = select_source(selector, True)
         if isinstance(selected, BriefSourceFailure):
             return selected
         if (failure := _reject_overlap(request, selected, selected_ranges)) is not None:
             return failure
         selected_ranges.append(
-            (request.authority_id, selected.selector.relative_path, selected.start_line, selected.end_line)
+            (
+                request.authority_id,
+                selected.selector.relative_path,
+                selected.start_line,
+                selected.end_line,
+                selected.whole_file,
+            )
         )
-        segments = _append_source_segments(request, selected, max_batch_bytes, batches, current_batch)
+        segments = _append_source_segments(request, selected, max_batch_bytes, delivery, batches, current_batch)
         if isinstance(segments, BriefSourceFailure):
             return segments
         planned_sources.append(
@@ -325,19 +381,19 @@ def plan_brief_sources(
 
 
 def render_brief_source_batch(
-    select_source: BriefSourceSelector, plan: BriefSourcePlan, batch_index: int
+    select_source: BriefSourceSelector, plan: BriefSourcePlan, batch_index: int, delivery: BriefSourceDelivery
 ) -> BriefSourceResult[bytes]:
     if batch_index < 0 or batch_index >= len(plan.batches):
         return BriefSourceFailure(
             BriefSourceErrorCode.BATCH_NOT_FOUND,
             f"Batch {batch_index} is outside the available range 0..{len(plan.batches) - 1}.",
         )
-    if plan.batches[batch_index].estimated_rendered_byte_count > min(plan.max_batch_bytes, MAX_PRESENTED_BATCH_BYTES):
+    batch = plan.batches[batch_index]
+    if batch.estimated_rendered_byte_count > min(plan.max_batch_bytes, delivery.max_envelope_bytes):
         return BriefSourceFailure(
             BriefSourceErrorCode.PLAN_INVALID,
-            f"Batch {batch_index} plans {plan.batches[batch_index].estimated_rendered_byte_count} rendered bytes; "
-            f"the presented result limit is {min(plan.max_batch_bytes, MAX_PRESENTED_BATCH_BYTES)}. "
-            "Create a smaller plan before emitting this batch.",
+            f"Batch {batch_index} plans {batch.estimated_rendered_byte_count} rendered bytes, exceeding its payload "
+            f"limit of {plan.max_batch_bytes} bytes or this host's SDK limit of {delivery.max_envelope_bytes} bytes.",
         )
     sources = {source.authority_id: source for source in plan.sources}
     rendered_segments: list[tuple[BriefSourceSegment, bytes]] = []
@@ -346,7 +402,10 @@ def render_brief_source_batch(
     for segment in plan.batches[batch_index].segments:
         source = sources[segment.authority_id]
         if segment.authority_id != selected_id:
-            selected = select_source(authority_selector(source.selector), True)
+            selector = parse_authority_selector(source.selector)
+            if isinstance(selector, BriefSourceFailure):
+                return selector
+            selected = select_source(selector, True)
             if isinstance(selected, BriefSourceFailure):
                 return selected
             if (
@@ -381,12 +440,11 @@ def render_brief_source_batch(
             BriefSourceErrorCode.PLAN_INVALID,
             f"Batch {batch_index} rendered size does not match its source plan.",
         )
-    size = _presented_size(batch_index, tuple(rendered_segments))
-    if size > min(plan.max_batch_bytes, MAX_PRESENTED_BATCH_BYTES):
+    oversize = _batch_oversize(batch_index, tuple(rendered_segments), plan.max_batch_bytes, delivery)
+    if oversize is not None:
         return BriefSourceFailure(
             BriefSourceErrorCode.PLAN_INVALID,
-            f"Batch {batch_index} requires {size} presented bytes; "
-            f"the limit is {min(plan.max_batch_bytes, MAX_PRESENTED_BATCH_BYTES)}. "
-            "Create a smaller plan before emitting this batch.",
+            f"Batch {batch_index} {oversize}. Re-plan the same selected manifest under this host, "
+            "or emit using the authorized host that produced the plan.",
         )
     return rendered

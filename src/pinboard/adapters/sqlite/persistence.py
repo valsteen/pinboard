@@ -1228,6 +1228,39 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
             assert_never(unreachable)
 
 
+def _changes_live_queue(mutation: StoredStateMutation) -> bool:
+    match mutation:
+        case (
+            ProposalCreationMutation()
+            | CancellationMutation()
+            | ConsolidationMutation()
+            | CompletionAcceptanceMutation()
+        ):
+            return True
+        case OrderMutation(change=change):
+            return bool(change.changed_positions)
+        case TransitionMutation(decision=decision):
+            return isinstance(
+                decision.change,
+                (
+                    decision_models.CompletionChange,
+                    decision_models.WorkItemClosureChange,
+                    decision_models.MergedProposalChange,
+                    decision_models.RejectedProposalChange,
+                ),
+            )
+        case (
+            AttemptAuthorityMutation()
+            | PreparationAuthorityMutation()
+            | CheckpointAcceptanceMutation()
+            | ReviewSubmissionMutation()
+            | RefreshBaseMutation()
+        ):
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _mutation_released_holds(mutation: StoredStateMutation) -> tuple[decision_models.ReleasedItemHold, ...]:
     match mutation:
         case ConsolidationMutation(change=change):
@@ -1292,11 +1325,12 @@ def _persist[Code: DecisionFailureCode](
             connection.execute(
                 """
                 UPDATE project_meta
-                SET revision = ?, updated_at = ?
+                SET revision = ?, queue_revision = queue_revision + ?, updated_at = ?
                 WHERE singleton = 1 AND revision = ?
                 """,
                 (
                     receipt.project_revision,
+                    int(_changes_live_queue(mutation)),
                     receipt.committed_at.isoformat(),
                     current_revision,
                 ),

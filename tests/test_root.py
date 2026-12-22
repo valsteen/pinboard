@@ -1,8 +1,10 @@
+import asyncio
 import contextlib
 import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +12,10 @@ from contextlib import chdir
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
+
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp_types import Implementation
 
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import resolve_durable_roots
@@ -29,7 +35,8 @@ from pinboard.cli.entrypoint import main
 from pinboard.domain import work_models
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server
-from tests.native_support import call_native_tool
+from tests.native_support import call_native_tool, native_tools
+from tests.support import JsonObject
 
 
 class RootResolutionTest(unittest.TestCase):
@@ -49,7 +56,7 @@ class RootResolutionTest(unittest.TestCase):
             result = main(arguments)
         return result, stdout.getvalue(), stderr.getvalue()
 
-    def test_linked_worktree_owns_sources_while_the_repository_owns_the_default_ledger(self) -> None:
+    def test_linked_worktree_owns_sources_while_the_repository_owns_the_default_ledger(self) -> None:  # noqa: PLR0915 - one linked-worktree journey
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repository = temporary / "repository"
         linked = temporary / "linked"
@@ -93,6 +100,33 @@ class RootResolutionTest(unittest.TestCase):
             json.loads(stdout),
         )
 
+        with (
+            native_tools() as native,
+            patch.object(mcp_common, "compose_store", side_effect=AssertionError("Root discovery opened a store")),
+        ):
+            for checkout, selected, choice in (
+                (repository, None, "default"),
+                (linked, None, "default"),
+                (linked, temporary / "custom-board", "explicit"),
+            ):
+                with self.subTest(checkout=checkout, work_root=selected):
+                    discovered = native.call_advertised_tool(
+                        "pinboard_root_discovery",
+                        {"project_root": str(checkout), "work_root": None if selected is None else str(selected)},
+                    )
+                    self.assertEqual(str(checkout.resolve()), discovered["project_root"])
+                    self.assertEqual(str(repository.resolve()), discovered["shared_repository"])
+                    default = repository.resolve() / ".pinboard"
+                    self.assertEqual(str(default), discovered["default_work_root"])
+                    self.assertEqual(str(default if selected is None else selected.resolve()), discovered["work_root"])
+                    self.assertEqual(choice, discovered["selection"])
+                    self.assertEqual("unchanged", discovered["effect"])
+                    self.assertFalse(default.exists())
+            rejected = native.call_advertised_tool(
+                "pinboard_root_discovery", {"project_root": str(temporary), "work_root": None}
+            )
+            self.assertEqual("ROOT_DISCOVERY_INVALID", rejected["code"])
+        self.check_stdio_root_discovery(temporary, repository, linked)
         original_exclude = (repository / ".git" / "info" / "exclude").read_bytes()
         with chdir(linked):
             self.assertEqual(0, main(("init",)))
@@ -101,6 +135,18 @@ class RootResolutionTest(unittest.TestCase):
         self.assertEqual(0, main(("--project-root", str(linked), "init")))
         self.assertTrue((repository / ".pinboard" / "state.sqlite3").is_file())
         self.assertFalse((linked / ".pinboard").exists())
+        with native_tools() as native:
+            rejected = native.call_advertised_tool(
+                "pinboard_overview",
+                {
+                    "project_root": str(linked),
+                    "work_root": str(linked / ".pinboard"),
+                    "max_items": 10,
+                    "continuation": None,
+                },
+            )
+            self.assertEqual("OVERVIEW_INVALID", rejected["code"])
+            self.assertIn(str(repository.resolve() / ".pinboard"), str(rejected["message"]))
         self.assertEqual(
             original_exclude + b"/.pinboard/\n",
             exclude.read_bytes(),
@@ -109,6 +155,118 @@ class RootResolutionTest(unittest.TestCase):
         (linked / ".codex").mkdir()
         (linked / ".codex" / "config.toml").write_text('model = "gpt-5"\n', encoding="utf-8")
         self.assertEqual("?? .codex/config.toml\n", self.run_git(linked, "status", "--short", "--untracked-files=all"))
+
+    def check_stdio_root_discovery(self, temporary: Path, repository: Path, linked: Path) -> None:
+        external = temporary / "external"
+        result, _, errors = self.run_cli("--project-root", str(linked), "--work-root", str(external), "init")
+        self.assertEqual((0, ""), (result, errors))
+        parameters = StdioServerParameters(command=sys.executable, args=["-m", "pinboard.mcp"], cwd=Path.cwd())
+
+        async def check(name: str) -> None:
+            async with (
+                stdio_client(parameters) as streams,
+                ClientSession(*streams, client_info=Implementation(name=name, version="test")) as session,
+            ):
+                await session.initialize()
+                await self.check_stdio_root_paths(session, linked, repository.resolve() / ".pinboard", external)
+
+        for name in ("codex-mcp-client", "claude-code", "antigravity-client"):
+            with self.subTest(client=name):
+                asyncio.run(check(name))
+
+    async def stdio_discover_root(self, session: ClientSession, linked: Path, selected: Path | None) -> JsonObject:
+        response = await session.call_tool(
+            server.ROOT_DISCOVERY_TOOL,
+            {"project_root": str(linked), "work_root": None if selected is None else str(selected)},
+        )
+        self.assertFalse(response.is_error)
+        roots = response.structured_content
+        assert isinstance(roots, dict)
+        self.assertEqual("unchanged", roots["effect"])
+        self.assertFalse(roots["state_changed"])
+        self.assertEqual([], roots["changed_surfaces"])
+        return roots
+
+    async def check_stdio_root_paths(  # noqa: PLR0915 - one linked-checkout path matrix
+        self, session: ClientSession, linked: Path, default: Path, external: Path
+    ) -> None:
+        absent_target = external.parent.resolve() / "absent-default"
+        external_file = external.parent.resolve() / "external-file"
+
+        async def expect_roots(selected: Path | None, available_default: Path | None) -> None:
+            roots = await self.stdio_discover_root(session, linked, selected)
+            self.assertEqual("ok", roots["status"], roots)
+            self.assertEqual(str(linked.resolve()), roots["project_root"])
+            self.assertEqual(str(default.parent), roots["shared_repository"])
+            self.assertEqual("default" if selected is None else "explicit", roots["selection"])
+            self.assertEqual(str(default if selected is None else selected.resolve()), roots["work_root"])
+            expected_default = None if available_default is None else str(available_default)
+            self.assertEqual(expected_default, roots["default_work_root"])
+
+        async def expect_invalid(selected: Path | None, *diagnostic_paths: Path) -> None:
+            roots = await self.stdio_discover_root(session, linked, selected)
+            self.assertEqual("ROOT_DISCOVERY_INVALID", roots.get("code"), roots)
+            for path in diagnostic_paths:
+                self.assertIn(str(path), str(roots["message"]))
+
+        with self.subTest(default="missing"):
+            self.assertFalse(default.exists(follow_symlinks=False))
+            await expect_roots(None, default)
+            await expect_roots(external, default)
+            self.assertFalse(default.exists(follow_symlinks=False))
+
+        with self.subTest(default="directory"):
+            default.mkdir()
+            try:
+                await expect_roots(None, default)
+                await expect_roots(external, default)
+            finally:
+                default.rmdir()
+
+        with self.subTest(default="regular file"):
+            default.write_bytes(b"default")
+            try:
+                with self.subTest(selection="default"):
+                    await expect_invalid(None, default)
+                with self.subTest(selection="external"):
+                    await expect_roots(external, None)
+                self.assertEqual(b"default", default.read_bytes())
+            finally:
+                default.unlink()
+
+        with self.subTest(selection="external file"):
+            external_file.write_bytes(b"external")
+            try:
+                await expect_invalid(external_file, external_file)
+                self.assertEqual(b"external", external_file.read_bytes())
+            finally:
+                external_file.unlink()
+
+        with self.subTest(default="dangling link"):
+            default.symlink_to(absent_target)
+            try:
+                await expect_roots(external, None)
+                await expect_invalid(None, default, absent_target)
+                await self.check_stdio_overview_root_selection(session, linked, external)
+                self.assertEqual(absent_target, default.readlink())
+                self.assertFalse(absent_target.exists())
+            finally:
+                default.unlink()
+
+    async def check_stdio_overview_root_selection(self, session: ClientSession, linked: Path, external: Path) -> None:
+        overview = {"project_root": str(linked), "max_items": 1, "continuation": None}
+        selected_page = await session.call_tool(server.OVERVIEW_TOOL, overview | {"work_root": str(external)})
+        self.assertFalse(selected_page.is_error)
+        page = selected_page.structured_content
+        assert isinstance(page, dict)
+        self.assertEqual("pinboard-overview/v11", page["schema"])
+
+        wrong = await session.call_tool(server.OVERVIEW_TOOL, overview | {"work_root": str(linked / ".pinboard")})
+        self.assertFalse(wrong.is_error)
+        wrong_root = wrong.structured_content
+        assert isinstance(wrong_root, dict)
+        self.assertEqual("OVERVIEW_INVALID", wrong_root["code"])
+        self.assertEqual("unchanged", wrong_root["effect"])
 
     def test_rejects_non_git_directory(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

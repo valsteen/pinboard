@@ -37,6 +37,8 @@ from pinboard.mcp import (
     mutation_operations,
     obligation_operations,
     pr_review_operations,
+    query_contracts,
+    query_operations,
     read_operations,
 )
 from pinboard.mcp.contracts import JsonValue
@@ -71,8 +73,10 @@ from pinboard.mcp.tool_names import (
     PR_REVIEW_TOOL,
     PREPARATION_AUTHORITY_TOOL,
     PROPOSAL_CREATE_TOOL,
+    QUERY_TOOL,
     RETURN_CONTEXT_TOOL,
     REVIEW_JOB_TOOL,
+    ROOT_DISCOVERY_TOOL,
     TRANSITION_TOOL,
 )
 from pinboard.mcp.tool_names import (
@@ -111,7 +115,7 @@ PR_REVIEW: execution.ToolContract[contracts.PrReviewEnvelope, contracts.PrReview
 DISPATCH: execution.ToolContract[contracts.DispatchRequest, contracts.DispatchResult] = execution.ToolContract(
     name=DISPATCH_TOOL,
     description=(
-        "Publish verified Pinboard worker launch instructions or independently assessed replacement-brief readiness; creates no worker or worker authority. pinboard_actions returns no payload_schema for dispatch; build the request from this tool's input schema, which states every leaf, required field and constant. Do not guess an input that neither the schema nor the rules below settle.\nreceipt copies ONLY action_id and subject_revision from the fresh project dispatch action returned by pinboard_actions, not the whole action. checkpoint_id is the accepted brief's stable checkpoint ID. project_root and environment.checkout must both be the source checkout the attempt's accepted brief records (for an isolated attempt, its linked worktree, not the primary checkout); environment.branch and starting_revision are the attempt's recorded branch and base, and host_id is the trusted runtime host. Use prompt:null for canonical prompt construction; a supplied prompt string must match the canonical prompt. permissions declare only access already authorized; declarations grant no runtime access.\nChoose the leaf by situation. ordinary: no new review evidence (including a rebound standard local checkpoint); a cross-boundary checkpoint reuses its exact accepted ready review. reviewed: a complete independent ready WorkBriefReview. correction: a CorrectionSourceReview for the selected current canonical return-for-correction/v1 receipt named by correction_history_id, not an initial review. reuse-correction: only when the accepted brief and its accepted ready review are unchanged and every reviewed source is unchanged or changed only by the returned candidate itself (a checkout equal to the returned candidate whose sources still match the reviewed digests at the accepted base); pinboard_correction_context reuse_eligible reports this. local-correction: a local checkpoint on its current un-rebound return. candidate-correction: read pinboard_return_context current-candidate selection and obtain fresh independent assessment first; its current_candidate binds that observed working-tree-state identity and the sorted exact omitted untracked names, and it permits reviewed tracked diff/path drift while preserving the current return and returned branch/HEAD/base. Historical selection supplies provenance only for replacement readiness, never current correction authority.\nEach -file leaf replaces only brief_review with brief_review_path:<exact selected file> and brief_review_sha256:<raw SHA-256> and keeps that leaf's other controls inline; candidate-correction-file's file holds the complete outer CurrentCorrectionReview. Selected bytes are verified once before exact decoding and the same independent checks.\nreview_id is a caller-chosen label, not an ID that Pinboard issues or any context read returns, for example 'correction-review-1'. It only names the preserved rejected evidence when supplied review evidence differs from evidence already accepted for the same review subject; first publication and byte-identical reuse ignore it. Retry identical evidence with the same label. Differing evidence rejects as a do-not-retry review collision, preserves the later evidence at the returned selector and changes no lifecycle; use a new label for each distinct submission.\nreplacement-readiness selects the latest returned round made historical by replacement/rebind for a cross-boundary checkpoint; pinboard_return_context historical selection supplies its original receipt and starting snapshot. Independently assess the current replacement brief and current_candidate (assessed working-tree identity or clean commit). A working-tree current_candidate whose HEAD differs from the replacement brief base is refused unchanged, because submit-review would refuse it: commit it on the attempt branch so its HEAD is clean, then obtain a fresh independent assessment of that clean HEAD commit identity before a new readiness request. Success publishes proof and plain readiness only, with no worker launch, authority, lifecycle change or implementation verdict; protect the current candidate and commission its complete review next.\nWorkBriefReview: copy the three digest bindings from pinboard_brief_review status for the exact accepted brief reference, bind the current checkpoint and ordered reviewed authority set, and use an independent reviewer; coverage must match the brief's complete coverage. Needs-correction evidence is not ready evidence. Correction reviews: contract_review is the current effective WorkBriefReview, reviewer_task_id names an independent reviewer, starting_candidate is the exact accepted candidate identity (role 'candidate', kind 'evidence'), correction_input.reason is the exact selected correction reason, and assessment is fresh independent candidate-bound prose. Changed or missing ready coverage requires kind 'correction' with a complete new contract review.\nThe strict schema and decoder remain authoritative. Dispatch publication may change immutable-artifact, accepted-artifact-reference and ledger surfaces, never lifecycle or worker authority; honor returned effect/retry facts. On ready, call the exact returned native_launch.tool with exactly native_launch.arguments. Do not add, remove or rewrite an argument. prompt_reference remains independently required immutable provenance, not an alternative launch input. Missing native launch capability stops execution; publication alone is not a launch. A worker launched from other arguments is invalid: stop it and use a fresh native launch from the returned recipe."
+        "Publish verified Pinboard worker launch instructions or independently assessed replacement-brief readiness; creates no worker or worker authority. pinboard_actions returns no payload_schema for dispatch; build the request from this tool's input schema, which states every leaf, required field and constant. Do not guess an input that neither the schema nor the rules below settle.\nreceipt copies ONLY action_id and subject_revision from the fresh project dispatch action returned by pinboard_actions, not the whole action. checkpoint_id is the accepted brief's stable checkpoint ID. project_root and environment.checkout must both be the source checkout the attempt's accepted brief records (for an isolated attempt, its linked worktree, not the primary checkout); environment.branch and starting_revision are the attempt's recorded branch and base, and host_id is the trusted runtime host. Use prompt:null for canonical prompt construction; a supplied prompt string must match the canonical prompt. permissions declare only access already authorized; declarations grant no runtime access.\nChoose the leaf by situation. ordinary: no new review evidence (including a rebound standard local checkpoint); a cross-boundary checkpoint reuses its exact accepted ready review. reviewed: a complete independent ready WorkBriefReview. correction: a fresh independent review for the current return-for-correction/v1 receipt named by correction_history_id, not an initial review. reuse-correction: only when the accepted brief and its accepted ready review are unchanged and every reviewed source is unchanged or changed only by the returned candidate itself (a checkout equal to the returned candidate whose sources still match the reviewed digests at the accepted base); pinboard_correction_context reuse_eligible reports this. local-correction: a local checkpoint on its current un-rebound return. candidate-correction: read pinboard_return_context current-candidate selection and obtain fresh independent assessment first; its current_candidate binds that observed working-tree-state identity and the sorted exact omitted untracked names, and it permits reviewed tracked diff/path drift while preserving the current return and returned branch/HEAD/base. Historical selection supplies provenance only for replacement readiness, never current correction authority.\nEach -file leaf takes the same complete brief_review as verified bytes using brief_review_path and brief_review_sha256 (raw SHA-256). Other controls and independent checks stay the same. Cross-boundary candidate-correction and candidate-correction-file use pinboard-dispatch-current-correction-source-review/v1.\nreview_id is a caller-chosen label, not an ID that Pinboard issues or any context read returns, for example 'correction-review-1'. It only names the preserved rejected evidence when supplied review evidence differs from evidence already accepted for the same review subject; first publication and byte-identical reuse ignore it. Retry identical evidence with the same label. Differing evidence rejects as a do-not-retry review collision, preserves the later evidence at the returned selector and changes no lifecycle; use a new label for each distinct submission.\nreplacement-readiness selects the latest returned round made historical by replacement/rebind for a cross-boundary checkpoint; pinboard_return_context historical selection supplies its original receipt and starting snapshot. Independently assess the current replacement brief and current_candidate (assessed working-tree identity or clean commit). A working-tree current_candidate whose HEAD differs from the replacement brief base is refused unchanged, because submit-review would refuse it: commit it on the attempt branch so its HEAD is clean, then obtain a fresh independent assessment of that clean HEAD commit identity before a new readiness request. Success publishes proof and plain readiness only, with no worker launch, authority, lifecycle change or implementation verdict; protect the current candidate and commission its complete review next.\nWorkBriefReview: copy the three digest bindings from pinboard_brief_review status for the exact accepted brief reference, bind the current checkpoint and ordered reviewed authority set, and use an independent reviewer; coverage must match the brief's complete coverage. Needs-correction evidence is not ready evidence. Correction reviews put reviewer_task_id directly in the review (inside source_review for candidate-correction). Fresh cross-boundary review uses pinboard-dispatch-correction-source-review/v1; contract_review carries the ready review's bindings, status, verdict and coverage. For recovered v1 evidence, move contract_review.reviewer_task_id to the review and omit contract_review.schema when forming this input. starting_candidate is the exact accepted candidate identity (role 'candidate', kind 'evidence'), correction_input.reason is the exact selected correction reason, and assessment is fresh independent candidate-bound prose. Changed or missing ready coverage requires kind 'correction' with a complete new contract review.\nThe strict schema and decoder remain authoritative. Dispatch publication may change immutable-artifact, accepted-artifact-reference and ledger surfaces, never lifecycle or worker authority; honor returned effect/retry facts. On ready, call the exact returned native_launch.tool with exactly native_launch.arguments. Do not add, remove or rewrite an argument. prompt_reference remains independently required immutable provenance, not an alternative launch input. Missing native launch capability stops execution; publication alone is not a launch. A worker launched from other arguments is invalid: stop it and use a fresh native launch from the returned recipe."
     ),
     request=contracts.DispatchRequest,
     results=contracts.DispatchResult,
@@ -158,7 +162,7 @@ REVIEW_JOB: execution.ToolContract[contracts.ReviewJobRequest, contracts.ReviewJ
 
 ORDER: execution.ToolContract[contracts.OrderEnvelope, contracts.OrderResult] = execution.ToolContract(
     name=ORDER_TOOL,
-    description="Save an explicitly human-authorized complete priority permutation against the current live order; fresh overview reconciles state, not caller commitment. Put all fields inside request. Never grants launch authority.",
+    description="Save explicit human priority through order.schema. pinboard-live-order/v1 replaces the complete order using expected_order and requested_order. pinboard-live-order-place/v1 moves distinct live item IDs in one ordered batch; use before/after with a live anchor outside the moved set, or top/bottom. Moves sharing a gap keep request order. Put roots, order and actor IDs inside request. Fresh overview verifies current state; it cannot prove caller commitment or grant launch authority.",
     request=contracts.OrderEnvelope,
     results=contracts.OrderResult,
     operate=read_operations._order,
@@ -253,7 +257,7 @@ CLOSE: execution.ToolContract[contracts.CloseRequest, contracts.TransitionResult
 
 INITIATIVE: execution.ToolContract[initiative_contracts.Envelope, initiative_contracts.Result] = execution.ToolContract(
     name=INITIATIVE_TOOL,
-    description="Read or revise ledger-owned initiatives, dated membership episodes, human decisions and goal assessments; explicitly mark or clear human-attributed off-roadmap episodes; read the global offline roadmap. Member-add closes active off-roadmap state atomically, while member-remove never invents it. Put all fields inside request. Initiative membership, off-roadmap state and the status shown grant no lifecycle or execution authority.\n",
+    description="Read or revise ledger-owned initiatives, dated membership episodes, human decisions and goal assessments; explicitly mark or clear human-attributed off-roadmap episodes; read the full historical roadmap or choose live-summary for current initiative definitions and live placements. Member-add closes active off-roadmap state atomically, while member-remove never invents it. Put all fields inside request. Initiative membership, off-roadmap state and the status shown grant no lifecycle or execution authority.\n",
     request=initiative_contracts.Envelope,
     results=initiative_contracts.Result,
     operate=initiative_operations.operate,
@@ -297,15 +301,15 @@ OBLIGATION_COVERAGE: execution.ToolContract[
 )
 
 
-BRIEF_SOURCES: execution.ToolContract[contracts.BriefSourcesEnvelope, contracts.BriefSourcesResult] = (
-    execution.ToolContract(
-        name=BRIEF_SOURCES_TOOL,
-        description="Plan checkout sources with plan or Git sources with plan-revision and a full commit revision. Read verified batches with emit or emit-file. Never substitute checkout reads for Git plans. Read only. Put all fields inside request.",
-        request=contracts.BriefSourcesEnvelope,
-        results=contracts.BriefSourcesResult,
-        operate=read_operations._brief_sources,
-        meta=None,
-    )
+BRIEF_SOURCES: execution.ToolContract[
+    contracts.BriefSourcesEnvelope, contracts.BriefSourcesResult, host_profiles.HostProfile
+] = execution.ToolContract(
+    name=BRIEF_SOURCES_TOOL,
+    description="Plan checkout sources with plan or Git sources with plan-revision and a full commit revision. Select a file, file#literal heading, or inclusive /lines/FIRST-LAST:file. Use max_batch_bytes:'host-profile' or a lower payload ceiling. Read verified batches with emit or emit-file. Oversized plans name the immutable file-output route for the same manifest. Read only. Put all fields inside request.",
+    request=contracts.BriefSourcesEnvelope,
+    results=contracts.BriefSourcesResult,
+    operate=read_operations._brief_sources,
+    meta=None,
 )
 
 
@@ -338,10 +342,10 @@ FIXTURE_REVIEW: execution.ToolContract[contracts.FixtureReviewEnvelope, contract
 
 
 BRIEF_SOURCE_PLAN_OUTPUT: execution.ToolContract[
-    contracts.BriefSourcePlanOutputEnvelope, contracts.BriefSourcePlanOutputMcpResult
+    contracts.BriefSourcePlanOutputEnvelope, contracts.BriefSourcePlanOutputMcpResult, host_profiles.HostProfile
 ] = execution.ToolContract(
     name=BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
-    description="Write one immutable plan at destination using plan-to-file for checkout or plan-revision-to-file with a full commit revision for Git. Read Git plans via emit-file. Put all fields inside request.",
+    description="Write one immutable plan at an authorized destination with plan-to-file for checkout or plan-revision-to-file and a full commit for Git. Pass the same manifest and budget as inline planning. Read verified batches via emit-file. Put all fields inside request.",
     request=contracts.BriefSourcePlanOutputEnvelope,
     results=contracts.BriefSourcePlanOutputMcpResult,
     operate=read_operations._brief_source_plan_output,
@@ -387,22 +391,54 @@ ITEM_STATUS: execution.ToolContract[contracts.ItemStatusEnvelope, contracts.Item
 )
 
 
-OVERVIEW: execution.ToolContract[contracts.OverviewRequest, contracts.OverviewResult] = execution.ToolContract(
-    name=OVERVIEW_TOOL,
-    description=(
-        "Read one same-revision discovery page with distinct initiative, unassigned and off-roadmap counts. Use exact roots, max_items 1-25 and continuation:null to start; follow continuations through null and restart stale traversal. Partial pages prove no absence. Known work uses exact item status and definition.\n"
-    ),
-    request=contracts.OverviewRequest,
-    results=contracts.OverviewResult,
-    operate=read_operations._read_overview,
-    meta={"anthropic/alwaysLoad": True},
+ROOT_DISCOVERY: execution.ToolContract[contracts.RootDiscoveryRequest, contracts.RootDiscoveryResult] = (
+    execution.ToolContract(
+        name=ROOT_DISCOVERY_TOOL,
+        description=(
+            "Resolve project_root to its Git checkout and shared repository, and resolve the selected work root. "
+            "Pass work_root:null to discover the default or supply an explicit external location. "
+            "An explicit selection can succeed with default_work_root:null when the default is unavailable. "
+            "Use the returned project_root and work_root with ordinary tools after initialization. "
+            "Discovery opens no board and writes no project state or traces."
+        ),
+        request=contracts.RootDiscoveryRequest,
+        results=contracts.RootDiscoveryResult,
+        operate=read_operations._discover_roots,
+        meta=None,
+    )
+)
+
+
+OVERVIEW: execution.ToolContract[contracts.OverviewRequest, contracts.OverviewResult, host_profiles.HostProfile] = (
+    execution.ToolContract(
+        name=OVERVIEW_TOOL,
+        description=(
+            "Read a host-sized discovery page. Follow continuations through null for an ordered item list at the same queue_revision. Each page shows state, placement and counts at its own project revision (revision). Use exact roots, max_items 1-200 and continuation:null to start or restart a stale traversal. Partial pages prove no absence. Confirm consequential facts with pinboard_item_status and pinboard_initiative.\n"
+        ),
+        request=contracts.OverviewRequest,
+        results=contracts.OverviewResult,
+        operate=read_operations._read_overview,
+        meta={"anthropic/alwaysLoad": True},
+    )
+)
+
+
+QUERY: execution.ToolContract[query_contracts.QueryEnvelope, query_contracts.Result, host_profiles.HostProfile] = (
+    execution.ToolContract(
+        name=QUERY_TOOL,
+        description="Find compact planning rows at one project revision. Put exact roots and optional scope (live by default), states, placement, text, depends_on, dependency_of, max_items and continuation inside request. Search is casefolded and literal. Dependency selectors name direct prerequisite or dependent items, including checkpoint-qualified edges. In live_dependents, prerequisite_checkpoint belongs to the selected item. Live scope follows queue order; terminal and all scopes follow item ID. Follow continuation with the same filters; restart on a project revision change. Use exact item and initiative reads to confirm consequential facts.",
+        request=query_contracts.QueryEnvelope,
+        results=query_contracts.Result,
+        operate=query_operations.operate,
+        meta=None,
+    )
 )
 
 
 ACTIONS: execution.ToolContract[contracts.ActionsEnvelope, contracts.ActionsResult, host_profiles.HostProfile] = (
     execution.ToolContract(
         name=ACTIONS_TOOL,
-        description="Discover exact current legal Pinboard actions and their strict payload contracts. Put all fields inside request.",
+        description="Discover current legal Pinboard actions. Put all fields inside request. Use subject:{kind:'item',item_id} or subject:{kind:'attempt',attempt_id} for compact action identities, then action_id for one exact action and its payload contract. Omit both selectors for all actions.",
         request=contracts.ActionsEnvelope,
         results=contracts.ActionsResult,
         operate=read_operations._read_actions,
@@ -415,7 +451,7 @@ ATTEMPT_INSPECT: execution.ToolContract[contracts.AttemptInspectRequest, contrac
     execution.ToolContract(
         name=ATTEMPT_INSPECT_TOOL,
         description=(
-            "Inspect one exact Pinboard attempt, its accepted brief, evidence references, and continuation. Arguments are top-level project_root, work_root, attempt_id and reconciliation (no request wrapper). Supply reconciliation:null for ordinary inspection or exact outer-owned repository observations for one resumed reviewed-work continuation."
+            "Inspect one exact Pinboard attempt, its accepted brief, evidence references, and continuation. Arguments are top-level project_root, work_root, attempt_id and reconciliation (no request wrapper). Supply reconciliation:null for ordinary inspection. To resume reviewed work, report target_revision and relation. Pending and integrated candidates take a sparse permissions map keyed by source-checkout, shared-work-root and git-metadata with allowed, denied or unknown statuses. Integrated candidates require cleanup_pending. Observations select a continuation; effect authority stays separate."
         ),
         request=contracts.AttemptInspectRequest,
         results=contracts.AttemptInspectionResult,
@@ -634,14 +670,15 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=BRIEF_SOURCES.description,
         annotations=READ_ONLY_ANNOTATIONS,
     )
-    async def source_preparation(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def source_preparation(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+        profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_SOURCES.name,
             str(request.get("project_root", "")),
-            partial(BRIEF_SOURCES.operate, {"request": request}),
+            lambda token: BRIEF_SOURCES.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=None,
         )
@@ -686,14 +723,15 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=BRIEF_SOURCE_PLAN_OUTPUT.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
     )
-    async def source_plan_output(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def source_plan_output(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+        profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_SOURCE_PLAN_OUTPUT.name,
             str(request.get("project_root", "")),
-            partial(BRIEF_SOURCE_PLAN_OUTPUT.operate, {"request": request}),
+            lambda token: BRIEF_SOURCE_PLAN_OUTPUT.operate({"request": request}, token, profile),
             arguments={"request": request},
             capture=None,
         )
@@ -874,12 +912,30 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         )
 
     @server.tool(
+        name=ROOT_DISCOVERY.name,
+        description=ROOT_DISCOVERY.description,
+        annotations=READ_ONLY_ANNOTATIONS,
+    )
+    async def root_discovery(project_root: str, work_root: str | None) -> dict[str, JsonValue]:
+        arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root}
+        return await execution._run_request(
+            executor,
+            diagnostics,
+            next(request_ids),
+            ROOT_DISCOVERY.name,
+            project_root,
+            partial(ROOT_DISCOVERY.operate, arguments),
+            arguments=arguments,
+            capture=None,
+        )
+
+    @server.tool(
         name=OVERVIEW.name,
         description=OVERVIEW.description,
         meta=OVERVIEW.meta,
     )
     async def overview(
-        project_root: str, work_root: str, max_items: int, continuation: dict[str, JsonValue] | None
+        project_root: str, work_root: str, max_items: int, continuation: dict[str, JsonValue] | None, ctx: Context
     ) -> dict[str, JsonValue]:
         arguments: dict[str, JsonValue] = {
             "project_root": project_root,
@@ -887,13 +943,29 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             "max_items": max_items,
             "continuation": continuation,
         }
+        profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             OVERVIEW.name,
             project_root,
-            partial(OVERVIEW.operate, arguments),
+            lambda token: OVERVIEW.operate(arguments, token, profile),
+            arguments=arguments,
+            capture=capture,
+        )
+
+    @server.tool(name=QUERY.name, description=QUERY.description, annotations=READ_ONLY_ANNOTATIONS)
+    async def query(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+        arguments: dict[str, JsonValue] = {"request": request}
+        profile = _client_profile(ctx)
+        return await execution._run_request(
+            executor,
+            diagnostics,
+            next(request_ids),
+            QUERY.name,
+            str(request.get("project_root", "")),
+            lambda token: QUERY.operate(arguments, token, profile),
             arguments=arguments,
             capture=capture,
         )
@@ -1260,6 +1332,13 @@ def _projected_brief_publish_request_schema(
 
 
 @cache
+def _projected_order_request_schema(projector: SchemaProjector) -> dict[str, contracts.JsonSchemaValue]:
+    schema = contract_schemas.order_request_schema()
+    projector(schema)
+    return schema
+
+
+@cache
 def _projected_actions_request_schema(
     projector: SchemaProjector,
 ) -> dict[str, contracts.JsonSchemaValue]:
@@ -1333,7 +1412,7 @@ def _install_boundary_contracts(server: MCPServer) -> None:
         ),
         (
             ORDER.name,
-            _projected_request_schema(ORDER.request, projector),
+            _projected_order_request_schema(projector),
             _projected_result_schema(ORDER.results, projector),
         ),
         (
@@ -1402,9 +1481,19 @@ def _install_boundary_contracts(server: MCPServer) -> None:
             _projected_result_schema(BRIEF_DRAFT_EXPORT.results, projector),
         ),
         (
+            ROOT_DISCOVERY.name,
+            _projected_request_schema(ROOT_DISCOVERY.request, projector),
+            _projected_result_schema(ROOT_DISCOVERY.results, projector),
+        ),
+        (
             OVERVIEW.name,
             _projected_request_schema(OVERVIEW.request, projector),
             _projected_result_schema(OVERVIEW.results, projector),
+        ),
+        (
+            QUERY.name,
+            _projected_request_schema(QUERY.request, projector),
+            _projected_result_schema(QUERY.results, projector),
         ),
         (
             ACTIONS.name,

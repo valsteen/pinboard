@@ -425,7 +425,14 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                             (resumed["history_id"],),
                         )
                     downgrade_to_v15(path)
-                    for _step in ("v15-to-v16", "v16-to-v17", "v17-to-v18", "v18-to-v19", "v19-to-v20"):
+                    for _step in (
+                        "v15-to-v16",
+                        "v16-to-v17",
+                        "v17-to-v18",
+                        "v18-to-v19",
+                        "v19-to-v20",
+                        "v20-to-v21",
+                    ):
                         plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
                 self.assertEqual([approval], [value["history_id"] for value in self.current_amendments(fixture)])
@@ -470,7 +477,14 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                 approval = self.amend(fixture)["history_id"]
                 if migrated:
                     downgrade_to_v15(fixture.work / "state.sqlite3")
-                    for _step in ("v15-to-v16", "v16-to-v17", "v17-to-v18", "v18-to-v19", "v19-to-v20"):
+                    for _step in (
+                        "v15-to-v16",
+                        "v16-to-v17",
+                        "v17-to-v18",
+                        "v18-to-v19",
+                        "v19-to-v20",
+                        "v20-to-v21",
+                    ):
                         plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
                 self.transition(fixture, "rebind-attempt:work-a-1", self.replacement(fixture, 2))
@@ -511,7 +525,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             tuple(value.amendment.amendment_class for value in fresh.lifecycle.amendments),
         )
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v10", exported["schema"])
+        self.assertEqual("pinboard-project-export/v11", exported["schema"])
         self.assertEqual(
             [value.value for value in work_models.AmendmentClass],
             [self.json_object(value)["amendment_class"] for value in self.json_array(exported["amendments"])],
@@ -659,8 +673,8 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertIn("in-scope-behavioral", attempt_view)
         self.assertIn(str(IN_SCOPE_BEHAVIORAL["change"]), attempt_view)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("sqlite-v20", exported["authority"])
-        self.assertEqual(20, self.json_object(exported["project"])["schema_version"])
+        self.assertEqual("sqlite-v21", exported["authority"])
+        self.assertEqual(21, self.json_object(exported["project"])["schema_version"])
         exported_amendments = self.json_array(exported["amendments"])
         self.assertEqual(1, len(exported_amendments))
         self.assertEqual("in-scope-behavioral", self.json_object(exported_amendments[0])["amendment_class"])
@@ -729,12 +743,13 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             ("migrated", "sqlite-v17", None), (applied["status"], applied["authority"], applied["warning"])
         )
         self.assertEqual(predecessor, (path.parent / "migration" / f"{plan}.v16").read_bytes())
-        forward = [plan]
-        for authority in ("sqlite-v18", "sqlite-v19", "sqlite-v20"):
+        forward = [(plan, predecessor)]
+        for authority in ("sqlite-v18", "sqlite-v19", "sqlite-v20", "sqlite-v21"):
+            snapshot = path.read_bytes()
             step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
             result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
             self.assertEqual(authority, result["authority"])
-            forward.append(step)
+            forward.append((step, snapshot))
         after = SQLiteWorkStore(path).validated_snapshot()
         self.assertEqual(before.transition_receipts, after.transition_receipts)
         self.assertEqual(before.lifecycle.project.revision, after.lifecycle.project.revision)
@@ -743,15 +758,15 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertEqual([active_id], [value["history_id"] for value in self.current_amendments(fixture)])
         self.assert_valid(fixture)
 
-        for step, authority in zip(
-            reversed(forward), ("sqlite-v19", "sqlite-v18", "sqlite-v17", "sqlite-v16"), strict=True
+        for (step, snapshot), authority in zip(
+            reversed(forward), ("sqlite-v20", "sqlite-v19", "sqlite-v18", "sqlite-v17", "sqlite-v16"), strict=True
         ):
             reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", step)
             restored = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
             self.assertEqual(authority, restored["authority"])
-        self.assertEqual(predecessor, path.read_bytes())
+            self.assertEqual(snapshot, path.read_bytes())
 
-        for step in forward:
+        for step, _snapshot in forward:
             self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
         behavioral_id = self.amend(fixture, IN_SCOPE_BEHAVIORAL)["history_id"]
         self.assertEqual(

@@ -268,7 +268,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v20",
+                "sqlite-v21",
                 "12",
                 "work-a",
                 "Work work-a",
@@ -309,7 +309,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v20",
+                "sqlite-v21",
                 "12",
                 "work-b",
                 "Work work-b",
@@ -610,15 +610,9 @@ class SQLiteQueriesTest(unittest.TestCase):
         correction = decision_models.ReturnForCorrectionAction(capability)
         actions: tuple[decision_models.ReviewAttemptLegalAction, ...] = (correction,)
         allowed = query_models.RuntimeEffectStatus.ALLOWED
-        pending = query_models.AttemptReconciliation(
+        pending = query_models.PendingOnAcceptedBase(
             "target-revision",
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            query_models.RepositoryPhase.DISPOSITION,
-            (
-                query_models.RuntimeEffectObservation(query_models.RuntimeEffect.SOURCE_CHECKOUT, allowed),
-                query_models.RuntimeEffectObservation(query_models.RuntimeEffect.SHARED_WORK_ROOT, allowed),
-                query_models.RuntimeEffectObservation(query_models.RuntimeEffect.GIT_METADATA, allowed),
-            ),
+            dict.fromkeys(query_models.RuntimeEffect, allowed),
         )
         selected = {
             name: select_resumed_review_operation(
@@ -639,104 +633,51 @@ class SQLiteQueriesTest(unittest.TestCase):
         # The brief shape alone selects a distinct correction route for the same action.
         self.assertNotEqual(v4.condition, small.condition)
 
-    def test_resume_reconciliation_exhausts_relations_phases_and_effect_statuses(self) -> None:
+    def test_resume_reconciliation_selects_the_operation_from_the_observed_repository(self) -> None:
         brief = example_work_brief()
         capability = decision_models.MutationActionCapability(AttemptId("attempt-1"), "Review action", "1")
         actions: tuple[decision_models.ReviewAttemptLegalAction, ...] = (
             decision_models.CompleteAction(capability),
             decision_models.ReturnForCorrectionAction(capability),
         )
-        order = (
-            query_models.RuntimeEffect.SOURCE_CHECKOUT,
-            query_models.RuntimeEffect.SHARED_WORK_ROOT,
-            query_models.RuntimeEffect.GIT_METADATA,
-        )
-        required = {
-            query_models.RepositoryPhase.DISPOSITION: (True, True, True),
-            query_models.RepositoryPhase.CLEANUP: (True, False, True),
-            query_models.RepositoryPhase.TERMINAL: (False, True, False),
-            query_models.RepositoryPhase.CORRECTION: (False, False, False),
-            query_models.RepositoryPhase.REFRESH: (False, False, False),
-        }
-
-        def observations(
-            phase: query_models.RepositoryPhase,
-            override: tuple[int, query_models.RuntimeEffectStatus] | None = None,
-        ) -> tuple[
-            query_models.RuntimeEffectObservation,
-            query_models.RuntimeEffectObservation,
-            query_models.RuntimeEffectObservation,
-        ]:
-            statuses = [
-                query_models.RuntimeEffectStatus.ALLOWED if needed else query_models.RuntimeEffectStatus.NOT_REQUIRED
-                for needed in required[phase]
-            ]
-            if override is not None:
-                statuses[override[0]] = override[1]
-            return (
-                query_models.RuntimeEffectObservation(order[0], statuses[0]),
-                query_models.RuntimeEffectObservation(order[1], statuses[1]),
-                query_models.RuntimeEffectObservation(order[2], statuses[2]),
-            )
-
-        legal = (
+        effect = query_models.RuntimeEffect
+        allowed = query_models.RuntimeEffectStatus.ALLOWED
+        all_permissions = dict.fromkeys(effect, allowed)
+        pending = query_models.PendingOnAcceptedBase("target", all_permissions)
+        cases = (
+            (pending, query_models.RepositoryDispositionContinuation),
             (
-                query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-                query_models.RepositoryPhase.DISPOSITION,
+                query_models.PendingOnSquashEquivalentBase("target", all_permissions),
                 query_models.RepositoryDispositionContinuation,
             ),
             (
-                query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
-                query_models.RepositoryPhase.DISPOSITION,
-                query_models.RepositoryDispositionContinuation,
-            ),
-            (
-                query_models.IntegrationRelation.CANDIDATE_INTEGRATED,
-                query_models.RepositoryPhase.CLEANUP,
+                query_models.IntegratedCandidate(
+                    "target", True, {effect.SOURCE_CHECKOUT: allowed, effect.GIT_METADATA: allowed}
+                ),
                 query_models.RepositoryCleanupContinuation,
             ),
             (
-                query_models.IntegrationRelation.CANDIDATE_INTEGRATED,
-                query_models.RepositoryPhase.TERMINAL,
+                query_models.IntegratedCandidate("target", False, {effect.SHARED_WORK_ROOT: allowed}),
                 query_models.ReviewActionContinuation,
             ),
-            (
-                query_models.IntegrationRelation.CANDIDATE_RESIDUAL,
-                query_models.RepositoryPhase.CORRECTION,
-                query_models.ReviewActionContinuation,
-            ),
-            (
-                query_models.IntegrationRelation.DIVERGED,
-                query_models.RepositoryPhase.CORRECTION,
-                query_models.ReviewActionContinuation,
-            ),
-            (
-                query_models.IntegrationRelation.TARGET_STALE,
-                query_models.RepositoryPhase.REFRESH,
-                query_models.RefreshTargetContinuation,
-            ),
+            (query_models.ResidualCandidate("target"), query_models.ReviewActionContinuation),
+            (query_models.DivergedTarget("target"), query_models.ReviewActionContinuation),
+            (query_models.StaleTarget("target"), query_models.RefreshTargetContinuation),
         )
-        legal_pairs = {(relation, phase) for relation, phase, _ in legal}
-        for relation, phase, expected in legal:
-            reconciliation = query_models.AttemptReconciliation("target-revision", relation, phase, observations(phase))
-            selected = select_resumed_review_operation(
-                reconciliation,
-                attempt_id="attempt-1",
-                candidate_revision="candidate-1",
-                candidate_lineage=query_models.CandidateLineage.COMMIT_CURRENT,
-                ready_review=True,
-                actions=actions,
-                brief=brief,
-            )
-            with self.subTest(relation=relation.value, phase=phase.value):
-                self.assertIsInstance(selected, expected)
-
-        pending = query_models.AttemptReconciliation(
-            "target-revision",
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            query_models.RepositoryPhase.DISPOSITION,
-            observations(query_models.RepositoryPhase.DISPOSITION),
-        )
+        for reconciliation, expected in cases:
+            with self.subTest(reconciliation=reconciliation):
+                self.assertIsInstance(
+                    select_resumed_review_operation(
+                        reconciliation,
+                        attempt_id="attempt-1",
+                        candidate_revision="candidate-1",
+                        candidate_lineage=query_models.CandidateLineage.COMMIT_CURRENT,
+                        ready_review=True,
+                        actions=actions,
+                        brief=brief,
+                    ),
+                    expected,
+                )
         working_tree = select_resumed_review_operation(
             pending,
             attempt_id="attempt-1",
@@ -765,68 +706,9 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertIn("correction-source review", drifted.condition)
         self.assertIn("no user input is required", drifted.condition)
 
-        for relation in query_models.IntegrationRelation:
-            for phase in query_models.RepositoryPhase:
-                if (relation, phase) in legal_pairs:
-                    continue
-                with (
-                    self.subTest(invalid_relation=relation.value, invalid_phase=phase.value),
-                    self.assertRaises(ValueError),
-                ):
-                    query_models.AttemptReconciliation("target-revision", relation, phase, observations(phase))
-
-        for phase, phase_required in required.items():
-            relation = {
-                query_models.RepositoryPhase.DISPOSITION: (
-                    query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE
-                ),
-                query_models.RepositoryPhase.CLEANUP: query_models.IntegrationRelation.CANDIDATE_INTEGRATED,
-                query_models.RepositoryPhase.TERMINAL: query_models.IntegrationRelation.CANDIDATE_INTEGRATED,
-                query_models.RepositoryPhase.CORRECTION: query_models.IntegrationRelation.CANDIDATE_RESIDUAL,
-                query_models.RepositoryPhase.REFRESH: query_models.IntegrationRelation.TARGET_STALE,
-            }[phase]
-            for index, effect_required in enumerate(phase_required):
-                for status in query_models.RuntimeEffectStatus:
-                    valid = (
-                        status != query_models.RuntimeEffectStatus.NOT_REQUIRED
-                        if effect_required
-                        else status == query_models.RuntimeEffectStatus.NOT_REQUIRED
-                    )
-                    with self.subTest(phase=phase.value, effect=order[index].value, status=status.value):
-                        if not valid:
-                            with self.assertRaises(ValueError):
-                                query_models.AttemptReconciliation(
-                                    "target-revision", relation, phase, observations(phase, (index, status))
-                                )
-                            continue
-                        reconciliation = query_models.AttemptReconciliation(
-                            "target-revision", relation, phase, observations(phase, (index, status))
-                        )
-                        selected = select_resumed_review_operation(
-                            reconciliation,
-                            attempt_id="attempt-1",
-                            candidate_revision="candidate-1",
-                            candidate_lineage=query_models.CandidateLineage.COMMIT_CURRENT,
-                            ready_review=True,
-                            actions=actions,
-                            brief=brief,
-                        )
-                        if status in (
-                            query_models.RuntimeEffectStatus.DENIED,
-                            query_models.RuntimeEffectStatus.UNKNOWN,
-                        ):
-                            self.assertIsInstance(selected, query_models.PermissionRecoveryContinuation)
-                            assert isinstance(selected, query_models.PermissionRecoveryContinuation)
-                            self.assertEqual(order[index], selected.effect)
-
-        representative = query_models.AttemptReconciliation(
+        representative = query_models.PendingOnSquashEquivalentBase(
             "squash-equivalent-head",
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
-            query_models.RepositoryPhase.DISPOSITION,
-            observations(
-                query_models.RepositoryPhase.DISPOSITION,
-                (2, query_models.RuntimeEffectStatus.DENIED),
-            ),
+            all_permissions | {effect.GIT_METADATA: query_models.RuntimeEffectStatus.DENIED},
         )
         selected = select_resumed_review_operation(
             representative,

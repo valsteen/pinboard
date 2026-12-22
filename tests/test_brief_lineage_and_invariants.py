@@ -45,7 +45,7 @@ from tests.test_merge_delta_and_refresh_base import (
     _select_project_action,
     _submit_candidate,
 )
-from tests.work_brief_support import ready_review
+from tests.work_brief_support import correction_dispatch_review, ready_review
 
 
 def _attempt_legal_action_kinds(fixture: CheckpointFixture) -> set[str]:
@@ -354,8 +354,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"], validated)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v10", exported["schema"])
-        self.assertEqual("sqlite-v20", exported["authority"])
+        self.assertEqual("pinboard-project-export/v11", exported["schema"])
+        self.assertEqual("sqlite-v21", exported["authority"])
         self.assertEqual(2, len(self.json_array(exported["brief_derivations"])))
         self.assertEqual(3, len(self.json_array(exported["brief_review_bindings"])))
 
@@ -589,7 +589,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual((), historical_v3_basis.resolutions)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def _assert_v18_corrupt_refusal_and_round_trip(
         self, fixture: CheckpointFixture, corr_file: Path, corr_bytes: bytes
@@ -715,7 +715,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_continued_submission_uniform_across_all_three_dispositions_and_merge_delta_equivalence(self) -> None:
         # Option 1 (B1): accept-review-and-continue -> observe-landing-difference + complete across Terminal & FinalHumanSteps!
@@ -1036,7 +1036,6 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             snapshot_ctx.reference,
             "Address review finding with fresh correction dispatch.",
         )
-        review_dict = _as_dict(msgspec.json.decode(msgspec.json.encode(review_obj)))
         dispatch_action = _select_project_action(fixture, "dispatch", fixture.brief.attempt_id)
         dispatched = fixture.call_advertised_tool(
             "pinboard_dispatch",
@@ -1051,7 +1050,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                     },
                     "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
                     "correction_history_id": return_history_id,
-                    "brief_review": review_dict,
+                    "brief_review": correction_dispatch_review(review_obj),
                     "review_id": "corr-review-1",
                     "environment": {
                         "schema": "pinboard-dispatch/v2",
@@ -1193,7 +1192,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
         """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
@@ -1284,4 +1283,4 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
 
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v10", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])

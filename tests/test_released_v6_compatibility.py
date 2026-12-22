@@ -97,7 +97,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                     f'INSERT INTO "{name}" ({columns}) SELECT {columns} FROM predecessor."{name}"{retained}'
                 )
             connection.execute(
-                "INSERT INTO project_meta SELECT singleton, application, ?, revision, host_epoch, created_at, updated_at FROM predecessor.project_meta",
+                "INSERT INTO project_meta SELECT singleton, application, ?, revision, revision, host_epoch, created_at, updated_at FROM predecessor.project_meta",
                 (SCHEMA_VERSION,),
             )
         current.replace(destination)

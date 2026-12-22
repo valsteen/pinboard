@@ -624,9 +624,57 @@ class _WorkerDispatchPreparation:
     choice: dispatch_operations.DispatchPreparationChoice
 
 
+@dataclass(frozen=True, slots=True)
+class _ReplacementReadinessPreparation:
+    checkpoint_id: str
+    brief_review: work_brief_models.CorrectionSourceReview
+    current_candidate: str
+    review_id: ReviewId
+    correction_history_id: HistoryId
+
+
+def _correction_source_review(
+    review: contracts.CorrectionSourceReviewInput,
+) -> work_brief_models.CorrectionSourceReview:
+    contract = review.contract_review
+    return work_brief_models.CorrectionSourceReview(
+        "pinboard-correction-source-review/v1",
+        work_brief_models.WorkBriefReview(
+            "pinboard-work-brief-review/v3",
+            contract.attempt_id,
+            contract.checkpoint_id,
+            contract.accepted_brief_sha256,
+            contract.checkpoint_sha256,
+            contract.reviewed_authority_set_sha256,
+            review.reviewer_task_id,
+            contract.status,
+            contract.verdict,
+            contract.coverage,
+        ),
+        review.starting_candidate,
+        review.correction_input,
+        review.assessment,
+    )
+
+
+def _current_candidate_correction(
+    review: contracts.CurrentCorrectionReviewInput, review_id: ReviewId, history_id: HistoryId
+) -> dispatch_operations.CurrentCandidateCorrectionDispatch:
+    match review:
+        case contracts.CurrentCrossBoundaryCorrectionReviewInput(source_review=source):
+            source_review = _correction_source_review(source)
+        case work_brief_models.CurrentLocalCorrectionReview(source_review=source):
+            source_review = source
+        case _ as unreachable:
+            assert_never(unreachable)
+    return dispatch_operations.CurrentCandidateCorrectionDispatch(
+        source_review, review_id, history_id, review.current_candidate
+    )
+
+
 def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-file leaves
     choice: contracts.DispatchChoice,
-) -> _WorkerDispatchPreparation | contracts.ReplacementReadinessChoice | contracts.DispatchInvalid:
+) -> _WorkerDispatchPreparation | _ReplacementReadinessPreparation | contracts.DispatchInvalid:
     if isinstance(
         choice,
         (
@@ -649,9 +697,11 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
                         reviewed_review, ReviewId(choice.review_id)
                     )
                 case contracts.CorrectionFileDispatchChoice():
-                    correction_review = msgspec.json.decode(review_bytes, type=work_brief_models.CorrectionSourceReview)
+                    correction_review = msgspec.json.decode(review_bytes, type=contracts.CorrectionSourceReviewInput)
                     preparation_choice = dispatch_operations.CorrectionDispatch(
-                        correction_review, ReviewId(choice.review_id), HistoryId(choice.correction_history_id)
+                        _correction_source_review(correction_review),
+                        ReviewId(choice.review_id),
+                        HistoryId(choice.correction_history_id),
                     )
                 case contracts.ReuseCorrectionFileDispatchChoice():
                     reused_review = msgspec.json.decode(
@@ -666,25 +716,22 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
                         local_review, ReviewId(choice.review_id), HistoryId(choice.correction_history_id)
                     )
                 case contracts.CandidateCorrectionFileDispatchChoice():
-                    candidate_review = msgspec.json.decode(review_bytes, type=work_brief_models.CurrentCorrectionReview)
-                    preparation_choice = dispatch_operations.CurrentCandidateCorrectionDispatch(
-                        candidate_review.source_review,
-                        ReviewId(choice.review_id),
-                        HistoryId(choice.correction_history_id),
-                        candidate_review.current_candidate,
+                    candidate_review = msgspec.json.decode(review_bytes, type=contracts.CurrentCorrectionReviewInput)
+                    preparation_choice = _current_candidate_correction(
+                        candidate_review, ReviewId(choice.review_id), HistoryId(choice.correction_history_id)
                     )
                 case contracts.ReplacementReadinessFileChoice():
-                    return contracts.ReplacementReadinessChoice(
-                        choice.receipt,
+                    replacement_review = msgspec.json.decode(review_bytes, type=contracts.CorrectionSourceReviewInput)
+                    return _ReplacementReadinessPreparation(
                         choice.checkpoint_id,
-                        msgspec.json.decode(review_bytes, type=work_brief_models.CorrectionSourceReview),
+                        _correction_source_review(replacement_review),
                         choice.current_candidate,
-                        choice.review_id,
-                        choice.correction_history_id,
+                        ReviewId(choice.review_id),
+                        HistoryId(choice.correction_history_id),
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-        except msgspec.DecodeError as error:
+        except (msgspec.DecodeError, ValueError) as error:
             return _dispatch_invalid(
                 "DISPATCH_INVALID",
                 f"Cannot decode selected review '{choice.brief_review_path}' with verified SHA-256 {choice.brief_review_sha256}: {error}. Correct that file to this exact dispatch leaf's review schema before retrying.",
@@ -697,25 +744,30 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
                 preparation_choice = dispatch_operations.ReviewedDispatch(
                     choice.brief_review, ReviewId(choice.review_id)
                 )
-            case (
-                contracts.CorrectionDispatchChoice()
-                | contracts.ReuseCorrectionDispatchChoice()
-                | contracts.LocalCorrectionDispatchChoice()
-            ):
+            case contracts.CorrectionDispatchChoice():
+                preparation_choice = dispatch_operations.CorrectionDispatch(
+                    _correction_source_review(choice.brief_review),
+                    ReviewId(choice.review_id),
+                    HistoryId(choice.correction_history_id),
+                )
+            case contracts.ReuseCorrectionDispatchChoice() | contracts.LocalCorrectionDispatchChoice():
                 preparation_choice = dispatch_operations.CorrectionDispatch(
                     choice.brief_review,
                     ReviewId(choice.review_id),
                     HistoryId(choice.correction_history_id),
                 )
             case contracts.CandidateCorrectionDispatchChoice():
-                preparation_choice = dispatch_operations.CurrentCandidateCorrectionDispatch(
-                    choice.brief_review.source_review,
-                    ReviewId(choice.review_id),
-                    HistoryId(choice.correction_history_id),
-                    choice.brief_review.current_candidate,
+                preparation_choice = _current_candidate_correction(
+                    choice.brief_review, ReviewId(choice.review_id), HistoryId(choice.correction_history_id)
                 )
             case contracts.ReplacementReadinessChoice():
-                return choice
+                return _ReplacementReadinessPreparation(
+                    choice.checkpoint_id,
+                    _correction_source_review(choice.brief_review),
+                    choice.current_candidate,
+                    ReviewId(choice.review_id),
+                    HistoryId(choice.correction_history_id),
+                )
             case _ as unreachable:
                 assert_never(unreachable)
     return _WorkerDispatchPreparation(choice, preparation_choice)
@@ -749,7 +801,14 @@ def _dispatch_job(
         return execution.TypedOperationResult(
             _dispatch_invalid("DISPATCH_INVALID", f"Cannot decode dispatch request: {error}"), "rejected", None
         )
-    prepared = _dispatch_preparation(request.dispatch)
+    try:
+        prepared = _dispatch_preparation(request.dispatch)
+    except ValueError as error:
+        return execution.TypedOperationResult(
+            _dispatch_invalid("DISPATCH_INVALID", f"Cannot decode dispatch review: {error}"),
+            "rejected",
+            None,
+        )
     if isinstance(prepared, contracts.DispatchInvalid):
         return execution.TypedOperationResult(prepared, "rejected", None)
     receipt = request.dispatch.receipt
@@ -766,7 +825,7 @@ def _dispatch_job(
     supplied_action = replace(action, capability=replace(action.capability, subject_revision=receipt.subject_revision))
     token.checkpoint()
     # Publication has entered its commit section: finish terminal effects before honoring cancellation.
-    if isinstance(prepared, contracts.ReplacementReadinessChoice):
+    if isinstance(prepared, _ReplacementReadinessPreparation):
         readiness = dispatch_operations.prepare_replacement_readiness(
             store,
             ArtifactRepository(durable),
@@ -775,8 +834,8 @@ def _dispatch_job(
             prepared.checkpoint_id,
             prepared.brief_review,
             prepared.current_candidate,
-            ReviewId(prepared.review_id),
-            HistoryId(prepared.correction_history_id),
+            prepared.review_id,
+            prepared.correction_history_id,
         )
         if isinstance(
             readiness, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)

@@ -846,8 +846,11 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 item_view = fixture.work / "views" / "items" / "zz-proposal-a.md"
                 item_view.write_bytes(b"stale projection\n")
                 action = self.project_action(fixture, f"{kind}:zz-proposal-a")
+                queue_before = fixture.store.read_overview_page(0, 1).queue_revision
                 result = self.transition_result(fixture, action, payload)
                 self.assertEqual("committed", result["status"])
+                fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+                self.assertEqual(queue_before + 1, fresh.read_overview_page(0, 1).queue_revision)
                 returned_status = self.json_object(result["item_status"])
                 self.assertEqual("pinboard-item-status/v7", returned_status["schema"])
                 self.assertEqual("zz-proposal-a", returned_status["item_id"])

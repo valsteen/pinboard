@@ -1,5 +1,6 @@
 """Typed Git configuration observations at the process boundary."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,7 @@ class GitConfigTest(unittest.TestCase):
             patch.object(
                 git_config.subprocess, "run", return_value=CompletedProcess([], 128, b"", diagnostic.encode())
             ),
+            patch.object(Path, "is_dir", return_value=False),
             patch.object(Path, "cwd", side_effect=FileNotFoundError("direct cwd observation")),
         ):
             unavailable = git_config.list_entries(Path("config"))
@@ -57,6 +59,37 @@ class GitConfigTest(unittest.TestCase):
         assert isinstance(unavailable.cause, git_config.WorkingDirectoryUnavailable)
         self.assertEqual(git_config.ProcessFailed(128, diagnostic), unavailable.cause.process_failure)
         self.assertIn("direct cwd observation", unavailable.cause.diagnostic)
+
+    def test_config_uses_its_parent_when_inherited_directory_is_removed(self) -> None:
+        original = Path.cwd()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            worktree = root / "removed"
+            worktree.mkdir()
+            config = root / "settings" / "config"
+            config.parent.mkdir()
+            config.touch()
+            try:
+                os.chdir(root)
+                relative = config.relative_to(root)
+                self.assertEqual(
+                    git_config.WriteAcknowledged(relative, "mcp.mode"), git_config.add(relative, "mcp.mode", "off")
+                )
+                os.chdir(worktree)
+                worktree.rmdir()
+                with self.assertRaises(FileNotFoundError):
+                    Path.cwd()
+                self.assertEqual(
+                    git_config.WriteAcknowledged(config, "mcp.mode"), git_config.add(config, "mcp.mode", "on")
+                )
+                self.assertEqual(
+                    git_config.Entries(
+                        config, (git_config.Entry("mcp.mode", "off"), git_config.Entry("mcp.mode", "on"))
+                    ),
+                    git_config.list_entries(config),
+                )
+            finally:
+                os.chdir(original)
 
     def test_successful_process_with_invalid_output_is_a_distinct_observation(self) -> None:
         for output in (b"unframed", b"key\n\xff\0", b"\0", b"\nvalue\0"):

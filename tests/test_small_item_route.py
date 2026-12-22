@@ -440,7 +440,7 @@ class SmallItemRouteTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*cli_roots, "validate")["valid"])
         code, exported, error = self.run_cli(*cli_roots, "export", "--json")
         self.assertEqual(0, code, error)
-        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV10)
+        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV11)
         self.assertEqual((), projected.checkpoint_packages)
 
 

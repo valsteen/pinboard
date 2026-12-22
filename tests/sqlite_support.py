@@ -17,8 +17,9 @@ from pinboard.adapters.sqlite.migration.schema_amendments_v13 import upgrade_v13
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
-from pinboard.adapters.sqlite.migration.schema_design_notes_v19 import _upgrade_v19_connection
+from pinboard.adapters.sqlite.migration.schema_design_notes_v20 import _upgrade_v20_connection
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
+from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrade_v19_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
 from pinboard.application import stored_state, unblockers
@@ -52,6 +53,7 @@ def downgrade_to_v19(path: Path) -> None:
 def advance_v19_to_current(path: Path) -> None:
     with migration_database.migration_connection(path) as connection:
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
 
 
 def downgrade_to_v18(path: Path) -> None:
@@ -173,32 +175,34 @@ def downgrade_to_v14(path: Path) -> None:
 def advanced_v17_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v17 facts."""
 
-    copy = path.with_name("state-v20-from-v17-check.sqlite3")
+    copy = path.with_name("state-v21-from-v17-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
     return copy
 
 
 def advanced_v16_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v16 facts."""
 
-    copy = path.with_name("state-v20-from-v16-check.sqlite3")
+    copy = path.with_name("state-v21-from-v16-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v16_connection(connection, None)
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
     return copy
 
 
 def advanced_v15_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v15 facts."""
 
-    copy = path.with_name("state-v20-from-v15-check.sqlite3")
+    copy = path.with_name("state-v21-from-v15-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v15_connection(connection, None)
@@ -206,13 +210,14 @@ def advanced_v15_copy(path: Path) -> Path:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
     return copy
 
 
 def advanced_v14_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v14 facts."""
 
-    copy = path.with_name("state-v20-from-v14-check.sqlite3")
+    copy = path.with_name("state-v21-from-v14-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v14_connection(connection, None)
@@ -221,6 +226,7 @@ def advanced_v14_copy(path: Path) -> Path:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
     return copy
 
 
@@ -249,7 +255,7 @@ def downgrade_to_v13(path: Path) -> None:
 def advanced_v13_copy(path: Path) -> Path:
     """Copy a v13 ledger beside itself and advance only the copy, so current readers can check v13 facts."""
 
-    copy = path.with_name("state-v20-from-v13-check.sqlite3")
+    copy = path.with_name("state-v21-from-v13-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v13_connection(connection, None)
@@ -259,6 +265,7 @@ def advanced_v13_copy(path: Path) -> Path:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
+        _upgrade_v20_connection(connection, None)
     return copy
 
 

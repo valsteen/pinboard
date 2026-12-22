@@ -112,6 +112,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-hold/v1": (unblockers.HoldReceiptInput,),
     "pinboard-item-revision/v1": (action_models.ReviseItemInputPayload,),
     "pinboard-live-order/v1": (ordering.OrderRequest,),
+    "pinboard-live-order-placement-receipt/v1": (ordering.PlaceOrderReceipt,),
     "pinboard-pause-decisions/v1": (decision_batches.PauseDecisionsInput,),
     "pinboard-plain-pause/v1": (unblockers.PlainPauseReceiptInput,),
     "pinboard-planned-replacement/v1": (action_models.RecordPlannedReplacementInputPayload,),
@@ -213,19 +214,26 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
         schema_procedure.BriefLineageRestorePlan,
     ),
     "pinboard-schema-plan/v14": (
+        schema_procedure.QueueRevisionAdvancePlan,
+        schema_procedure.QueueRevisionCurrentPlan,
+        schema_procedure.QueueRevisionRestorePlan,
+    ),
+    "pinboard-schema-plan/v15": (
         schema_procedure.DesignNoteAdvancePlan,
         schema_procedure.DesignNoteCurrentPlan,
         schema_procedure.DesignNoteRestorePlan,
     ),
     "pinboard-design-note/v1": (design_notes.DesignNote,),
     # Portable project export (transitively covers ProjectExportCheckpointPackageV3 and CompletionReviewPackageV1..V4)
-    "pinboard-project-export/v9": (project_export.CompatibilityProjectExportV9,),
+    "pinboard-project-export/v9": (project_export.ProjectExport,),
     "pinboard-project-export/v10": (project_export.ProjectExportV10,),
+    "pinboard-project-export/v11": (project_export.ProjectExportV11,),
 }
 
 # Structs declaring a pinboard-*/vN tag that are already transitively frozen inside a registered parent schema.
 NESTED_IN_PERSISTED: frozenset[tuple[str, str]] = frozenset(
     {
+        ("domain/ordering.py", "PlaceOrderRequest"),
         ("application/project_export.py", "ProjectExportCheckpointPackageV3"),
         ("application/project_export.py", "ProjectExportCompletionReviewPackageV1"),
         ("application/project_export.py", "ProjectExportCompletionReviewPackageV2"),
@@ -254,6 +262,7 @@ NON_PERSISTED_MODULES: frozenset[str] = frozenset(
         "mcp/contracts.py",
         "mcp/execution.py",
         "mcp/initiative_contracts.py",
+        "mcp/query_contracts.py",
         "mcp/instructions.py",
     }
 )
@@ -262,7 +271,7 @@ NON_PERSISTED_MODULES: frozenset[str] = frozenset(
 NON_PERSISTED_CLASSES: frozenset[tuple[str, str]] = frozenset(
     {
         ("application/brief_source_models.py", "BriefSourcePlanOutputReceipt"),
-        ("application/brief_sources.py", "_BriefSourceBatchPricing"),
+        ("application/brief_sources.py", "BriefSourceBatchPayload"),
     }
 )
 

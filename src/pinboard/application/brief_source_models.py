@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import PurePosixPath
@@ -54,13 +55,33 @@ type PositiveInt = Annotated[int, msgspec.Meta(ge=1)]
 
 
 @dataclass(frozen=True, slots=True)
-class AuthoritySelector:
+class WholeFileSelector:
     relative_path: PurePosixPath
-    heading: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class HeadingSelector:
+    relative_path: PurePosixPath
+    heading: str
+
+
+@dataclass(frozen=True, slots=True)
+class LineRangeSelector:
+    relative_path: PurePosixPath
+    first: int
+    last: int
+
+
+type AuthoritySelector = WholeFileSelector | HeadingSelector | LineRangeSelector
+
+_LINE_RANGE = re.compile(r"/lines/([1-9][0-9]*)-([1-9][0-9]*):([^#]+)")
 
 
 def parse_authority_selector(value: str) -> BriefSourceResult[AuthoritySelector]:
+    range_match = _LINE_RANGE.fullmatch(value)
     relative, separator, heading = value.partition("#")
+    if range_match is not None:
+        relative = range_match[3]
     relative_path = PurePosixPath(relative)
     if (
         not relative
@@ -72,21 +93,35 @@ def parse_authority_selector(value: str) -> BriefSourceResult[AuthoritySelector]
     ):
         return BriefSourceFailure(
             BriefSourceErrorCode.MANIFEST_INVALID,
-            f"Authority selector '{value}' must name one project-relative file and optional literal heading.",
+            f"Authority selector '{value}' must name a project-relative file, file#literal heading, "
+            "or /lines/FIRST-LAST:file with positive inclusive line numbers.",
         )
-    return AuthoritySelector(relative_path, heading if separator else None)
+    if range_match is not None:
+        try:
+            first, last = int(range_match[1]), int(range_match[2])
+        except ValueError:
+            first, last = 1, 0
+        if first > last:
+            return BriefSourceFailure(
+                BriefSourceErrorCode.MANIFEST_INVALID,
+                f"Authority selector '{value}' must specify usable line numbers in ascending order. "
+                "Use /lines/FIRST-LAST:file.",
+            )
+        return LineRangeSelector(relative_path, first, last)
+    if separator:
+        return HeadingSelector(relative_path, heading)
+    return WholeFileSelector(relative_path)
 
 
-def authority_selector(value: BriefSourceSelector) -> AuthoritySelector:
-    relative, separator, heading = value.partition("#")
-    return AuthoritySelector(PurePosixPath(relative), heading if separator else None)
-
-
-def _validate_source_identity(selector: BriefSourceSelector, families: tuple[BriefSourceIdentity, ...]) -> None:
-    if isinstance(failure := parse_authority_selector(selector), BriefSourceFailure):
-        raise ValueError(failure.message)
+def _validate_source_identity(
+    selector: BriefSourceSelector, families: tuple[BriefSourceIdentity, ...]
+) -> AuthoritySelector:
+    parsed = parse_authority_selector(selector)
+    if isinstance(parsed, BriefSourceFailure):
+        raise ValueError(parsed.message)
     if not families or len(set(families)) != len(families):
         raise ValueError("families must contain one or more unique kebab-case values")
+    return parsed
 
 
 class BriefSourceRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -189,8 +224,8 @@ class BriefSourceView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     segments: tuple[BriefSourceSegmentView, ...]
 
     def __post_init__(self) -> None:
-        _validate_source_identity(self.selector, self.families)
-        if self.whole_file != (authority_selector(self.selector).heading is None):
+        parsed = _validate_source_identity(self.selector, self.families)
+        if self.whole_file != isinstance(parsed, WholeFileSelector):
             raise ValueError("source whole-file flag must match the selector")
         if not self.segments or tuple(segment.index for segment in self.segments) != tuple(range(len(self.segments))):
             raise ValueError("source segments must be nonempty and have contiguous zero-based indexes")

@@ -34,7 +34,7 @@ from pinboard.application import (
     work_brief_views,
     work_briefs,
 )
-from pinboard.application.brief_source_models import BriefSourceFailure, authority_selector
+from pinboard.application.brief_source_models import BriefSourceFailure, parse_authority_selector
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common as mcp_common
@@ -47,7 +47,12 @@ from tests import test_correction_source_review, test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import NativeTools, call_advertised_tool, native_tools
 from tests.support import JsonObject
-from tests.work_brief_support import CHECKPOINT_ID, ready_review
+from tests.work_brief_support import (
+    CHECKPOINT_ID,
+    correction_dispatch_review,
+    ready_review,
+    set_correction_contract_review,
+)
 
 
 class McpJobsTest(CheckpointPackageSupport):
@@ -261,7 +266,7 @@ class McpJobsTest(CheckpointPackageSupport):
             self.assertNotIn("$defs", dispatch.input_schema)
             assert dispatch.description is not None
             self.assertIn("reuse-correction", dispatch.description)
-            self.assertIn("pinboard-correction-source-review/v1", json.dumps(dispatch.input_schema))
+            self.assertIn("pinboard-dispatch-correction-source-review/v1", json.dumps(dispatch.input_schema))
             assert dispatch.output_schema is not None
             self.assertIn("TracePreflightResult", dispatch.output_schema["$defs"])
             for tool_name in ("pinboard_dispatch", "pinboard_review_job"):
@@ -1154,7 +1159,9 @@ class McpJobsTest(CheckpointPackageSupport):
         assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         reviewed_authorities: list[work_brief_models.ReviewedAuthority] = []
         for authority in checkpoint.reviewed_authorities:
-            selected = select_checkout_brief_source(fixture.project, authority_selector(authority.selector), True)
+            selector = parse_authority_selector(authority.selector)
+            assert not isinstance(selector, BriefSourceFailure)
+            selected = select_checkout_brief_source(fixture.project, selector, True)
             assert not isinstance(selected, BriefSourceFailure)
             reviewed_authorities.append(
                 msgspec.structs.replace(authority, reviewed_sha256=sha256(selected.content).hexdigest())
@@ -1187,7 +1194,7 @@ class McpJobsTest(CheckpointPackageSupport):
         )
         assert isinstance(choice, dict)
         stale_review = self.json_object(deepcopy(choice["brief_review"]))
-        stale_review["contract_review"] = msgspec.json.decode(ready_review(fixture.brief))
+        set_correction_contract_review(stale_review, ready_review(fixture.brief))
         stale_choice = choice | {"brief_review": stale_review}
         before = fixture.store.validated_snapshot()
         cross_review = self.json_object(actual_choice["brief_review"])
@@ -1501,7 +1508,7 @@ class McpJobsTest(CheckpointPackageSupport):
         private_export = fixture.work / "recovery-export.json"
         private_export.write_text(stdout, encoding="utf-8")
         del stdout
-        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV10)
+        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV11)
         json_ids = {
             value.artifact_ref_id for value in exported.artifact_references if value.media_type == "application/json"
         }
@@ -1555,7 +1562,7 @@ class McpJobsTest(CheckpointPackageSupport):
                 "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
                 "environment": environment,
                 "prompt": None,
-                "brief_review": review,
+                "brief_review": correction_dispatch_review(review),
                 "review_id": "recovered-exact-review",
                 "correction_history_id": history_id,
             },

@@ -12,11 +12,9 @@ excludes values only by these reachability rules:
   crossed with and without a candidate.
 - Ready review is true only for a review attempt: the tool reads a current candidate review only for an attempt in
   review with a protected candidate.
-- Candidate lineage is observed only with ready review, a pending candidate relation and no denied or unknown runtime
-  effect; otherwise the tool passes no lineage.
-- Reconciliation reaches every state, because the request carries it. Each relation appears only in the phases
-  AttemptReconciliation accepts for it, and each phase's unrequired runtime effects are not-required. Required
-  effects are represented by all allowed, the first required effect denied, and the first required effect unknown.
+- Candidate lineage is observed only with ready review, a pending candidate relation and all required permissions.
+- Reconciliation reaches every state. Each observed relation carries only its relevant facts. Required permissions
+  vary individually across allowed, denied, unknown and absent observations.
 - A pause reason exists only on a paused attempt.
 - A paused or blocked item always records an unblocker and an active or review item records none: waiting for the
   unsatisfied dependencies when there are some, otherwise a human decision (paused) or an outside condition (blocked).
@@ -135,79 +133,36 @@ def replace_checkpoint(
     return msgspec.structs.replace(checkpoint, disposition=disposition)
 
 
-def _effects(
-    phase: query_models.RepositoryPhase, required: tuple[bool, bool, bool]
-) -> tuple[tuple[str, tuple[query_models.RuntimeEffectObservation, ...]], ...]:
-    effects = (
-        query_models.RuntimeEffect.SOURCE_CHECKOUT,
-        query_models.RuntimeEffect.SHARED_WORK_ROOT,
-        query_models.RuntimeEffect.GIT_METADATA,
-    )
-    variants = [("allowed", query_models.RuntimeEffectStatus.ALLOWED)]
-    if any(required):
-        variants += [
-            ("denied", query_models.RuntimeEffectStatus.DENIED),
-            ("unknown", query_models.RuntimeEffectStatus.UNKNOWN),
-        ]
-    first = required.index(True) if any(required) else -1
-    observations = []
-    for label, varied in variants:
-        statuses = tuple(
-            query_models.RuntimeEffectStatus.NOT_REQUIRED
-            if not needed
-            else varied
-            if index == first
-            else query_models.RuntimeEffectStatus.ALLOWED
-            for index, needed in enumerate(required)
-        )
-        observations.append(
-            (
-                f"{phase.value}:{label}",
-                tuple(
-                    query_models.RuntimeEffectObservation(effect, status)
-                    for effect, status in zip(effects, statuses, strict=True)
-                ),
-            )
-        )
-    return tuple(observations)
-
-
 def _reconciliations() -> tuple[tuple[str, query_models.AttemptReconciliation | None], ...]:
-    relations = query_models.IntegrationRelation
-    phases = query_models.RepositoryPhase
-    required = {
-        phases.DISPOSITION: (True, True, True),
-        phases.CLEANUP: (True, False, True),
-        phases.TERMINAL: (False, True, False),
-        phases.CORRECTION: (False, False, False),
-        phases.REFRESH: (False, False, False),
-    }
-    pairs = (
-        (relations.CANDIDATE_PENDING_ON_ACCEPTED_BASE, phases.DISPOSITION),
-        (relations.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE, phases.DISPOSITION),
-        (relations.CANDIDATE_INTEGRATED, phases.CLEANUP),
-        (relations.CANDIDATE_INTEGRATED, phases.TERMINAL),
-        (relations.CANDIDATE_RESIDUAL, phases.CORRECTION),
-        (relations.DIVERGED, phases.CORRECTION),
-        (relations.TARGET_STALE, phases.REFRESH),
+    source = "source-checkout"
+    work_root = "shared-work-root"
+    git = "git-metadata"
+    cases = (
+        ("candidate-pending-on-accepted-base", "disposition", (source, work_root, git)),
+        ("candidate-pending-on-squash-equivalent-base", "disposition", (source, work_root, git)),
+        ("candidate-integrated", "cleanup", (source, git)),
+        ("candidate-integrated", "terminal", (work_root,)),
+        ("candidate-residual", "correction", ()),
+        ("diverged", "correction", ()),
+        ("target-stale", "refresh", ()),
     )
     values: list[tuple[str, query_models.AttemptReconciliation | None]] = [("absent", None)]
-    for relation, phase in pairs:
-        for label, effects in _effects(phase, required[phase]):
-            values.append(
-                (
-                    f"{relation.value}/{label}",
-                    msgspec.convert(
-                        {
-                            "target_revision": "target-head",
-                            "relation": relation.value,
-                            "phase": phase.value,
-                            "effects": [msgspec.to_builtins(value) for value in effects],
-                        },
-                        type=query_models.AttemptReconciliation,
-                    ),
-                )
-            )
+    for relation, outcome, required in cases:
+        for varied, status in (
+            (None, "allowed"),
+            *((effect, status) for effect in required for status in ("denied", "unknown", "missing")),
+        ):
+            raw: dict[str, contracts.JsonValue] = {"target_revision": "target-head", "relation": relation}
+            if required:
+                raw["permissions"] = {
+                    effect: status if effect == varied else "allowed"
+                    for effect in required
+                    if effect != varied or status != "missing"
+                }
+            if relation == "candidate-integrated":
+                raw["cleanup_pending"] = outcome == "cleanup"
+            parsed = msgspec.convert(raw, type=query_models.AttemptReconciliation, strict=True)
+            values.append((f"{relation}/{outcome}:{varied or 'all'}:{status}", parsed))
     return tuple(values)
 
 
@@ -216,16 +171,10 @@ def _lineages(
 ) -> tuple[query_models.CandidateLineage | None, ...]:
     if (
         not ready_review
-        or reconciliation is None
-        or reconciliation.relation
-        not in (
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_ACCEPTED_BASE,
-            query_models.IntegrationRelation.CANDIDATE_PENDING_ON_SQUASH_EQUIVALENT_BASE,
+        or not isinstance(
+            reconciliation, query_models.PendingOnAcceptedBase | query_models.PendingOnSquashEquivalentBase
         )
-        or any(
-            value.status in (query_models.RuntimeEffectStatus.DENIED, query_models.RuntimeEffectStatus.UNKNOWN)
-            for value in reconciliation.effects
-        )
+        or queries.pending_disposition_permission(reconciliation) is not None
     ):
         return (None,)
     return tuple(query_models.CandidateLineage)
@@ -402,7 +351,7 @@ def _expected_failure(case: Case, code: DecisionFailureCode) -> bool:
         code == DecisionFailureCode.ACTION_NOT_AVAILABLE
         and case.attempt_state == work_models.AttemptState.REVIEW.value
         and case.ready_review
-        and case.reconciliation.startswith(f"{query_models.IntegrationRelation.CANDIDATE_INTEGRATED.value}/terminal")
+        and case.reconciliation.startswith("candidate-integrated/terminal")
         and (case.stale or case.replacement == "unresolved")
     )
 

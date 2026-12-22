@@ -1024,15 +1024,14 @@ class McpTransportTest(unittest.TestCase):
                             )
             inspect_tool = next(tool for tool in tools if tool.name == mcp_server.ATTEMPT_INSPECT_TOOL)
             definitions = inspect_tool.input_schema["$defs"]
-            effects = definitions["AttemptReconciliation"]["properties"]["effects"]
-            self.assertEqual("array", effects["type"])
-            self.assertEqual(3, effects["minItems"])
-            self.assertEqual(3, effects["maxItems"])
-            self.assertEqual({"$ref": "#/$defs/RuntimeEffectObservation"}, effects["items"])
-            self.assertNotIn("prefixItems", effects)
-            observation = definitions["RuntimeEffectObservation"]
-            self.assertEqual("object", observation["type"])
-            self.assertEqual({"effect", "status"}, set(observation["required"]))
+            pending = definitions["PendingOnAcceptedBase"]["properties"]
+            self.assertEqual({"relation", "target_revision", "permissions"}, set(pending))
+            self.assertEqual("object", pending["permissions"]["type"])
+            self.assertEqual(
+                {"relation", "target_revision", "cleanup_pending", "permissions"},
+                set(definitions["IntegratedCandidate"]["required"]),
+            )
+            self.assertEqual({"relation", "target_revision"}, set(definitions["StaleTarget"]["required"]))
             temporary, project, roots = self._project()
             self.addCleanup(temporary.cleanup)
             result = await server.call_tool(
@@ -1059,12 +1058,11 @@ class McpTransportTest(unittest.TestCase):
             reconciliation: dict[str, contracts.JsonValue] = {
                 "target_revision": "target",
                 "relation": "candidate-pending-on-accepted-base",
-                "phase": "disposition",
-                "effects": [
-                    {"effect": "source-checkout", "status": "allowed"},
-                    {"effect": "shared-work-root", "status": "allowed"},
-                    {"effect": "git-metadata", "status": "allowed"},
-                ],
+                "permissions": {
+                    "source-checkout": "allowed",
+                    "shared-work-root": "allowed",
+                    "git-metadata": "allowed",
+                },
             }
             accepted = await server.call_tool(
                 mcp_server.ATTEMPT_INSPECT_TOOL,
@@ -1078,13 +1076,65 @@ class McpTransportTest(unittest.TestCase):
                 | {
                     "attempt_id": "missing-attempt",
                     "reconciliation": reconciliation
-                    | {"effects": ["source-checkout", "shared-work-root", "git-metadata"]},
+                    | {"permissions": ["source-checkout", "shared-work-root", "git-metadata"]},
                 },
             )
             assert isinstance(malformed, CallToolResult) and isinstance(malformed.structured_content, dict)
             self.assertEqual("ATTEMPT_INSPECT_INVALID", malformed.structured_content["code"])
             self.assertFalse(malformed.structured_content["state_changed"])
             self.assertEqual([], malformed.structured_content["changed_surfaces"])
+
+        _run_async(scenario())
+
+    def test_sdk_attempt_inspect_advertises_the_closed_sparse_permission_maps_it_accepts(self) -> None:
+        temporary, project, roots = self._project()
+        self.addCleanup(temporary.cleanup)
+        executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
+        self.addCleanup(executor.shutdown)
+        created = mcp_server.create_server(
+            executor, mcp_execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256)
+        )
+        common = {"project_root": str(project), "work_root": str(roots.work_root), "attempt_id": "missing-attempt"}
+
+        async def scenario() -> None:
+            async with Client(created) as client:
+                listing = await client.list_tools()
+                inspect = next(tool for tool in listing.tools if tool.name == mcp_server.ATTEMPT_INSPECT_TOOL)
+                definitions = inspect.input_schema["$defs"]
+                observations: tuple[dict[str, contracts.JsonValue], ...] = (
+                    {"relation": "candidate-pending-on-accepted-base"},
+                    {"relation": "candidate-pending-on-squash-equivalent-base"},
+                    {"relation": "candidate-integrated", "cleanup_pending": True},
+                )
+                for definition, observation in zip(
+                    ("PendingOnAcceptedBase", "PendingOnSquashEquivalentBase", "IntegratedCandidate"),
+                    observations,
+                    strict=True,
+                ):
+                    field = definitions[definition]["properties"]["permissions"]
+                    self.assertEqual("object", field["type"])
+                    allowed_keys = set(field["propertyNames"]["enum"])
+                    maps: tuple[tuple[dict[str, contracts.JsonValue], bool], ...] = (
+                        ({}, True),
+                        ({"source-checkout": "allowed"}, True),
+                        ({"git-metadata": "unknown", "shared-work-root": "denied"}, True),
+                        ({"source_workspace": "allowed"}, False),
+                    )
+                    for permissions, valid in maps:
+                        with self.subTest(observation=observation, permissions=permissions):
+                            arguments = common | {
+                                "reconciliation": observation
+                                | {"target_revision": "observed-target", "permissions": permissions}
+                            }
+                            self.assertEqual(valid, set(permissions) <= allowed_keys)
+                            result = await client.call_tool(mcp_server.ATTEMPT_INSPECT_TOOL, arguments)
+                            assert isinstance(result.structured_content, dict)
+                            self.assertEqual(
+                                "ATTEMPT_NOT_FOUND" if valid else "ATTEMPT_INSPECT_INVALID",
+                                result.structured_content["code"],
+                            )
+                            self.assertEqual("unchanged", result.structured_content["effect"])
+                            self.assertFalse(result.structured_content["state_changed"])
 
         _run_async(scenario())
 
@@ -1099,70 +1149,33 @@ class McpTransportTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         common = {"project_root": str(project), "work_root": str(roots.work_root), "attempt_id": "work-a-1"}
 
-        async def rejection(
-            relation: str, phase: str, statuses: tuple[str, str, str]
-        ) -> dict[str, contracts.JsonValue]:
-            effects: list[contracts.JsonValue] = [
-                {"effect": effect, "status": status}
-                for effect, status in zip(
-                    ("source-checkout", "shared-work-root", "git-metadata"), statuses, strict=True
-                )
-            ]
-            result = await server.call_tool(
-                mcp_server.ATTEMPT_INSPECT_TOOL,
-                common
-                | {
-                    "reconciliation": {
-                        "target_revision": "target",
-                        "relation": relation,
-                        "phase": phase,
-                        "effects": effects,
-                    }
-                },
-            )
-            assert isinstance(result, CallToolResult) and isinstance(result.structured_content, dict)
-            content = result.structured_content
-            self.assertEqual("ATTEMPT_INSPECT_INVALID", content["code"])
-            self.assertEqual("unchanged", content["effect"])
-            self.assertEqual("correct-input", content["retry"])
-            self.assertFalse(content["state_changed"])
-            return content
-
         async def scenario() -> None:
-            required_sent_unrequired = await rejection(
-                "candidate-pending-on-accepted-base", "disposition", ("allowed", "denied", "not-required")
+            malformed: tuple[tuple[str, dict[str, contracts.JsonValue]], ...] = (
+                (
+                    "permissions",
+                    {
+                        "relation": "candidate-pending-on-accepted-base",
+                        "permissions": {"git-metadata": "not-required"},
+                    },
+                ),
+                ("cleanup_pending", {"relation": "candidate-integrated", "permissions": {}}),
+                ("phase", {"relation": "target-stale", "phase": "refresh"}),
+                ("permissions", {"relation": "diverged", "permissions": {"git-metadata": "allowed"}}),
             )
-            message = required_sent_unrequired["message"]
-            assert isinstance(message, str)
-            diagnosis, next_step = message.split("Resend", 1)
-            self.assertIn("git-metadata", diagnosis)
-            self.assertIn("not-required", diagnosis)
-            self.assertIn("allowed, denied or unknown", diagnosis)
-            self.assertNotIn("source-checkout", message)
-            self.assertNotIn("shared-work-root", message)
-            self.assertIn("git-metadata", next_step)
-
-            unrequired_sent_allowed = await rejection(
-                "candidate-integrated", "terminal", ("allowed", "allowed", "denied")
-            )
-            message = unrequired_sent_allowed["message"]
-            assert isinstance(message, str)
-            diagnosis, next_step = message.split("Resend", 1)
-            for effect, sent in (("source-checkout", "allowed"), ("git-metadata", "denied")):
-                with self.subTest(effect=effect):
-                    self.assertIn(f"{effect} was sent as {sent}", diagnosis)
-                    self.assertIn(f"{effect} as not-required", next_step)
-            self.assertNotIn("shared-work-root", message)
-
-            integrated_sent_disposition = await rejection(
-                "candidate-integrated", "disposition", ("allowed", "allowed", "allowed")
-            )
-            message = integrated_sent_disposition["message"]
-            assert isinstance(message, str)
-            diagnosis, next_step = message.split("Resend", 1)
-            self.assertIn("candidate-integrated", diagnosis)
-            self.assertIn("disposition", diagnosis)
-            self.assertIn("cleanup or terminal", next_step)
+            for field, observation in malformed:
+                with self.subTest(observation=observation):
+                    result = await server.call_tool(
+                        mcp_server.ATTEMPT_INSPECT_TOOL,
+                        common | {"reconciliation": {"target_revision": "target"} | observation},
+                    )
+                    assert isinstance(result, CallToolResult) and isinstance(result.structured_content, dict)
+                    content = result.structured_content
+                    self.assertEqual("ATTEMPT_INSPECT_INVALID", content["code"])
+                    self.assertEqual("unchanged", content["effect"])
+                    self.assertEqual("correct-input", content["retry"])
+                    self.assertFalse(content["state_changed"])
+                    self.assertIn(field, str(content["message"]))
+                    self.assertIn("reconciliation:null", str(content["message"]))
 
         _run_async(scenario())
 
@@ -3293,6 +3306,107 @@ class McpTransportTest(unittest.TestCase):
         with native_tools() as native:
             _run_async(advertised_schema_scenario())
 
+    def test_actions_subject_selects_only_legal_identities_from_focused_facts(self) -> None:
+        temporary, project, roots = self._project()
+        self.addCleanup(temporary.cleanup)
+        common: dict[str, contracts.JsonValue] = {
+            "project_root": str(project),
+            "work_root": str(roots.work_root),
+            "role": "project",
+        }
+        original = SQLiteWorkStore.read_decision_facts
+        scopes: list[query_models.DecisionScope] = []
+
+        def observe(
+            store: SQLiteWorkStore, scope: query_models.DecisionScope, now: datetime
+        ) -> query_models.DecisionFacts:
+            scopes.append(scope)
+            return original(store, scope, now)
+
+        with native_tools() as native:
+            broad = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": common})
+            rows = broad["actions"]
+            assert isinstance(rows, list)
+            broad_identities = []
+            for row in rows:
+                assert isinstance(row, dict)
+                broad_identities.append(msgspec.convert(row["action_id"], type=contracts.ActionIdentity, strict=True))
+            subjects: tuple[tuple[dict[str, contracts.JsonValue], str, decision_models.ActionSubjectKind], ...] = (
+                ({"kind": "item", "item_id": "work-c"}, "work-c", decision_models.ActionSubjectKind.ITEM),
+                ({"kind": "attempt", "attempt_id": "work-a-1"}, "work-a-1", decision_models.ActionSubjectKind.ATTEMPT),
+            )
+            for subject, key, kind in subjects:
+                with (
+                    self.subTest(subject=subject),
+                    patch.object(
+                        SQLiteWorkStore, "read_current_action_snapshot", side_effect=AssertionError("broad read")
+                    ),
+                    patch.object(SQLiteWorkStore, "read_decision_facts", observe),
+                ):
+                    result = native.call_advertised_tool(
+                        mcp_server.ACTIONS_TOOL, {"request": common | {"subject": subject}}
+                    )
+                    self.assertEqual(subject, result["subject"])
+                    focused = msgspec.convert(result, type=contracts.SubjectActionsSuccess, strict=True)
+                    self.assertTrue(focused.actions)
+                    expected = {
+                        identity.kind
+                        for identity in broad_identities
+                        if identity.subject == key
+                        and decision_models.action_semantics(identity.kind).subject_kind == kind
+                    }
+                    actual = {value.kind for value in focused.actions}
+                    self.assertEqual(expected, actual)
+                    self.assertTrue(all(value.subject == key for value in focused.actions))
+
+            self.assertEqual((WorkItemId("work-c"),), scopes[0].work_item_ids)
+            self.assertEqual((AttemptId("work-a-1"),), scopes[1].attempt_ids)
+            self.assertFalse(any(scope.live_dependent_roots or scope.related_work_item_ids for scope in scopes))
+            exact_identity: dict[str, contracts.JsonValue] = {"kind": "continue", "subject": "work-a-1"}
+            exact = native.call_advertised_tool(
+                mcp_server.ACTIONS_TOOL, {"request": common | {"action_id": exact_identity}}
+            )
+            self.assertEqual("ok", exact["status"])
+            completion = native.call_advertised_tool(
+                mcp_server.ACTIONS_TOOL,
+                {"request": common | {"action_id": {"kind": "complete", "subject": "work-a-1"}}},
+            )
+            self.assertEqual("ACTION_NOT_AVAILABLE", completion["code"])
+            self.assertEqual("unchanged", completion["effect"])
+            subject_request: dict[str, contracts.JsonValue] = common | {
+                "subject": {"kind": "item", "item_id": "missing"}
+            }
+            absent = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": subject_request})
+            self.assertEqual([], absent["actions"])
+            mixed = native.call_native_tool(
+                mcp_server.ACTIONS_TOOL, {"request": subject_request | {"action_id": exact_identity}}
+            )
+            self.assertEqual("ACTIONS_INVALID", mixed["code"])
+            wrong_lease = native.call_advertised_tool(
+                mcp_server.ACTIONS_TOOL,
+                {
+                    "request": common
+                    | {
+                        "role": "worker",
+                        "lease_id": "not-current",
+                        "generation": 1,
+                        "subject": {"kind": "attempt", "attempt_id": "work-a-1"},
+                    }
+                },
+            )
+            self.assertEqual("ATTEMPT_LEASE_REQUIRED", wrong_lease["code"])
+            recovery_rows = wrong_lease["observed"]
+            assert isinstance(recovery_rows, list)
+            observed = {}
+            for row in recovery_rows:
+                assert isinstance(row, dict)
+                observed[str(row["field"])] = row["value"]
+            self.assertEqual("pinboard_attempt_authority", observed["next_step_tool"])
+            next_input = observed["next_step_input"]
+            assert isinstance(next_input, str)
+            status = native.call_advertised_tool("pinboard_attempt_authority", json.loads(next_input))
+            self.assertEqual("work-a-1", status["attempt_id"])
+
     def test_close_starter_preserves_top_level_call_and_required_human_values(self) -> None:
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
@@ -3997,8 +4111,8 @@ class McpTransportTest(unittest.TestCase):
             self.assertIsInstance(successful.structured_content, dict)
         overview_content = overview.structured_content
         assert isinstance(overview_content, dict)
-        self.assertEqual("pinboard-overview/v10", overview_content["schema"])
-        self.assertEqual("sqlite-v20", overview_content["authority"])
+        self.assertEqual("pinboard-overview/v11", overview_content["schema"])
+        self.assertEqual("sqlite-v21", overview_content["authority"])
         self.assertEqual(
             ["work-a-1"], [row["attempt_id"] for row in overview_content["items"] if row["state"] == "active"]
         )
@@ -4061,7 +4175,9 @@ class McpTransportTest(unittest.TestCase):
             (
                 mcp_server.OVERVIEW_TOOL,
                 mcp_reads._read_overview(
-                    {"project_root": common[0], "work_root": common[1], "max_items": 25, "continuation": None}, token
+                    {"project_root": common[0], "work_root": common[1], "max_items": 25, "continuation": None},
+                    token,
+                    host_profiles.HostProfile.UNMEASURED,
                 ),
             ),
             (
@@ -4069,6 +4185,7 @@ class McpTransportTest(unittest.TestCase):
                 mcp_reads._read_overview(
                     {"project_root": "", "work_root": str(roots.work_root), "max_items": 25, "continuation": None},
                     token,
+                    host_profiles.HostProfile.UNMEASURED,
                 ),
             ),
             (
@@ -4290,6 +4407,7 @@ class McpTransportTest(unittest.TestCase):
                         "continuation": None,
                     },
                     token,
+                    host_profiles.HostProfile.UNMEASURED,
                 ),
             ),
             (
@@ -5463,6 +5581,8 @@ class McpTransportTest(unittest.TestCase):
                 mcp_server.BRIEF_DRAFT_EXPORT_TOOL,
                 mcp_server.BRIEF_LOOKUP_TOOL,
                 mcp_server.OVERVIEW_TOOL,
+                mcp_server.QUERY_TOOL,
+                mcp_server.ROOT_DISCOVERY_TOOL,
                 mcp_server.ACTIONS_TOOL,
                 mcp_server.ATTEMPT_INSPECT_TOOL,
                 mcp_server.ARTIFACT_VERIFY_TOOL,
@@ -6040,43 +6160,67 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         reconciliation: dict[str, contracts.JsonValue] = {
             "target_revision": "accepted-target",
             "relation": "candidate-pending-on-accepted-base",
-            "phase": "disposition",
-            "effects": [
-                {"effect": "source-checkout", "status": "allowed"},
-                {"effect": "shared-work-root", "status": "allowed"},
-                {"effect": "git-metadata", "status": "allowed"},
-            ],
+            "permissions": {
+                "source-checkout": "allowed",
+                "shared-work-root": "allowed",
+                "git-metadata": "allowed",
+            },
         }
 
-        def next_operation() -> dict[str, contracts.JsonValue]:
-            inspected = fixture.call_native_tool(
+        def next_operation(observation: dict[str, contracts.JsonValue]) -> dict[str, contracts.JsonValue]:
+            inspected = fixture.call_advertised_tool(
                 mcp_server.ATTEMPT_INSPECT_TOOL,
                 {
                     "project_root": str(fixture.project),
                     "work_root": str(fixture.work),
                     "attempt_id": "work-a-1",
-                    "reconciliation": reconciliation,
+                    "reconciliation": observation,
                 },
             )
             self.assertEqual("ok", inspected["status"], inspected)
+            self.assertFalse(inspected["state_changed"])
             return self.json_object(self.json_object(inspected["continuation"])["next_operation"])
 
-        self.assertEqual("commit-then-reinspect", next_operation()["kind"])
+        self.assertEqual("commit-then-reinspect", next_operation(reconciliation)["kind"])
         self.commit_all(fixture.project, "equivalent clean commit")
-        self.assertEqual("repository-disposition", next_operation()["kind"])
-        reconciliation["effects"] = [
-            {"effect": "source-checkout", "status": "allowed"},
-            {"effect": "shared-work-root", "status": "allowed"},
-            {"effect": "git-metadata", "status": "denied"},
-        ]
-        self.assertEqual("permission-recovery", next_operation()["kind"])
-        reconciliation["effects"] = [
-            {"effect": "source-checkout", "status": "allowed"},
-            {"effect": "shared-work-root", "status": "allowed"},
-            {"effect": "git-metadata", "status": "allowed"},
-        ]
+        self.assertEqual("repository-disposition", next_operation(reconciliation)["kind"])
+
+        integrated: dict[str, contracts.JsonValue] = {
+            "target_revision": "integrated-head",
+            "relation": "candidate-integrated",
+        }
+        cases: tuple[tuple[dict[str, contracts.JsonValue], str, str], ...] = (
+            (reconciliation, "repository-disposition", "git-metadata"),
+            (
+                integrated
+                | {"cleanup_pending": True, "permissions": {"source-checkout": "allowed", "git-metadata": "allowed"}},
+                "repository-cleanup",
+                "git-metadata",
+            ),
+            (
+                integrated | {"cleanup_pending": False, "permissions": {"shared-work-root": "allowed"}},
+                "action",
+                "shared-work-root",
+            ),
+        )
+        for observation, expected, effect in cases:
+            with self.subTest(expected=expected):
+                operation = next_operation(observation)
+                self.assertEqual(expected, operation["kind"])
+                if expected == "action":
+                    self.assertEqual("complete", self.json_object(operation["action"])["action_kind"])
+                for status in ("denied", "unknown", "missing"):
+                    permissions = self.json_object(observation["permissions"]).copy()
+                    if status == "missing":
+                        del permissions[effect]
+                    else:
+                        permissions[effect] = status
+                    operation = next_operation(observation | {"permissions": permissions})
+                    self.assertEqual("permission-recovery", operation["kind"])
+                    self.assertEqual((effect, status), (operation["effect"], operation["status"]))
+
         (attempt_root / "review.md").write_text("review evidence changed\n", encoding="utf-8")
-        self.assertEqual("review-subagent", next_operation()["kind"])
+        self.assertEqual("review-subagent", next_operation(reconciliation)["kind"])
         self.assertEqual(original_snapshot, (fixture.work / snapshot.reference.selector).read_bytes())
 
     def test_recorded_ready_review_resumes_at_git_metadata_recovery_without_launch(self) -> None:  # noqa: PLR0915 - exercises the complete resumed-review sequence
@@ -6189,12 +6333,11 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         reconciliation: dict[str, contracts.JsonValue] = {
             "target_revision": "squash-equivalent-head",
             "relation": "candidate-pending-on-squash-equivalent-base",
-            "phase": "disposition",
-            "effects": [
-                {"effect": "source-checkout", "status": "allowed"},
-                {"effect": "shared-work-root", "status": "allowed"},
-                {"effect": "git-metadata", "status": "denied"},
-            ],
+            "permissions": {
+                "source-checkout": "allowed",
+                "shared-work-root": "allowed",
+                "git-metadata": "denied",
+            },
         }
         inspected = fixture.call_native_tool(
             mcp_server.ATTEMPT_INSPECT_TOOL,
@@ -6238,12 +6381,6 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         refresh_reconciliation: dict[str, contracts.JsonValue] = {
             "target_revision": "new-target",
             "relation": "target-stale",
-            "phase": "refresh",
-            "effects": [
-                {"effect": "source-checkout", "status": "not-required"},
-                {"effect": "shared-work-root", "status": "not-required"},
-                {"effect": "git-metadata", "status": "not-required"},
-            ],
         }
         with patch(
             "pinboard.adapters.candidate_evidence.root.observe_candidate_checkout_identity",
@@ -6264,12 +6401,11 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         ready_reconciliation: dict[str, contracts.JsonValue] = {
             "target_revision": "squash-equivalent-head",
             "relation": "candidate-pending-on-squash-equivalent-base",
-            "phase": "disposition",
-            "effects": [
-                {"effect": "source-checkout", "status": "allowed"},
-                {"effect": "shared-work-root", "status": "allowed"},
-                {"effect": "git-metadata", "status": "allowed"},
-            ],
+            "permissions": {
+                "source-checkout": "allowed",
+                "shared-work-root": "allowed",
+                "git-metadata": "allowed",
+            },
         }
         ready_inspected = fixture.call_native_tool(
             mcp_server.ATTEMPT_INSPECT_TOOL,

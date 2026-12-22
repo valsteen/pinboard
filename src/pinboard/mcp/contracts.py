@@ -335,10 +335,43 @@ class BriefDraftExportEnvelope(msgspec.Struct, frozen=True, forbid_unknown_field
     request: BriefDraftExportRequest
 
 
+class RootDiscoveryRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    project_root: RootPath
+    work_root: RootPath | None
+
+
+class RootDiscoverySuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-root-discovery/v1"]
+    status: Literal["ok"]
+    project_root: RootPath
+    shared_repository: RootPath
+    default_work_root: RootPath | None
+    work_root: RootPath
+    selection: Literal["default", "explicit"]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+
+
+class RootDiscoveryRejected(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-root-discovery/v1"]
+    status: Literal["rejected"]
+    code: diagnostic_codes.RootDiscoveryInvalidCode
+    message: NonEmptyText
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["correct-input"]
+    changed_surfaces: Empty
+
+
+type RootDiscoveryResult = RootDiscoverySuccess | RootDiscoveryRejected
+
+
 class OverviewRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_root: RootPath
     work_root: RootPath
-    max_items: Annotated[int, msgspec.Meta(ge=1, le=25)]
+    max_items: Annotated[int, msgspec.Meta(ge=1, le=200)]
     continuation: query_models.OverviewCursor | None
 
 
@@ -352,6 +385,18 @@ class OrderRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class OrderEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     request: OrderRequest
+
+
+class PlaceOrderRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    project_root: RootPath
+    work_root: RootPath
+    order: ordering.PlaceOrderRequest
+    actor_task_id: RuntimeIdentity
+    actor_host_id: RuntimeIdentity
+
+
+class PlaceOrderEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    request: PlaceOrderRequest
 
 
 class SelectedParallelPreviewRequest(
@@ -400,7 +445,7 @@ class _SourceSelection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_root: RootPath
     work_root: RootPath
     manifest: brief_source_models.BriefSourceManifest
-    max_batch_bytes: PositiveInt
+    max_batch_bytes: Literal["host-profile"] | PositiveInt
 
 
 class BriefSourcesPlanRequest(_SourceSelection, tag="plan", tag_field="operation", frozen=True):
@@ -757,31 +802,29 @@ class ActionIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     subject: PathComponent
 
 
-class ObserverActionsRequest(msgspec.Struct, tag="observer", tag_field="role", frozen=True, forbid_unknown_fields=True):
+class _ActionRoots(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_root: RootPath
     work_root: RootPath
-    action_id: ActionIdentity | None = None
 
 
-class ProjectActionsRequest(msgspec.Struct, tag="project", tag_field="role", frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    action_id: ActionIdentity | None = None
-
-
-class WorkerActionsRequest(msgspec.Struct, tag="worker", tag_field="role", frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
+class _LeasedActionRoots(_ActionRoots, frozen=True):
     lease_id: RuntimeIdentity
     generation: PositiveInt
+
+
+class ObserverActionsRequest(_ActionRoots, tag="observer", tag_field="role", frozen=True):
     action_id: ActionIdentity | None = None
 
 
-class PreparerActionsRequest(msgspec.Struct, tag="preparer", tag_field="role", frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    lease_id: RuntimeIdentity
-    generation: PositiveInt
+class ProjectActionsRequest(_ActionRoots, tag="project", tag_field="role", frozen=True):
+    action_id: ActionIdentity | None = None
+
+
+class WorkerActionsRequest(_LeasedActionRoots, tag="worker", tag_field="role", frozen=True):
+    action_id: ActionIdentity | None = None
+
+
+class PreparerActionsRequest(_LeasedActionRoots, tag="preparer", tag_field="role", frozen=True):
     action_id: ActionIdentity | None = None
 
 
@@ -790,6 +833,45 @@ type ActionsRequest = ObserverActionsRequest | ProjectActionsRequest | WorkerAct
 
 class ActionsEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     request: ActionsRequest
+
+
+class ItemActionSubject(msgspec.Struct, tag="item", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    item_id: PathComponent
+
+
+class AttemptActionSubject(msgspec.Struct, tag="attempt", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    attempt_id: PathComponent
+
+
+type ActionSubject = ItemActionSubject | AttemptActionSubject
+
+
+class ObserverSubjectActionsRequest(_ActionRoots, tag="observer", tag_field="role", frozen=True):
+    subject: ActionSubject
+
+
+class ProjectSubjectActionsRequest(_ActionRoots, tag="project", tag_field="role", frozen=True):
+    subject: ActionSubject
+
+
+class WorkerSubjectActionsRequest(_LeasedActionRoots, tag="worker", tag_field="role", frozen=True):
+    subject: ActionSubject
+
+
+class PreparerSubjectActionsRequest(_LeasedActionRoots, tag="preparer", tag_field="role", frozen=True):
+    subject: ActionSubject
+
+
+type SubjectActionsRequest = (
+    ObserverSubjectActionsRequest
+    | ProjectSubjectActionsRequest
+    | WorkerSubjectActionsRequest
+    | PreparerSubjectActionsRequest
+)
+
+
+class SubjectActionsEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    request: SubjectActionsRequest
 
 
 class AttemptInspectRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -904,8 +986,41 @@ class ReviewedDispatchChoice(DispatchChoiceBase, tag="reviewed", tag_field="kind
     review_id: PathComponent
 
 
+class CorrectionContractReviewInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    attempt_id: work_brief_models.KebabId
+    checkpoint_id: work_brief_models.KebabId
+    accepted_brief_sha256: Sha256
+    checkpoint_sha256: Sha256
+    reviewed_authority_set_sha256: Sha256
+    status: Literal["complete"]
+    verdict: Literal["ready"]
+    coverage: Annotated[tuple[work_brief_models.ReviewCoverageResult, ...], msgspec.Meta(min_length=1)]
+
+
+class CorrectionSourceReviewInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-dispatch-correction-source-review/v1"]
+    reviewer_task_id: work_brief_models.NonEmptyLine
+    contract_review: CorrectionContractReviewInput
+    starting_candidate: work_brief_models.PortableArtifactIdentity
+    correction_input: action_models.ReasonInputPayload
+    assessment: work_brief_models.NonEmptyText
+
+
+class CurrentCrossBoundaryCorrectionReviewInput(
+    msgspec.Struct, tag="cross-boundary", tag_field="boundary", frozen=True, forbid_unknown_fields=True
+):
+    schema: Literal["pinboard-dispatch-current-correction-source-review/v1"]
+    source_review: CorrectionSourceReviewInput
+    current_candidate: work_brief_models.CorrectionCandidateBinding
+
+
+type CurrentCorrectionReviewInput = (
+    CurrentCrossBoundaryCorrectionReviewInput | work_brief_models.CurrentLocalCorrectionReview
+)
+
+
 class CorrectionDispatchChoice(DispatchChoiceBase, tag="correction", tag_field="kind", frozen=True):
-    brief_review: work_brief_models.CorrectionSourceReview
+    brief_review: CorrectionSourceReviewInput
     review_id: PathComponent
     correction_history_id: PositiveInt
 
@@ -923,7 +1038,7 @@ class LocalCorrectionDispatchChoice(DispatchChoiceBase, tag="local-correction", 
 
 
 class CandidateCorrectionDispatchChoice(DispatchChoiceBase, tag="candidate-correction", tag_field="kind", frozen=True):
-    brief_review: work_brief_models.CurrentCorrectionReview
+    brief_review: CurrentCorrectionReviewInput
     review_id: PathComponent
     correction_history_id: PositiveInt
 
@@ -933,7 +1048,7 @@ class ReplacementReadinessChoice(
 ):
     receipt: DispatchReceipt
     checkpoint_id: PathComponent
-    brief_review: work_brief_models.CorrectionSourceReview
+    brief_review: CorrectionSourceReviewInput
     current_candidate: NonEmptyText
     review_id: PathComponent
     correction_history_id: PositiveInt
@@ -1966,6 +2081,17 @@ class ActionsSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     changed_surfaces: Empty
 
 
+class SubjectActionsSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-mcp-subject-actions-result/v1"]
+    status: Literal["ok"]
+    subject: ActionSubject
+    actions: tuple[ActionIdentity, ...]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+
+
 class CompletionActionView(ActionView, frozen=True, forbid_unknown_fields=True):
     input_contract: action_models.CompletionInputContractView
 
@@ -2120,7 +2246,7 @@ class ContinuationPermissionRecovery(
 ):
     target_revision: NonEmptyText
     effect: query_models.RuntimeEffect
-    status: Literal["denied", "unknown"]
+    status: Literal["denied", "unknown", "missing"]
 
 
 type PendingCandidateRelation = Literal[
@@ -2671,7 +2797,38 @@ class OrderCommittedWithWarning(_OrderCommitted[Literal["committed-with-warning"
     """The order committed and its generated views need the warning's repair."""
 
 
-type OrderResult = OrderCommitted | OrderCommittedWithWarning | OrderRejected
+class PlacedItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: ordering.OrderWorkItemId
+    position: PositiveInt
+    previous_item: ordering.OrderWorkItemId | None
+    next_item: ordering.OrderWorkItemId | None
+
+
+class _PlacementCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-mcp-order-placement-result/v1"]
+    placements: Annotated[tuple[PlacedItem, ...], msgspec.Meta(min_length=1)]
+    status: StatusT
+    committed_revision: PositiveInt
+    history_id: PositiveInt
+    state_changed: Literal[True]
+    effect: Literal["committed"]
+    retry: Literal["do-not-retry"]
+    changed_surfaces: LedgerSurface
+    warning: WarningT
+    recovery: OrderRecovery
+
+
+class PlacementCommitted(_PlacementCommitted[Literal["committed"], None], frozen=True):
+    pass
+
+
+class PlacementCommittedWithWarning(_PlacementCommitted[Literal["committed-with-warning"], WarningResult], frozen=True):
+    pass
+
+
+type OrderResult = (
+    OrderCommitted | OrderCommittedWithWarning | PlacementCommitted | PlacementCommittedWithWarning | OrderRejected
+)
 
 
 class ParallelPreviewRejected(_InvalidReadRequest, frozen=True):
@@ -3968,6 +4125,7 @@ type OverviewResult = query_models.DiscoveryPage | OverviewRejected
 type ParallelPreviewResult = ParallelPreviewSuccess | ParallelPreviewRejected
 type ActionsResult = (
     ActionsSuccess
+    | SubjectActionsSuccess
     | CompletionActionsSuccess
     | CloseActionsSuccess
     | ActionsInvalid

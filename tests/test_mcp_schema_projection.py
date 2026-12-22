@@ -121,7 +121,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
         ):
             with self.subTest(definition=definition, field=field):
                 self.assertTrue(accepts_record_text(schema_field(schema, definition, field)))
-        for review in ("CorrectionSourceReview", "ReusedCoverageCorrectionReview", "LocalCorrectionSourceReview"):
+        for review in ("CorrectionSourceReviewInput", "ReusedCoverageCorrectionReview", "LocalCorrectionSourceReview"):
             with self.subTest(review=review):
                 records = tuple(inline_records(dispatch, review))
                 self.assertTrue(records)

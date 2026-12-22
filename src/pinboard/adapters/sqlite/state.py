@@ -19,7 +19,12 @@ import msgspec
 from pinboard.adapters.sqlite import design_notes, initiatives
 from pinboard.adapters.sqlite.artifacts import read_artifacts
 from pinboard.adapters.sqlite.authority import read_authority, validate_attempt_authority
-from pinboard.adapters.sqlite.database import decode_row, select_by_ids, verify_database_integrity
+from pinboard.adapters.sqlite.database import (
+    decode_row,
+    read_project_revisions,
+    select_by_ids,
+    verify_database_integrity,
+)
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     TransitionHistoryRow,
@@ -810,6 +815,7 @@ def read_project_export_state(connection: sqlite3.Connection) -> project_export.
         ) from error
     return project_export.ProjectExportState(
         lifecycle,
+        read_project_revisions(connection).queue_revision,
         read_pending_proposals(connection),
         replacements,
         read_artifacts(connection),

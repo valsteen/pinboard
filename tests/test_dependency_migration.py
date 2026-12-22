@@ -232,4 +232,4 @@ class DependencyMigrationTest(unittest.TestCase):
             self.assertIsInstance(plan.plan, schema_procedure.DesignNoteCurrentPlan)
             unchanged = schema_procedure.apply_schema(roots.database_path, plan.plan_id)
             assert isinstance(unchanged, schema_procedure.AppliedSchema), unchanged
-            self.assertEqual((20, ()), (unchanged.resulting_version, unchanged.changed_surfaces))
+            self.assertEqual((21, ()), (unchanged.resulting_version, unchanged.changed_surfaces))

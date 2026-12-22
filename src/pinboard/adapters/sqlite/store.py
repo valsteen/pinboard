@@ -20,6 +20,7 @@ from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import hotspot_map as hotspot_map_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
+from pinboard.adapters.sqlite import planning as planning_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
     REVIEW_BASIS_PREDICATE_SQL,
@@ -118,8 +119,10 @@ from pinboard.application import (
     candidate_snapshots,
     consolidation_models,
     history_archives,
+    initiative_records,
     landing_decisions,
     obligation_coverage,
+    planning,
     queries,
     query_models,
     roadmap,
@@ -1061,6 +1064,14 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
+    def read_live_roadmap(self) -> initiative_records.LiveRoadmap:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return initiative_storage.read_live_roadmap(connection)
+        finally:
+            connection.close()
+
     def read_initiative(self, initiative_id: initiative_models.InitiativeId) -> initiative_models.Initiative | None:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
@@ -1306,6 +1317,20 @@ class SQLiteWorkStore:
         try:
             with read_operation(connection):
                 return overview.read_overview_page(connection, after_position, max_items)
+        finally:
+            connection.close()
+
+    def read_planning_page(
+        self,
+        filters: planning.Filters,
+        after: planning.Key | None,
+        expected_revision: int | None,
+        max_items: int,
+    ) -> planning.Page | planning.StaleRevision:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return planning_storage.read_page(connection, filters, after, expected_revision, max_items)
         finally:
             connection.close()
 

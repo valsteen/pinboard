@@ -23,6 +23,8 @@ from scripts.check_raising_arms import check_production_tree
 
 GUIDE_PARAGRAPH_WORD_LIMIT = 300
 GUIDE_FILENAMES = ("ARCHITECTURE.md", "CONTRIBUTING.md", "DESIGN_PRINCIPLES.md", "GUIDE.md", "INSTALL.md", "README.md")
+AGENTS_MD_FILENAME = "AGENTS.md"
+AGENTS_MD_BYTE_LIMIT = 14_000
 
 
 class Group(Enum):
@@ -101,6 +103,20 @@ def check_guide_paragraphs(root: Path, log: TextIO, stream: bool) -> int:
     return int(failed)
 
 
+def check_agents_md_size(root: Path, log: TextIO, stream: bool) -> int:
+    size = len((root / AGENTS_MD_FILENAME).read_bytes())
+    if size <= AGENTS_MD_BYTE_LIMIT:
+        return 0
+    message = (
+        f"{AGENTS_MD_FILENAME}: {size} UTF-8 bytes (limit {AGENTS_MD_BYTE_LIMIT}). "
+        "Trim AGENTS.md to stay within auto-load limits."
+    )
+    log.write(f"{message}\n")
+    if stream:
+        print(message, flush=True)
+    return 1
+
+
 def report_static_check(messages: tuple[str, ...], log: TextIO, stream: bool) -> int:
     for message in messages:
         log.write(f"{message}\n")
@@ -120,6 +136,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
     match group:
         case Group.REPO:
             paragraph_status = check_guide_paragraphs(root, log, stream)
+            agents_size_status = check_agents_md_size(root, log, stream)
             arm_status = report_static_check(check_production_tree(root), log, stream)
             post_init_status = report_static_check(check_contract_post_init.check_production_tree(root), log, stream)
             persisted_schema_status = report_static_check(
@@ -147,7 +164,14 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 log,
                 stream,
             )
-            return status or paragraph_status or arm_status or post_init_status or persisted_schema_status
+            return (
+                status
+                or paragraph_status
+                or agents_size_status
+                or arm_status
+                or post_init_status
+                or persisted_schema_status
+            )
         case Group.TYPES:
             return run_command(("scripts/check-types",), root, log, stream)
         case Group.TESTS:

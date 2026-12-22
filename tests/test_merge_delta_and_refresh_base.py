@@ -3,8 +3,10 @@
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +48,20 @@ def _as_str(value: JsonValue) -> str:
 def _as_int(value: JsonValue) -> int:
     assert isinstance(value, int) and not isinstance(value, bool), value
     return value
+
+
+def _read_bound_prompt(fixture: CheckpointFixture, candidate: str, job: JsonObject) -> str:
+    prompt_reference = _as_dict(job["prompt_reference"])
+    prompt = (fixture.work / _as_str(prompt_reference["selector"])).read_bytes()
+    starter = _as_dict(_as_dict(_as_dict(job["record_ready"])["arguments"])["review"])
+    assert job["candidate_revision"] == candidate
+    assert starter["candidate_revision"] == candidate
+    assert starter["attempt_id"] == fixture.brief.attempt_id
+    assert starter["candidate_snapshot_sha256"] == _as_dict(job["candidate_recovery"])["sha256"]
+    assert starter["accepted_brief_sha256"] == job["brief_sha256"]
+    assert starter["result_sha256"] == job["result_sha256"]
+    assert starter["reviewer_prompt_sha256"] == hashlib.sha256(prompt).hexdigest() == prompt_reference["sha256"]
+    return prompt.decode()
 
 
 def _advance_target_and_merge(
@@ -144,6 +160,25 @@ def _project_transition(fixture: CheckpointFixture, kind: str, subject: str, pay
             }
         },
     )
+
+
+def _seed_other_attempt_return(fixture: CheckpointFixture, receipt: int) -> None:
+    """Add an unrelated historical return to the disposable ledger fixture."""
+    with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+        connection.execute("UPDATE project_meta SET revision = revision + 1 WHERE singleton = 1")
+        connection.execute(
+            """
+            INSERT INTO transition_history(
+                project_revision, action_id, action_kind, subject_id, authorization_kind,
+                actor_task_id, actor_host_id, input_schema, input_json, outcome_schema, outcome_json, committed_at
+            )
+            SELECT (SELECT revision FROM project_meta WHERE singleton = 1), 'return-for-correction:work-c-1',
+                   action_kind, 'work-c-1', authorization_kind, actor_task_id, actor_host_id,
+                   input_schema, input_json, outcome_schema, outcome_json, committed_at
+            FROM transition_history WHERE history_id = ?
+            """,
+            (receipt,),
+        )
 
 
 def _run_refresh_base(
@@ -323,11 +358,102 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(fixture.candidate_revision, packet["checkout_head"])
         self.assertTrue(packet["checkout_matches_candidate"])
 
-        prompt_path = fixture.work / _as_str(_as_dict(job["prompt_reference"])["selector"])
-        prompt_text = prompt_path.read_text(encoding="utf-8")
+        self.assertEqual("pinboard-mcp-review-job-result/v3", job["schema"])
+        self.assertEqual(["tracked.txt"], packet["changed_files"])
+        self.assertEqual(
+            {
+                "signal": {"kind": "quiet"},
+                "changed_file_count": 1,
+                "total_hunks": 1,
+                "total_added_lines": 1,
+                "total_deleted_lines": 1,
+                "correction_return_count": 0,
+                "directory_clusters": [],
+                "scattered_files": [],
+                "retouch_hotspots": [],
+            },
+            packet["diff_shape"],
+        )
+        prompt_text = _read_bound_prompt(fixture, fixture.candidate_revision, job)
         self.assertIn("Pre-verified ReviewVerificationPacket", prompt_text)
         self.assertIn(diff_sha, prompt_text)
-        self.assertIn("matches_candidate=true", prompt_text)
+        self.assertIn("matches_candidate=true\n\nRead result.md", prompt_text)
+        self.assertNotIn("Next-Sibling Memory-Site Check", prompt_text)
+
+    def test_working_tree_review_keeps_unknown_commit_history_advisory(self) -> None:
+        fixture = self.checkpoint_fixture(review_condition="missing")
+        job = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
+        self.assertEqual("ready", job["status"], job)
+        shape = _as_dict(_as_dict(job["verification_packet"])["diff_shape"])
+        self.assertEqual({"kind": "quiet"}, shape["signal"])
+        self.assertIsNone(shape["retouch_hotspots"])
+        self.assertEqual(0, shape["correction_return_count"])
+
+    def test_current_review_packet_counts_returns_and_commit_retouches_across_corrections(self) -> None:
+        split_base = "first\n" + "middle\n" * 20 + "last\n"
+        simple_paths = tuple(f"pkg/file-{number}.txt" for number in range(4))
+        fixture = self.checkpoint_fixture(
+            candidate_form="current-head",
+            review_condition="missing",
+            base_files=(*((path, "original\n") for path in simple_paths), ("pkg/split.txt", split_base)),
+        )
+        for return_count, label in enumerate(("second candidate", "third candidate"), start=1):
+            returned = _project_transition(
+                fixture,
+                "return-for-correction",
+                fixture.brief.attempt_id,
+                {"reason": f"Resolve finding {return_count}."},
+            )
+            self.assertEqual("committed", returned["status"], returned)
+            history_id = _as_int(returned["history_id"])
+            if return_count == 1:
+                _seed_other_attempt_return(fixture, history_id)
+            if return_count == 2:
+                for path in simple_paths:
+                    (fixture.project / path).write_text("revised\n", encoding="utf-8")
+                (fixture.project / "pkg/split.txt").write_text(
+                    split_base.replace("first", "new first").replace("last", "new last"), encoding="utf-8"
+                )
+            candidate = self.submit_review(fixture, label, f"worker-{return_count}")
+            job = self.review_result(
+                fixture,
+                {
+                    "kind": "correction",
+                    "candidate_revision": candidate,
+                    "correction_history_id": history_id,
+                },
+            )
+            self.assertEqual("ready", job["status"], job)
+            packet = _as_dict(job["verification_packet"])
+            shape = _as_dict(packet["diff_shape"])
+            self.assertEqual(return_count, shape["correction_return_count"])
+            self.assertEqual([{"path": "tracked.txt", "touch_count": return_count + 1}], shape["retouch_hotspots"])
+            prompt = _read_bound_prompt(fixture, candidate, job)
+            if return_count == 1:
+                self.assertEqual({"kind": "quiet"}, shape["signal"])
+                self.assertEqual(["tracked.txt"], packet["changed_files"])
+                self.assertNotIn("Next-Sibling Memory-Site Check", prompt)
+                continue
+            self.assertEqual([*simple_paths, "pkg/split.txt", "tracked.txt"], packet["changed_files"])
+            self.assertEqual(
+                {
+                    "signal": {
+                        "kind": "elevated",
+                        "triggers": ["same-directory-fanout", "commit-retouch-churn", "repeated-correction-returns"],
+                    },
+                    "changed_file_count": 6,
+                    "total_hunks": 7,
+                    "total_added_lines": 7,
+                    "total_deleted_lines": 7,
+                    "correction_return_count": 2,
+                    "directory_clusters": [{"directory": "pkg", "changed_file_count": 5}],
+                    "scattered_files": [{"path": "pkg/split.txt", "hunk_count": 2}],
+                    "retouch_hotspots": [{"path": "tracked.txt", "touch_count": 3}],
+                },
+                shape,
+            )
+            self.assertIn("Elevated diff shape (same-directory-fanout, commit-retouch-churn", prompt)
+            self.assertIn("Next-Sibling Memory-Site Check", prompt)
 
     def test_refresh_base_persists_reloads_and_powers_disjoint_and_diverged_merge_delta_reviews(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
@@ -395,9 +521,11 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("matches-mechanical-merge", round_view["branch_interdiff_status"])
         self.assertEqual(["unrelated_target.txt"], round_view["target_files"])
         self.assertEqual(1, round_view["target_commit_count"])
-        delta_prompt = (fixture.work / _as_str(_as_dict(delta_job["prompt_reference"])["selector"])).read_text(
-            encoding="utf-8"
+        delta_prompt = _read_bound_prompt(fixture, new_candidate, delta_job)
+        self.assertEqual(
+            {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )
+        self.assertNotIn("Next-Sibling Memory-Site Check", delta_prompt)
         self.assertIn("Return one complete ready verdict for the coordinator to record", delta_prompt)
         self.assertNotIn("Record a standard commissioned", delta_prompt)
 

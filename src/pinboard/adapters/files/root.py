@@ -440,6 +440,30 @@ def is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
+def observe_commit_file_touches(cwd: Path, base: str, candidate: str) -> tuple[bytes, ...] | None:
+    """Read Git's name-only paths for the local ancestor range, or report unknown."""
+    try:
+        if not is_ancestor(cwd, base, candidate):
+            return None
+        paths = _git_bytes_env(
+            cwd,
+            {**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            "--no-optional-locks",
+            "log",
+            "--format=",
+            "--no-notes",
+            "--no-show-signature",
+            "--name-only",
+            "-z",
+            f"{base}..{candidate}",
+            "--",
+            unavailable_message=f"Cannot observe commit path touches at '{cwd}'.",
+        )
+    except RootError, OSError:
+        return None
+    return tuple(path for path in paths.split(b"\0") if path)
+
+
 def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -> bytes:
     """Read an applicable binary patch independently of external drivers and presentation settings."""
     return _git_bytes(

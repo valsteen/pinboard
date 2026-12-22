@@ -758,6 +758,23 @@ def _read_candidate_snapshot_context_facts(
     )
 
 
+class _CorrectionReturnCountRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    correction_return_count: int
+
+
+def _count_correction_returns(connection: sqlite3.Connection, attempt_id: AttemptId) -> int:
+    row = connection.execute(
+        f"""
+        SELECT COUNT(*) AS correction_return_count
+        FROM transition_history INDEXED BY review_basis_history_by_subject
+        WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND action_kind = 'return-for-correction'
+          AND {REVIEW_BASIS_PREDICATE_SQL}
+        """,
+        (attempt_id,),
+    ).fetchone()
+    return decode_row(row, _CorrectionReturnCountRow).correction_return_count
+
+
 def _read_returned_candidate_snapshot(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
@@ -1526,6 +1543,7 @@ class SQLiteWorkStore:
                     checkpoint_candidate_reference,
                     correction_receipt,
                     returned_candidate_snapshot,
+                    _count_correction_returns(connection, attempt_id),
                 )
         finally:
             connection.close()

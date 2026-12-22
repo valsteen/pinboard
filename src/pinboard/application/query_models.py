@@ -552,6 +552,7 @@ class ReviewJobContextFacts:
     checkpoint_candidate_reference: stored_state.ArtifactReference | None
     correction_receipt: stored_state.StoredTransitionReceipt | None
     returned_candidate_snapshot: ReturnedCandidateSnapshotFacts | None
+    correction_return_count: int
 
 
 @dataclass(frozen=True, slots=True)

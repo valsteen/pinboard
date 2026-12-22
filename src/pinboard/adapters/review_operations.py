@@ -30,6 +30,7 @@ from pinboard.adapters.files.root import (
     MergeDeltaSummary,
     MergeDeltaUnavailable,
     observe_checkout_candidate_match,
+    observe_commit_file_touches,
     observe_merge_delta,
     read_landing_range,
 )
@@ -59,6 +60,7 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.artifacts import BriefArtifactRef, NewArtifact
 from pinboard.application.candidate_identity import candidate_diffs_match
+from pinboard.application.diff_shape import DiffAnalysis, DiffShapeQuiet, DiffShapeSummary, analyze_diff
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
@@ -203,6 +205,7 @@ class ReviewVerificationPacket(msgspec.Struct, frozen=True, forbid_unknown_field
     diff_sha256: str
     diff_size_bytes: int
     changed_files: tuple[str, ...]
+    diff_shape: DiffShapeSummary
     checkout_branch: str | None
     checkout_head: str | None
     checkout_matches_candidate: bool
@@ -352,39 +355,32 @@ def _read_required_evidence(
     return str(path), sha256(evidence_bytes).hexdigest(), len(evidence_bytes)
 
 
-def _unquote_git_path(raw: bytes) -> str:
-    if len(raw) >= 2 and raw[0] == 34 and raw[-1] == 34:
-        return raw[1:-1].decode("unicode_escape").encode("latin1").decode("utf-8", errors="replace")
-    return raw.decode("utf-8", errors="replace")
-
-
-def _diff_changed_files(diff: bytes) -> tuple[str, ...]:
-    """Extract sorted changed file paths from a canonical git diff header stream."""
-
-    files: set[str] = set()
-    for line in diff.splitlines():
-        if not line.startswith(b"diff --git "):
-            continue
-        rest = line[11:]
-        if rest.startswith(b'"'):
-            end_first = rest.find(b'" ', 1)
-            if end_first == -1:
-                continue
-            left = _unquote_git_path(rest[: end_first + 1])
-            right = _unquote_git_path(rest[end_first + 2 :])
-        else:
-            marker = rest.find(b" b/")
-            if marker == -1:
-                continue
-            left = _unquote_git_path(rest[:marker])
-            right = _unquote_git_path(rest[marker + 1 :])
-        left_path = left.removeprefix("a/")
-        right_path = right.removeprefix("b/")
-        if right_path:
-            files.add(right_path)
-        if left_path and left_path != right_path:
-            files.add(left_path)
-    return tuple(sorted(files))
+def _diff_shape_prompt(summary: DiffShapeSummary) -> str:
+    signal = summary.signal
+    if isinstance(signal, DiffShapeQuiet):
+        return ""
+    triggers = ", ".join(trigger.value for trigger in signal.triggers)
+    facts = [
+        f"{summary.changed_file_count} changed files",
+        f"{summary.total_hunks} hunks (+{summary.total_added_lines}/-{summary.total_deleted_lines} lines)",
+        f"{summary.correction_return_count} correction returns",
+    ]
+    if summary.directory_clusters:
+        cluster = summary.directory_clusters[0]
+        facts.append(f"{cluster.directory!r} has {cluster.changed_file_count} changed files")
+    if summary.scattered_files:
+        file = summary.scattered_files[0]
+        facts.append(f"{file.path!r} has {file.hunk_count} hunks")
+    if summary.retouch_hotspots is None:
+        facts.append("commit touch history unavailable")
+    elif summary.retouch_hotspots:
+        hotspot = summary.retouch_hotspots[0]
+        facts.append(f"{hotspot.path!r} was touched in {hotspot.touch_count} commits")
+    return (
+        f"\n- Elevated diff shape ({triggers}): {', '.join(facts)}."
+        "\n- Next-Sibling Memory-Site Check: identify a plausible next sibling, or explain why the change is a one-off. "
+        "For a sibling, identify file, symbol, and enforcement sites under the current design."
+    )
 
 
 def _verification_packet_prompt(packet: ReviewVerificationPacket) -> str:
@@ -401,6 +397,7 @@ def _verification_packet_prompt(packet: ReviewVerificationPacket) -> str:
         f"changed files ({len(packet.changed_files)}): {files_text}\n"
         f"- Checkout: branch={branch_text}, HEAD={head_text}, "
         f"matches_candidate={str(packet.checkout_matches_candidate).lower()}"
+        f"{_diff_shape_prompt(packet.diff_shape)}"
     )
 
 
@@ -1809,6 +1806,19 @@ def _select_correction_round(
     return round_view, prompt
 
 
+def _analyze_candidate_diff(
+    source_checkout: Path, snapshot: candidate_snapshots.CandidateSnapshot, correction_return_count: int
+) -> DiffAnalysis:
+    commit_paths = (
+        observe_commit_file_touches(
+            source_checkout, candidate_snapshots.compared_from_revision(snapshot), snapshot.candidate
+        )
+        if candidate_snapshots.candidate_kind(snapshot) == "commit"
+        else None
+    )
+    return analyze_diff(snapshot.diff, commit_paths, correction_return_count)
+
+
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
     source_checkout: Path,
     work_root: Path,
@@ -1924,6 +1934,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         diff=candidate.snapshot.diff,
         excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(candidate.snapshot),
     )
+    analysis = _analyze_candidate_diff(source_checkout, candidate.snapshot, facts.correction_return_count)
     verification_packet = ReviewVerificationPacket(
         reference.content_sha256,
         len(brief_bytes),
@@ -1933,7 +1944,8 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         candidate.reference.size_bytes,
         sha256(candidate.snapshot.diff).hexdigest(),
         len(candidate.snapshot.diff),
-        _diff_changed_files(candidate.snapshot.diff),
+        analysis.changed_files,
+        analysis.summary,
         checkout_branch,
         checkout_head,
         checkout_matches_candidate,

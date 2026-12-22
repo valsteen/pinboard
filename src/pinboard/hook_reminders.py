@@ -23,7 +23,6 @@ _GH_PR_RE = re.compile(r"(?:^|[\s;&|()])gh\s+pr(?:\s|$)")
 _GIT_PUSH_RE = re.compile(
     r"(?:^|[\s;&|()])git(?:\s+(?:-[Cc](?:\s+\S+|\S+)|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)))*\s+push(?:\s|$)"
 )
-_ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 
 
 class BashToolInput(msgspec.Struct, frozen=True):
@@ -183,19 +182,26 @@ def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
                     f"{candidate_revision}. Keep any PR draft; do not mark it ready or invite merge until an "
                     f"independent ready review covers HEAD {opened.head_revision} on the current target base."
                 )
-            origin_main = git_root.resolve_local_ref_revision(opened.source_checkout, _ORIGIN_MAIN_REF)
-            if (
-                origin_main is not None
-                and origin_main != base_revision
-                and not git_root.is_ancestor(opened.source_checkout, origin_main, base_revision)
+            match git_root.observe_target_base_freshness(
+                opened.source_checkout,
+                attempt_branch=opened.branch,
+                base_revision=base_revision,
+                head_revision=opened.head_revision,
             ):
-                return (
-                    f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
-                    f"{opened.branch}): ready review covers HEAD {opened.head_revision} on base {base_revision}, "
-                    f"but local origin/main is now at {origin_main}. Do not mark ready or invite merge over a moved "
-                    "target; refresh onto current origin/main and obtain a fresh independent review before merging."
-                )
-            return None
+                case git_root.TargetBaseUnknown() | git_root.TargetBaseCurrent():
+                    return None
+                case (
+                    git_root.TargetBaseLinearAdvance(ref=ref, revision=revision)
+                    | git_root.TargetBaseDiverged(ref=ref, revision=revision)
+                ):
+                    return (
+                        f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
+                        f"{opened.branch}): ready review covers HEAD {opened.head_revision} on base "
+                        f"{base_revision}, but local target {ref} is now at {revision}. Keep the PR draft. "
+                        "Sync the attempt branch and obtain fresh independent review before inviting merge."
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
 

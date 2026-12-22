@@ -558,6 +558,39 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("diverges-from-mechanical-merge", round_view_2["branch_interdiff_status"])
         self.assertEqual(["manual_followup.txt"], round_view_2["interdiff_files"])
 
+    def test_refresh_base_rejects_unselectable_authority_and_guides_new_base_brief_review(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        checkpoint = fixture.brief.checkpoint
+        assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        authority = checkpoint.reviewed_authorities[0]
+        relative, _ = authority.selector.split("#", 1)
+        _, recorded = _record_commissioned_ready(
+            self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+        )
+        prior_review = _as_int(_as_dict(recorded["candidate_review"])["artifact_ref_id"])
+        new_base, candidate = _advance_target_and_merge(
+            fixture,
+            base_revision=fixture.brief.base_revision,
+            target_file=relative,
+            target_content="# Replacement heading\n\nThe reviewed heading has moved.\n",
+        )
+        before = fixture.store.validated_snapshot()
+        rejected = _run_refresh_base(
+            fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
+        )
+        self.assertEqual("rejected", rejected["status"], rejected)
+        self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"])
+        self.assertEqual("unchanged", rejected["effect"])
+        message = _as_str(rejected["message"])
+        self.assertIn(authority.selector, message)
+        self.assertIn(new_base, message)
+        self.assertRegex(
+            message,
+            r"return-for-correction.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
+            r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
+        )
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
     def test_refresh_base_rejects_illegal_siblings(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         new_base, new_candidate = _advance_target_and_merge(

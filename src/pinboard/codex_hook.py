@@ -83,6 +83,7 @@ def _attempt_stop_reason(
     source_checkout: Path,
     attempt: query_models.ItemStatusAttempt,
     verdict: query_models.ReviewVerdict,
+    merge_readiness: query_models.MergeReadiness | None,
     is_attempt_checkout: bool,
     reply_requests_input: bool,
 ) -> str | None:
@@ -111,13 +112,17 @@ def _attempt_stop_reason(
                 "explicit question or state what you are waiting for."
             )
         case work_models.AttemptState.REVIEW:
-            if reply_requests_input or _review_covers_current_candidate_and_head(
+            if _review_covers_current_candidate_and_head(
                 verdict,
                 attempt.candidate_revision,
                 head_revision,
                 source_checkout,
                 is_attempt_checkout,
             ):
+                return _ready_review_stop_reason(
+                    item_id, attempt, source_checkout, head_revision, merge_readiness, reply_requests_input
+                )
+            if reply_requests_input:
                 return None
             return (
                 f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {branch}, "
@@ -129,6 +134,59 @@ def _attempt_stop_reason(
             return None
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _ready_review_stop_reason(
+    item_id: str,
+    attempt: query_models.ItemStatusAttempt,
+    source_checkout: Path,
+    head_revision: str | None,
+    merge_readiness: query_models.MergeReadiness | None,
+    reply_requests_input: bool,
+) -> str | None:
+    if isinstance(attempt.current_checkpoint, query_models.ContinuingCurrentCheckpoint):
+        return (
+            f"Pinboard continuing checkpoint ready ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
+            "Item authority covers accept-checkpoint and advancing to the next declared checkpoint "
+            "in this turn. Continue unless an explicit hold, unresolved product or contract decision, "
+            "or missing resource permission stops that step."
+        )
+    if (
+        reply_requests_input
+        or head_revision is None
+        or not isinstance(merge_readiness, query_models.ReadyReviewedMergeReadiness)
+    ):
+        return None
+    base_revision = merge_readiness.base_revision
+    observation = git_root.observe_target_base_freshness(
+        source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision
+    )
+    correction = (
+        "return-for-correction, rebind after any required new-base brief review, "
+        "resubmit, and obtain fresh full candidate review"
+    )
+    route = f"Use {correction}."
+    match observation:
+        case git_root.TargetBaseUnknown() | git_root.TargetBaseCurrent():
+            return None
+        case git_root.TargetBaseLinearAdvance(ref=ref, revision=revision):
+            movement = f"advanced to {revision} from reviewed base {base_revision}"
+            # A ready working-tree identity covers a snapshot, even when its branch tip is known.
+            if merge_readiness.candidate_revision == head_revision:
+                route = (
+                    "With ready review of the prior commit, unchanged reviewed authorities, and a clean "
+                    "resulting commit, use refresh-base and independent merge-delta review. If authorities drifted, "
+                    f"use {correction}."
+                )
+        case git_root.TargetBaseDiverged(ref=ref, revision=revision):
+            movement = f"diverged from reviewed base {base_revision} and now points to {revision}"
+        case _ as unreachable:
+            assert_never(unreachable)
+    return (
+        f"Pinboard target {ref} {movement}. Item authority covers syncing the attempt branch {attempt.branch}, "
+        "inspecting conflict hunks, resolving non-ambiguous conflicts, and obtaining fresh review this turn. "
+        f"{route} If conflict inspection reveals genuinely conflicting behaviors, ask an explicit question."
+    )
 
 
 def _session_attempt_stop_reason(
@@ -163,6 +221,7 @@ def _session_attempt_stop_reason(
             opened.source_checkout,
             attempt,
             status.review_verdict,
+            status.merge_readiness,
             False,
             reply_requests_input,
         )
@@ -196,6 +255,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 opened.source_checkout,
                 attempt,
                 status.review_verdict,
+                status.merge_readiness,
                 True,
                 reply_requests_input,
             )

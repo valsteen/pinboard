@@ -1431,6 +1431,9 @@ def _delta_unavailable(
     )
 
 
+_DELTA_CHECK_WIDENING = "Widen checks for affected shared behavior or a demonstrated coverage gap."
+
+
 def _select_delta_round(
     work_root: Path,
     store: ports.WorkStore,
@@ -1482,7 +1485,7 @@ def _select_delta_round(
         "limit the review subject to the diff from the earlier candidate to the current one: every change in that "
         "diff must belong to one of those amendments, within its class and stated change. "
         "Run focused checks or exercise counterexamples for the recorded amendment classes and actual diff. "
-        "Widen checks for affected shared behavior or a demonstrated coverage gap. Credit the earlier ready review "
+        f"{_DELTA_CHECK_WIDENING} Credit the earlier ready review "
         "for verified unchanged scope. Establish test execution on the current commit separately. "
         "Stop without a verdict if either identity cannot be resolved "
         "or the diff contains a change no recorded amendment covers; report that change as a finding, because the "
@@ -1708,7 +1711,7 @@ def _select_merge_delta_round(
         "the target commits between old_base and new_base, any overlapping files, any manual conflict resolutions or "
         "interdiff files beyond the mechanical merge, and any semantic interaction between target changes and branch "
         "changes (such as moved/changed imports, schemas, tests, or contracts) even when changed file sets are "
-        "disjoint. Widen checks for affected shared behavior or a demonstrated coverage gap. "
+        f"disjoint. {_DELTA_CHECK_WIDENING} "
         "Return one complete ready verdict for the coordinator to record as a standard commissioned "
         "pinboard-candidate-review/v2 via pinboard_review_job(kind:'record-ready'), or return concrete findings "
         "if anything is broken or unverified."

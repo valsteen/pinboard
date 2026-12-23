@@ -553,7 +553,8 @@ class ReviewJobContextFacts:
     checkpoint_package_reference: stored_state.ArtifactReference | None
     checkpoint_candidate_reference: stored_state.ArtifactReference | None
     correction_receipt: stored_state.StoredTransitionReceipt | None
-    returned_candidate_snapshot: ReturnedCandidateSnapshotFacts | None
+    returned_candidate_snapshot: HistoricalCandidateSnapshotFacts | None
+    prior_submission_snapshots: tuple[HistoricalCandidateSnapshotFacts, ...] | None
     correction_return_count: int
 
 
@@ -573,11 +574,11 @@ class CandidateSnapshotContextFacts:
 @dataclass(frozen=True, slots=True)
 class ReturnedCandidateContextFacts:
     correction_receipt: stored_state.StoredTransitionReceipt
-    returned_candidate_snapshot: ReturnedCandidateSnapshotFacts | None
+    returned_candidate_snapshot: HistoricalCandidateSnapshotFacts | None
 
 
 @dataclass(frozen=True, slots=True)
-class ReturnedCandidateSnapshotFacts:
+class HistoricalCandidateSnapshotFacts:
     """Selected historical submission evidence without current checkout qualification."""
 
     attempt_id: AttemptId
@@ -602,7 +603,7 @@ class CompletionContextFacts:
 @dataclass(frozen=True, slots=True)
 class ContinuedCompletionSubmission:
     acceptance: stored_state.StoredTransitionReceipt
-    snapshot: ReturnedCandidateSnapshotFacts
+    snapshot: HistoricalCandidateSnapshotFacts
     ready_review: stored_state.ArtifactReference | None
 
 

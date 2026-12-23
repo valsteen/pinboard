@@ -9,11 +9,12 @@ from itertools import zip_longest
 from typing import assert_never
 
 _INDEX_HEADER = re.compile(rb"index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?\n")
+WORKING_TREE_CANDIDATE_PREFIX = "working-tree-state-sha256:"
 
 
 def working_tree_identity(preimage_revision: str, diff: bytes) -> str:
     digest = hashlib.sha256(preimage_revision.encode() + b"\0" + diff).hexdigest()
-    return f"working-tree-state-sha256:{digest}"
+    return f"{WORKING_TREE_CANDIDATE_PREFIX}{digest}"
 
 
 class CommitStep(Enum):

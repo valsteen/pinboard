@@ -208,6 +208,22 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         )
         tool, ready = payload("ReviewJobReady")
         drifts["published review job names a partial surface set"] = (tool, ready | {"changed_surfaces": ["ledger"]})
+        packet = self.json_object(ready["verification_packet"])
+        shape = self.json_object(packet["diff_shape"])
+        shape_drifts: dict[str, JsonObject] = {
+            "unavailable retouch history names a source": {
+                "retouch_history": {"kind": "unavailable", "source": "commits"}
+            },
+            "observed retouch history names an unknown source": {
+                "retouch_history": {"kind": "observed", "source": "checkout", "hotspots": []}
+            },
+            "elevated diff shape lacks a trigger": {"signal": {"kind": "elevated", "triggers": []}},
+            "correction delta lacks its modified-path evidence": {
+                "round_delta": {"newly_added_files": [], "delta_directory_clusters": []}
+            },
+        }
+        for description, change in shape_drifts.items():
+            drifts[description] = (tool, ready | {"verification_packet": packet | {"diff_shape": shape | change}})
         tool, unchanged = payload("ReviewJobReadyUnchanged")
         drifts["unchanged review job reports a commit"] = (
             tool,

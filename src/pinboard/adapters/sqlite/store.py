@@ -129,6 +129,7 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifacts import ArtifactRef, BriefArtifactRef
+from pinboard.application.candidate_identity import WORKING_TREE_CANDIDATE_PREFIX
 from pinboard.application.ports import ArtifactReferenceAcceptance, StaleWriteCode
 from pinboard.application.project_export import ProjectExportState
 from pinboard.domain import consolidation, decision_models, history, work_models
@@ -782,7 +783,7 @@ def _read_returned_candidate_snapshot(
     attempt_id: AttemptId,
     item_id: WorkItemId,
     correction_receipt: stored_state.StoredTransitionReceipt,
-) -> query_models.ReturnedCandidateSnapshotFacts | None:
+) -> query_models.HistoricalCandidateSnapshotFacts | None:
     # shortcut: v7 walks intervening revision-index entries; revisit when focused recovery is noticeably slow.
     submission_row = connection.execute(
         """SELECT history_id FROM transition_history
@@ -792,13 +793,57 @@ def _read_returned_candidate_snapshot(
     ).fetchone()
     if submission_row is None:
         return None
-    submission = sqlite_state.read_history_receipt(connection, decode_row(submission_row, HistoryIdRow).history_id)
+    return _read_historical_submission(
+        connection, attempt_id, item_id, decode_row(submission_row, HistoryIdRow).history_id
+    )
+
+
+def _read_historical_submission(
+    connection: sqlite3.Connection, attempt_id: AttemptId, item_id: WorkItemId, history_id: HistoryId
+) -> query_models.HistoricalCandidateSnapshotFacts | None:
+    submission = sqlite_state.read_history_receipt(connection, history_id)
     if submission is None or submission.artifact_ref_id is None:
         return None
     reference = read_artifact_reference_by_id(connection, submission.artifact_ref_id)
     if reference is None:
         return None
-    return query_models.ReturnedCandidateSnapshotFacts(attempt_id, item_id, submission, reference)
+    return query_models.HistoricalCandidateSnapshotFacts(attempt_id, item_id, submission, reference)
+
+
+_PRIOR_SUBMISSION_LIMIT = 5
+
+
+def _read_review_submission_window(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    item_id: WorkItemId,
+    before: stored_state.StoredTransitionReceipt,
+    limit: int,
+) -> tuple[query_models.HistoricalCandidateSnapshotFacts, ...] | None:
+    newest_first = connection.execute(
+        f"""
+        SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+        WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id < ?
+          AND action_kind IN ('submit-review', 'refresh-base') AND {REVIEW_BASIS_PREDICATE_SQL}
+        ORDER BY history_id DESC LIMIT ?
+        """,
+        (attempt_id, before.history_id, limit),
+    ).fetchall()
+    if not newest_first:
+        return None
+    selected: list[query_models.HistoricalCandidateSnapshotFacts] = []
+    try:
+        for row in reversed(newest_first):
+            history_id = decode_row(row, HistoryIdRow).history_id
+            facts = _read_historical_submission(connection, attempt_id, item_id, history_id)
+            if facts is None:
+                return None
+            selected.append(facts)
+    except StorageError as error:
+        if error.code == StorageErrorCode.INVALID_STATE:
+            return None
+        raise
+    return tuple(selected)
 
 
 def _read_continued_completion_submission(
@@ -870,7 +915,7 @@ def _read_continued_completion_submission(
     ready_review = None if review_row is None else decode_reference_rows(connection, [review_row])[0]
     return query_models.ContinuedCompletionSubmission(
         acceptance,
-        query_models.ReturnedCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
+        query_models.HistoricalCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
         ready_review,
     )
 
@@ -958,6 +1003,7 @@ def _read_integration_facts(
 class SQLiteReviewJobSnapshot:
     connection: sqlite3.Connection
     work_root: Path
+    collect_diff_shape_evidence: bool
 
     def read_review_job_context(
         self,
@@ -1035,6 +1081,33 @@ class SQLiteReviewJobSnapshot:
             and attempt.state == work_models.AttemptState.ACTIVE
             else None
         )
+        prior_submission_snapshots = None
+        if (
+            self.collect_diff_shape_evidence
+            and candidate_snapshot is not None
+            and candidate_snapshot.state == work_models.AttemptState.REVIEW
+        ):
+            if candidate_snapshot.candidate_revision is not None and candidate_snapshot.candidate_revision.startswith(
+                WORKING_TREE_CANDIDATE_PREFIX
+            ):
+                prior_submission_snapshots = _read_review_submission_window(
+                    connection,
+                    attempt_id,
+                    attempt.work_item_id,
+                    candidate_snapshot.receipt,
+                    _PRIOR_SUBMISSION_LIMIT,
+                )
+            if (
+                correction_receipt is not None
+                and str(correction_receipt.subject_id) == str(attempt_id)
+                and correction_receipt.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
+                and correction_receipt.project_revision < candidate_snapshot.receipt.project_revision
+            ):
+                predecessors = _read_review_submission_window(
+                    connection, attempt_id, attempt.work_item_id, correction_receipt, 1
+                )
+                if predecessors is not None:
+                    (returned_candidate_snapshot,) = predecessors
         return query_models.ReviewJobContextFacts(
             attempt,
             candidate_snapshot,
@@ -1044,6 +1117,7 @@ class SQLiteReviewJobSnapshot:
             checkpoint_candidate_reference,
             correction_receipt,
             returned_candidate_snapshot,
+            prior_submission_snapshots,
             _count_correction_returns(connection, attempt_id),
         )
 
@@ -1556,13 +1630,13 @@ class SQLiteWorkStore:
             connection.close()
 
     @contextmanager
-    def review_job_snapshot(self) -> Generator[SQLiteReviewJobSnapshot]:
+    def review_job_snapshot(self, *, collect_diff_shape_evidence: bool) -> Generator[SQLiteReviewJobSnapshot]:
         """Keep selected review facts and the advisory lookup on one read transaction."""
         with (
             closing(open_database(self._path, OpenMode.READ_ONLY)) as connection,
             read_operation(connection),
         ):
-            yield SQLiteReviewJobSnapshot(connection, self._path.parent)
+            yield SQLiteReviewJobSnapshot(connection, self._path.parent, collect_diff_shape_evidence)
 
     def read_review_job_context(
         self,
@@ -1572,7 +1646,7 @@ class SQLiteWorkStore:
         result_sha256: str | None,
         review_sha256: str | None,
     ) -> query_models.ReviewJobContextFacts | None:
-        with self.review_job_snapshot() as snapshot:
+        with self.review_job_snapshot(collect_diff_shape_evidence=False) as snapshot:
             return snapshot.read_review_job_context(
                 attempt_id, checkpoint_history_id, correction_history_id, result_sha256, review_sha256
             )

@@ -72,10 +72,8 @@ EXEMPTIONS = (
         "TracePreflightResult",
         # The changed surfaces belong to the committed action kind, and only completion carries local cleanup.
         "CommittedTransitionResult",
-        # Prompt reference flags report only effects that the changed surfaces name.
-        "PublishedJobReady",
-        # The ready-record starter and protected snapshot bind the commissioned review subject.
-        "_ReviewJobReady",
+        # Dispatch prompt reference flags report only effects that the changed surfaces name.
+        "_DispatchReady",
     ),
 )
 

@@ -5,9 +5,10 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
+from hashlib import blake2b
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Annotated
+from typing import Annotated, assert_never
 
 import msgspec
 
@@ -18,11 +19,14 @@ _RANKED_LIST_LIMIT = 5
 class _TriggerThresholds:
     fanout_files: int
     scatter_hunks: int
-    retouch_commits: int
+    retouches: int
     correction_returns: int
+    delta_cluster_files: int
 
 
-_THRESHOLDS = _TriggerThresholds(fanout_files=5, scatter_hunks=8, retouch_commits=3, correction_returns=2)
+_THRESHOLDS = _TriggerThresholds(
+    fanout_files=5, scatter_hunks=8, retouches=3, correction_returns=2, delta_cluster_files=2
+)
 
 type NonNegativeCount = Annotated[int, msgspec.Meta(ge=0)]
 type RepeatedCount = Annotated[int, msgspec.Meta(ge=2)]
@@ -32,7 +36,9 @@ class DiffShapeTrigger(Enum):
     SAME_DIRECTORY_FANOUT = "same-directory-fanout"
     FILE_HUNK_SCATTER = "file-hunk-scatter"
     COMMIT_RETOUCH_CHURN = "commit-retouch-churn"
+    SUBMISSION_RETOUCH_CHURN = "submission-retouch-churn"
     REPEATED_CORRECTION_RETURNS = "repeated-correction-returns"
+    CORRECTION_DELTA_EXPANSION = "correction-delta-expansion"
 
 
 class DirectoryCluster(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -48,6 +54,39 @@ class ScatteredFile(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 class RetouchHotspot(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     path: str
     touch_count: RepeatedCount
+
+
+class RetouchSource(Enum):
+    COMMITS = "commits"
+    SUBMISSIONS = "submissions"
+
+
+class RetouchHistoryUnavailable(
+    msgspec.Struct, tag="unavailable", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    """No usable history for this candidate."""
+
+
+class RetouchHistoryObserved(msgspec.Struct, tag="observed", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    source: Annotated[
+        RetouchSource,
+        msgspec.Meta(
+            description="Commits count Git path touches. Submissions count path appearances and changes to +/- text "
+            "body lines between consecutive accepted snapshots. Use exact patch evidence for binary payload and mode."
+        ),
+    ]
+    hotspots: tuple[RetouchHotspot, ...]
+
+
+type RetouchHistory = RetouchHistoryObserved | RetouchHistoryUnavailable
+
+
+class RoundDeltaSummary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Path appearances and +/- text-body changes since the selected return's exact submission."""
+
+    newly_added_files: tuple[str, ...]
+    modified_files: tuple[str, ...]
+    delta_directory_clusters: tuple[DirectoryCluster, ...]
 
 
 class DiffShapeQuiet(msgspec.Struct, tag="quiet", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -66,7 +105,8 @@ class DiffShapeSummary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     correction_return_count: NonNegativeCount
     directory_clusters: tuple[DirectoryCluster, ...]
     scattered_files: tuple[ScatteredFile, ...]
-    retouch_hotspots: tuple[RetouchHotspot, ...] | None
+    retouch_history: RetouchHistory
+    round_delta: RoundDeltaSummary | None
     signal: DiffShapeQuiet | DiffShapeElevated
 
 
@@ -81,6 +121,15 @@ class _FilePatch:
     path: bytes
     previous_path: bytes
     hunk_count: int
+    added_lines: int
+    deleted_lines: int
+    body: blake2b | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PatchShape:
+    signatures: dict[bytes, bytes]
+    hunks: Counter[bytes]
     added_lines: int
     deleted_lines: int
 
@@ -108,12 +157,13 @@ def _same_path_header(header: bytes) -> bytes:
 def _file_patches(diff: bytes) -> Iterator[_FilePatch]:
     # Only LF ends records in the Git patch, including when a file contains CR or vertical tab.
     current = None
+    bodies: dict[bytes, blake2b] = {}
     for line in BytesIO(diff):
         if line.startswith(b"diff --git "):
             if current is not None:
                 yield current
             path = _same_path_header(line.removeprefix(b"diff --git ").removesuffix(b"\n"))
-            current = _FilePatch(path, b"", 0, 0, 0)
+            current = _FilePatch(path, b"", 0, 0, 0, None)
         elif current is not None:
             if line.startswith((b"rename from ", b"copy from ")):
                 current.previous_path = _unquote_path(line.partition(b" from ")[2].removesuffix(b"\n"))
@@ -121,9 +171,13 @@ def _file_patches(diff: bytes) -> Iterator[_FilePatch]:
                 current.path = _unquote_path(line.partition(b" to ")[2].removesuffix(b"\n"))
             elif line.startswith(b"@@ "):
                 current.hunk_count += 1
-            elif current.hunk_count:
+            elif current.hunk_count and line.startswith((b"+", b"-")):
                 current.added_lines += line.startswith(b"+")
                 current.deleted_lines += line.startswith(b"-")
+                if current.body is None:
+                    # A type change can emit two patches for the same path.
+                    current.body = bodies.setdefault(current.path, blake2b())
+                current.body.update(line)
     if current is not None:
         yield current
 
@@ -136,11 +190,81 @@ def _ranked_repetitions(counts: Counter[bytes]) -> list[tuple[str, int]]:
     ][:_RANKED_LIST_LIMIT]
 
 
+def _read_patch_shape(diff: bytes) -> _PatchShape:
+    bodies: dict[bytes, blake2b | None] = {}
+    hunks: Counter[bytes] = Counter()
+    total_added = total_deleted = 0
+    for file in _file_patches(diff):
+        if file.previous_path:
+            bodies.setdefault(file.previous_path, None)
+        if file.path:
+            bodies.setdefault(file.path, None)
+            if file.body is not None:
+                bodies[file.path] = file.body
+        hunks[file.path] += file.hunk_count
+        total_added += file.added_lines
+        total_deleted += file.deleted_lines
+    empty_signature = blake2b().digest()
+    signatures = {path: empty_signature if body is None else body.digest() for path, body in bodies.items()}
+    return _PatchShape(signatures, hunks, total_added, total_deleted)
+
+
+def _directory(path: bytes) -> bytes:
+    return str(PurePosixPath(path.decode(errors="surrogateescape")).parent).encode(errors="surrogateescape")
+
+
+def _submission_touches(
+    current: dict[bytes, bytes],
+    prior_diffs: tuple[bytes, ...],
+    returned_diff: bytes | None,
+    returned: dict[bytes, bytes] | None,
+) -> Counter[bytes]:
+    touches: Counter[bytes] = Counter()
+    previous: dict[bytes, bytes] = {}
+    for diff in prior_diffs:
+        signatures = returned if returned is not None and diff is returned_diff else _read_patch_shape(diff).signatures
+        touches.update(path for path, signature in signatures.items() if previous.get(path) != signature)
+        previous = signatures
+    touches.update(path for path, signature in current.items() if previous.get(path) != signature)
+    return touches
+
+
+def _round_delta(current: dict[bytes, bytes], prior: dict[bytes, bytes]) -> tuple[RoundDeltaSummary, bool]:
+    added = current.keys() - prior.keys()
+    modified = {path for path in current.keys() & prior.keys() if current[path] != prior[path]}
+    counts = Counter(_directory(path) for path in added | modified)
+    clusters = tuple(DirectoryCluster(path, count) for path, count in _ranked_repetitions(counts))
+    expanded = any(counts[_directory(path)] >= _THRESHOLDS.delta_cluster_files for path in added)
+    return (
+        RoundDeltaSummary(
+            tuple(path.decode(errors="replace") for path in sorted(added)),
+            tuple(path.decode(errors="replace") for path in sorted(modified)),
+            clusters,
+        ),
+        expanded,
+    )
+
+
+def _retouch_trigger(history: RetouchHistory) -> DiffShapeTrigger | None:
+    if isinstance(history, RetouchHistoryUnavailable):
+        return None
+    if not history.hotspots or history.hotspots[0].touch_count < _THRESHOLDS.retouches:
+        return None
+    match history.source:
+        case RetouchSource.COMMITS:
+            return DiffShapeTrigger.COMMIT_RETOUCH_CHURN
+        case RetouchSource.SUBMISSIONS:
+            return DiffShapeTrigger.SUBMISSION_RETOUCH_CHURN
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _triggers(
     clusters: tuple[DirectoryCluster, ...],
     scattered: tuple[ScatteredFile, ...],
-    hotspots: tuple[RetouchHotspot, ...] | None,
+    history: RetouchHistory,
     correction_returns: int,
+    delta_expanded: bool,
 ) -> tuple[DiffShapeTrigger, ...]:
     return tuple(
         trigger
@@ -153,48 +277,53 @@ def _triggers(
                 DiffShapeTrigger.FILE_HUNK_SCATTER,
                 bool(scattered and scattered[0].hunk_count >= _THRESHOLDS.scatter_hunks),
             ),
-            (
-                DiffShapeTrigger.COMMIT_RETOUCH_CHURN,
-                bool(hotspots and hotspots[0].touch_count >= _THRESHOLDS.retouch_commits),
-            ),
+            (_retouch_trigger(history), True),
             (DiffShapeTrigger.REPEATED_CORRECTION_RETURNS, correction_returns >= _THRESHOLDS.correction_returns),
+            (DiffShapeTrigger.CORRECTION_DELTA_EXPANSION, delta_expanded),
         )
-        if fired
+        if fired and trigger is not None
     )
 
 
-def analyze_diff(diff: bytes, commit_paths: tuple[bytes, ...] | None, correction_returns: int) -> DiffAnalysis:
+def analyze_diff(
+    diff: bytes,
+    commit_paths: tuple[bytes, ...] | None,
+    correction_returns: int,
+    *,
+    prior_submission_diffs: tuple[bytes, ...] | None,
+    returned_diff: bytes | None,
+) -> DiffAnalysis:
     """Count each patch once, assigning rename and copy hunks to the destination path."""
-    paths: set[bytes] = set()
-    hunks: Counter[bytes] = Counter()
-    total_added = total_deleted = 0
-    for file in _file_patches(diff):
-        paths.update(path for path in (file.previous_path, file.path) if path)
-        hunks[file.path] += file.hunk_count
-        total_added += file.added_lines
-        total_deleted += file.deleted_lines
-
-    directories = Counter(
-        str(PurePosixPath(path.decode(errors="surrogateescape")).parent).encode(errors="surrogateescape")
-        for path in paths
-    )
+    patch = _read_patch_shape(diff)
+    paths = patch.signatures
+    returned = None if returned_diff is None else _read_patch_shape(returned_diff).signatures
+    delta, expanded = (None, False) if returned is None else _round_delta(paths, returned)
+    directories = Counter(_directory(path) for path in paths)
     clusters = tuple(DirectoryCluster(path, count) for path, count in _ranked_repetitions(directories))
-    scattered = tuple(ScatteredFile(path, count) for path, count in _ranked_repetitions(hunks))
-    hotspots = (
-        None
-        if commit_paths is None
-        else tuple(RetouchHotspot(path, count) for path, count in _ranked_repetitions(Counter(commit_paths)))
-    )
-    triggers = _triggers(clusters, scattered, hotspots, correction_returns)
+    scattered = tuple(ScatteredFile(path, count) for path, count in _ranked_repetitions(patch.hunks))
+    history: RetouchHistory = RetouchHistoryUnavailable()
+    if commit_paths is not None:
+        history = RetouchHistoryObserved(
+            RetouchSource.COMMITS,
+            tuple(RetouchHotspot(path, count) for path, count in _ranked_repetitions(Counter(commit_paths))),
+        )
+    elif prior_submission_diffs is not None:
+        touches = _submission_touches(paths, prior_submission_diffs, returned_diff, returned)
+        history = RetouchHistoryObserved(
+            RetouchSource.SUBMISSIONS,
+            tuple(RetouchHotspot(path, count) for path, count in _ranked_repetitions(touches)),
+        )
+    triggers = _triggers(clusters, scattered, history, correction_returns, expanded)
     summary = DiffShapeSummary(
         len(paths),
-        hunks.total(),
-        total_added,
-        total_deleted,
+        patch.hunks.total(),
+        patch.added_lines,
+        patch.deleted_lines,
         correction_returns,
         clusters,
         scattered,
-        hotspots,
+        history,
+        delta,
         DiffShapeElevated(triggers) if triggers else DiffShapeQuiet(),
     )
     return DiffAnalysis(tuple(sorted(path.decode(errors="replace") for path in paths)), summary)

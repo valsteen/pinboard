@@ -6,13 +6,18 @@ import unittest
 from pathlib import Path
 
 from pinboard.adapters.files.root import CurrentHeadCandidate, observe_commit_file_touches, read_current_head_candidate
+from pinboard.adapters.review_operations import _diff_shape_prompt
 from pinboard.application.diff_shape import (
     DiffShapeElevated,
     DiffShapeQuiet,
     DiffShapeSummary,
     DiffShapeTrigger,
     DirectoryCluster,
+    RetouchHistoryObserved,
+    RetouchHistoryUnavailable,
     RetouchHotspot,
+    RetouchSource,
+    RoundDeltaSummary,
     ScatteredFile,
     analyze_diff,
 )
@@ -74,7 +79,7 @@ class DiffShapeTest(unittest.TestCase):
 
         observed = read_current_head_candidate(project, candidate, base, excluded_untracked_paths=())
         assert isinstance(observed, CurrentHeadCandidate)
-        analysis = analyze_diff(observed.diff, None, 0)
+        analysis = analyze_diff(observed.diff, None, 0, prior_submission_diffs=None, returned_diff=None)
         self.assertEqual(
             (
                 "gone.txt",
@@ -96,6 +101,7 @@ class DiffShapeTest(unittest.TestCase):
                 0,
                 (DirectoryCluster("pkg", 3), DirectoryCluster(".", 2), DirectoryCluster("pkg/sub with b/next", 2)),
                 (),
+                RetouchHistoryUnavailable(),
                 None,
                 DiffShapeQuiet(),
             ),
@@ -110,7 +116,7 @@ class DiffShapeTest(unittest.TestCase):
             + _repeated_hunks("pkg/a", 3)
         )
         touches = (b"pkg/b", b"pkg/z", b"pkg/b", b"pkg/z")
-        quiet = analyze_diff(below, touches, 1).summary
+        quiet = analyze_diff(below, touches, 1, prior_submission_diffs=None, returned_diff=None).summary
         self.assertIsInstance(quiet.signal, DiffShapeQuiet)
         self.assertEqual((DirectoryCluster("pkg", 4),), quiet.directory_clusters)
         self.assertEqual(
@@ -122,7 +128,10 @@ class DiffShapeTest(unittest.TestCase):
             ),
             quiet.scattered_files,
         )
-        self.assertEqual((RetouchHotspot("pkg/b", 2), RetouchHotspot("pkg/z", 2)), quiet.retouch_hotspots)
+        self.assertEqual(
+            RetouchHistoryObserved(RetouchSource.COMMITS, (RetouchHotspot("pkg/b", 2), RetouchHotspot("pkg/z", 2))),
+            quiet.retouch_history,
+        )
         extra = _repeated_hunks("pkg/d", 1)
         scattered = _repeated_hunks("pkg/z", 8) + below.removeprefix(_repeated_hunks("pkg/z", 7))
         for diff, paths, returns, triggers in (
@@ -130,10 +139,22 @@ class DiffShapeTest(unittest.TestCase):
             (scattered, (), 1, (DiffShapeTrigger.FILE_HUNK_SCATTER,)),
             (below, (*touches, b"pkg/z"), 1, (DiffShapeTrigger.COMMIT_RETOUCH_CHURN,)),
             (below, None, 2, (DiffShapeTrigger.REPEATED_CORRECTION_RETURNS,)),
-            (scattered + extra, (*touches, b"pkg/z"), 2, tuple(DiffShapeTrigger)),
+            (
+                scattered + extra,
+                (*touches, b"pkg/z"),
+                2,
+                (
+                    DiffShapeTrigger.SAME_DIRECTORY_FANOUT,
+                    DiffShapeTrigger.FILE_HUNK_SCATTER,
+                    DiffShapeTrigger.COMMIT_RETOUCH_CHURN,
+                    DiffShapeTrigger.REPEATED_CORRECTION_RETURNS,
+                ),
+            ),
         ):
             with self.subTest(triggers=triggers):
-                signal = analyze_diff(diff, paths, returns).summary.signal
+                signal = analyze_diff(
+                    diff, paths, returns, prior_submission_diffs=None, returned_diff=None
+                ).summary.signal
                 assert isinstance(signal, DiffShapeElevated)
                 self.assertEqual(triggers, signal.triggers)
 
@@ -144,7 +165,7 @@ class DiffShapeTest(unittest.TestCase):
             for directory in directories
         )
         touched = tuple(f"{directory}/first".encode() for directory in directories)
-        analysis = analyze_diff(diff, touched * 2, 0)
+        analysis = analyze_diff(diff, touched * 2, 0, prior_submission_diffs=None, returned_diff=None)
         self.assertEqual(12, len(analysis.changed_files))
         self.assertEqual(12, analysis.summary.changed_file_count)
         self.assertEqual(18, analysis.summary.total_hunks)
@@ -155,8 +176,51 @@ class DiffShapeTest(unittest.TestCase):
             tuple(ScatteredFile(f"{directory}/first", 2) for directory in "abcde"), analysis.summary.scattered_files
         )
         self.assertEqual(
-            tuple(RetouchHotspot(f"{directory}/first", 2) for directory in "abcde"), analysis.summary.retouch_hotspots
+            RetouchHistoryObserved(
+                RetouchSource.COMMITS, tuple(RetouchHotspot(f"{directory}/first", 2) for directory in "abcde")
+            ),
+            analysis.summary.retouch_history,
         )
+        prompt = _diff_shape_prompt(analysis.summary, correction_round=False)
+        for directory in "abc":
+            self.assertIn(f"{directory!r} has 2 changed files", prompt)
+            self.assertIn(f"'{directory}/first' has 2 hunks", prompt)
+            self.assertIn(f"'{directory}/first' was touched in 2 commits", prompt)
+        for directory in "def":
+            self.assertNotIn(f"{directory!r} has 2 changed files", prompt)
+            self.assertNotIn(f"'{directory}/first'", prompt)
+
+    def test_submissions_count_body_changes_and_reappearances_without_offset_retouches(self) -> None:
+        body = _repeated_hunks("pkg/body", 1)
+        offset_only = body.replace(b"@@ -1 +1 @@", b"@@ -31 +31 @@")
+        restored = _repeated_hunks("pkg/restored", 1)
+        current = offset_only.replace(b"+new\n", b"+second\n") + restored
+        shape = analyze_diff(
+            current, None, 0, prior_submission_diffs=(body + restored, offset_only), returned_diff=offset_only
+        ).summary
+        self.assertEqual(
+            RetouchHistoryObserved(
+                RetouchSource.SUBMISSIONS,
+                (RetouchHotspot("pkg/body", 2), RetouchHotspot("pkg/restored", 2)),
+            ),
+            shape.retouch_history,
+        )
+        self.assertEqual(
+            RoundDeltaSummary(("pkg/restored",), ("pkg/body",), (DirectoryCluster("pkg", 2),)),
+            shape.round_delta,
+        )
+        self.assertEqual(DiffShapeElevated((DiffShapeTrigger.CORRECTION_DELTA_EXPANSION,)), shape.signal)
+
+        third_body = current.replace(b"+second\n", b"+third\n")
+        summary = analyze_diff(
+            third_body, None, 0, prior_submission_diffs=(body, offset_only, current), returned_diff=current
+        ).summary
+        self.assertEqual(
+            RetouchHistoryObserved(RetouchSource.SUBMISSIONS, (RetouchHotspot("pkg/body", 3),)),
+            summary.retouch_history,
+        )
+        self.assertEqual(RoundDeltaSummary((), ("pkg/body",), ()), summary.round_delta)
+        self.assertEqual(DiffShapeElevated((DiffShapeTrigger.SUBMISSION_RETOUCH_CHURN,)), summary.signal)
 
     def test_git_touch_range_preserves_path_bytes_and_rejects_unavailable_ranges(self) -> None:
         project = self.git_checkout()

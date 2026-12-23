@@ -10,6 +10,8 @@ Indented JSON in any key order is fine. For cross-boundary publication an option
 
 For interacting operations name source state, authority, effects, evidence and an illegal sibling, and demonstrate the allowed and forbidden pair. For changed commands or state flows trace entry to effect.
 
+Record local verification commands for the touched surfaces in the checkpoint. Name what affected coverage or repository rule calls for each broad local check. Identify any broad coverage assigned to hosted CI, and keep locally required checks in the brief.
+
 Cover affected consumers of a changed persisted or protocol invariant with tests at the owning boundary. Exemptions need a stated domain difference or approved limitation row.
 
 Keep selectors, digests and batch order. Use `plan-revision` at the full Git base for pins and `plan` for checkout status or structural reads. Git plans must match export and publication bases. Read via verified `emit` or `emit-file`. For oversized inline plans, pass the same manifest to the named file-output operation at an authorized immutable destination. Inspect committed failures without replay.

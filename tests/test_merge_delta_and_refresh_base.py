@@ -378,6 +378,24 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertIn("Pre-verified ReviewVerificationPacket", prompt_text)
         self.assertIn(diff_sha, prompt_text)
         self.assertIn("matches_candidate=true\n\nRead result.md", prompt_text)
+        self.assertIn(
+            "Independently inspect code and diff, verify affected contracts, and run a targeted check "
+            "or exercise a counterexample",
+            prompt_text,
+        )
+        self.assertIn("Verify test execution separately using worker output", prompt_text)
+        self.assertIn(
+            "Reuse passing worker full-suite output only after confirming the command, outcome, relevant coverage "
+            "and exact reviewed Git commit",
+            prompt_text,
+        )
+        self.assertIn(
+            "Run affected checks afresh when evidence is absent, partial, stale, contradictory or insufficient, "
+            "or when the candidate changes a tool used to assess itself",
+            prompt_text,
+        )
+        self.assertIn("Run the full suite when that breadth is needed", prompt_text)
+        self.assertIn("Report fresh checks, reused evidence and unknowns distinctly", prompt_text)
         self.assertNotIn("Next-Sibling Memory-Site Check", prompt_text)
 
     def test_working_tree_review_keeps_unknown_commit_history_advisory(self) -> None:
@@ -526,6 +544,16 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )
         self.assertNotIn("Next-Sibling Memory-Site Check", delta_prompt)
+        for requirement in (
+            "Establish test execution on the current commit separately",
+            "independent review and fresh checks on the target commits",
+            "overlapping files",
+            "manual conflict resolutions or interdiff files",
+            "semantic interaction between target changes and branch changes",
+            "even when changed file sets are disjoint",
+            "Widen checks for affected shared behavior or a demonstrated coverage gap",
+        ):
+            self.assertIn(requirement, delta_prompt)
         self.assertIn("Return one complete ready verdict for the coordinator to record", delta_prompt)
         self.assertNotIn("Record a standard commissioned", delta_prompt)
 

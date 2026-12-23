@@ -8,9 +8,11 @@ from types import MappingProxyType
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots
+from pinboard.adapters.sqlite.design_notes import InvalidDesignNoteLink
 from pinboard.application import (
     cancellation,
     candidate_snapshots,
+    design_notes,
     history_archives,
     lifecycle_packages,
     ports,
@@ -52,13 +54,13 @@ def _read_and_encode_artifacts(
     artifacts: ArtifactRepository,
 ) -> (
     tuple[
-        tuple[project_export.ProjectExportArtifactReference, ...],
+        tuple[project_export.ProjectExportArtifactReferenceV11, ...],
         tuple[project_export.ProjectExportArtifactContent, ...],
         Mapping[ArtifactRefId, bytes],
     ]
     | ExportMediaFailure
 ):
-    projected_references: list[project_export.ProjectExportArtifactReference] = []
+    projected_references: list[project_export.ProjectExportArtifactReferenceV11] = []
     encoded_contents: list[project_export.ProjectExportArtifactContent] = []
     verified_artifacts: dict[ArtifactRefId, bytes] = {}
     for reference in state.artifact_references:
@@ -79,12 +81,21 @@ def _read_and_encode_artifacts(
 def export_project(
     durable: DurableRoots, store: ports.ProjectExportReader, _command: cli_commands.ExportCommand
 ) -> work_brief_models.BriefEvidenceResult[int] | ExportMediaFailure:
-    captured_state = project_export.merge_project_export_batches(store.read_project_export_batches())
+    try:
+        captured_state = project_export.merge_project_export_batches(store.read_project_export_batches())
+    except InvalidDesignNoteLink as error:
+        return CliEffectFailure(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, str(error))
     artifact_repository = ArtifactRepository(durable)
     artifacts = _read_and_encode_artifacts(captured_state, artifact_repository)
     if isinstance(artifacts, CliEffectFailure):
         return artifacts
     projected_references, encoded_contents, verified_artifacts = artifacts
+    invalid_notes = design_notes.validate_notes(
+        captured_state.design_notes, captured_state.artifact_references, verified_artifacts
+    )
+    if invalid_notes:
+        selector, message = invalid_notes[0]
+        return CliEffectFailure(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, f"{selector}: {message}")
     archived = history_archives.verify_archives(captured_state, verified_artifacts)
     if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
         return archived

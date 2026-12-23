@@ -8,7 +8,6 @@ from typing import override
 
 import msgspec
 
-from pinboard.adapters.files.views import rebuild_facts
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import project_export, query_models, stored_state
@@ -16,7 +15,7 @@ from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
 from tests import test_mcp as mcp_support
 from tests.native_support import call_advertised_tool
-from tests.support import SQLITE_NOW, JsonObject, board_reader, with_definition_dependencies
+from tests.support import SQLITE_NOW, JsonObject, board_reader, rebuild_facts, with_definition_dependencies
 
 
 class HistoricalDefinitionTest(unittest.TestCase):
@@ -162,7 +161,7 @@ class HistoricalDefinitionTest(unittest.TestCase):
         self.assertEqual(original, msgspec.json.encode(history.revisions[-1].definition, order="sorted") + b"\n")
         self.assertEqual(terminal, msgspec.json.encode(self.current("work-b")["definition"], order="sorted") + b"\n")
         exported = project_export.project_export_from_state(reopened.read_project_export_batches()[0], (), (), (), ())
-        decoded = msgspec.json.decode(msgspec.json.encode(exported), type=project_export.ProjectExportV10)
+        decoded = msgspec.json.decode(msgspec.json.encode(exported), type=project_export.ProjectExportV11)
         row = next(value for value in decoded.definition_revisions if value.item_id == "work-b")
         self.assertEqual(terminal, msgspec.json.encode(row.definition, order="sorted") + b"\n")
         refreshed = rebuild_facts(

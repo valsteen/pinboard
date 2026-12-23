@@ -11,6 +11,7 @@ from pinboard.application import (
     artifacts,
     decision_batches,
     definition_compatibility,
+    design_notes,
     hotspot_map,
     released_receipt_compatibility,
     roadmap,
@@ -119,6 +120,7 @@ class ItemProjectionFacts:
     pause_reason: RecordedPauseReason
     decision_batch: decision_batches.DecisionBatchView | None
     released_holds: tuple[ItemReleasedHoldView, ...]
+    design_note: design_notes.DesignNoteMetadata | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -618,7 +620,7 @@ class CompletionRecoveryRequired:
 
 
 type ItemStatusSchema = Literal["pinboard-item-status/v7"]
-type ItemStatusAuthority = Literal["sqlite-v20"]
+type ItemStatusAuthority = Literal["sqlite-v21"]
 
 
 type DamagedReceiptActionKind = Literal[
@@ -763,6 +765,7 @@ class ItemStatusFacts:
     replacement: work_models.PlannedReplacement | None
     replacement_disposition: work_models.ReplacementDisposition | None
     unblocker: work_models.Unblocker | None
+    design_note: design_notes.DesignNoteMetadata | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1044,6 +1047,7 @@ class ItemStatus(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     planned_replacement: PlannedReplacementWarning | None
     hold: unblockers.HoldStatus | None
     """While the item is paused or blocked: the plain hold sentence and what it structurally waits for."""
+    design_note: design_notes.DesignNoteMetadata | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1780,7 +1784,7 @@ class OverviewCursor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class DiscoveryPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-overview/v11"]
-    authority: Literal["sqlite-v20"]
+    authority: Literal["sqlite-v21"]
     revision: str
     queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=200)]
@@ -1868,7 +1872,7 @@ def project_definition(definition: stored_state.StoredDefinition) -> DefinitionV
 
 class ItemDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition/v1"]
-    authority: Literal["sqlite-v20"]
+    authority: Literal["sqlite-v21"]
     project_revision: int
     item_id: str
     item_subject_revision: int
@@ -1891,7 +1895,7 @@ class ItemDefinitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_field
 
 class ItemDefinitionHistory(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition-history/v1"]
-    authority: Literal["sqlite-v20"]
+    authority: Literal["sqlite-v21"]
     project_revision: int
     item_id: str
     revisions: tuple[ItemDefinitionHistoryRow, ...]

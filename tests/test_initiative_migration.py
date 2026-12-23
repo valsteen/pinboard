@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
+from pinboard.adapters.sqlite.database import SCHEMA_VERSION
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
 from pinboard.adapters.sqlite.migration import schema_procedure
@@ -86,7 +87,7 @@ class InitiativeMigrationTest(CheckpointPackageSupport):
         self.assertIsInstance(failed, schema_procedure.SchemaProcedureFailure)
         self.assertEqual(before, path.read_bytes())
         self.assertIsInstance(schema_procedure.apply_schema(path, plan.plan_id), schema_procedure.AppliedSchema)
-        for _step in range(12):
+        for _step in range(SCHEMA_VERSION - 8):
             step = schema_procedure.preview_schema(path)
             assert isinstance(step, schema_procedure.PlannedSchema), step
             self.assertIsInstance(schema_procedure.apply_schema(path, step.plan_id), schema_procedure.AppliedSchema)

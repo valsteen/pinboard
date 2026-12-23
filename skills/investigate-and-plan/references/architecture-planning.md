@@ -21,11 +21,13 @@ Inspect primary sources across four axes before proposing changes:
 
 Keep personal or machine-local model and quota allocation rules (such as routing between named models or effort tiers) out of the audit and resulting plan.
 
+For a selected item's warmup, apply all four axes to the item's promised outcome and the observed baseline. Say whether the current structure can support the outcome robustly. Name each gap, the owner and consequence, and the refactor required to close it. Load lenses only when they help resolve an observed question.
+
 ## Stage 2 — Clarify and reframe collaboratively
 
 Before recommending work planned for Pinboard, apply the [whole-item dependency check](pinboard-routing.md#plan-dependencies-before-recommending-work) to each proposed outcome in both directions. Use the stated outcomes for a planning-only discussion and name any missing fact that could change the order.
 
-Present the grounded diagnosis concisely: observed facts with checkable locators, the structural root cause, the sibling footprint, and concrete options with their structural tradeoffs. Pair each open human decision with a recommendation argued on structural foundations (ownership, invariants, composability, and reversibility) rather than build effort. Pause for human alignment before drafting execution handovers or tickets.
+Present observed facts with checkable locators, the structural root cause, the sibling footprint, and concrete options with their structural tradeoffs. Give each open human decision a recommendation grounded in ownership, invariants, composability, and reversibility. Pause for alignment before drafting execution handovers or tickets. For a known-item warmup, use [the one-item proposal](pinboard-routing.md#architecture-warmup-for-one-item) to include diagnosis, clarification and the draft saved handoff in one read-only proposal.
 
 Apply these checks during clarification:
 

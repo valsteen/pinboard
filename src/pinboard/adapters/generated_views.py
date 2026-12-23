@@ -9,6 +9,7 @@ from pinboard.adapters import review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
+from pinboard.adapters.files.views import ViewInputs
 from pinboard.adapters.files.views import refresh_facts as refresh_file_views
 from pinboard.application import (
     history_archives,
@@ -59,7 +60,7 @@ def refresh(
     affected: AffectedViews,
     now: datetime,
 ) -> ViewRefreshResult | UnavailableViewRefresh:
-    try:
+    def load() -> ViewInputs | ViewRefreshResult:
         facts = store.read_generated_view_facts(affected.items, affected.attempts, affected.history_receipts, now)
         rendered = read_attempt_views(facts, ArtifactRepository(durable))
         if isinstance(rendered, ViewWarning):
@@ -70,8 +71,11 @@ def refresh(
                     rendered.repair,
                 ),
             )
+        return ViewInputs(facts, rendered)
+
+    try:
         return refresh_file_views(
-            facts, durable.work_root, rendered, ComposedBoardReader(durable, store), affected.aggregate_scope, now
+            load, durable.work_root, ComposedBoardReader(durable, store), affected.aggregate_scope, now
         )
     except ports.WorkStoreError as error:
         return UnavailableViewRefresh(

@@ -1,15 +1,15 @@
 """Render and replace human-readable views from supplied authoritative facts.
 
-Ordinary and rebuild callers supply exact projection facts and verified brief
-content, plus a composed reader for the board and map, which are
-read and replaced under one board lock. Validation alone supplies complete state
+Ordinary and rebuild callers supply readers for exact projection facts, verified
+brief content, and the board and map. One board lock covers selection and replacement
+of all views. Validation alone supplies complete state
 and decoded board history facts to derive every expected byte. This adapter never
 reads generated views as authority, decodes briefs or reads the store itself.
 """
 
 import fcntl
 import os
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,10 +23,11 @@ import msgspec
 from pinboard.adapters.files import html_hold, initiative_history, map_page
 from pinboard.adapters.files.errors import FileIOError, ViewRefreshError
 from pinboard.adapters.files.file_io import atomic_replace, ensure_child_directory, remove_replaceable_file
-from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
+from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult, ViewWarning
 from pinboard.application import (
     decision_batches,
     definition_compatibility,
+    design_notes,
     hotspot_map,
     ports,
     pr_reviews,
@@ -54,7 +55,7 @@ def _dependency_key(value: stored_state.ItemDependency) -> tuple[str, int]:
 
 
 def _render_header(kind: str) -> str:
-    return f"---\nkind: {kind}\nauthority: sqlite-v20\n---\n\n> {NOTICE}\n\n"
+    return f"---\nkind: {kind}\nauthority: sqlite-v21\n---\n\n> {NOTICE}\n\n"
 
 
 def _render_decision_questions(decisions: tuple[decision_batches.PauseDecision, ...]) -> str:
@@ -153,6 +154,7 @@ def _render_item(
     pause_reason: str | None,
     decision_batch: decision_batches.DecisionBatchView | None,
     released_holds: tuple[query_models.ItemReleasedHoldView, ...],
+    note: design_notes.DesignNoteMetadata | None,
 ) -> bytes:
     dependency_reasons = (
         tuple(f"{value.item_id}: {value.reason}" for value in overview_item.dependency_reasons)
@@ -217,6 +219,13 @@ def _render_item(
         + next_step
         + _render_item_released_holds(released_holds)
         + _render_decision_batch(decision_batch)
+        + (
+            ""
+            if note is None
+            else "## Design note (advisory)\n\n"
+            f"[Revision {note.note_revision}](../../{note.selector}) for definition "
+            f"revision {note.definition_pin.revision}, observed at `{note.observed_base_revision}`.\n\n"
+        )
         + "## Original intake context\n\n"
         + "Recorded when this work was saved; original context, not the current plan.\n\n"
         + f"- Next action at intake: {item.next_action if item.next_action is not None else 'none'}\n"
@@ -2613,33 +2622,61 @@ def _remove_retired_roadmap_views(view_root: Path) -> None:
 def _write_board(
     view_root: Path, board_reader: ports.BoardReader, scope: hotspot_map.AggregateViewScope, now: datetime
 ) -> None:
-    """Read and publish the selected aggregate views from one snapshot under one lock."""
+    """Read and publish the selected aggregate views while the caller holds the lock."""
 
-    with _board_lock(view_root):
-        if scope is hotspot_map.AggregateViewScope.BOARD_ONLY and not (view_root / MAP_HTML).exists():
-            scope = hotspot_map.AggregateViewScope.BOARD_AND_MAP
-        snapshot = board_reader.read_aggregate_snapshot(scope, now)
-        for selector, content in _aggregate_view_bytes(snapshot).items():
-            atomic_replace(view_root / selector, content)
-        _remove_retired_roadmap_views(view_root)
+    if scope is hotspot_map.AggregateViewScope.BOARD_ONLY and not (view_root / MAP_HTML).exists():
+        scope = hotspot_map.AggregateViewScope.BOARD_AND_MAP
+    snapshot = board_reader.read_aggregate_snapshot(scope, now)
+    for selector, content in _aggregate_view_bytes(snapshot).items():
+        atomic_replace(view_root / selector, content)
+    _remove_retired_roadmap_views(view_root)
+
+
+@dataclass(frozen=True, slots=True)
+class ViewInputs:
+    facts: query_models.GeneratedViewFacts
+    attempt_briefs: Mapping[AttemptId, bytes]
 
 
 def refresh_facts(
-    facts: query_models.GeneratedViewFacts,
+    load: Callable[[], ViewInputs | ViewRefreshResult],
     work_root: Path,
-    attempt_briefs: Mapping[AttemptId, bytes],
+    board_reader: ports.BoardReader,
+    scope: hotspot_map.AggregateViewScope,
+    now: datetime,
+) -> ViewRefreshResult | UnavailableViewRefresh:
+    """Read and write exact post-commit projection facts under one publication lock."""
+
+    try:
+        view_root = ensure_child_directory(work_root, "views")
+        with _board_lock(view_root):
+            selected = load()
+            if isinstance(selected, ViewRefreshResult):
+                return selected
+            return _refresh_selected(selected, view_root, board_reader, scope, now)
+    except (FileIOError, ViewRefreshError) as error:
+        return UnavailableViewRefresh(
+            ViewWarning(
+                f"The SQLite transition succeeded, but generated views need repair: {error}",
+                "Run 'pinboard views rebuild'.",
+            )
+        )
+
+
+def _refresh_selected(
+    selected: ViewInputs,
+    view_root: Path,
     board_reader: ports.BoardReader,
     scope: hotspot_map.AggregateViewScope,
     now: datetime,
 ) -> ViewRefreshResult:
-    """Write selectors named by exact post-commit projection facts, then the selected aggregate views."""
-
+    revision = selected.facts.project_revision
     try:
-        damaged = _write_facts(facts, work_root, attempt_briefs)
-        _write_board(ensure_child_directory(work_root, "views"), board_reader, scope, now)
-    except (FileIOError, ViewRefreshError, ports.WorkStoreError) as error:
+        damaged = _write_facts(selected, view_root)
+        _write_board(view_root, board_reader, scope, now)
+    except (FileIOError, ports.WorkStoreError) as error:
         return ViewRefreshResult(
-            facts.project_revision,
+            revision,
             ViewWarning(
                 f"The SQLite transition succeeded, but generated views need repair: {error}",
                 "Run 'pinboard views rebuild'.",
@@ -2647,25 +2684,22 @@ def refresh_facts(
         )
     if damaged:
         return ViewRefreshResult(
-            facts.project_revision,
+            revision,
             ViewWarning(
                 "The SQLite transition succeeded, but an item view was not refreshed: "
                 f"{_damaged_view_message(damaged)}",
                 damaged_receipt_recovery(damaged[0]),
             ),
         )
-    return ViewRefreshResult(facts.project_revision, None)
+    return ViewRefreshResult(revision, None)
 
 
-def _write_facts(
-    facts: query_models.GeneratedViewFacts,
-    work_root: Path,
-    attempt_briefs: Mapping[AttemptId, bytes],
-) -> tuple[query_models.DamagedTransitionReceipt, ...]:
+def _write_facts(inputs: ViewInputs, view_root: Path) -> tuple[query_models.DamagedTransitionReceipt, ...]:
     """Write every derivable view and return consumed receipts that left an item view underivable."""
 
     damaged: list[query_models.DamagedTransitionReceipt] = []
-    view_root = ensure_child_directory(work_root, "views")
+    facts = inputs.facts
+    attempt_briefs = inputs.attempt_briefs
     if facts.items:
         item_root = ensure_child_directory(view_root, "items")
         for selected in facts.items:
@@ -2684,6 +2718,7 @@ def _write_facts(
                     selected.pause_reason,
                     selected.decision_batch,
                     selected.released_holds,
+                    selected.design_note,
                 ),
             )
     if facts.attempts:
@@ -2706,36 +2741,45 @@ def _write_facts(
     return tuple(damaged)
 
 
-def rebuild_facts(
-    facts: query_models.GeneratedViewFacts,
+def rebuild_facts[
+    Failure: ViewRefreshResult | work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure
+](
+    load: Callable[[], ViewInputs | Failure],
     work_root: Path,
-    attempt_briefs: Mapping[AttemptId, bytes],
     board_reader: ports.BoardReader,
     now: datetime,
-) -> ViewRefreshResult:
-    """Reconcile every declared view from project-wide projection facts and the composed board."""
+) -> ViewRefreshResult | UnavailableViewRefresh | Failure:
+    """Read and reconcile all views under the same lock as scoped publication."""
 
     try:
         view_root = ensure_child_directory(work_root, "views")
-        damaged = _write_facts(facts, work_root, attempt_briefs)
-        _write_board(view_root, board_reader, hotspot_map.AggregateViewScope.BOARD_AND_MAP, now)
-    except (FileIOError, ViewRefreshError, ports.WorkStoreError) as error:
-        return ViewRefreshResult(
-            facts.project_revision,
-            ViewWarning(
-                f"Generated views could not be rebuilt: {error}",
-                "Resolve the filesystem problem and run 'pinboard views rebuild' again.",
-            ),
-        )
+        with _board_lock(view_root):
+            selected = load()
+            if not isinstance(selected, ViewInputs):
+                return selected
+            try:
+                damaged = _write_facts(selected, view_root)
+                _write_board(view_root, board_reader, hotspot_map.AggregateViewScope.BOARD_AND_MAP, now)
+            except (FileIOError, ports.WorkStoreError) as error:
+                return ViewRefreshResult(selected.facts.project_revision, _rebuild_failure(error))
+    except (FileIOError, ViewRefreshError) as error:
+        return UnavailableViewRefresh(_rebuild_failure(error))
     if damaged:
         return ViewRefreshResult(
-            facts.project_revision,
+            selected.facts.project_revision,
             ViewWarning(
                 f"Generated views could not be rebuilt: {_damaged_view_message(damaged)}",
                 damaged_receipt_recovery(damaged[0]),
             ),
         )
-    return ViewRefreshResult(facts.project_revision, None)
+    return ViewRefreshResult(selected.facts.project_revision, None)
+
+
+def _rebuild_failure(error: FileIOError | ViewRefreshError | ports.WorkStoreError) -> ViewWarning:
+    return ViewWarning(
+        f"Generated views could not be rebuilt: {error}",
+        "Resolve the filesystem problem and run 'pinboard views rebuild' again.",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2797,6 +2841,12 @@ def derive_expected_view_bytes(
                     bytes(latest.outcome_payload),
                 )
             )
+    artifacts = {value.artifact_ref_id: value for value in state.artifact_references}
+    notes: dict[WorkItemId, design_notes.DesignNoteMetadata] = {}
+    for link in state.design_notes:
+        reference = artifacts.get(link.artifact_ref_id)
+        if reference is not None and design_notes.reference_matches(link, reference):
+            notes[link.item_id] = design_notes.metadata(link, reference)
     expected_views: dict[str, bytes] = {}
     damaged: list[query_models.DamagedTransitionReceipt] = []
     for item in state.lifecycle.work_items:
@@ -2813,6 +2863,7 @@ def derive_expected_view_bytes(
             pause_reason,
             batches_by_item.get(item.item_id),
             tuple(released_by_item.get(item.item_id, ())),
+            notes.get(item.item_id),
         )
     expected_views.update(
         (

@@ -22,6 +22,7 @@ Apply these rules across every investigation:
 
 Load only the reference that matches the request; do not mix mode-specific rules in one pass unless the human asks to switch.
 
+- **Architecture warmup for a known Pinboard item:** the skill name and an item identifier are enough. Use [the one-item route](references/pinboard-routing.md#architecture-warmup-for-one-item) and its four-axis audit, including for blocked items. Stay read-only until the human confirms the proposed saved handoff. An explicit warmup-and-prepare request for an unblocked ready item stops at an active attempt before worker delivery. Without Pinboard, audit the available item evidence and draft a tracker-neutral handoff in the reply.
 - **Engineering, UX, bug, or architecture planning:** when the user brings codebase, session/thread, branch, diff, handover, screenshot, or architectural clues to diagnose a problem, evaluate a design, or plan follow-up work, read [references/architecture-planning.md](references/architecture-planning.md).
 - **Open or multi-session inquiry:** when the user brings a diffuse question, non-code research topic, cross-source synthesis, or continuing multi-session inquiry that may need a local inquiry note and independently revised audience outputs, read [references/open-inquiry.md](references/open-inquiry.md) (and [references/inquiry-note.md](references/inquiry-note.md) when a concrete note shape helps).
 

@@ -6,7 +6,7 @@ from typing import Annotated, Literal, assert_never
 import msgspec
 
 from pinboard import diagnostic_codes
-from pinboard.adapters import dispatch_operations, review_operations
+from pinboard.adapters import dispatch_operations, review_design_notes, review_operations
 from pinboard.application import (
     action_models,
     brief_source_models,
@@ -3554,6 +3554,10 @@ class BriefPublicationAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, froz
     schema: Literal["pinboard-mcp-brief-publication-result/v1"]
 
 
+class DesignNoteAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
+    schema: Literal["pinboard-design-note-result/v1"]
+
+
 class CorrectedBriefPublicationTarget(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     tool: Literal["pinboard_brief_publish"]
     project_root: RootPath
@@ -3656,6 +3660,14 @@ class BriefReviewNeedsCorrection(BriefReviewStatusResult, frozen=True):
     status: Literal["needs-correction"]
     reference: ReviewEvidenceReference
     review: work_brief_models.WorkBriefReviewNeedsCorrection
+
+
+class BriefReviewNoEvidenceWithDesignNote(BriefReviewNoEvidence, frozen=True):
+    design_note: review_design_notes.ReviewDesignNoteContext
+
+
+class BriefReviewNeedsCorrectionWithDesignNote(BriefReviewNeedsCorrection, frozen=True):
+    design_note: review_design_notes.ReviewDesignNoteContext
 
 
 class _BriefReviewCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4275,6 +4287,8 @@ type ItemDefinitionResult = query_models.ItemDefinition | query_models.ItemDefin
 type BriefReviewResult = (
     BriefReviewNoEvidence
     | BriefReviewNeedsCorrection
+    | BriefReviewNoEvidenceWithDesignNote
+    | BriefReviewNeedsCorrectionWithDesignNote
     | BriefReviewCommitted
     | BriefReviewCommittedWithWarning
     | BriefReviewUnchanged

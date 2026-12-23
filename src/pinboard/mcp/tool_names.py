@@ -39,3 +39,5 @@ FIXTURE_REVIEW_TOOL = "pinboard_fixture_review"
 INITIATIVE_TOOL = "pinboard_initiative"
 
 EVIDENCE_READ_TOOL = "pinboard_evidence_read"
+
+DESIGN_NOTE_TOOL = "pinboard_design_note"

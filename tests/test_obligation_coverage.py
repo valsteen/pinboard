@@ -226,7 +226,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             self.assertIs(True, self.run_json_cli(*fixture.common, "validate")["valid"])
             exported_code, exported_text, exported_error = self.run_cli(*fixture.common, "export", "--json")
             self.assertEqual(0, exported_code, exported_error)
-            exported = msgspec.json.decode(exported_text, type=project_export.ProjectExportV10)
+            exported = msgspec.json.decode(exported_text, type=project_export.ProjectExportV11)
             retained = next(
                 value
                 for value in exported.definition_revisions

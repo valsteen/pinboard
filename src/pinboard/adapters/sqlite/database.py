@@ -41,8 +41,8 @@ from pinboard.application.ports import StaleWriteCode
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 
 APPLICATION: Final = "pinboard"
-SCHEMA_VERSION: Final = 20
-SCHEMA_ID = "sqlite-v20"
+SCHEMA_VERSION: Final = 21
+SCHEMA_ID = "sqlite-v21"
 BUSY_TIMEOUT_MS = 10_000
 _PREDECESSOR_SCHEMA_DIRECTORY = Path(__file__).with_name("migration")
 
@@ -479,8 +479,27 @@ def _verify_v19_schema(connection: sqlite3.Connection) -> None:
         raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v19 schema.")
 
 
+@cache
+def _build_v20_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.executescript(
+            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v20.sql").read_text(encoding="utf-8")
+        )
+        return _read_schema_signature(connection)
+
+
+def _verify_v20_schema(connection: sqlite3.Connection) -> None:
+    if (
+        _read_pinboard_schema_version(connection) != 20
+        or _read_schema_signature(connection) != _build_v20_schema_signature()
+    ):
+        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v20 schema.")
+
+
 def _verify_predecessor_schema(connection: sqlite3.Connection, version: int, database_file: str) -> None:  # noqa: C901, PLR0912 - exact supported predecessor schema versions
-    if version == 19:
+    if version == 20:
+        _verify_v20_schema(connection)
+    elif version == 19:
         _verify_v19_schema(connection)
     elif version == 18:
         _verify_v18_schema(connection)

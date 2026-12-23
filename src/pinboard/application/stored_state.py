@@ -6,6 +6,7 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.application import artifact_identity, definition_compatibility, released_receipt_compatibility
+from pinboard.application.design_notes import DesignNoteLink
 from pinboard.domain import authority_models, decision_models, initiatives, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import (
@@ -156,7 +157,7 @@ def stored_close_outcome(value: work_models.CloseOutcome) -> StoredWorkItemState
 @dataclass(frozen=True, slots=True)
 class ProjectRecord:
     application: Literal["pinboard"]
-    schema_version: Literal[19, 20]
+    schema_version: Literal[15, 19, 20, 21]
     revision: int
     host_epoch: int
     created_at: datetime
@@ -526,6 +527,7 @@ class StoredWorkState:
     transition_receipts: tuple[StoredTransitionReceipt, ...]
     initiatives: tuple[initiatives.Initiative, ...]
     off_roadmap_episodes: tuple[initiatives.OffRoadmapEpisode, ...]
+    design_notes: tuple[DesignNoteLink, ...]
 
 
 @dataclass(frozen=True, slots=True)

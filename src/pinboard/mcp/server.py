@@ -30,6 +30,7 @@ from pinboard.mcp import (
     consolidation_operations,
     contract_schemas,
     contracts,
+    design_note_operations,
     evidence_read,
     execution,
     host_profiles,
@@ -61,6 +62,7 @@ from pinboard.mcp.tool_names import (
     CANDIDATE_RESTORE_TOOL,
     CLOSE_TOOL,
     CORRECTION_CONTEXT_TOOL,
+    DESIGN_NOTE_TOOL,
     DISPATCH_TOOL,
     EVIDENCE_READ_TOOL,
     FIXTURE_REVIEW_TOOL,
@@ -1348,6 +1350,21 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         registrations, cancellation_operations.CANCEL, executor, diagnostics, request_ids, capture
     )
 
+    @tool(name=design_note_operations.DESIGN_NOTE.name, description=design_note_operations.DESIGN_NOTE.description)
+    async def design_note(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        arguments: dict[str, JsonValue] = {"request": request}
+        return await execution._run_request(
+            executor,
+            diagnostics,
+            next(request_ids),
+            DESIGN_NOTE_TOOL,
+            str(request.get("project_root", "")),
+            partial(design_note_operations.DESIGN_NOTE.operate, arguments),
+            arguments=arguments,
+            capture=capture,
+            target_read_only=request.get("operation") in ("read", "history"),
+        )
+
     @tool(
         name=INITIATIVE.name,
         description=INITIATIVE.description,
@@ -1474,6 +1491,11 @@ def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[
     """Build SDK tools from the projected schemas without generating fallback schemas."""
     projector = contract_schemas.project_regex_patterns
     definitions = (
+        (
+            DESIGN_NOTE_TOOL,
+            _projected_request_schema(design_note_operations.DESIGN_NOTE.request, projector),
+            _projected_result_schema(design_note_operations.DESIGN_NOTE.results, projector),
+        ),
         (
             INITIATIVE.name,
             _projected_request_schema(INITIATIVE.request, projector),

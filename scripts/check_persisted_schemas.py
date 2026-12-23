@@ -31,6 +31,7 @@ from pinboard.application import (
     consolidation_models,
     decision_batches,
     definition_compatibility,
+    design_notes,
     history_archives,
     pr_reviews,
     project_export,
@@ -217,9 +218,16 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
         schema_procedure.QueueRevisionCurrentPlan,
         schema_procedure.QueueRevisionRestorePlan,
     ),
+    "pinboard-schema-plan/v15": (
+        schema_procedure.DesignNoteAdvancePlan,
+        schema_procedure.DesignNoteCurrentPlan,
+        schema_procedure.DesignNoteRestorePlan,
+    ),
+    "pinboard-design-note/v1": (design_notes.DesignNote,),
     # Portable project export (transitively covers ProjectExportCheckpointPackageV3 and CompletionReviewPackageV1..V4)
     "pinboard-project-export/v9": (project_export.ProjectExport,),
     "pinboard-project-export/v10": (project_export.ProjectExportV10,),
+    "pinboard-project-export/v11": (project_export.ProjectExportV11,),
 }
 
 # Structs declaring a pinboard-*/vN tag that are already transitively frozen inside a registered parent schema.

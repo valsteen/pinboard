@@ -783,6 +783,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             {
                 "attempts",
                 "item_dependencies",
+                "item_design_notes",
                 "preparation_lease_counters",
                 "preparation_lease_generations",
                 "preparation_leases",

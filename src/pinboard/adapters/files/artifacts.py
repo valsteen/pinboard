@@ -31,8 +31,19 @@ _DIRECTORIES: Mapping[work_models.ArtifactKind, str] = MappingProxyType(
         work_models.ArtifactKind.BRIEF: "briefs",
         work_models.ArtifactKind.RESULT: "results",
         work_models.ArtifactKind.EVIDENCE: "evidence",
+        work_models.ArtifactKind.DESIGN: "designs",
     }
 )
+
+
+class OccupiedArtifactRevision(ArtifactError):
+    """The immutable revision already has different bytes. Publication changed nothing."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(
+            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+            f"Artifact revision at '{path}' already contains different bytes.",
+        )
 
 
 def _validate_identity_component(value: str, *, label: str) -> str:
@@ -115,9 +126,7 @@ def verify_reference(
 
 
 def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
-    """Publish one immutable revision; a revision that already exists at its exact path is a storage invariant
-    violation.
-    """
+    """Publish immutable bytes; raise OccupiedArtifactRevision on a different immutable preimage."""
     selector = _build_selector(artifact.kind, artifact.key, artifact.revision, artifact.suffix)
     digest = sha256(artifact.content).hexdigest()
     reference = ArtifactRef(artifact.kind, artifact.key, artifact.revision, selector, digest, len(artifact.content))
@@ -143,10 +152,7 @@ def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPub
             )
         except FileIOError as error:
             if error.code == FileIOErrorCode.FILE_ALREADY_EXISTS:
-                raise ArtifactError(
-                    ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-                    "Artifact revision could not be published immutably.",
-                ) from error
+                raise OccupiedArtifactRevision(path) from error
             raise
         return ArtifactPublication(reference, created)
     except FileIOError as error:

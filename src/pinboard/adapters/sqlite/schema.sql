@@ -4,7 +4,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE project_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     application TEXT NOT NULL CHECK (application = 'pinboard'),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 20),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 21),
     revision INTEGER NOT NULL CHECK (revision >= 0),
     queue_revision INTEGER NOT NULL CHECK (queue_revision >= 0 AND queue_revision <= revision),
     host_epoch INTEGER NOT NULL CHECK (host_epoch >= 1),
@@ -23,7 +23,7 @@ CREATE TABLE artifact_refs (
     artifact_ref_id INTEGER PRIMARY KEY,
     artifact_key TEXT NOT NULL,
     artifact_revision INTEGER NOT NULL CHECK (artifact_revision >= 1),
-    kind TEXT NOT NULL CHECK (kind IN ('requirements', 'brief', 'result', 'evidence')),
+    kind TEXT NOT NULL CHECK (kind IN ('requirements', 'brief', 'result', 'evidence', 'design')),
     relative_path TEXT NOT NULL UNIQUE,
     content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
     size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
@@ -490,4 +490,18 @@ CREATE TABLE initiative_assessments (
     provenance_json BLOB NOT NULL,
     PRIMARY KEY (initiative_id, project_revision),
     FOREIGN KEY (initiative_id, evaluation_context) REFERENCES initiative_contexts(initiative_id, evaluation_context)
+) STRICT;
+
+CREATE TABLE item_design_notes (
+    item_id TEXT NOT NULL REFERENCES work_items(item_id),
+    note_revision INTEGER NOT NULL CHECK (note_revision >= 1),
+    artifact_ref_id INTEGER NOT NULL UNIQUE,
+    artifact_kind TEXT NOT NULL CHECK (artifact_kind = 'design'),
+    definition_revision INTEGER NOT NULL CHECK (definition_revision >= 1),
+    definition_digest TEXT NOT NULL CHECK (length(definition_digest) = 64),
+    observed_base_revision TEXT NOT NULL,
+    PRIMARY KEY (item_id, note_revision),
+    FOREIGN KEY (artifact_ref_id, artifact_kind) REFERENCES artifact_refs(artifact_ref_id, kind),
+    FOREIGN KEY (item_id, definition_revision, definition_digest)
+        REFERENCES work_item_definition_revisions(item_id, definition_revision, definition_digest)
 ) STRICT;

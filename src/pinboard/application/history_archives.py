@@ -33,7 +33,7 @@ type Identity = Annotated[str, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*
 
 class ArchiveSource(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: Positive
-    kind: work_models.ArtifactKind
+    kind: v1.ArtifactKind
     key: Identity
     revision: Positive
     selector: str
@@ -274,6 +274,22 @@ def _retired_checkpoint(
     return checkpoint
 
 
+def _released_source_kind(kind: work_models.ArtifactKind) -> v1.ArtifactKind | None:
+    match kind:
+        case work_models.ArtifactKind.REQUIREMENTS:
+            return v1.ArtifactKind.REQUIREMENTS
+        case work_models.ArtifactKind.BRIEF:
+            return v1.ArtifactKind.BRIEF
+        case work_models.ArtifactKind.RESULT:
+            return v1.ArtifactKind.RESULT
+        case work_models.ArtifactKind.EVIDENCE:
+            return v1.ArtifactKind.EVIDENCE
+        case work_models.ArtifactKind.DESIGN:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def derive_archive(  # noqa: C901, PLR0912 - one complete original-history projection
     facts: stored_state.ArchiveHistoryFacts,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
@@ -291,6 +307,9 @@ def derive_archive(  # noqa: C901, PLR0912 - one complete original-history proje
     checkpoints: list[ArchiveCheckpoint] = []
     completions: list[ArchiveCompletion] = []
     for reference in facts.artifact_references:
+        source_kind = _released_source_kind(reference.kind)
+        if source_kind is None:
+            return _failure(f"Item design note {reference.artifact_ref_id} cannot be a historical attempt source.")
         data = artifact_bytes.get(reference.artifact_ref_id)
         if (
             data is None
@@ -303,7 +322,7 @@ def derive_archive(  # noqa: C901, PLR0912 - one complete original-history proje
         sources.append(
             ArchiveSource(
                 int(reference.artifact_ref_id),
-                reference.kind,
+                source_kind,
                 reference.key,
                 reference.revision,
                 reference.selector,

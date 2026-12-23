@@ -583,6 +583,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         base_files: tuple[tuple[str, str], ...] = (),
         checkpoint_id: str | None = None,
         review_condition: Literal["ready", "missing", "malformed", "stale", "wrong-owner", "original"] = "ready",
+        additional_scope: tuple[str, ...] = (),
     ) -> CheckpointFixture:
         state = complete_sqlite_state()
         now = datetime.now(UTC)
@@ -666,7 +667,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         )
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
-        brief = replace_struct(brief, base_revision=brief_base_revision)
+        brief = replace_struct(brief, base_revision=brief_base_revision, scope=(*brief.scope, *additional_scope))
         published_brief = write_revision(
             roots,
             NewArtifact(

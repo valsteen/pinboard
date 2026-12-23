@@ -10,7 +10,7 @@ import msgspec
 from pinboard.adapters.sqlite import brief_lineage, database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
-from pinboard.adapters.sqlite.state import read_state
+from pinboard.adapters.sqlite.state import read_compatibility_state
 from pinboard.application import work_brief_compatibility_models, work_brief_models, work_briefs
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId
@@ -386,7 +386,7 @@ def upgrade_v18_connection(
         _backfill_brief_review_bindings(connection, work_root, parent_by_brief)
         database._verify_v19_schema(connection)
         database.verify_database_integrity(connection)
-        read_state(connection)
+        read_compatibility_state(connection)
         if (
             expected_postimage is not None
             and migration_database.schema_logical_digest(connection) != expected_postimage

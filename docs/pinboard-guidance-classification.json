@@ -196,7 +196,7 @@
     },
     "procedure.prepare": {
       "consumers": [
-        "prepare:ready-classified-current-definition-before-claim",
+        "prepare:ready-classified-current-definition-before-claim:account-for-saved-design-note",
         "activate:classified-current-definition",
         "rebind-attempt:classified-current-definition",
         "resume:classified-current-definition"
@@ -221,8 +221,8 @@
     },
     "procedure.brief": {
       "consumers": [
-        "activate:size_class=standard|campaign",
-        "rebind-attempt:size_class=standard|campaign"
+        "activate:size_class=standard|campaign:brief-records-advisory-pickup",
+        "rebind-attempt:size_class=standard|campaign:brief-records-advisory-pickup"
       ],
       "kind": "action-attached",
       "clauses": [],
@@ -247,7 +247,8 @@
         "accept-review-and-continue:declares_checkpoints=true",
         "return-for-correction:current-protected-candidate",
         "complete:review-and-accounting",
-        "review-candidate:current-protected-candidate"
+        "review-candidate:current-protected-candidate",
+        "brief-review:optional-advisory-note-context"
       ],
       "kind": "action-attached",
       "clauses": [],
@@ -257,8 +258,8 @@
     },
     "procedure.reviewer": {
       "consumers": [
-        "reviewer:brief",
-        "reviewer:candidate",
+        "reviewer:brief:account-for-advisory-note",
+        "reviewer:candidate:check-adopted-guidance",
         "reviewer:correction",
         "reviewer:landing-difference"
       ],
@@ -430,7 +431,7 @@
     "role.worker": {
       "kind": "launched-role",
       "consumers": [
-        "worker"
+        "worker:read-brief-accounted-design-note-if-present"
       ],
       "clauses": [],
       "includes": [],
@@ -1150,6 +1151,19 @@
       "source": "skills/pinboard/sources/tool-contract.ITEM_DEFINITION_TOOL.md",
       "implementing_tests": [
         "tests/test_recorded_routes.py::RecordedRouteNativeTest.test_retained_definition_stays_readable_until_explicit_route_revision"
+      ]
+    },
+    "tool-contract.DESIGN_NOTE_TOOL": {
+      "kind": "tool-returns",
+      "consumers": [
+        "DESIGN_NOTE_TOOL"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/tool-contract.DESIGN_NOTE_TOOL.md",
+      "implementing_tests": [
+        "tests/test_design_notes.py::DesignNoteTest.test_published_note_reloads_and_all_freshness_states_match_the_sdk_schema",
+        "tests/test_design_notes.py::DesignNoteTest.test_refusals_and_partial_file_effect_preserve_the_last_accepted_ledger"
       ]
     },
     "tool-contract.BRIEF_REVIEW_TOOL": {

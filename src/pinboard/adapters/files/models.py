@@ -18,7 +18,7 @@ class ViewRefreshResult:
 
 @dataclass(frozen=True, slots=True)
 class UnavailableViewRefresh:
-    """A committed mutation could not obtain projection facts; no revision is invented."""
+    """View publication stopped before selecting a ledger revision."""
 
     warning: ViewWarning
 

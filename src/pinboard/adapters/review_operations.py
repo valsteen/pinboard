@@ -13,15 +13,16 @@ during reviewer prompt publication is corrupt storage and propagates, and any ot
 """
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, assert_never
+from typing import Literal, Protocol, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence
+from pinboard.adapters import candidate_evidence, review_design_notes
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
@@ -1806,6 +1807,10 @@ def _select_correction_round(
     return round_view, prompt
 
 
+class ReviewJobSnapshotReader(ports.ReviewJobContextReader, review_design_notes.ReviewDesignNoteReader, Protocol):
+    """Read both parts of the review subject inside a single selected SQLite snapshot."""
+
+
 def _analyze_candidate_diff(
     source_checkout: Path, snapshot: candidate_snapshots.CandidateSnapshot, correction_return_count: int
 ) -> DiffAnalysis:
@@ -1823,6 +1828,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     source_checkout: Path,
     work_root: Path,
     store: ports.WorkStore,
+    snapshot_read: AbstractContextManager[ReviewJobSnapshotReader],
     artifacts: dispatch_models.DispatchArtifactPort,
     attempt_id: AttemptId,
     candidate_revision: str,
@@ -1848,38 +1854,40 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     review_evidence = _read_required_evidence(work_root / "attempts" / attempt_id / "review.md", "review.md")
     review_sha256 = None if isinstance(review_evidence, DecisionFailure) else review_evidence[1]
     checkpoint_history_id, correction_history_id = _selected_history_ids(selection)
-    facts = queries.select_review_job_context(
-        store,
-        attempt_id,
-        checkpoint_history_id,
-        correction_history_id,
-        digest,
-        review_sha256,
-    )
-    if isinstance(facts, DecisionFailure):
-        return unavailable
-    attempt = facts.attempt
-    if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-        return unavailable
-    if attempt.work_item.route_facts is None:
-        return _review_job_failure(
-            f"Item '{attempt.work_item_id}' has no recorded route facts. Read its complete current definition and explicitly classify size_class, architecture_impact, external_effects and declares_checkpoints through revise-item before review; then follow ordinary stale-brief rebind. Historical evidence remains readable."
+    with snapshot_read as snapshot:
+        facts = queries.select_review_job_context(
+            snapshot,
+            attempt_id,
+            checkpoint_history_id,
+            correction_history_id,
+            digest,
+            review_sha256,
         )
-    reference = attempt.brief_reference
-    brief_bytes = read_reference(work_root, reference)
-    brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
-    if isinstance(brief, work_brief_models.WorkBriefFailure):
-        return _review_job_failure(str(brief))
-    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
-        return _review_job_failure(work_briefs.V4_RECOVERY)
-    if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
-        return failure
-    if (
-        attempt.state != work_models.AttemptState.REVIEW
-        or attempt.candidate_revision != candidate_revision
-        or facts.candidate_snapshot is None
-    ):
-        return unavailable
+        if isinstance(facts, DecisionFailure):
+            return unavailable
+        attempt = facts.attempt
+        if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+            return unavailable
+        if attempt.work_item.route_facts is None:
+            return _review_job_failure(
+                f"Item '{attempt.work_item_id}' has no recorded route facts. Read its complete current definition and explicitly classify size_class, architecture_impact, external_effects and declares_checkpoints through revise-item before review; then follow ordinary stale-brief rebind. Historical evidence remains readable."
+            )
+        reference = attempt.brief_reference
+        brief_bytes = read_reference(work_root, reference)
+        brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
+        if isinstance(brief, work_brief_models.WorkBriefFailure):
+            return _review_job_failure(str(brief))
+        if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+            return _review_job_failure(work_briefs.V4_RECOVERY)
+        if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
+            return failure
+        if (
+            attempt.state != work_models.AttemptState.REVIEW
+            or attempt.candidate_revision != candidate_revision
+            or facts.candidate_snapshot is None
+        ):
+            return unavailable
+        design_note = review_design_notes.read_review_design_note(snapshot, brief, attempt.brief_artifact_ref_id)
     candidate = candidate_evidence.read_candidate_evidence_from_context(
         work_root, facts.candidate_snapshot, candidate_revision
     )
@@ -1968,6 +1976,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         f"Recorded preimage: {candidate.snapshot.preimage_revision}\n"
         f"Attempt: {attempt.attempt_id}\nCandidate: {candidate_revision}\n"
         f"Canonical accepted brief: {brief_path}\nBrief SHA-256: {reference.content_sha256}\n"
+        f"{review_design_notes.render_review_design_note(design_note)}"
         "The complete accepted brief follows as direct review scope; its path and digest remain provenance and "
         "read-back evidence, not another instruction source.\n"
         "----- BEGIN CANONICAL PINBOARD BRIEF -----\n"

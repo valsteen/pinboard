@@ -749,10 +749,10 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = msgspec.json.decode(
             self.run_cli(*fixture.common, "export", "--json")[1],
-            type=project_export.ProjectExportV10,
+            type=project_export.ProjectExportV11,
             strict=True,
         )
-        self.assertEqual(("pinboard-project-export/v10", "sqlite-v20"), (exported.schema, exported.authority))
+        self.assertEqual(("pinboard-project-export/v11", "sqlite-v21"), (exported.schema, exported.authority))
         self.assertTrue(any(row.attempt_id == "started-dep-1" for row in exported.amendments))
         self.assertTrue(
             any(
@@ -1487,7 +1487,7 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
                 mcp_server.OVERVIEW_TOOL,
                 {**self.roots(fixture), "max_items": 3, "continuation": continuation},
             )
-            self.assertEqual(("pinboard-overview/v11", "sqlite-v20"), (page["schema"], page["authority"]))
+            self.assertEqual(("pinboard-overview/v11", "sqlite-v21"), (page["schema"], page["authority"]))
             self.assertLessEqual(len(msgspec.json.encode(page)), 8000)
             for raw in self.json_array(page["items"]):
                 row = self.json_object(raw)

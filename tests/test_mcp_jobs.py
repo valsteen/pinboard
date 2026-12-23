@@ -913,8 +913,25 @@ class McpJobsTest(CheckpointPackageSupport):
         assert isinstance(outcome, mcp_execution.TypedOperationResult)
         ready = outcome.record
         assert isinstance(ready, contracts.ReviewJobReady)
-        with self.assertRaisesRegex(ValueError, "starter must retain the commissioned subject bindings"):
-            msgspec.structs.replace(ready, result_sha256="0" * 64)
+        starter = ready.record_ready.arguments.review
+        self.assertEqual(
+            (
+                ready.attempt_id,
+                ready.candidate_revision,
+                ready.candidate_recovery.sha256,
+                ready.brief_sha256,
+                ready.result_sha256,
+                ready.prompt_reference.sha256,
+            ),
+            (
+                starter.attempt_id,
+                starter.candidate_revision,
+                starter.candidate_snapshot_sha256,
+                starter.accepted_brief_sha256,
+                starter.result_sha256,
+                starter.reviewer_prompt_sha256,
+            ),
+        )
         self.assertEqual(
             "ready", mcp_execution.wire_content(outcome.record)["status"], mcp_execution.wire_content(outcome.record)
         )

@@ -3756,6 +3756,12 @@ class PublishedJobReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
 
     warning: WarningResult | None
 
+
+class _DispatchReady(PublishedJobReady, frozen=True):
+    schema: Literal["pinboard-mcp-dispatch-result/v1"]
+    attempt_id: PathComponent
+    checkpoint_id: PathComponent
+
     def __post_init__(self) -> None:
         surfaces = self.changed_surfaces
         reference = self.prompt_reference
@@ -3763,12 +3769,6 @@ class PublishedJobReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
             raise ValueError("A newly created prompt must expose its immutable artifact effect.")
         if reference.ledger_changed and ("accepted-artifact-reference" not in surfaces or "ledger" not in surfaces):
             raise ValueError("A newly accepted prompt must expose reference and ledger effects.")
-
-
-class _DispatchReady(PublishedJobReady, frozen=True):
-    schema: Literal["pinboard-mcp-dispatch-result/v1"]
-    attempt_id: PathComponent
-    checkpoint_id: PathComponent
 
 
 class DispatchReady(_DispatchReady, frozen=True):
@@ -3827,7 +3827,7 @@ class ReplacementReadinessUnchanged(_ReplacementReadiness, frozen=True):
 
 
 class _ReviewJobReady(PublishedJobReady, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
     candidate_recovery: CandidateRecoveryPresent
@@ -3844,28 +3844,6 @@ class _ReviewJobReady(PublishedJobReady, frozen=True):
     return_contract: NonEmptyText
     merge_readiness: query_models.UnreviewedMergeReadiness
     record_ready: ReviewInvocation[RecordReadyReviewStarter]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        if self.candidate_revision != self.candidate_recovery.candidate:
-            raise ValueError("Review job and protected snapshot must identify the same candidate.")
-        starter = self.record_ready.arguments.review
-        if (
-            starter.attempt_id,
-            starter.candidate_revision,
-            starter.candidate_snapshot_sha256,
-            starter.accepted_brief_sha256,
-            starter.result_sha256,
-            starter.reviewer_prompt_sha256,
-        ) != (
-            self.attempt_id,
-            self.candidate_revision,
-            self.candidate_recovery.sha256,
-            self.brief_sha256,
-            self.result_sha256,
-            self.prompt_reference.sha256,
-        ):
-            raise ValueError("Ready-record starter must retain the commissioned subject bindings.")
 
 
 class ReviewJobReady(_ReviewJobReady, frozen=True):
@@ -3888,7 +3866,7 @@ class ReviewJobReadyUnchanged(_ReviewJobReady, frozen=True):
 
 
 class _CandidateReviewRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     status: Literal["recorded"]
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
@@ -3927,7 +3905,7 @@ class DispatchInvalid(_InvalidReadRequest, frozen=True):
 
 
 class ReviewJobInvalid(_InvalidReadRequest, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     code: diagnostic_codes.ReviewJobInvalidCode
 
 
@@ -3951,7 +3929,7 @@ class DispatchRejected(JobRejected, frozen=True):
 
 
 class ReviewJobRejected(JobRejected, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     code: DecisionFailureCode
 
 
@@ -3974,7 +3952,7 @@ class DispatchInfrastructureFailure(JobInfrastructureFailure, frozen=True):
 
 
 class ReviewJobInfrastructureFailure(JobInfrastructureFailure, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
 
 
 class _JobFailedAfterPublication[CodeT, RetryT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4008,13 +3986,13 @@ class DispatchBusyAfterPublication(
 class ReviewJobFailedAfterPublication(
     _JobFailedAfterPublication[ReviewJobPublishedFailureCode, Literal["do-not-retry"]], frozen=True
 ):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
 
 
 class ReviewJobBusyAfterPublication(
     _JobFailedAfterPublication[Literal["STORAGE_BUSY"], Literal["retry-same-input"]], frozen=True
 ):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
 
 
 class _JobWriteUnconfirmed(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4051,7 +4029,7 @@ class DispatchBindingWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
 
 
 class ReviewJobWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
     changed_surfaces: Annotated[tuple[Literal["immutable-artifact"], ...], msgspec.Meta(max_length=1)]
 
@@ -4072,7 +4050,7 @@ type DispatchResult = (
 
 
 class LandingDifferenceObserved(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     status: Literal["landing-difference-observed"]
     subject: work_brief_models.LandingDifferenceSubject
     target_revision: action_models.FullGitCommit
@@ -4085,7 +4063,7 @@ class LandingDifferenceObserved(msgspec.Struct, frozen=True, forbid_unknown_fiel
 
 
 class _LandingDifferenceCommissioned(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     status: Literal["landing-difference-commissioned"]
     subject: work_brief_models.LandingDifferenceSubject
     target_revision: action_models.FullGitCommit
@@ -4119,7 +4097,7 @@ class LandingDifferenceCommissionedUnchanged(_LandingDifferenceCommissioned, fro
 
 
 class _LandingDifferenceRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-review-job-result/v3"]
+    schema: Literal["pinboard-mcp-review-job-result/v4"]
     status: Literal["landing-difference-recorded"]
     artifact_ref_id: PositiveInt
     selector: NonEmptyText

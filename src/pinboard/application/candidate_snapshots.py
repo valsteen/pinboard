@@ -236,7 +236,7 @@ def candidate_snapshot_artifact_key(attempt_id: str, candidate: str, recorded_at
 
 
 def verify_candidate_snapshot_context(
-    context: query_models.CandidateSnapshotContextFacts | query_models.ReturnedCandidateSnapshotFacts,
+    context: query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts,
     candidate: str | None,
     artifact_bytes: bytes,
 ) -> CandidateSnapshotEvidence:

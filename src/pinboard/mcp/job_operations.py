@@ -359,7 +359,7 @@ def _review_job_failure(
     if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
         return execution.TypedOperationResult(
             contracts.ReviewJobWriteUnconfirmed(
-                "pinboard-mcp-review-job-result/v3",
+                "pinboard-mcp-review-job-result/v4",
                 "write-outcome-unconfirmed",
                 attempt_id,
                 "ARTIFACT_ACCEPTANCE_FAILED",
@@ -382,7 +382,7 @@ def _review_job_failure(
             outcome = _decision_failure_outcome(failure.code, failure.message + evidence.suffix, failure.details)
         case _ as unreachable:
             assert_never(unreachable)
-    schema = "pinboard-mcp-review-job-result/v3"
+    schema = "pinboard-mcp-review-job-result/v4"
     match outcome:
         case _JobFailedAfterPublication(retry="retry-same-input"):
             return execution.TypedOperationResult(
@@ -608,7 +608,7 @@ def _record_ready_review(
     durable: DurableRoots,
     store: WorkStore,
     choice: contracts.RecordReadyReviewChoice,
-    schema: Literal["pinboard-mcp-review-job-result/v3"],
+    schema: Literal["pinboard-mcp-review-job-result/v4"],
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     token.checkpoint()
@@ -1042,7 +1042,7 @@ def _landing_review_job(
     durable: DurableRoots,
     store: WorkStore,
     choice: contracts.LandingReviewChoice,
-    schema: Literal["pinboard-mcp-review-job-result/v3"],
+    schema: Literal["pinboard-mcp-review-job-result/v4"],
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     attempt_id = AttemptId(choice.attempt_id)
@@ -1268,7 +1268,7 @@ def _review_job(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     token.checkpoint()
-    schema = "pinboard-mcp-review-job-result/v3"
+    schema = "pinboard-mcp-review-job-result/v4"
     try:
         request = msgspec.convert(
             raw,
@@ -1313,7 +1313,7 @@ def _review_job(
         source_checkout,
         durable.work_root,
         store,
-        store.review_job_snapshot(),
+        store.review_job_snapshot(collect_diff_shape_evidence=True),
         ArtifactRepository(durable),
         AttemptId(choice.attempt_id),
         choice.candidate_revision,

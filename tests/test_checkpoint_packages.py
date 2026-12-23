@@ -1049,7 +1049,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual(3, receipt_reads.call_count)
         shape = self.json_object(self.json_object(job["verification_packet"])["diff_shape"])
         self.assertEqual(1, shape["correction_return_count"])
-        self.assertIsNone(shape["retouch_hotspots"])
+        self.assertEqual({"kind": "unavailable"}, shape["retouch_history"])
 
         # This fixture names an unavailable commit. Allow one exact ancestry
         # check and verify that it does not lead to a history log read.

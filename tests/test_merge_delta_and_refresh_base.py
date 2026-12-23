@@ -562,16 +562,25 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
 
         prompt = _read_bound_prompt(fixture, candidate, job)
         for requirement in (
+            "'tracked.txt' was touched in 3 submissions",
             "'pkg/edit.txt' was touched in 2 submissions",
             "Correction delta (path appearances and +/- text-body changes)",
             "modified paths 'pkg/edit.txt', 'tracked.txt'",
+            "'pkg' has 2 delta files",
             "Use the exact candidate patches to compare binary payloads and file modes",
-            "Start with newly expanded or re-touched mechanisms",
             "For each working-tree identity, use the verified accepted snapshot patch and its recorded preimage",
             str(prior_snapshot_path.relative_to(fixture.work)),
             prior_snapshot.preimage_revision,
         ):
             self.assertIn(requirement, prompt)
+        sibling_check = next(
+            line for line in prompt.splitlines() if line.startswith("- Next-Sibling Memory-Site Check")
+        )
+        self.assertRegex(
+            sibling_check,
+            r"Look first in the correction delta.*If the delta is unavailable or offers no plausible sibling, "
+            r"use retouch hotspots or scattered files",
+        )
         self.assertNotIn("'pkg/binary.dat' was touched", prompt)
 
     def test_missing_historical_snapshot_is_advisory_but_missing_current_snapshot_refuses(self) -> None:

@@ -1628,9 +1628,7 @@
         "worker:claude-code"
       ],
       "clauses": [],
-      "includes": [
-        "native.detail.claude-code.confined-recovery-steps"
-      ],
+      "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.checkout-isolation.md",
       "implementing_tests": []
     },
@@ -1951,6 +1949,55 @@
       "source": "skills/pinboard/sources/native.antigravity.results.md",
       "implementing_tests": []
     },
+    "returned.unavailable-action": {
+      "kind": "tool-returns",
+      "consumers": [
+        "pinboard_transition:rejected-unchanged:ACTION_NOT_AVAILABLE",
+        "pinboard_close:rejected-unchanged:ACTION_NOT_AVAILABLE",
+        "pinboard_dispatch:rejected-unchanged:STALE_ACTION|ACTION_NOT_AVAILABLE|DISPATCH_ACTION_UNAVAILABLE"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/returned.unavailable-action.md",
+      "implementing_tests": [
+        "tests/test_operation_failures.py::OperationFailureTest.test_native_selection_preserves_staleness_authority_and_lifecycle_rejections",
+        "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe",
+        "tests/test_mcp_jobs.py::McpJobsTest.test_dispatch_that_is_no_longer_legal_returns_the_same_action_recovery_unchanged",
+        "tests/test_dispatch.py::DispatchTest.test_native_stale_failure_after_publication_never_invites_reselection",
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_stale_completion_after_publication_never_invites_reselection"
+      ]
+    },
+    "returned.local-cleanup": {
+      "kind": "tool-returns",
+      "consumers": [
+        "pinboard_transition:committed-landed-completion:local_cleanup"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/returned.local-cleanup.md",
+      "implementing_tests": [
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_landed_completion_returns_local_disposition_after_squash_and_fresh_reload",
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_landed_completion_warnings_still_return_every_cleanup_step",
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_cleanup_steps_quote_a_branch_with_shell_syntax"
+      ]
+    },
+    "returned.pr-closing-line": {
+      "kind": "tool-returns",
+      "consumers": [
+        "pinboard_item_status:merge_readiness",
+        "pinboard_review_job:merge_readiness",
+        "PostToolUse:gh-pr|git-push:codex|claude-code"
+      ],
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/returned.pr-closing-line.md",
+      "implementing_tests": [
+        "tests/test_hook_reminders.py::PostToolUseHookTest.test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line",
+        "tests/test_hook_reminders.py::PostToolUseHookTest.test_ready_reviewed_head_on_unknown_base_requires_confirming_the_target",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_merge_readiness_guidance_tracks_unreviewed_and_ready_states_across_tools",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_record_ready_closeout_guidance_for_terminal_checkpoint"
+      ]
+    },
     "returned.repository-status": {
       "kind": "tool-returns",
       "consumers": [
@@ -2078,6 +2125,7 @@
     "procedure.decisions": {
       "consumers": [
         "pause",
+        "block",
         "resume",
         "rebind-attempt",
         "return-for-correction",

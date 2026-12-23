@@ -6,6 +6,8 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -22,13 +24,16 @@ from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import contributor_traces, root
-from pinboard.adapters.files.errors import RootError, RootErrorCode
+from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, RootError, RootErrorCode
 from pinboard.adapters.sqlite import store as sqlite_store
+from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import action_models, candidate_snapshots, work_brief_models
+from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common as mcp_common
+from pinboard.mcp import contracts, mutation_operations
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.candidate_diff_support import historical_candidate_diffs
@@ -581,6 +586,89 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             self.rejection(self.integration(fixture, "main"), "INTEGRATION_CANDIDATE_UNAVAILABLE"),
         )
 
+    def assert_cleanup_steps(self, fixture: CheckpointFixture, continuation: str) -> None:
+        """The continuation alone carries every command for the returned branch, in execution order."""
+        branch = fixture.brief.branch
+        commands = [
+            "git worktree list --porcelain",
+            "git worktree remove -- <path>",
+            f"git for-each-ref --format='%(refname) %(objectname)' -- refs/heads/{branch} refs/remotes/origin/{branch}",
+            f"git branch -D -- {branch}",
+        ]
+        self.assertEqual(commands, re.findall(r"`(git [^`]+)`", continuation))
+        for step in ("primary checkout", "without force", "both tips are equal", "keep the local branch", "separately"):
+            self.assertIn(step, continuation)
+        self.assertIn("A Git refusal leaves the item done", continuation)
+        git(fixture.project, "update-ref", f"refs/remotes/origin/{branch}", branch)
+        listed = git(fixture.project, *shlex.split(commands[2])[1:]).splitlines()
+        self.assertEqual(
+            [f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"], [line.split()[0] for line in listed]
+        )
+        self.assertEqual(1, len({line.split()[1] for line in listed}))
+
+    def test_cleanup_steps_quote_a_branch_with_shell_syntax(self) -> None:
+        branch = "feature/it's-$(touch-x);y"
+        steps = mutation_operations._local_cleanup_steps(contracts.LocalCleanupPlanView(branch, "remove"))
+        commands = re.findall(r"`(git [^`]+)`", steps)
+        self.assertEqual(
+            [f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"], shlex.split(commands[2])[-2:], commands
+        )
+        self.assertEqual(["git", "branch", "-D", "--", branch], shlex.split(commands[3]))
+
+    def test_landed_completion_warnings_still_return_every_cleanup_step(self) -> None:
+        failures = {
+            "view": patch(
+                "pinboard.adapters.files.views.atomic_replace",
+                side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "injected view failure"),
+            ),
+            "status": patch.object(
+                SQLiteWorkStore,
+                "read_item_status",
+                side_effect=StorageError(StorageErrorCode.IO_ERROR, "read unavailable"),
+            ),
+        }
+        for name, failure in failures.items():
+            with self.subTest(warning=name):
+                fixture, payload = self.prepare_completion(
+                    self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+                )
+                target = self.target_worktree(fixture, fixture.brief.base_revision)
+                git(target, "merge", "--quiet", "--squash", fixture.brief.branch)
+                payload["landed"] = {
+                    "target": "main",
+                    "pre_landing_revision": fixture.brief.base_revision,
+                    "landed_revision": commit(target, "squash the reviewed commit"),
+                }
+                action = self.project_action(fixture, "complete:work-a-1")
+                request = self.native_transition_request(fixture, action, payload)
+                with failure, patch("pinboard.mcp.mutation_operations.datetime") as clock:
+                    clock.now.return_value = COMPLETED_AT
+                    result = fixture.call_advertised_tool(mcp_server.TRANSITION_TOOL, request)
+                self.assertEqual(("committed-with-warning", "committed"), (result["status"], result["effect"]), result)
+                self.assertEqual(
+                    name == "status", self.json_object(result["item_status"]).get("status") == "unavailable"
+                )
+                self.assert_cleanup_steps(fixture, str(result["continuation"]))
+
+    def test_stale_completion_after_publication_never_invites_reselection(self) -> None:
+        fixture, payload = self.prepare_completion(
+            self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        )
+        before = fixture.store.validated_snapshot()
+        with patch(
+            "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
+            return_value=DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt changed.", None),
+        ):
+            result = self.complete(fixture, payload)
+        self.assertEqual(
+            ("failed-after-publication", "ACTION_NOT_AVAILABLE", "do-not-retry"),
+            (result["status"], result["code"], result["retry"]),
+            result,
+        )
+        self.assertIn("do not replay", str(result["continuation"]))
+        self.assertNotIn("fresh receipt", str(result["continuation"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
     def test_landed_completion_returns_local_disposition_after_squash_and_fresh_reload(self) -> None:
         for retain in (False, True):
             with self.subTest(retain=retain):
@@ -611,6 +699,11 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                     {"branch": fixture.brief.branch, "disposition": "retain" if retain else "remove"},
                     result["local_cleanup"],
                 )
+                if retain:
+                    self.assertIn("Keep both the worktree and the local branch", str(result["continuation"]))
+                    self.assertNotIn("git worktree remove", str(result["continuation"]))
+                else:
+                    self.assert_cleanup_steps(fixture, str(result["continuation"]))
                 self.assertEqual(fixture.candidate_revision, git(fixture.project, "rev-parse", fixture.brief.branch))
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
                 item = next(item for item in fresh.lifecycle.work_items if item.item_id == "work-a")

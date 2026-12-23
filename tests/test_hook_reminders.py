@@ -76,6 +76,18 @@ def _link_default_board(fixture: CheckpointFixture) -> None:
 
 
 class PostToolUseHookTest(CheckpointPackageSupport):
+    def _context(self, fixture: CheckpointFixture, command: str) -> str:
+        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+        self.assertEqual((0, ""), (code, stderr))
+        decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
+        return decoded.hook_specific_output.additional_context
+
+    def _assert_stays_draft_only(self, context: str, head: str) -> None:
+        self.assertIn(f"`PR <n> stays draft at {head}; this head is not reviewed.`", context)
+        self.assertIn("If the PR head is this commit", context)
+        self.assertIn("already marked ready to draft", context)
+        self.assertNotIn("independent review covers this head", context)
+
     def _ready_commit_fixture(
         self, final_disposition: work_brief_models.CheckpointDisposition | None = None
     ) -> tuple[CheckpointFixture, str]:
@@ -135,25 +147,44 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                 self.assertEqual("PostToolUse", decoded.hook_specific_output.hook_event_name)
                 self.assertIn("no current ready candidate review", decoded.hook_specific_output.additional_context)
                 self.assertIn("draft", decoded.hook_specific_output.additional_context.lower())
+                self._assert_stays_draft_only(
+                    decoded.hook_specific_output.additional_context, fixture.brief.base_revision
+                )
 
         # Unrelated Bash commands in the same Pinboard checkout stay silent.
         code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git status"))
         self.assertEqual((0, "", ""), (code, stdout, stderr))
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
-    def test_ready_reviewed_final_checkpoint_on_current_origin_main_exits_zero_silently(self) -> None:
+    def test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line(self) -> None:
         for disposition in (
             work_brief_models.TerminalCheckpointDisposition(),
             work_brief_models.FinalHumanStepsDisposition(
                 (work_brief_models.FinalHumanStep("owner-check", "Run the owner check."),)
             ),
         ):
-            fixture, _head = self._ready_commit_fixture(disposition)
+            fixture, head = self._ready_commit_fixture(disposition)
             _update_origin_main(fixture.project, fixture.brief.base_revision)
             for command in ("gh pr ready 42", "git push origin feature/work-a"):
                 with self.subTest(disposition=type(disposition).__name__, command=command):
-                    code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
-                    self.assertEqual((0, "", ""), (code, stdout, stderr))
+                    context = self._context(fixture, command)
+                    self.assertIn(f"`PR <n> is <draft|ready> at {head}; independent review covers this head.`", context)
+                    self.assertIn("If the PR head is this commit", context)
+                    self.assertNotIn("this head is not reviewed", context)
+                    self.assertNotIn("Accept the checkpoint", context)
+
+    def test_unreadable_brief_of_a_ready_reviewed_attempt_exits_zero_silently(self) -> None:
+        fixture, _head = self._ready_commit_fixture()
+        _update_origin_main(fixture.project, fixture.brief.base_revision)
+        snapshot = fixture.store.validated_snapshot()
+        attempt = next(value for value in snapshot.lifecycle.attempts if value.attempt_id == "work-a-1")
+        brief = next(
+            value for value in snapshot.artifact_references if value.artifact_ref_id == attempt.brief_artifact_ref_id
+        )
+        (fixture.work / brief.selector).write_text("damaged\n", encoding="utf-8")
+
+        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "gh pr ready 42"))
+        self.assertEqual((0, "", ""), (code, stdout, stderr))
 
     def test_ready_reviewed_continuing_checkpoint_on_current_base_keeps_draft_and_advances(self) -> None:
         fixture, head = self._ready_commit_fixture()
@@ -170,21 +201,33 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                 self.assertIn(fixture.brief.checkpoint.checkpoint_id, context)
                 self.assertIn("Keep any PR draft", context)
                 self.assertIn("Accept the checkpoint and advance", context)
+                self.assertIn(f"`PR <n> is draft at {head}; independent review covers this head.`", context)
+                self.assertNotIn("this head is not reviewed", context)
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
-    def test_ready_reviewed_continuing_checkpoint_on_unknown_base_exits_zero_silently(self) -> None:
-        fixture, _head = self._ready_commit_fixture()
-        _update_origin_main(fixture.project, fixture.brief.base_revision)
-        # Name a default branch with no local or remote-tracking ref, so the target cannot be observed.
-        subprocess.run(
-            ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/unfetched"],
-            cwd=fixture.project,
-            check=True,
-            capture_output=True,
-        )
+    def test_ready_reviewed_head_on_unknown_base_requires_confirming_the_target(self) -> None:
+        for disposition, draft_state in (
+            (None, "draft"),
+            (work_brief_models.TerminalCheckpointDisposition(), "<draft|ready>"),
+        ):
+            with self.subTest(draft_state=draft_state):
+                fixture, head = self._ready_commit_fixture(disposition)
+                _update_origin_main(fixture.project, fixture.brief.base_revision)
+                # Name a default branch with no local or remote-tracking ref, so the target cannot be observed.
+                subprocess.run(
+                    ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/unfetched"],
+                    cwd=fixture.project,
+                    check=True,
+                    capture_output=True,
+                )
 
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git push origin"))
-        self.assertEqual((0, "", ""), (code, stdout, stderr))
+                context = self._context(fixture, "git push origin")
+                confirm = context.index("Confirm that it has not")
+                reviewed = context.index(f"`PR <n> is {draft_state} at {head}; independent review covers this head.`")
+                otherwise = context.index(f"`PR <n> stays draft at {head}; this head is not reviewed.`")
+                self.assertLess(confirm, reviewed)
+                self.assertLess(reviewed, otherwise)
+                self.assertIn(fixture.brief.base_revision, context)
 
     def test_ready_reviewed_head_warns_when_origin_main_moved_past_reviewed_base(self) -> None:
         fixture, head = self._ready_commit_fixture()
@@ -215,6 +258,8 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn(fixture.brief.base_revision, context)
         self.assertIn(moved_main, context)
         self.assertIn("origin/main", context)
+        self.assertIn("not reviewed on the current target", context)
+        self._assert_stays_draft_only(context, head)
 
     def test_ready_reviewed_head_warns_on_local_non_main_default_move(self) -> None:
         fixture, head = self._ready_commit_fixture()
@@ -232,6 +277,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn(fixture.brief.base_revision, context)
         self.assertIn(head, context)
         self.assertIn("fresh independent review", context)
+        self._assert_stays_draft_only(context, head)
 
     def test_ready_reviewed_branch_warns_when_head_moved_past_reviewed_candidate(self) -> None:
         fixture, reviewed_head = self._ready_commit_fixture()
@@ -246,6 +292,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn(newer_head, context)
         self.assertIn(reviewed_head, context)
         self.assertIn("draft", context.lower())
+        self._assert_stays_draft_only(context, newer_head)
         # Verify item_status still reflects the prior reviewed candidate (hook did not mutate state).
         status = fixture.call_advertised_tool(
             mcp_server.ITEM_STATUS_TOOL,

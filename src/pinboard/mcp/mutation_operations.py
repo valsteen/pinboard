@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from shlex import quote
 from typing import Literal, assert_never, overload
 from uuid import uuid4
 
@@ -702,6 +703,20 @@ def _transition_rejection_continuation(
     retry: RetryDisposition,
     role: decision_models.MutationRole | None,
 ) -> str:
+    step = _transition_retry_step(kind, code, retry, role)
+    if code != DecisionFailureCode.ACTION_NOT_AVAILABLE or retry == RetryDisposition.DO_NOT_RETRY:
+        return step
+    if retry == RetryDisposition.REFRESH_ACTION:
+        return common.UNAVAILABLE_ACTION_RECOVERY
+    return f"{step} {common.UNAVAILABLE_ACTION_RECOVERY}"
+
+
+def _transition_retry_step(
+    kind: decision_models.ActionKind,
+    code: DecisionFailureCode,
+    retry: RetryDisposition,
+    role: decision_models.MutationRole | None,
+) -> str:
     match retry:
         case RetryDisposition.CORRECT_INPUT:
             return (
@@ -1087,7 +1102,7 @@ def _apply_transition(
                 committed.local_cleanup.branch,
                 "retain" if committed.local_cleanup.retain_local_resources else "remove",
             )
-            cleanup_continuation = "Apply local_cleanup in this close turn using the native Git procedure. "
+            cleanup_continuation = _local_cleanup_steps(cleanup)
         changed_surfaces = (
             ("immutable-artifact", "accepted-artifact-reference", "ledger")
             if committed.published_selectors
@@ -1143,6 +1158,32 @@ def _apply_transition(
         warning,
         (item_status, cleanup),
     )
+
+
+def _local_cleanup_steps(cleanup: contracts.LocalCleanupPlanView) -> str:
+    """Name the post-merge Git steps for the returned branch; the coordinator runs them after the commit."""
+    match cleanup.disposition:
+        case "retain":
+            return f"Keep both the worktree and the local branch {cleanup.branch}, as the human asked. "
+        case "remove":
+            branch = quote(cleanup.branch)
+            local_ref = f"refs/heads/{cleanup.branch}"
+            origin_ref = f"refs/remotes/origin/{cleanup.branch}"
+            return (
+                "Apply this local cleanup in this turn from the primary checkout, through native exact-command "
+                "approval. (1) Run `git worktree list --porcelain` and find the record whose branch is exactly "
+                f"{local_ref}. Decode a quoted path. No record means the worktree is already absent. (2) Run "
+                "`git worktree remove -- <path>` with that path quoted for the shell and without force. Git alone "
+                "decides whether it can go, including for ignored files. (3) Run `git for-each-ref "
+                f"--format='%(refname) %(objectname)' -- {quote(local_ref)} {quote(origin_ref)}` and compare only "
+                "those exact refs. No local ref means the branch is already absent. (4) Only when both tips are "
+                f"equal, run `git branch -D -- {branch}`. If the origin ref is absent or differs, keep the local "
+                "branch and report its tip and the reason. (5) Report the worktree and the branch separately as "
+                "deleted, already absent or kept, with any exact Git diagnostic or permission denial. A Git refusal "
+                "leaves the item done. Keep this chat open in the surviving checkout. "
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _transition_committed(

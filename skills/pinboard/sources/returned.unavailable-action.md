@@ -1,0 +1,1 @@
+Return the same-action recovery with every unchanged rejection whose action is stale or gone, after the specific message. The message's own condition or route takes precedence. A failure after publication returns its no-replay instruction instead and never invites reselection. The retry classification stays unchanged.

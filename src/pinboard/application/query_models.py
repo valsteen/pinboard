@@ -982,12 +982,30 @@ class ReadyReviewedMergeReadiness(
 type MergeReadiness = UnreviewedMergeReadiness | ReadyReviewedMergeReadiness
 
 
+def reviewed_pr_closing_line(draft_state: str, head: str) -> str:
+    return f"PR <n> is {draft_state} at {head}; independent review covers this head."
+
+
+def unreviewed_pr_closing_line(head: str) -> str:
+    return f"PR <n> stays draft at {head}; this head is not reviewed."
+
+
+def _pr_closing_line_rule(draft_state: Literal["draft", "<draft|ready>"]) -> str:
+    """State when each closing line applies; item status observes neither the PR head nor the target."""
+    return (
+        " End a reply that reports a PR you opened or updated with exactly one line. Only if an independent ready "
+        "review covers the PR's exact head and the target has not moved past the reviewed base, use "
+        f"`{reviewed_pr_closing_line(draft_state, '<head>')}` Otherwise return a PR already marked ready to draft, "
+        f"then use `{unreviewed_pr_closing_line('<head>')}`"
+    )
+
+
 def unreviewed_merge_readiness(base_revision: str) -> UnreviewedMergeReadiness:
     return UnreviewedMergeReadiness(
         base_revision,
         "No current ready candidate review covers this branch head. Keep any PR draft; "
         "do not mark it ready or invite merge until an independent ready review covers "
-        "the exact current head on the current target base.",
+        "the exact current head on the current target base." + _pr_closing_line_rule("<draft|ready>"),
     )
 
 
@@ -1002,7 +1020,7 @@ def ready_reviewed_merge_readiness(
                 f"Independent ready review covers continuing checkpoint candidate {candidate_revision} on base "
                 f"{base_revision}. Keep any PR draft and do not invite landing. Accept the reviewed checkpoint "
                 "and advance to the next checkpoint step in this turn, subject to any explicit hold, unresolved "
-                "decision, or missing access."
+                "decision, or missing access." + _pr_closing_line_rule("draft")
             )
         case work_brief_models.TerminalCheckpointDisposition() | work_brief_models.FinalHumanStepsDisposition():
             guidance = (
@@ -1016,7 +1034,7 @@ def ready_reviewed_merge_readiness(
                 "full candidate review. Keep any PR draft until fresh review covers the result. "
                 "With current target and review coverage, report "
                 "what changed, review coverage, and agreed work left (or none), recommend an available draft PR, "
-                "and offer permitted direct merge."
+                "and offer permitted direct merge." + _pr_closing_line_rule("<draft|ready>")
             )
         case _ as unreachable:
             assert_never(unreachable)

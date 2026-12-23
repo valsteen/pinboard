@@ -150,33 +150,78 @@ def _resolve_command_checkout(cwd: Path, command: str) -> Path:
     return cwd
 
 
-def _current_base_reminder(
-    opened: CheckoutBranchOwners, live_owner: query_models.BranchOwner, status: query_models.ItemStatus
+_RETURN_TO_DRAFT = "Return a PR already marked ready to draft before reporting that it stays draft."
+
+
+def _closing_line_cue(line: str) -> str:
+    return (
+        "If the PR head is this commit, end the reply that reports the PR with exactly this line, filling only the "
+        f"remaining placeholders: `{line}`"
+    )
+
+
+def _unreviewed_closing_line_cue(head_revision: str) -> str:
+    return f"{_closing_line_cue(query_models.unreviewed_pr_closing_line(head_revision))} {_RETURN_TO_DRAFT}"
+
+
+def _ready_reviewed_head_reminder(
+    opened: CheckoutBranchOwners,
+    label: str,
+    base_revision: str,
+    checkpoint: query_models.CurrentCheckpoint,
 ) -> str | None:
-    """Remind only a ready-reviewed continuing checkpoint; a final one may proceed to landing."""
-    attempt = next((attempt for attempt in status.attempts if attempt.attempt_id == live_owner.attempt_id), None)
-    if attempt is None:
-        return None
-    match attempt.current_checkpoint:
+    """Choose the closing line for a ready-reviewed HEAD from the target base observed in this call."""
+    match checkpoint:
         case query_models.ContinuingCurrentCheckpoint(checkpoint_id=checkpoint_id):
-            return (
-                f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
-                f"{opened.branch}): ready review covers HEAD {opened.head_revision} for continuing checkpoint "
-                f"{checkpoint_id}. Keep any PR draft and do not invite landing. Accept the checkpoint and advance "
-                "to the next one in this turn, subject to any explicit hold, unresolved decision or missing access."
+            draft_state = "draft"
+            covered = (
+                f"{label}: ready review covers HEAD {opened.head_revision} for continuing checkpoint {checkpoint_id}. "
+                "Keep any PR draft and do not invite landing."
             )
-        case (
-            query_models.TerminalCurrentCheckpoint()
-            | query_models.FinalHumanStepsCurrentCheckpoint()
-            | query_models.UnreadableCurrentCheckpoint()
-        ):
+            advance = (
+                " Accept the checkpoint and advance to the next one in this turn, subject to any explicit hold, "
+                "unresolved decision or missing access."
+            )
+        case query_models.TerminalCurrentCheckpoint() | query_models.FinalHumanStepsCurrentCheckpoint():
+            draft_state = "<draft|ready>"
+            covered = f"{label}: ready review covers HEAD {opened.head_revision} on base {base_revision}."
+            advance = ""
+        case query_models.UnreadableCurrentCheckpoint():
             return None
+        case _ as unreachable:
+            assert_never(unreachable)
+    reviewed_line = query_models.reviewed_pr_closing_line(draft_state, opened.head_revision)
+    match git_root.observe_target_base_freshness(
+        opened.source_checkout,
+        attempt_branch=opened.branch,
+        base_revision=base_revision,
+        head_revision=opened.head_revision,
+    ):
+        case git_root.TargetBaseUnknown():
+            return (
+                f"{covered} Local refs do not show whether the target moved past base {base_revision}. Confirm that "
+                f"it has not before using this line. {_closing_line_cue(reviewed_line)} If it moved or you cannot "
+                f"confirm it, use `{query_models.unreviewed_pr_closing_line(opened.head_revision)}` instead. "
+                f"{_RETURN_TO_DRAFT}"
+            )
+        case git_root.TargetBaseCurrent():
+            return f"{covered}{advance} {_closing_line_cue(reviewed_line)}"
+        case (
+            git_root.TargetBaseLinearAdvance(ref=ref, revision=revision)
+            | git_root.TargetBaseDiverged(ref=ref, revision=revision)
+        ):
+            return (
+                f"{label}: ready review covers HEAD {opened.head_revision} on base {base_revision}, but local target "
+                f"{ref} is now at {revision}, so this head is not reviewed on the current target. Keep the PR draft. "
+                "Sync the attempt branch and obtain fresh independent review before inviting merge. "
+                f"{_unreviewed_closing_line_cue(opened.head_revision)}"
+            )
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
-    """Return a reminder for an unreviewed head, a moved base or a ready continuing checkpoint, using local reads only."""
+    """Return the review coverage and matching PR closing line for a live attempt's HEAD, using local reads only."""
     opened = open_checkout_branch_owners(checkout_dir)
     if opened is None:
         return None
@@ -189,52 +234,35 @@ def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
     status = project_item_status(opened, live_owner.item_id)
     if status is None or status.merge_readiness is None:
         return None
+    attempt = next((attempt for attempt in status.attempts if attempt.attempt_id == live_owner.attempt_id), None)
+    if attempt is None or isinstance(attempt.current_checkpoint, query_models.UnreadableCurrentCheckpoint):
+        # Without a readable brief, status reports unreviewed whatever review was recorded.
+        return None
+    label = f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch})"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
             return (
-                f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch}, "
-                f"HEAD {opened.head_revision}): no current ready candidate review covers this head. Keep any PR draft; "
+                f"{label}: no current ready candidate review covers HEAD {opened.head_revision}. Keep any PR draft; "
                 "do not mark it ready or invite merge until an independent ready review covers this exact head on "
-                "the current target base."
+                f"the current target base. {_unreviewed_closing_line_cue(opened.head_revision)}"
             )
         case query_models.ReadyReviewedMergeReadiness(
             candidate_revision=candidate_revision, base_revision=base_revision
         ):
             if opened.head_revision != candidate_revision:
                 return (
-                    f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
-                    f"{opened.branch}): HEAD {opened.head_revision} differs from the ready-reviewed candidate "
+                    f"{label}: HEAD {opened.head_revision} differs from the ready-reviewed candidate "
                     f"{candidate_revision}. Keep any PR draft; do not mark it ready or invite merge until an "
-                    f"independent ready review covers HEAD {opened.head_revision} on the current target base."
+                    f"independent ready review covers HEAD {opened.head_revision} on the current target base. "
+                    f"{_unreviewed_closing_line_cue(opened.head_revision)}"
                 )
-            match git_root.observe_target_base_freshness(
-                opened.source_checkout,
-                attempt_branch=opened.branch,
-                base_revision=base_revision,
-                head_revision=opened.head_revision,
-            ):
-                case git_root.TargetBaseUnknown():
-                    return None
-                case git_root.TargetBaseCurrent():
-                    return _current_base_reminder(opened, live_owner, status)
-                case (
-                    git_root.TargetBaseLinearAdvance(ref=ref, revision=revision)
-                    | git_root.TargetBaseDiverged(ref=ref, revision=revision)
-                ):
-                    return (
-                        f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
-                        f"{opened.branch}): ready review covers HEAD {opened.head_revision} on base "
-                        f"{base_revision}, but local target {ref} is now at {revision}. Keep the PR draft. "
-                        "Sync the attempt branch and obtain fresh independent review before inviting merge."
-                    )
-                case _ as unreachable:
-                    assert_never(unreachable)
+            return _ready_reviewed_head_reminder(opened, label, base_revision, attempt.current_checkpoint)
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def post_tool_use_main() -> int:
-    """Emit a non-blocking merge-readiness reminder after gh pr or git push; always fail open with exit 0."""
+    """Emit a non-blocking review-coverage and closing-line cue after gh pr or git push; always fail open."""
     if len(sys.argv) != 1:
         return 0
     try:

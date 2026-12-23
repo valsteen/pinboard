@@ -37,6 +37,18 @@ ATTEMPT_LEASE_RECOVERY = (
     "never revoke it or reuse the old lease."
 )
 
+# Returned with an unchanged rejection whose action is stale or gone. The failure message precedes it.
+UNAVAILABLE_ACTION_RECOVERY = (
+    "If the message names another condition or route, such as a different review binding or an unresolved "
+    "replacement, follow that. Otherwise discard this receipt and reselect only the same exact action through "
+    "pinboard_actions. Apply its fresh receipt once, without a report, while its semantics, role and payload are "
+    "unchanged and existing authorization can refresh or reacquire authority. Never switch role or skip to another "
+    "lifecycle state. Stop when the action is gone or changed, authority cannot be refreshed, state is invalid, or "
+    "the lease or turn deadline cannot fit another try. Report that only when it changes the human's outcome, next "
+    "action or a required decision. Preserve the evidence and report a contradiction only when a freshly selected "
+    "receipt is refused, no project revision intervened and the message names no other condition."
+)
+
 
 def _resolve_durable(project_root: str, work_root: str) -> DurableRoots:
     return resolve_mcp_roots(project_root, work_root)[1]

@@ -239,12 +239,27 @@ class _JobRejected[Code: DecisionFailureCode | dispatch_operations.DispatchError
 
 
 _STORAGE_BUSY: Literal["STORAGE_BUSY"] = "STORAGE_BUSY"
+_UNAVAILABLE_ACTION_CODES = frozenset(
+    {
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        dispatch_operations.DispatchErrorCode.STALE_ACTION,
+        dispatch_operations.DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE,
+    }
+)
 
 
 # One job failure's outcome; each job tool projects it into its own result records.
 type _JobFailureOutcome[Code: DecisionFailureCode | dispatch_operations.DispatchErrorCode] = (
     _JobFailedAfterPublication | _JobInfrastructureFailure | _JobRejected[Code]
 )
+
+
+def _with_unavailable_action_recovery[Code: DecisionFailureCode | dispatch_operations.DispatchErrorCode](
+    rejected: _JobRejected[Code],
+) -> _JobRejected[Code]:
+    if rejected.code not in _UNAVAILABLE_ACTION_CODES or rejected.retry == RetryDisposition.DO_NOT_RETRY:
+        return rejected
+    return replace(rejected, message=f"{rejected.message} {common.UNAVAILABLE_ACTION_RECOVERY}")
 
 
 def _dispatch_job_failure(
@@ -322,8 +337,9 @@ def _dispatch_job_failure(
                 None,
             )
         case _JobRejected():
+            rejected = _with_unavailable_action_recovery(outcome)
             return execution.TypedOperationResult(
-                contracts.DispatchRejected(schema, *_rejected_fields(evidence, outcome.code.value, outcome)),
+                contracts.DispatchRejected(schema, *_rejected_fields(evidence, rejected.code.value, rejected)),
                 "rejected",
                 None,
             )

@@ -1404,6 +1404,39 @@ class DispatchTest(unittest.TestCase):
         for prompt in prompts.values():
             self.assertIn("pinboard_attempt_inspect", prompt)
 
+    def test_native_stale_failure_after_publication_never_invites_reselection(self) -> None:
+        project, roots, _store, value, action, environment = self.initialized()
+        accept_reference = SQLiteWorkStore.accept_artifact_reference
+        acceptances = 0
+
+        def refuse_prompt(
+            writer: SQLiteWorkStore,
+            work_root: Path,
+            published: ArtifactRef,
+            accepted_at: datetime,
+            ownership: artifact_identity.Ownership | None,
+        ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
+            nonlocal acceptances
+            acceptances += 1
+            if acceptances == 2:
+                return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt changed.", None)
+            return accept_reference(writer, work_root, published, accepted_at, ownership)
+
+        with patch.object(SQLiteWorkStore, "accept_artifact_reference", autospec=True, side_effect=refuse_prompt):
+            failed = self.native_dispatch(
+                project,
+                roots,
+                self.dispatch_choice(action(), environment, ready_review(value), "stale-after-publication", None),
+            )
+        self.assertEqual(
+            ("failed-after-publication", "committed", "do-not-retry"),
+            (failed["status"], failed["effect"], failed["retry"]),
+            failed,
+        )
+        self.assertIn(failed["code"], ("STALE_ACTION", "ACTION_NOT_AVAILABLE"))
+        self.assertIn("do not replay", str(failed["message"]))
+        self.assertNotIn("fresh receipt", str(failed["message"]))
+
     def test_reused_prompt_failure_preserves_prior_review_publication_effects(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
         reference = store.validated_snapshot().artifact_references[0]

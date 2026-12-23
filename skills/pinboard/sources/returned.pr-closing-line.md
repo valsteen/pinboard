@@ -1,0 +1,1 @@
+Return the PR closing line that matches the review coverage. The PostToolUse hook knows HEAD and the local target, so it chooses the line and fills in the commit. Item status and review jobs observe neither, so their merge-readiness guidance states the condition for each line and claims no coverage for the current head.

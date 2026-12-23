@@ -778,6 +778,9 @@ def _count_correction_returns(connection: sqlite3.Connection, attempt_id: Attemp
     return decode_row(row, _CorrectionReturnCountRow).correction_return_count
 
 
+_SNAPSHOT_SUBMISSION_PREDICATE_SQL = "action_kind IN ('submit-review', 'refresh-base')"
+
+
 def _read_returned_candidate_snapshot(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
@@ -786,8 +789,8 @@ def _read_returned_candidate_snapshot(
 ) -> query_models.HistoricalCandidateSnapshotFacts | None:
     # shortcut: v7 walks intervening revision-index entries; revisit when focused recovery is noticeably slow.
     submission_row = connection.execute(
-        """SELECT history_id FROM transition_history
-           WHERE subject_id = ? AND action_kind IN ('submit-review', 'refresh-base') AND project_revision < ?
+        f"""SELECT history_id FROM transition_history
+           WHERE subject_id = ? AND {_SNAPSHOT_SUBMISSION_PREDICATE_SQL} AND project_revision < ?
            ORDER BY project_revision DESC LIMIT 1""",
         (attempt_id, correction_receipt.project_revision),
     ).fetchone()
@@ -824,7 +827,7 @@ def _read_review_submission_window(
         f"""
         SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
         WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id < ?
-          AND action_kind IN ('submit-review', 'refresh-base') AND {REVIEW_BASIS_PREDICATE_SQL}
+          AND {_SNAPSHOT_SUBMISSION_PREDICATE_SQL} AND {REVIEW_BASIS_PREDICATE_SQL}
         ORDER BY history_id DESC LIMIT ?
         """,
         (attempt_id, before.history_id, limit),

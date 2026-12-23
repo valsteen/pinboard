@@ -420,8 +420,8 @@ def _diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> 
         lines.append("\n- Use the exact candidate patches to compare binary payloads and file modes.")
     if isinstance(signal, DiffShapeElevated):
         focus = (
-            " Start with newly expanded or re-touched mechanisms in the correction delta, retouch hotspots or "
-            "scattered files."
+            " Look first in the correction delta for a plausible sibling of a newly expanded or re-touched mechanism. "
+            "If the delta is unavailable or offers no plausible sibling, use retouch hotspots or scattered files."
             if correction_round
             else ""
         )

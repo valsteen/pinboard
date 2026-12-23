@@ -9,7 +9,6 @@ propagates; after a publication the error becomes a typed failure that names it.
 """
 
 import hashlib
-import stat
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime
@@ -23,8 +22,9 @@ import msgspec
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
+    observe_checkout_brief_source,
+    observe_tracked_candidate_source,
     select_base_brief_source,
-    select_checkout_brief_source,
 )
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.application import (
@@ -46,7 +46,6 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.brief_source_models import (
     AuthoritySelector,
-    BriefSourceErrorCode,
     BriefSourceFailure,
     parse_authority_selector,
 )
@@ -336,19 +335,12 @@ class VerifiedReturnedCandidate:
 
 
 @dataclass(frozen=True, slots=True)
-class VerifiedReplacementCandidate:
-    candidate: str
-    base_revision: str
-
-
-@dataclass(frozen=True, slots=True)
 class UnverifiedCheckoutDrift:
     snapshot: candidate_snapshots.CandidateSnapshot
     mismatches: tuple[FailureMismatch, ...]
 
 
 type CorrectionCheckoutWitness = VerifiedReturnedCandidate | UnverifiedCheckoutDrift
-type CheckoutWitness = CorrectionCheckoutWitness | VerifiedReplacementCandidate
 
 
 @dataclass(frozen=True, slots=True)
@@ -1132,19 +1124,51 @@ def _replacement_readiness_context(
     if isinstance(returned, CorrectionReadFailure):
         return returned.dispatch_failure()
     snapshot = returned.snapshot
-    checkout = _validate_replacement_candidate(source_checkout_root, brief, snapshot, current_candidate)
-    if isinstance(checkout, DispatchFailure):
-        return checkout
-    current_sources = _observe_correction_sources(source_checkout_root, brief, allow_deleted=False, checkout=checkout)
-    if isinstance(current_sources, CorrectionReadFailure):
-        return current_sources.dispatch_failure()
-    if current_sources.base_failures or current_sources.mismatches:
-        return DispatchFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            "Cannot confirm replacement source pins. Review and bind the exact current authorities.",
-            _fresh_review_details(current_sources.base_failures, current_sources.mismatches),
+    if (
+        failure := _validate_replacement_candidate(source_checkout_root, brief, snapshot, current_candidate)
+    ) is not None:
+        return failure
+    if (
+        failure := _validate_replacement_sources(
+            source_checkout_root, brief.base_revision, checkpoint.reviewed_authorities
         )
+    ) is not None:
+        return failure
     return brief, snapshot, attempt.brief_artifact_ref_id
+
+
+def _validate_replacement_sources(
+    source_checkout_root: Path,
+    base_revision: str,
+    authorities: tuple[work_brief_models.ReviewedAuthority, ...],
+) -> DispatchFailure | None:
+    """Apply the shared base-pin rule to each authority so one refusal names every failing pin; no effects."""
+    select_source = partial(select_base_brief_source, source_checkout_root, base_revision)
+    base_failures: list[FailureFact] = []
+    mismatches: list[FailureMismatch] = []
+    for authority in authorities:
+        failure = validate_reviewed_authority_digests(select_source, (authority,))
+        match failure:
+            case None:
+                pass
+            case work_brief_models.ReviewedAuthoritySelectionFailure(authority_id=authority_id, reason=reason):
+                base_failures.append(FailureFact(f"reviewed_authorities.{authority_id}.base", reason))
+            case work_brief_models.ReviewedAuthorityDigestMismatch(
+                authority_id=authority_id, expected_sha256=reviewed, observed_sha256=observed
+            ):
+                mismatches.append(
+                    FailureMismatch(f"reviewed_authorities.{authority_id}.reviewed_sha256", reviewed, observed)
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+    if not base_failures and not mismatches:
+        return None
+    return DispatchFailure(
+        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+        f"Cannot confirm replacement source pins at accepted base '{base_revision}'. "
+        "Review and bind the exact authorities at that base.",
+        _fresh_review_details(tuple(base_failures), tuple(mismatches)),
+    )
 
 
 def prepare_replacement_readiness(
@@ -1404,7 +1428,7 @@ def _validate_replacement_candidate(
     brief: work_brief_models.WorkBrief,
     historical_snapshot: candidate_snapshots.CandidateSnapshot,
     current_candidate: str,
-) -> DispatchFailure | VerifiedReplacementCandidate:
+) -> DispatchFailure | None:
     """Recheck the assessed current candidate on the replacement binding without restoring historical code."""
     branch, _ = root.observe_checkout_identity(source_checkout_root)
     mismatches = [FailureMismatch("checkout_branch", brief.branch, branch)]
@@ -1415,7 +1439,7 @@ def _validate_replacement_candidate(
             return stale
         match working_tree_submission(brief.base_revision, current.preimage_revision, current.diff):
             case WorkingTreeSubmittable():
-                return VerifiedReplacementCandidate(current_candidate, brief.base_revision)
+                return None
             case WorkingTreeCommitRequired() as required:
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
@@ -1450,9 +1474,7 @@ def _validate_replacement_candidate(
             mismatches.append(FailureMismatch("checkout_state", "clean", "dirty"))
         case _ as unreachable:
             assert_never(unreachable)
-    if (stale := _stale_replacement_candidate(mismatches)) is not None:
-        return stale
-    return VerifiedReplacementCandidate(current_candidate, brief.base_revision)
+    return _stale_replacement_candidate(mismatches)
 
 
 def _stale_replacement_candidate(mismatches: list[FailureMismatch]) -> DispatchFailure | None:
@@ -1813,7 +1835,7 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
                 return failure
         case _ as unreachable:
             assert_never(unreachable)
-    sources = _observe_correction_sources(source_checkout_root, brief, allow_deleted=True, checkout=checkout)
+    sources = _observe_correction_sources(source_checkout_root, brief, checkout)
     if isinstance(sources, CorrectionReadFailure):
         return sources
     effective_brief = sources.brief
@@ -1875,15 +1897,6 @@ def _correction_review_subject(
     ).hexdigest()
 
 
-def _source_file_missing(source_checkout_root: Path, selector: AuthoritySelector) -> bool:
-    try:
-        return stat.S_ISDIR((source_checkout_root / selector.relative_path).lstat().st_mode)
-    except FileNotFoundError, NotADirectoryError:
-        return True
-    except OSError:
-        return False
-
-
 def _correction_source_unreadable(authority: work_brief_models.ReviewedAuthority, reason: str) -> CorrectionReadFailure:
     return CorrectionReadFailure(
         DispatchErrorCode.DISPATCH_AUTHORITY_UNREADABLE,
@@ -1892,82 +1905,68 @@ def _correction_source_unreadable(authority: work_brief_models.ReviewedAuthority
     )
 
 
-def _verify_removed_authorities(
+def _verify_removed_authority(
     source_checkout_root: Path,
     base_revision: str,
-    missing: list[tuple[work_brief_models.ReviewedAuthority, AuthoritySelector]],
+    authority: work_brief_models.ReviewedAuthority,
+    selector: AuthoritySelector,
 ) -> CorrectionReadFailure | None:
-    paths = tuple(dict.fromkeys(selector.relative_path.as_posix() for _, selector in missing))
-    try:
-        deleted = root.read_deleted_candidate_paths(source_checkout_root, base_revision, paths)
-    except (root.RootError, OSError) as error:
-        return _correction_source_unreadable(missing[0][0], str(error))
-    for authority, selector in missing:
-        if selector.relative_path.as_posix() not in deleted:
-            return _correction_source_unreadable(
-                authority, "The missing path is outside the tracked candidate removals."
-            )
-        base_source = select_base_brief_source(source_checkout_root, base_revision, selector, True)
-        if isinstance(base_source, BriefSourceFailure):
-            return _correction_source_unreadable(authority, base_source.message)
-        base_digest = hashlib.sha256(base_source.content).hexdigest()
-        if base_digest != authority.reviewed_sha256:
-            return _stale_authority_failure(
-                authority.authority_id,
-                authority.reviewed_sha256,
-                base_digest,
-                f"Reviewed authority '{authority.authority_id}' differs from '{authority.selector}' at accepted base "
-                f"'{base_revision}'. Inspect the accepted brief and base with pinboard_attempt_inspect.",
-            )
+    """Confirm the tracked candidate itself lost the selection and the accepted base still matches its pin."""
+    tracked = observe_tracked_candidate_source(source_checkout_root, base_revision, selector, True)
+    if isinstance(tracked, BriefSourceFailure):
+        return _correction_source_unreadable(authority, tracked.message)
+    if not isinstance(tracked, AbsentBriefSource):
+        return _correction_source_unreadable(
+            authority,
+            "The missing selection is outside the tracked candidate removals. Git's candidate content still has it.",
+        )
+    base_source = select_base_brief_source(source_checkout_root, base_revision, selector, True)
+    if isinstance(base_source, BriefSourceFailure):
+        return _correction_source_unreadable(authority, base_source.message)
+    base_digest = hashlib.sha256(base_source.content).hexdigest()
+    if base_digest != authority.reviewed_sha256:
+        return _stale_authority_failure(
+            authority.authority_id,
+            authority.reviewed_sha256,
+            base_digest,
+            f"Reviewed authority '{authority.authority_id}' differs from '{authority.selector}' at accepted base "
+            f"'{base_revision}'. Inspect the accepted brief and base with pinboard_attempt_inspect.",
+        )
     return None
-
-
-def _verified_candidate_base(checkout: CheckoutWitness) -> str | None:
-    match checkout:
-        case VerifiedReturnedCandidate(snapshot=snapshot):
-            return snapshot.accepted_base_revision
-        case VerifiedReplacementCandidate(base_revision=base):
-            return base
-        case UnverifiedCheckoutDrift():
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
 
 
 def _observe_correction_sources(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
-    *,
-    allow_deleted: bool,
-    checkout: CheckoutWitness,
+    checkout: CorrectionCheckoutWitness,
 ) -> CorrectionSources | CorrectionReadFailure:
     """Read structural candidate bytes, reserving base-pin credit for verified candidates."""
     checkpoint = brief.checkpoint
     if isinstance(checkpoint, work_brief_models.LocalCheckpoint):
         return CorrectionSources(brief, (), (), ())
-    base = _verified_candidate_base(checkout)
+    verified = isinstance(checkout, VerifiedReturnedCandidate)
     mismatches: list[FailureMismatch] = []
     base_failures: list[FailureFact] = []
     refreshed: list[work_brief_models.ReviewedAuthority] = []
-    missing: list[tuple[work_brief_models.ReviewedAuthority, AuthoritySelector]] = []
+    removed: list[str] = []
     for authority in checkpoint.reviewed_authorities:
         selector = parse_authority_selector(authority.selector)
         if isinstance(selector, BriefSourceFailure):
             return _correction_source_unreadable(authority, selector.message)
-        selected = select_checkout_brief_source(source_checkout_root, selector, True)
+        selected = observe_checkout_brief_source(source_checkout_root, selector, True)
         if isinstance(selected, BriefSourceFailure):
+            return _correction_source_unreadable(authority, selected.message)
+        if isinstance(selected, AbsentBriefSource):
             if (
-                not allow_deleted
-                or selected.code != BriefSourceErrorCode.SOURCE_UNREADABLE
-                or not _source_file_missing(source_checkout_root, selector)
-            ):
-                return _correction_source_unreadable(authority, selected.message)
-            missing.append((authority, selector))
+                failure := _verify_removed_authority(source_checkout_root, brief.base_revision, authority, selector)
+            ) is not None:
+                return failure
+            removed.append(authority.selector)
             refreshed.append(authority)
         else:
             current_sha256 = hashlib.sha256(selected.content).hexdigest()
             reviewed = authority.reviewed_sha256
-            base_source = observe_base_brief_source(source_checkout_root, base or brief.base_revision, selector, True)
+            base_source = observe_base_brief_source(source_checkout_root, brief.base_revision, selector, True)
             # A fresh assessment can use candidate bytes even when base proof fails.
             # Only proven structural absence allows those bytes alone to support reuse.
             if isinstance(base_source, BriefSourceFailure):
@@ -1979,7 +1978,7 @@ def _observe_correction_sources(
                 observed = current_sha256
             else:
                 base_digest = hashlib.sha256(base_source.content).hexdigest()
-                observed = current_sha256 if base is None and base_digest == reviewed else base_digest
+                observed = current_sha256 if not verified and base_digest == reviewed else base_digest
             if observed != reviewed:
                 mismatches.append(
                     FailureMismatch(
@@ -1989,15 +1988,10 @@ def _observe_correction_sources(
                 refreshed.append(msgspec.structs.replace(authority, reviewed_sha256=current_sha256))
             else:
                 refreshed.append(authority)
-    if (
-        missing
-        and (failure := _verify_removed_authorities(source_checkout_root, brief.base_revision, missing)) is not None
-    ):
-        return failure
     effective_checkpoint = msgspec.structs.replace(checkpoint, reviewed_authorities=tuple(refreshed))
     return CorrectionSources(
         msgspec.structs.replace(brief, checkpoint=effective_checkpoint),
-        tuple(dict.fromkeys(authority.selector for authority, _ in missing)),
+        tuple(dict.fromkeys(removed)),
         tuple(base_failures),
         tuple(mismatches),
     )
@@ -2108,7 +2102,7 @@ def _recheck_correction_sources(
     expected: CorrectionSources,
     checkout: CorrectionCheckoutWitness,
 ) -> DispatchFailure | None:
-    current = _observe_correction_sources(source_checkout_root, accepted_brief, allow_deleted=True, checkout=checkout)
+    current = _observe_correction_sources(source_checkout_root, accepted_brief, checkout)
     if isinstance(current, CorrectionReadFailure):
         return current.dispatch_failure()
     if current.removed_selectors != expected.removed_selectors:
@@ -2374,9 +2368,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         )
         if isinstance(starting_checkout, DispatchFailure):
             return starting_checkout
-        observed = _observe_correction_sources(
-            source_checkout_root, accepted_source_brief, allow_deleted=True, checkout=starting_checkout
-        )
+        observed = _observe_correction_sources(source_checkout_root, accepted_source_brief, starting_checkout)
         if isinstance(observed, CorrectionReadFailure):
             return observed.dispatch_failure()
         correction_sources = observed

@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import BinaryIO, Literal, assert_never
 
@@ -385,9 +386,13 @@ def read_commit_file(cwd: Path, revision: str, relative_path: str) -> bytes | No
     return _checked_git_bytes(result, f"Cannot read '{relative_path}' at accepted base '{revision}'.")
 
 
-def read_deleted_candidate_paths(cwd: Path, base_revision: str, relative_paths: tuple[str, ...]) -> frozenset[str]:
-    """Observe selected tracked paths removed relative to base, including rename origins."""
-    paths = _git_bytes(
+def read_tracked_candidate_file(cwd: Path, base_revision: str, relative_path: str) -> bytes | None:
+    """Read one path as the candidate diff against base sees it. None means Git reports the path removed.
+
+    Git compares the checkout file, except where index flags such as skip-worktree make it trust the index entry.
+    """
+    unavailable = f"Cannot compare reviewed path '{relative_path}' with accepted base '{base_revision}'."
+    fields = _git_bytes(
         cwd,
         "--no-optional-locks",
         "--literal-pathspecs",
@@ -396,15 +401,26 @@ def read_deleted_candidate_paths(cwd: Path, base_revision: str, relative_paths: 
         "diff",
         "--no-ext-diff",
         "--no-renames",
-        "--diff-filter=D",
-        "--name-only",
+        "--raw",
+        "--no-abbrev",
         "-z",
         base_revision,
         "--",
-        *relative_paths,
-        unavailable_message=f"Cannot compare missing reviewed paths with accepted base '{base_revision}'.",
+        relative_path,
+        unavailable_message=unavailable,
+    ).split(b"\0")
+    # Raw records alternate metadata and path. A path that became a directory also lists its new children.
+    metadata = next(
+        (record for record, path in batched(fields[:-1], 2, strict=True) if path == os.fsencode(relative_path)), None
     )
-    return frozenset(os.fsdecode(path) for path in paths.split(b"\0") if path)
+    if metadata is None:
+        return read_commit_file(cwd, base_revision, relative_path)
+    _, _, _, object_id, status = metadata.split(b" ")
+    if status == b"D":
+        return None
+    if not object_id.strip(b"0"):
+        return (cwd / relative_path).read_bytes()
+    return _git_bytes(cwd, "cat-file", "blob", object_id.decode(), unavailable_message=unavailable)
 
 
 def observe_checkout_identity(cwd: Path) -> tuple[str, str]:

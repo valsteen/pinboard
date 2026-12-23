@@ -420,7 +420,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                         case "local":
                             owner.test_local_return_dispatches_and_corrected_commit_reaches_disposition()
                         case "replacement":
-                            owner.replacement_brief_recovery(True, "source")
+                            owner.replacement_brief_recovery(True, "base-read")
                         case "candidate":
                             owner.test_advertised_candidate_correction_accepts_tracked_and_untracked_drift()
                         case "candidate-rejections":

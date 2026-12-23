@@ -49,6 +49,13 @@ class AbsentBriefSource:
     failure: BriefSourceFailure
 
 
+@dataclass(frozen=True, slots=True)
+class OutOfRangeBriefSource:
+    """An interval past the end of a readable file. Only candidate observation counts it as a lost selection."""
+
+    failure: BriefSourceFailure
+
+
 def _find_heading_range(
     lines: tuple[str, ...], heading: str, relative_path: PurePosixPath
 ) -> BriefSourceResult[tuple[int, int]] | AbsentBriefSource:
@@ -85,14 +92,24 @@ def select_brief_source_bytes(
     require_utf8: bool,
 ) -> BriefSourceResult[SelectedBriefSource]:
     selected = observe_brief_source_bytes(selector, raw, require_utf8)
-    return selected.failure if isinstance(selected, AbsentBriefSource) else selected
+    return selected.failure if isinstance(selected, (AbsentBriefSource, OutOfRangeBriefSource)) else selected
+
+
+def observe_candidate_source_bytes(
+    selector: AuthoritySelector,
+    raw: bytes,
+    require_utf8: bool,
+) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource:
+    """Treat a candidate file shortened past the interval as having lost the selection, like a removed heading."""
+    selected = observe_brief_source_bytes(selector, raw, require_utf8)
+    return AbsentBriefSource(selected.failure) if isinstance(selected, OutOfRangeBriefSource) else selected
 
 
 def observe_brief_source_bytes(
     selector: AuthoritySelector,
     raw: bytes,
     require_utf8: bool,
-) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource:
+) -> BriefSourceResult[SelectedBriefSource] | AbsentBriefSource | OutOfRangeBriefSource:
     if isinstance(selector, WholeFileSelector):
         if require_utf8:
             try:
@@ -129,11 +146,13 @@ def observe_brief_source_bytes(
             if stops[-1] != len(raw):
                 stops.append(len(raw))
             if last >= len(stops):
-                return BriefSourceFailure(
-                    BriefSourceErrorCode.SELECTOR_INVALID,
-                    f"Authority '{selector.relative_path}' has {len(stops) - 1} lines; "
-                    f"requested lines {first}-{last} are out of range. "
-                    "Select an interval entirely within the file and re-plan.",
+                return OutOfRangeBriefSource(
+                    BriefSourceFailure(
+                        BriefSourceErrorCode.SELECTOR_INVALID,
+                        f"Authority '{selector.relative_path}' has {len(stops) - 1} lines; "
+                        f"requested lines {first}-{last} are out of range. "
+                        "Select an interval entirely within the file and re-plan.",
+                    )
                 )
             start, end = first - 1, last
             selected_lines = tuple(

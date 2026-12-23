@@ -308,9 +308,7 @@
     "procedure.integrate": {
       "consumers": [
         "complete:external_effects=none|publish|merge|external-service",
-        "close:unstarted-or-superseded",
-        "accept-checkpoint:continuing-publication",
-        "accept-review-and-continue:continuing-publication"
+        "close:unstarted-or-superseded"
       ],
       "kind": "action-attached",
       "clauses": [],

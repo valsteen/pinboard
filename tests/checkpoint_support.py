@@ -848,26 +848,28 @@ class CheckpointPackageSupport(unittest.TestCase):
         return replace(fixture, brief=brief)
 
     def terminalize_brief[T: CheckpointFixture](self, fixture: T) -> T:
+        return self.replace_brief_disposition(fixture, work_brief_models.TerminalCheckpointDisposition())
+
+    def replace_brief_disposition[T: CheckpointFixture](
+        self, fixture: T, disposition: work_brief_models.CheckpointDisposition
+    ) -> T:
         checkpoint = fixture.brief.checkpoint
         latest = fixture.store.read_latest_artifact_reference(work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id)
         revision = fixture.brief.artifact_revision + 1 if latest is None else latest.revision + 1
-        terminal = replace_struct(
+        replacement = replace_struct(
             fixture.brief,
             artifact_revision=revision,
-            checkpoint=replace_struct(
-                checkpoint,
-                disposition=work_brief_models.TerminalCheckpointDisposition(),
-            ),
+            checkpoint=replace_struct(checkpoint, disposition=disposition),
         )
         roots = resolve_durable_roots(fixture.project, fixture.work)
         published = write_revision(
             roots,
             NewArtifact(
                 work_models.ArtifactKind.BRIEF,
-                terminal.attempt_id,
-                terminal.artifact_revision,
+                replacement.attempt_id,
+                replacement.artifact_revision,
                 ".json",
-                canonical_work_brief_bytes(terminal),
+                canonical_work_brief_bytes(replacement),
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
@@ -875,7 +877,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             published,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(
-                AttemptId(terminal.attempt_id), artifact_identity.AttemptRole.SOURCE
+                AttemptId(replacement.attempt_id), artifact_identity.AttemptRole.SOURCE
             ),
         )
         if isinstance(accepted, DecisionFailure):
@@ -886,7 +888,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                 "WHERE attempt_id = ?",
                 (int(accepted.reference.artifact_ref_id), fixture.brief.attempt_id),
             )
-        return replace(fixture, brief=terminal)
+        return replace(fixture, brief=replacement)
 
     def package(self, fixture: AcceptedPackageFixture) -> work_brief_models.CheckpointReviewPackageV3:
         package = decode_canonical_checkpoint_review_package(

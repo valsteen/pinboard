@@ -110,6 +110,11 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertNotIn("Renew a live preparation or worker lease", text)
                 self.assertIn("run a targeted check or exercise a counterexample", text)
                 self.assertIn("the command, outcome, relevant coverage and exact reviewed Git commit", text)
+                self.assertIn(
+                    "For `amendment-delta` and `merge-delta`, follow the exact commissioned prompt "
+                    "for which checks to run and when to widen them.",
+                    text,
+                )
                 if runtime == "antigravity":
                     self.assertIn("shared.runtime.antigravity.child-waiting", owners)
                     self.assertIn("shared.runtime.antigravity.child-checkout-and-shell", owners)

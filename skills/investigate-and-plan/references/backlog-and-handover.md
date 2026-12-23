@@ -10,7 +10,7 @@ When an active coding session, branch, or pull request is already running while 
 - **Newly owned out-of-scope concerns:** list each discovered issue that is explicitly carved out, naming its follow-up ticket, prompt, or owner so the active session does not silently widen or patch around it.
 - **Boundaries to preserve:** list exact files, symbols, schemas, or invariants (including any agreed closed-family, non-default, non-fallback, must-use, or return-value contracts and deliberately dismissed `None`/`null`/`void` or local-patch choices) the active session must leave intact or avoid hardening in a way that conflicts with the follow-up.
 - **Cheapest verification before closing the active step:** name the exact checks the active session needs to run for its own scope.
-- **Affected sibling in-flight sessions:** when parallel branches or sessions touch the same boundary, contract, or moved surface, produce a short alignment handover for each affected sibling session so it does not build on stale assumptions.
+- **Affected sibling in-flight sessions:** when the human named a parallel session, or the work actually encountered one, that touches the same boundary, contract, or moved surface, produce a short alignment handover for it so it does not build on stale assumptions. Never search for other sessions, branches, or worktrees to find overlap; isolated parallel work reconciles overlapping edits when it syncs with the target.
 
 ## Architecture-rich follow-up specification
 

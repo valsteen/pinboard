@@ -150,8 +150,33 @@ def _resolve_command_checkout(cwd: Path, command: str) -> Path:
     return cwd
 
 
+def _current_base_reminder(
+    opened: CheckoutBranchOwners, live_owner: query_models.BranchOwner, status: query_models.ItemStatus
+) -> str | None:
+    """Remind only a ready-reviewed continuing checkpoint; a final one may proceed to landing."""
+    attempt = next((attempt for attempt in status.attempts if attempt.attempt_id == live_owner.attempt_id), None)
+    if attempt is None:
+        return None
+    match attempt.current_checkpoint:
+        case query_models.ContinuingCurrentCheckpoint(checkpoint_id=checkpoint_id):
+            return (
+                f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on "
+                f"{opened.branch}): ready review covers HEAD {opened.head_revision} for continuing checkpoint "
+                f"{checkpoint_id}. Keep any PR draft and do not invite landing. Accept the checkpoint and advance "
+                "to the next one in this turn, subject to any explicit hold, unresolved decision or missing access."
+            )
+        case (
+            query_models.TerminalCurrentCheckpoint()
+            | query_models.FinalHumanStepsCurrentCheckpoint()
+            | query_models.UnreadableCurrentCheckpoint()
+        ):
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
-    """Perform a read-only local .pinboard and local Git lookup; return a reminder only on unreviewed or stale base."""
+    """Return a reminder for an unreviewed head, a moved base or a ready continuing checkpoint, using local reads only."""
     opened = open_checkout_branch_owners(checkout_dir)
     if opened is None:
         return None
@@ -188,8 +213,10 @@ def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
                 base_revision=base_revision,
                 head_revision=opened.head_revision,
             ):
-                case git_root.TargetBaseUnknown() | git_root.TargetBaseCurrent():
+                case git_root.TargetBaseUnknown():
                     return None
+                case git_root.TargetBaseCurrent():
+                    return _current_base_reminder(opened, live_owner, status)
                 case (
                     git_root.TargetBaseLinearAdvance(ref=ref, revision=revision)
                     | git_root.TargetBaseDiverged(ref=ref, revision=revision)

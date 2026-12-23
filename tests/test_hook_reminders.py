@@ -12,6 +12,7 @@ from unittest.mock import patch
 import msgspec
 
 from pinboard import hook_reminders
+from pinboard.application import work_brief_models
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 
@@ -75,7 +76,10 @@ def _link_default_board(fixture: CheckpointFixture) -> None:
 
 
 class PostToolUseHookTest(CheckpointPackageSupport):
-    def _ready_commit_fixture(self) -> tuple[CheckpointFixture, str]:
+    def _ready_commit_fixture(
+        self, final_disposition: work_brief_models.CheckpointDisposition | None = None
+    ) -> tuple[CheckpointFixture, str]:
+        """Record ready review of a clean HEAD; the default brief declares a continuing checkpoint."""
         fixture = self.checkpoint_fixture()
         _link_default_board(fixture)
         # Return for correction so we can commit a clean HEAD, submit it, and record ready review.
@@ -84,6 +88,8 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Commit candidate for push test."},
         )
+        if final_disposition is not None:
+            fixture = self.replace_brief_disposition(fixture, final_disposition)
         head = _commit_change(fixture.project, "tracked.txt", "committed-ready\n", "Commit reviewed candidate")
         lease = self.native_attempt_acquire(fixture, "worker-commit")
         submission = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
@@ -135,14 +141,50 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertEqual((0, "", ""), (code, stdout, stderr))
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
-    def test_ready_reviewed_head_on_current_origin_main_exits_zero_silently(self) -> None:
-        fixture, _head = self._ready_commit_fixture()
+    def test_ready_reviewed_final_checkpoint_on_current_origin_main_exits_zero_silently(self) -> None:
+        for disposition in (
+            work_brief_models.TerminalCheckpointDisposition(),
+            work_brief_models.FinalHumanStepsDisposition(
+                (work_brief_models.FinalHumanStep("owner-check", "Run the owner check."),)
+            ),
+        ):
+            fixture, _head = self._ready_commit_fixture(disposition)
+            _update_origin_main(fixture.project, fixture.brief.base_revision)
+            for command in ("gh pr ready 42", "git push origin feature/work-a"):
+                with self.subTest(disposition=type(disposition).__name__, command=command):
+                    code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+                    self.assertEqual((0, "", ""), (code, stdout, stderr))
+
+    def test_ready_reviewed_continuing_checkpoint_on_current_base_keeps_draft_and_advances(self) -> None:
+        fixture, head = self._ready_commit_fixture()
         _update_origin_main(fixture.project, fixture.brief.base_revision)
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
 
         for command in ("gh pr ready 42", "git push origin feature/work-a"):
             with self.subTest(command=command):
                 code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
-                self.assertEqual((0, "", ""), (code, stdout, stderr))
+                self.assertEqual((0, ""), (code, stderr))
+                decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
+                context = decoded.hook_specific_output.additional_context
+                self.assertIn(head, context)
+                self.assertIn(fixture.brief.checkpoint.checkpoint_id, context)
+                self.assertIn("Keep any PR draft", context)
+                self.assertIn("Accept the checkpoint and advance", context)
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+    def test_ready_reviewed_continuing_checkpoint_on_unknown_base_exits_zero_silently(self) -> None:
+        fixture, _head = self._ready_commit_fixture()
+        _update_origin_main(fixture.project, fixture.brief.base_revision)
+        # Name a default branch with no local or remote-tracking ref, so the target cannot be observed.
+        subprocess.run(
+            ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/unfetched"],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+        )
+
+        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git push origin"))
+        self.assertEqual((0, "", ""), (code, stdout, stderr))
 
     def test_ready_reviewed_head_warns_when_origin_main_moved_past_reviewed_base(self) -> None:
         fixture, head = self._ready_commit_fixture()

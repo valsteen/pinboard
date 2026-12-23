@@ -40,6 +40,31 @@ class GuidanceMetadataTest(unittest.TestCase):
         }
         self.assertEqual(expected, carrying)
 
+    def test_brief_author_routes_carry_proportionate_verification_and_workers_keep_required_checks(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in instruction_catalog.RUNTIMES:
+            for route in (
+                f"brief-author-{runtime}",
+                f"brief-author-small-{runtime}",
+                f"prepare-{runtime}-standard-single",
+                f"prepare-{runtime}-small-single",
+            ):
+                with self.subTest(runtime=runtime, route=route):
+                    body, _owners = compiled[route]
+                    text = body.decode()
+                    self.assertIn("Use focused checks for a single-root change", text)
+                    self.assertIn("only for a named coverage gap or repository requirement", text)
+                    self.assertIn("Leave other broad coverage to hosted CI", text)
+                    self.assertIn("Keep every check required locally by the repository or accepted scope", text)
+
+            with self.subTest(runtime=runtime):
+                standard_body, _owners = compiled[f"brief-author-{runtime}"]
+                self.assertIn(b"calls for each broad local check", standard_body)
+                self.assertIn(b"keep locally required checks in the brief", standard_body)
+                worker_body, _owners = compiled[f"worker-{runtime}"]
+                self.assertIn(b"every mandatory basis-bearing verification command", worker_body)
+                self.assertIn(b"do not silently replace a complete command by a narrower", worker_body)
+
     def test_worker_documents_omit_optional_engineering_health_and_duplicate_runtime_owners(self) -> None:
         table = instruction_catalog.source()
         self.assertEqual(
@@ -83,6 +108,8 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
                 self.assertNotIn("shared question rules", text)
                 self.assertNotIn("Renew a live preparation or worker lease", text)
+                self.assertIn("run a targeted check or exercise a counterexample", text)
+                self.assertIn("the command, outcome, relevant coverage and exact reviewed Git commit", text)
                 if runtime == "antigravity":
                     self.assertIn("shared.runtime.antigravity.child-waiting", owners)
                     self.assertIn("shared.runtime.antigravity.child-checkout-and-shell", owners)

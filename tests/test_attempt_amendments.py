@@ -156,6 +156,12 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         prompt = self.prompt_text(fixture, job)
         self.assertIn(str(STALE_DOCUMENTATION["change"]), prompt)
         self.assertIn(str(STALE_DOCUMENTATION["human_decision"]), prompt)
+        self.assertIn(
+            "focused checks or exercise counterexamples for the recorded amendment classes and actual diff", prompt
+        )
+        self.assertIn("Widen checks for affected shared behavior or a demonstrated coverage gap", prompt)
+        self.assertIn("Credit the earlier ready review for verified unchanged scope", prompt)
+        self.assertIn("Establish test execution on the current commit separately", prompt)
         prompt_digest = self.json_object(job["prompt_reference"])["sha256"]
         assert isinstance(prompt_digest, str)
         recorded = fixture.call_advertised_tool(

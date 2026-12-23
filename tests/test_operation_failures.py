@@ -115,6 +115,9 @@ class OperationFailureTest(unittest.TestCase):
         )
         self.assertEqual("ACTION_NOT_AVAILABLE", stale["code"])
         self.assertEqual("refresh-action", stale["retry"])
+        self.assertIn("discard this receipt", str(stale["continuation"]))
+        self.assertIn("fresh receipt once", str(stale["continuation"]))
+        self.assertIn("Never switch role", str(stale["continuation"]))
         self.assertEqual(
             [{"field": "subject_revision", "expected": pause.capability.subject_revision, "observed": "11"}],
             stale["mismatches"],
@@ -179,6 +182,7 @@ class OperationFailureTest(unittest.TestCase):
             },
         )
         self.assertEqual("ACTION_NOT_AVAILABLE", unavailable["code"])
+        self.assertIn("Stop when the action is gone", str(unavailable["continuation"]))
         self.assertFalse(unavailable["state_changed"])
         self.assertEqual(before, lifecycle_store.validated_snapshot())
 

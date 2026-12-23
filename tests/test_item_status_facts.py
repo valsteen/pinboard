@@ -852,6 +852,14 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         with self.assertRaises(ToolError):
             fixture.call_native_tool(mcp_server.ITEM_STATUS_TOOL, {**self.roots(fixture), "item_id": "work-a"})
 
+    def assert_closing_line_rule(self, readiness: JsonObject, draft_state: str) -> None:
+        """Both templates stay conditional: item status never fills in or claims the current head."""
+        guidance = str(readiness["guidance"])
+        reviewed = f"`PR <n> is {draft_state} at <head>; independent review covers this head.`"
+        self.assertIn(reviewed, guidance)
+        self.assertIn("`PR <n> stays draft at <head>; this head is not reviewed.`", guidance)
+        self.assertIn("target has not moved", guidance[: guidance.index(reviewed)])
+
     def test_merge_readiness_guidance_tracks_unreviewed_and_ready_states_across_tools(self) -> None:
         fixture = self.native_fixture(self.checkpoint_fixture())
         base = fixture.brief.base_revision
@@ -877,6 +885,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         submitted_readiness = self.json_object(self.json_object(submitted["item_status"])["merge_readiness"])
         self.assertEqual("unreviewed", submitted_readiness["kind"])
         self.assertEqual(base, submitted_readiness["base_revision"])
+        self.assert_closing_line_rule(submitted_readiness, "<draft|ready>")
 
         # Unstarted item has no merge_readiness.
         ready_item_status = self.item_leaf(fixture, "work-c")
@@ -914,6 +923,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertIn(base, continuing_guidance)
         self.assertIn("do not invite landing", continuing_guidance.lower())
         self.assertIn("next checkpoint step", continuing_guidance.lower())
+        self.assert_closing_line_rule(recorded_readiness, "draft")
 
         # Item status agrees on ready-reviewed.
         ready_status = self.item_leaf(fixture)
@@ -974,4 +984,5 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertIn("draft pr", terminal_guidance.lower())
         self.assertIn("direct merge", terminal_guidance.lower())
         self.assertIn("agreed work left", terminal_guidance.lower())
+        self.assert_closing_line_rule(terminal_readiness, "<draft|ready>")
         self.assertEqual(terminal_readiness, self.json_object(self.item_leaf(terminal_fixture)["merge_readiness"]))

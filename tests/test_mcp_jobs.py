@@ -1590,7 +1590,11 @@ class McpJobsTest(CheckpointPackageSupport):
             self.assertEqual(value, (fixture.work / selector).read_bytes())
         stale = deepcopy(recovered)
         self.json_object(stale["receipt"])["subject_revision"] = "0"
-        self.assertEqual("STALE_ACTION", call_advertised_tool("pinboard_dispatch", roots | {"dispatch": stale})["code"])
+        refused = call_advertised_tool("pinboard_dispatch", roots | {"dispatch": stale})
+        self.assertEqual(("STALE_ACTION", "unchanged"), (refused["code"], refused["effect"]))
+        message = str(refused["message"])
+        self.assertLess(message.index("changed after this dispatch action"), message.index("discard this receipt"))
+        self.assertIn("fresh receipt once", message)
         (fixture.project / "architecture.md").write_text(
             "# Architecture\n\n## Contract\nChanged contract\n", encoding="utf-8"
         )
@@ -1599,6 +1603,36 @@ class McpJobsTest(CheckpointPackageSupport):
             call_advertised_tool("pinboard_dispatch", roots | {"dispatch": recovered})["code"],
         )
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
+    def test_dispatch_that_is_no_longer_legal_returns_the_same_action_recovery_unchanged(self) -> None:
+        fixture = self.checkpoint_fixture()
+        environment = msgspec.structs.replace(
+            test_dispatch.DispatchTest().environment(fixture.project), branch=fixture.brief.branch
+        )
+        before = fixture.store.validated_snapshot()
+        refused = call_advertised_tool(
+            "pinboard_dispatch",
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "dispatch": {
+                    "kind": "ordinary",
+                    "receipt": {"action_id": {"kind": "dispatch", "subject": "work-a-1"}, "subject_revision": "1"},
+                    "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
+                    "environment": msgspec.to_builtins(
+                        environment, enc_hook=test_dispatch.dispatch_environment_enc_hook
+                    ),
+                    "prompt": None,
+                },
+            },
+        )
+        self.assertEqual(
+            ("rejected", "ACTION_NOT_AVAILABLE", "unchanged"),
+            (refused["status"], refused["code"], refused["effect"]),
+            refused,
+        )
+        self.assertIn("Stop when the action is gone", str(refused["message"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_lost_reviewer_reply_reuses_exact_evidence_with_a_fresh_codex_name(self) -> None:
         fixture = self.checkpoint_fixture()

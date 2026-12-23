@@ -1,0 +1,1 @@
+Return the ordered worktree and branch cleanup steps for the exact branch in every committed result of a landed completion, including a view warning and an unavailable item status. A `retain` disposition returns the instruction to keep both. Pinboard runs none of these Git commands, and a Git refusal leaves the item done.

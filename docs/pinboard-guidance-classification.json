@@ -146,6 +146,16 @@
       "source": "skills/pinboard/sources/core.continuation.md",
       "implementing_tests": []
     },
+    "core.target-sync": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "clauses": [],
+      "includes": [],
+      "source": "skills/pinboard/sources/core.target-sync.md",
+      "implementing_tests": []
+    },
     "core.ending": {
       "consumers": [
         "coordinator"
@@ -226,7 +236,9 @@
       ],
       "kind": "action-attached",
       "clauses": [],
-      "includes": [],
+      "includes": [
+        "core.target-sync"
+      ],
       "source": "skills/pinboard/sources/procedure.brief.md",
       "implementing_tests": []
     },
@@ -252,7 +264,9 @@
       ],
       "kind": "action-attached",
       "clauses": [],
-      "includes": [],
+      "includes": [
+        "core.target-sync"
+      ],
       "source": "skills/pinboard/sources/procedure.review-coordinator.md",
       "implementing_tests": []
     },
@@ -291,7 +305,9 @@
       ],
       "kind": "action-attached",
       "clauses": [],
-      "includes": [],
+      "includes": [
+        "core.target-sync"
+      ],
       "source": "skills/pinboard/sources/procedure.revision.md",
       "implementing_tests": []
     },
@@ -312,7 +328,9 @@
       ],
       "kind": "action-attached",
       "clauses": [],
-      "includes": [],
+      "includes": [
+        "core.target-sync"
+      ],
       "source": "skills/pinboard/sources/procedure.integrate.md",
       "implementing_tests": []
     },
@@ -1651,7 +1669,8 @@
       ],
       "clauses": [],
       "includes": [
-        "procedure.revision"
+        "procedure.revision",
+        "core.target-sync"
       ],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.worker-continuation.md",
       "implementing_tests": []
@@ -1778,7 +1797,8 @@
       ],
       "clauses": [],
       "includes": [
-        "procedure.revision"
+        "procedure.revision",
+        "core.target-sync"
       ],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.worker-continuation.md",
       "implementing_tests": []

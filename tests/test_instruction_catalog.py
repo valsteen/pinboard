@@ -125,27 +125,79 @@ class GuidanceMetadataTest(unittest.TestCase):
                     self.assertNotIn("After `invoke_subagent`", text)
                     self.assertNotIn("The parent stays in its primary workspace", text)
 
-    def test_base_change_reassessment_reaches_refresh_review_complete_and_rebind_routes(self) -> None:
+    def test_target_sync_rule_reaches_startup_and_every_base_change_route_once(self) -> None:
+        table = instruction_catalog.source()
+        rule = (instruction_catalog.ROOT / table.owners["core.target-sync"].source).read_text()
+        compiled = instruction_catalog.compile_documents(table)
+        phases = (
+            "refresh-base",
+            "review-candidate",
+            "complete",
+            "close",
+            "return-for-correction",
+            "revise-item",
+            "rebind-attempt",
+            "resume",
+        )
+        for runtime in instruction_catalog.RUNTIMES:
+            routes = [
+                f"coordinator-{runtime}",
+                f"brief-author-{runtime}",
+                f"integrator-{runtime}",
+                *(
+                    f"{phase}-{runtime}-standard-{checkpoints}"
+                    for phase in ("prepare", "activate")
+                    for checkpoints in ("single", "checkpoints")
+                ),
+                *(
+                    f"{phase}-{runtime}-{size}-checkpoints"
+                    for phase in ("accept-checkpoint", "accept-review-and-continue")
+                    for size in ("standard", "small")
+                ),
+                *(
+                    f"{phase}-{runtime}-{size}-{checkpoints}"
+                    for phase in (*phases, *(() if runtime == "codex" else ("continue",)))
+                    for size in ("standard", "small")
+                    for checkpoints in ("single", "checkpoints")
+                ),
+            ]
+            for route in routes:
+                with self.subTest(route=route):
+                    body, _owners = compiled[route]
+                    text = body.decode()
+                    self.assertEqual(1, text.count(rule))
+                    # A restated copy beside the shared owner would name the note assumptions again.
+                    self.assertEqual(1, text.count("DesignNote assumptions"))
+
+    def test_target_sync_rule_keeps_its_triggers_limits_and_pause(self) -> None:
+        table = instruction_catalog.source()
+        rule = (instruction_catalog.ROOT / table.owners["core.target-sync"].source).read_text()
+        for element in (
+            "every target sync, base change or rebind",
+            "before editing brief contracts or `testing_strategy`",
+            "`fresh` covers only anchored paths",
+            "landed behavior against branch additions, even on disjoint paths",
+            "Integrate what they bypass, not just conflicts",
+            "Pause for the human on genuine product conflicts or missing authority or access",
+        ):
+            with self.subTest(element=element):
+                self.assertIn(element, rule)
+
+    def test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
         for runtime in instruction_catalog.RUNTIMES:
-            for size in ("standard", "small"):
-                for checkpoints in ("single", "checkpoints"):
-                    refresh_key = f"refresh-base-{runtime}-{size}-{checkpoints}"
-                    with self.subTest(route=refresh_key):
-                        _body, owners = compiled[refresh_key]
-                        self.assertIn("procedure.review-coordinator", owners)
-                    for phase in ("refresh-base", "review-candidate", "complete", "rebind-attempt"):
-                        route = f"{phase}-{runtime}-{size}-{checkpoints}"
-                        with self.subTest(route=route):
-                            body, _owners = compiled[route]
-                            text = body.decode()
-                            self.assertIn("reassess both DesignNote assumptions", text)
-                            self.assertIn("commit_distance > 0", text)
-                            self.assertIn("anchored paths only", text)
-                            self.assertIn("not new sibling files", text)
-                            self.assertIn("cross-feature user behavior", text)
-                            self.assertIn("even on disjoint paths", text)
-                            self.assertIn("testing_strategy", text)
+            with self.subTest(runtime=runtime):
+                body, _owners = compiled[f"reviewer-{runtime}"]
+                text = body.decode()
+                self.assertIn(
+                    "On an already-closed enum or sealed type, 1 or more avoidable memory-enforced sites block", text
+                )
+                self.assertIn("A subset predicate that stays correct for any new variant is not such a site", text)
+                self.assertIn(
+                    "At genuinely open or cross-layer boundaries, 0 to 2 memory-enforced sites satisfy this check", text
+                )
+                self.assertIn("At 3 or more in one layer, return a needs-correction verdict", text)
+                self.assertIn("If either fix would change scope or an accepted contract", text)
 
     def test_decision_layer_precedence_fallbacks_and_exposed_ceilings_reach_target_routes(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())

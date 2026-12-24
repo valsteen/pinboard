@@ -125,6 +125,28 @@ class GuidanceMetadataTest(unittest.TestCase):
                     self.assertNotIn("After `invoke_subagent`", text)
                     self.assertNotIn("The parent stays in its primary workspace", text)
 
+    def test_base_change_reassessment_reaches_refresh_review_complete_and_rebind_routes(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in instruction_catalog.RUNTIMES:
+            for size in ("standard", "small"):
+                for checkpoints in ("single", "checkpoints"):
+                    refresh_key = f"refresh-base-{runtime}-{size}-{checkpoints}"
+                    with self.subTest(route=refresh_key):
+                        _body, owners = compiled[refresh_key]
+                        self.assertIn("procedure.review-coordinator", owners)
+                    for phase in ("refresh-base", "review-candidate", "complete", "rebind-attempt"):
+                        route = f"{phase}-{runtime}-{size}-{checkpoints}"
+                        with self.subTest(route=route):
+                            body, _owners = compiled[route]
+                            text = body.decode()
+                            self.assertIn("reassess both DesignNote assumptions", text)
+                            self.assertIn("commit_distance > 0", text)
+                            self.assertIn("anchored paths only", text)
+                            self.assertIn("not new sibling files", text)
+                            self.assertIn("cross-feature user behavior", text)
+                            self.assertIn("even on disjoint paths", text)
+                            self.assertIn("testing_strategy", text)
+
 
 def _startup_tree(root: Path) -> Path:
     """Lay out minimal coordinator entry skills, generated coordinators, MCP server and hooks under root."""

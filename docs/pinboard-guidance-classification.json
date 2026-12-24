@@ -247,7 +247,7 @@
         "accept-review-and-continue:declares_checkpoints=true",
         "return-for-correction:current-protected-candidate",
         "complete:review-and-accounting",
-        "review-candidate:current-protected-candidate",
+        "review-coordinator:current-protected-candidate",
         "brief-review:optional-advisory-note-context"
       ],
       "kind": "action-attached",

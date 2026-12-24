@@ -1,0 +1,1 @@
+On every target sync, base change or rebind, before editing brief contracts or `testing_strategy`, recheck DesignNote assumptions (`fresh` covers only anchored paths) and landed behavior against branch additions, even on disjoint paths. Integrate what they bypass, not just conflicts. Pause for the human on genuine product conflicts or missing authority or access.

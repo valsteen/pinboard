@@ -428,7 +428,8 @@ def _diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> 
         lines.append(
             "\n- Next-Sibling Memory-Site Check:"
             f"{focus} Identify a plausible next sibling, or explain why the change is a one-off. "
-            "For a sibling, identify file, symbol, and enforcement sites under the current design."
+            "For a sibling, identify file, symbol, and enforcement sites under the current design. "
+            "Flag even 1 avoidable memory-enforced subset check on an already-closed enum or sealed type."
         )
     return "".join(lines)
 

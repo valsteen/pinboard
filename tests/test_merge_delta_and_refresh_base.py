@@ -581,6 +581,10 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             r"Look first in the correction delta.*If the delta is unavailable or offers no plausible sibling, "
             r"use retouch hotspots or scattered files",
         )
+        self.assertIn(
+            "Flag even 1 avoidable memory-enforced subset check on an already-closed enum or sealed type",
+            sibling_check,
+        )
         self.assertNotIn("'pkg/binary.dat' was touched", prompt)
 
     def test_missing_historical_snapshot_is_advisory_but_missing_current_snapshot_refuses(self) -> None:

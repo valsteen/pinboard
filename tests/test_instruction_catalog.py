@@ -147,6 +147,65 @@ class GuidanceMetadataTest(unittest.TestCase):
                             self.assertIn("even on disjoint paths", text)
                             self.assertIn("testing_strategy", text)
 
+    def test_decision_layer_precedence_fallbacks_and_exposed_ceilings_reach_target_routes(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in instruction_catalog.RUNTIMES:
+            with self.subTest(role="coordinator", runtime=runtime):
+                body, _owners = compiled[f"coordinator-{runtime}"]
+                text = body.decode()
+                self.assertNotIn("Experiments decide neither adoption nor disposal", text)
+                self.assertIn("Distinguish three decision roles: required product goals", text)
+                self.assertIn("hard constraints verified read-only at the owning boundary", text)
+                self.assertIn("falsified mechanism carries zero independent authority", text)
+                self.assertIn("pre-authorized falsification fallback without a redundant pause", text)
+                self.assertIn(
+                    "Adopting an unrequested prototype or changing a required product goal remains strictly human-gated",
+                    text,
+                )
+                self.assertIn("newly exposed pre-existing external platform ceilings", text)
+                self.assertIn("introduced or widened limitations", text)
+                self.assertIn("goal served, mechanism or budget and falsification fallback", text)
+                self.assertIn("dominated dead-code or ungrounded investigation options", text)
+
+            for route in (
+                f"brief-author-{runtime}",
+                f"brief-author-small-{runtime}",
+                f"prepare-{runtime}-standard-single",
+                f"prepare-{runtime}-small-single",
+            ):
+                with self.subTest(role="prepare", runtime=runtime, route=route):
+                    body, _owners = compiled[route]
+                    text = body.decode()
+                    self.assertIn("drop falsified exploratory mechanisms autonomously", text)
+                    self.assertIn("prototype adoption, required-goal changes", text)
+
+            for route in (f"brief-author-{runtime}", f"prepare-{runtime}-standard-single"):
+                with self.subTest(role="brief", runtime=runtime, route=route):
+                    body, _owners = compiled[route]
+                    text = body.decode()
+                    self.assertIn("newly exposed pre-existing external platform ceiling", text)
+                    self.assertIn("introduced or widened limitation", text)
+                    self.assertIn("goal-vs-scope fork", text)
+
+            with self.subTest(role="worker", runtime=runtime):
+                body, _owners = compiled[f"worker-{runtime}"]
+                text = body.decode()
+                self.assertIn("falsified exploratory mechanism carries zero independent authority", text)
+                self.assertIn("pre-authorized falsification fallback", text)
+                self.assertIn("strictly human-gated", text)
+                self.assertIn("newly exposed pre-existing external platform ceiling", text)
+                self.assertIn("introduced or widened limitation", text)
+                self.assertIn("goal-vs-scope fork", text)
+
+            with self.subTest(role="reviewer", runtime=runtime):
+                body, _owners = compiled[f"reviewer-{runtime}"]
+                text = body.decode()
+                self.assertIn("falsified exploratory mechanism carries zero independent authority", text)
+                self.assertIn("legitimately discharges the bounded probe", text)
+                self.assertIn("silent abandonment of a required product goal", text)
+                self.assertIn("newly exposed pre-existing external platform ceilings", text)
+                self.assertIn("introduced or widened limitations", text)
+
 
 def _startup_tree(root: Path) -> Path:
     """Lay out minimal coordinator entry skills, generated coordinators, MCP server and hooks under root."""

@@ -469,7 +469,12 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
     def test_native_warning_inspects_missing_evidence_and_explicit_delivery_can_complete(self) -> None:  # noqa: PLR0915 - one explicit delivery and terminal client journey
 
         fixture, _, _ = self.review_job_fixture(terminal=True)
-        self.return_for_correction(fixture, "Protect the final candidate again.", "recovery")
+        self.return_for_correction(
+            fixture,
+            "Protect the final candidate again.",
+            "recovery",
+            consolidation_decision={"kind": "patch-forward", "reason": "Test recovery return."},
+        )
         current = self.project_action(fixture, "continue:work-a-1")
         current["action_id"] = {"kind": "complete", "subject": "work-a-1"}
         current["authorization"] = "project"

@@ -179,7 +179,11 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         fixture, _reviewed = self.reviewed_fixture()
         self.amend(fixture)
         self.resubmit(fixture, "amended")
-        self.return_for_review(fixture, "Rework the amended candidate.")
+        self.return_for_review(
+            fixture,
+            "Rework the amended candidate.",
+            consolidation_decision={"kind": "patch-forward", "reason": "Test return after amendment."},
+        )
         resubmitted = self.resubmit(fixture, "reworked")
         before = (fixture.work / "state.sqlite3").read_bytes()
         refused = self.review_result(fixture, {"kind": "amendment-delta", "candidate_revision": resubmitted})

@@ -882,7 +882,7 @@ class SubmitReviewCommand:
 @dataclass(frozen=True, slots=True)
 class ReturnForCorrectionCommand:
     action: ReturnForCorrectionAction
-    value: work_models.ReasonInput
+    value: work_models.ReturnForCorrectionInput
 
 
 @dataclass(frozen=True, slots=True)
@@ -1103,6 +1103,7 @@ class ReviewReturnChange:
     candidate: CandidateId
     authority_change: AttemptAuthorityChange
     reason: str
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -113,7 +113,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
         assert isinstance(outcome_schema, dict)
         self.assertEqual(["done", "superseded"], outcome_schema["enum"])
         for schema, definition, field in (
-            (transition, "ReasonInputPayload", "reason"),
+            (transition, "ReturnForCorrectionInputPayload", "reason"),
             (transition, "PlainPauseInputPayload", "reason"),
             (transition, "AcceptCheckpointInputPayload", "evidence"),
             (transition, "AcceptReviewAndContinueInputPayload", "evidence"),
@@ -151,7 +151,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
                 self.assertFalse(advertised_matches(single_line, "a\n"))
         for leaf, payload in (
             ("pause", "PlainPauseInputPayload"),
-            ("return-for-correction", "ReasonInputPayload"),
+            ("return-for-correction", "ReturnForCorrectionInputPayload"),
             ("reject-proposal", "RejectProposalInputPayload"),
         ):
             with self.subTest(leaf=leaf):
@@ -194,7 +194,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
         for kind, definition, field in (
             (decision_models.ActionKind.PAUSE, "PlainPauseInputPayload", "reason"),
             (decision_models.ActionKind.PAUSE, "PauseDecisionsInput", "reason"),
-            (decision_models.ActionKind.RETURN_FOR_CORRECTION, "ReasonInputPayload", "reason"),
+            (decision_models.ActionKind.RETURN_FOR_CORRECTION, "ReturnForCorrectionInputPayload", "reason"),
             (decision_models.ActionKind.ACCEPT_CHECKPOINT, "AcceptCheckpointInputPayload", "evidence"),
             (decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE, "AcceptReviewAndContinueInputPayload", "evidence"),
             (decision_models.ActionKind.REVISE_ITEM, "ReviseItemInputPayload", "reason"),

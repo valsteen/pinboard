@@ -820,7 +820,12 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         older_history_id = self.return_for_correction(fixture, "Fix candidate B.", "b")
         newer_candidate = self.submit_review(fixture, "candidate-newer", "worker-newer")
-        newer_history_id = self.return_for_correction(fixture, "Fix the newer candidate.", "newer")
+        newer_history_id = self.return_for_correction(
+            fixture,
+            "Fix the newer candidate.",
+            "newer",
+            consolidation_decision={"kind": "patch-forward", "reason": "Independent finding on newer candidate."},
+        )
         review_path = fixture.work / "attempts" / "work-a-1" / "review.md"
         review_path.write_text("Candidate: candidate-newer\nFinding: newer finding.\n", encoding="utf-8")
         candidate_c = self.submit_review(fixture, "candidate-c", "worker-c")
@@ -874,7 +879,10 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIn("candidate-newer", review_path.read_text(encoding="utf-8"))
         reloaded = fixture.store.validated_snapshot()
         receipts = {int(value.history_id): value for value in reloaded.transition_receipts}
-        self.assertEqual(b'{"reason":"Fix the newer candidate."}', bytes(receipts[newer_history_id].input_payload))
+        self.assertEqual(
+            b'{"consolidation_decision":{"kind":"patch-forward","reason":"Independent finding on newer candidate."},"reason":"Fix the newer candidate.","schema":"pinboard-return-for-correction/v2"}',
+            bytes(receipts[newer_history_id].input_payload),
+        )
         self.assertEqual("b" * 40, msgspec.json.decode(receipts[older_history_id].outcome_payload)["candidate"])
         self.assertEqual(newer_candidate, msgspec.json.decode(receipts[newer_history_id].outcome_payload)["candidate"])
 

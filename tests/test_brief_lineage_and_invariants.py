@@ -547,7 +547,13 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 fixture,
                 "return-for-correction",
                 fixture.brief.attempt_id,
-                {"reason": "Need human decision before finishing."},
+                {
+                    "reason": "Need human decision before finishing.",
+                    "consolidation_decision": {
+                        "kind": "patch-forward",
+                        "reason": "Test composition return after disposition switch.",
+                    },
+                },
             )["status"],
         )
         paused = _project_transition(
@@ -1015,7 +1021,13 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                         fixture,
                         "return-for-correction",
                         fixture.brief.attempt_id,
-                        {"reason": "Return to active without continued_submission."},
+                        {
+                            "reason": "Return to active without continued_submission.",
+                            "consolidation_decision": {
+                                "kind": "patch-forward",
+                                "reason": "Test return after disposition switch.",
+                            },
+                        },
                     )["status"],
                 )
                 attempt_dir = fixture.work / "attempts" / fixture.brief.attempt_id

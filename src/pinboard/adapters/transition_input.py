@@ -103,7 +103,17 @@ class PendingAmendment:
     payload: transition_models.RecordAmendmentInputPayload
 
 
-type ParsedTransitionInput = decision_models.TransitionCommand | PendingActivation | PendingAmendment
+@dataclass(frozen=True, slots=True)
+class PendingReturnForCorrection:
+    """A return-for-correction action and its decoded input, which the transition adapter gates with diff-shape facts."""
+
+    action: decision_models.ReturnForCorrectionAction
+    payload: transition_models.ReturnForCorrectionInputPayload
+
+
+type ParsedTransitionInput = (
+    decision_models.TransitionCommand | PendingActivation | PendingAmendment | PendingReturnForCorrection
+)
 
 
 def parse_close_input(
@@ -265,9 +275,11 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                 return payload
             return PendingAmendment(action, payload)
         case decision_models.ReturnForCorrectionAction():
-            if isinstance(payload := _decode(data, transition_models.ReasonInputPayload), TransitionInputFailure):
+            if isinstance(
+                payload := _decode(data, transition_models.ReturnForCorrectionInputPayload), TransitionInputFailure
+            ):
                 return payload
-            return decision_models.ReturnForCorrectionCommand(action, work_models.ReasonInput(payload.reason))
+            return PendingReturnForCorrection(action, payload)
         case decision_models.RejectProposalAction():
             if isinstance(
                 payload := _decode(data, transition_models.RejectProposalInputPayload), TransitionInputFailure

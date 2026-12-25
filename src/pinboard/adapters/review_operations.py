@@ -1860,6 +1860,47 @@ def _analyze_candidate_diff(
     )
 
 
+def analyze_diff_shape_context(
+    source_checkout: Path,
+    work_root: Path,
+    context: query_models.DiffShapeContextFacts,
+    *,
+    projected_return_increment: int,
+) -> DiffShapeSummary:
+    """Analyze a REVIEW or ACTIVE candidate snapshot window, degrading cleanly when snapshots are absent."""
+    correction_returns = context.correction_return_count + projected_return_increment
+    if context.candidate_snapshot is None:
+        return analyze_diff(b"", None, correction_returns, prior_submission_diffs=None, returned_diff=None).summary
+    candidate = candidate_evidence.read_candidate_evidence_from_context(work_root, context.candidate_snapshot, None)
+    if isinstance(candidate, DecisionFailure):
+        return analyze_diff(b"", None, correction_returns, prior_submission_diffs=None, returned_diff=None).summary
+    returned = None
+    if context.returned_candidate_snapshot is not None:
+        observed_returned = candidate_evidence.read_candidate_evidence_from_context(
+            work_root, context.returned_candidate_snapshot, None
+        )
+        returned = None if isinstance(observed_returned, DecisionFailure) else observed_returned
+    committed = candidate_snapshots.candidate_kind(candidate.snapshot) == "commit"
+    commit_paths = (
+        observe_commit_file_touches(
+            source_checkout,
+            candidate_snapshots.compared_from_revision(candidate.snapshot),
+            candidate.snapshot.candidate,
+        )
+        if committed
+        else None
+    )
+    return analyze_diff(
+        candidate.snapshot.diff,
+        commit_paths,
+        correction_returns,
+        prior_submission_diffs=None
+        if committed
+        else _prior_submission_diffs(work_root, context.prior_submission_snapshots, returned),
+        returned_diff=None if returned is None else returned.snapshot.diff,
+    ).summary
+
+
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
     source_checkout: Path,
     work_root: Path,

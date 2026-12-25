@@ -99,8 +99,17 @@ class ItemLifecycleSupport(CheckpointPackageSupport):
         self.assertIn(result["status"], ("committed", "committed-with-warning"), result)
         return result
 
-    def return_for_review(self, fixture: CheckpointFixture, reason: str) -> int:
-        history_id = self.transition(fixture, "return-for-correction:work-a-1", {"reason": reason})["history_id"]
+    def return_for_review(
+        self,
+        fixture: CheckpointFixture,
+        reason: str,
+        *,
+        consolidation_decision: JsonObject | None = None,
+    ) -> int:
+        payload: JsonObject = {"reason": reason}
+        if consolidation_decision is not None:
+            payload["consolidation_decision"] = consolidation_decision
+        history_id = self.transition(fixture, "return-for-correction:work-a-1", payload)["history_id"]
         assert isinstance(history_id, int)
         return history_id
 
@@ -930,7 +939,11 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual(recorded_readiness, self.json_object(ready_status["merge_readiness"]))
 
         # rebind-attempt warns in continuation and leaves item_status unreviewed.
-        self.return_for_review(fixture, "Rebind onto new branch.")
+        self.return_for_review(
+            fixture,
+            "Rebind onto new branch.",
+            consolidation_decision={"kind": "patch-forward", "reason": "Test rebind onto new branch."},
+        )
         rebound_brief = replace_struct(fixture.brief, artifact_revision=2, branch="feature/work-a-rebound")
         published = fixture.call_native_tool(
             mcp_server.BRIEF_PUBLISH_TOOL,

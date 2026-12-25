@@ -518,6 +518,28 @@ class ReasonInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ConsolidateSeam:
+    seam: str
+    target_owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class PatchForwardJustified:
+    reason: str
+
+
+type ReturnConsolidationDecision = ConsolidateSeam | PatchForwardJustified
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnForCorrectionInput:
+    reason: str
+    consolidation_decision: ReturnConsolidationDecision | None
+    consolidation_required: bool
+    diagnostic_summary: str
+
+
+@dataclass(frozen=True, slots=True)
 class BlockInput:
     unblocker: Unblocker
 

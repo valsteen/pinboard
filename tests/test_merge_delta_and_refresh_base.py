@@ -426,11 +426,17 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             base_files=(*((path, "original\n") for path in simple_paths), ("pkg/split.txt", split_base)),
         )
         for return_count, label in enumerate(("second candidate", "third candidate"), start=1):
+            payload: JsonObject = {"reason": f"Resolve finding {return_count}."}
+            if return_count == 2:
+                payload["consolidation_decision"] = {
+                    "kind": "patch-forward",
+                    "reason": f"Separate finding {return_count} for packet count test.",
+                }
             returned = _project_transition(
                 fixture,
                 "return-for-correction",
                 fixture.brief.attempt_id,
-                {"reason": f"Resolve finding {return_count}."},
+                payload,
             )
             self.assertEqual("committed", returned["status"], returned)
             history_id = _as_int(returned["history_id"])
@@ -516,7 +522,12 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         prior_job = self.review_result(fixture, {"kind": "initial", "candidate_revision": prior})
         prior_snapshot_path = fixture.work / _as_str(_as_dict(prior_job["candidate_recovery"])["selector"])
         prior_snapshot = candidate_snapshots.decode_candidate_snapshot(prior_snapshot_path.read_bytes())
-        history_id = self.return_for_correction(fixture, "Widen the repair.", "second")
+        history_id = self.return_for_correction(
+            fixture,
+            "Widen the repair.",
+            "second",
+            consolidation_decision={"kind": "patch-forward", "reason": "Testing binary delta patch shape."},
+        )
 
         review_bytes = f"Candidate: {fixture.candidate_revision}\nFinding: independently recorded.\n".encode()
         (fixture.work / "attempts" / fixture.brief.attempt_id / "review.md").write_bytes(review_bytes)
@@ -632,7 +643,12 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
                 context = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
                 assert context is not None
                 _seed_other_attempt_history(fixture, int(context.receipt.history_id), "submit-review")
-            self.return_for_correction(fixture, f"Finding {number}.", f"window-{number}")
+            self.return_for_correction(
+                fixture,
+                f"Finding {number}.",
+                f"window-{number}",
+                consolidation_decision={"kind": "patch-forward", "reason": f"Window round {number}."},
+            )
             candidate = self.submit_review(fixture, f"version {number}", f"worker-version-{number}")
 
         choice: JsonObject = {

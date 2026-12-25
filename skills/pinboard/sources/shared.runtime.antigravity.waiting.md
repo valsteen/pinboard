@@ -1,1 +1,1 @@
-After `invoke_subagent`, end the turn without polling or timers. Antigravity wakes the parent with the child's completion message. A prepared dispatch prompt is not a launched worker.
+After `invoke_subagent`, end the turn without polling or timers. Antigravity wakes the parent with the child's completion message.

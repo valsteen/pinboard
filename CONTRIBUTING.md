@@ -47,7 +47,7 @@ A `No Python files matched patterns` result from `pyrefly check` is a misconfigu
 
 The repository uses `unittest`. The metadata validator is the supported check for plugin and skill discovery consistency. `HOW_IT_WORKS.md` and its diagrams are generated from `docs/how_it_works/`; update their sources and rerun the renderer instead of editing the generated guide directly.
 
-To change an instruction rule, edit its Markdown owner in `skills/pinboard/sources/`. Update [the instruction source map](docs/pinboard-guidance-classification.json) when owner references, consumer relationships or implementing-test links change. Run `uv run --locked python scripts/generate-instructions.py`, then `uv run --locked python scripts/validate-metadata.py`. Review the owner diff and affected generated documents.
+To change an instruction rule, edit its Markdown owner in `skills/pinboard/sources/`. When several documents need the same rule, compose one shared owner into them instead of copying its text; `scripts/validate-metadata.py` rejects copies. Update [the instruction source map](docs/pinboard-guidance-classification.json) when owner references, consumer relationships or implementing-test links change. Run `uv run --locked python scripts/generate-instructions.py`, then `uv run --locked python scripts/validate-metadata.py`. Review the owner diff and affected generated documents.
 
 ### Use the locked ty in PyCharm
 

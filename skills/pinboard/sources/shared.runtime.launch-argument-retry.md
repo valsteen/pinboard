@@ -1,0 +1,1 @@
+If a launch used different arguments but changed neither source nor lifecycle, stop it and retry once from the unchanged returned recipe; otherwise, or if that retry fails, obtain a fresh valid recipe. Never add repair guidance or rebind Pinboard to an accidental checkout.

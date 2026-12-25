@@ -1,0 +1,1 @@
+WorkItemDefinition product intent outranks dated DesignNote advice when live code has evolved. Adapt or decline stale advice autonomously when one clear reversible path serves the unchanged product goal; pause for the human on a genuine product or cross-feature trade-off.

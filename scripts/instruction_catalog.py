@@ -2,8 +2,10 @@
 
 import ast
 import hashlib
+import itertools
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlsplit
@@ -14,10 +16,18 @@ from pinboard.domain import decision_models
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "src/pinboard/instructions"
+SOURCES = ROOT / "skills/pinboard/sources"
 RUNTIMES = ("codex", "claude-code", "antigravity")
 NATIVE_READ_BYTES = 46080
 ROLE_BUDGETS = {"coordinator": 17000, "worker": 36000, "reviewer": 18000}
+# Preparation and completion carry the largest action documents; other actions use the native-read limit.
+ACTION_BUDGETS = {"prepare": 20000, "complete": 20000}
 COORDINATOR_ENTRIES = ("pinboard", "pinboard-intake", "pinboard-deliver")
+# Shorter windows also match phrase fragments and field lists that separate rules legitimately share.
+DUPLICATE_PROSE_WORDS = 10
+TOOL_CONTRACT_PREFIX = "tool-contract."
+# These owners record what a tool returns or refuses; the tool delivers their text, not a document.
+RECORD_KINDS = ("tool-refuses", "tool-returns")
 
 
 type OwnerKind = Literal[
@@ -29,27 +39,13 @@ class Owner(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     source: str
     consumers: tuple[str, ...]
     kind: OwnerKind
-    clauses: tuple[str, ...]
     includes: tuple[str, ...]
     implementing_tests: tuple[str, ...]
 
 
-class Composition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    coordinator: tuple[str, ...]
-    worker: tuple[str, ...]
-    reviewer: tuple[str, ...]
-    brief_author_actions: tuple[str, ...]
-    integrator_actions: tuple[str, ...]
-    selection: str
-    pre_claim_route: str
-    role_owners: dict[str, tuple[str, ...]]
-    activity_owners: dict[str, tuple[str, ...]]
-
-
 class InstructionSources(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-guidance-classification/v2"]
+    schema: Literal["pinboard-guidance-classification/v3"]
     owners: dict[str, Owner]
-    composition: Composition
 
 
 class Document(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -73,68 +69,47 @@ def source() -> InstructionSources:
 
 
 def _document_budget(key: str) -> int:
-    for role, budget in ROLE_BUDGETS.items():
-        if key.startswith(f"{role}-"):
+    for prefix, budget in (ROLE_BUDGETS | ACTION_BUDGETS).items():
+        if key.startswith(f"{prefix}-"):
             return budget
-    if key.startswith(("brief-author-", "integrator-")):
-        return ROLE_BUDGETS["coordinator"]
     return NATIVE_READ_BYTES
 
 
-def compile_documents(table: InstructionSources) -> dict[str, tuple[bytes, tuple[str, ...]]]:
-    """One owner supplies every copy; generated copies carry no independent policy."""
-    texts = {key: (ROOT / owner.source).read_text() for key, owner in table.owners.items()}
-    selections = dict(table.composition.role_owners)
-    core = tuple(key for key in table.owners if key.startswith("core."))
+@cache
+def _document_consumers() -> dict[str, Callable[[str], bool]]:
+    """Every served document and the test a recorded consumer must pass to place its owner there."""
+    documents: dict[str, Callable[[str], bool]] = {
+        f"{role}-{runtime}": frozenset((role, f"{role}:{runtime}")).__contains__
+        for role in ROLE_BUDGETS
+        for runtime in RUNTIMES
+    }
     for runtime in RUNTIMES:
-        selections[f"coordinator-{runtime}"] = core
-    selections.update(table.composition.activity_owners)
-    for runtime in RUNTIMES:
-        selections[f"brief-author-small-{runtime}"] = tuple(
-            key
-            for key in table.composition.activity_owners[f"brief-author-{runtime}"]
-            if key != "procedure.brief"
-            and not key.endswith(".brief-sources")
-            and not any("source-plan" in consumer for consumer in table.owners[key].consumers)
-        )
-        # Prepare documents ignore consumer filters, so the small single-checkpoint route adds its own owners here.
-        selections[f"brief-author-small-single-{runtime}"] = (
-            *selections[f"brief-author-small-{runtime}"],
-            *(
-                key
-                for key, owner in table.owners.items()
-                if owner.kind == "action-attached"
-                and any(
-                    consumer.split(":")[0] == "prepare"
-                    and "size_class=small" in consumer.split(":")
-                    and _applies(consumer, "prepare", runtime, True, False)
-                    for consumer in owner.consumers
-                )
-            ),
-        )
-    # Action consumers are explicit in the reviewed table. Produce bounded files rather than a phase index.
-    for runtime in RUNTIMES:
-        for phase in tuple(kind.value for kind in decision_models.ActionKind):
-            if decision_models.action_semantics(decision_models.ActionKind(phase)).permitted_roles == (
-                decision_models.Role.WORKER,
-            ):
+        for kind in decision_models.ActionKind:
+            if decision_models.action_semantics(kind).permitted_roles == (decision_models.Role.WORKER,):
                 continue
             for small in (False, True):
                 for checkpoints in (False, True):
-                    keys = tuple(
-                        key
-                        for key, owner in table.owners.items()
-                        if owner.kind not in ("tool-refuses", "tool-returns", "host-core")
-                        and any(_applies(c, phase, runtime, small, checkpoints) for c in owner.consumers)
+                    size = "small" if small else "standard"
+                    declared = "checkpoints" if checkpoints else "single"
+                    documents[f"{kind.value}-{runtime}-{size}-{declared}"] = partial(
+                        _applies, kind=kind, runtime=runtime, small=small, checkpoints=checkpoints
                     )
-                    if phase == "prepare":
-                        route = ("small-single-" if not checkpoints else "small-") if small else ""
-                        keys = selections[f"brief-author-{route}{runtime}"]
-                    elif phase == "complete":
-                        keys = selections[f"integrator-{runtime}"]
-                    selections[
-                        f"{phase}-{runtime}-{'small' if small else 'standard'}-{'checkpoints' if checkpoints else 'single'}"
-                    ] = keys
+    return documents
+
+
+def compile_documents(table: InstructionSources) -> dict[str, tuple[bytes, tuple[str, ...]]]:
+    """One owner supplies every copy; recorded consumers and includes alone select what each document carries."""
+    texts = {key: (ROOT / owner.source).read_text() for key, owner in table.owners.items()}
+    selections = {
+        document: tuple(
+            key
+            for key, owner in table.owners.items()
+            if owner.kind not in RECORD_KINDS and any(accepts(consumer) for consumer in owner.consumers)
+        )
+        for document, accepts in _document_consumers().items()
+    }
+    # Tool results return this owner as its own document, so no action or role selects it.
+    selections["recovery-launch"] = ("recovery.launch",)
     result: dict[str, tuple[bytes, tuple[str, ...]]] = {}
     for key, owners in selections.items():
         owners = tuple(
@@ -148,29 +123,22 @@ def compile_documents(table: InstructionSources) -> dict[str, tuple[bytes, tuple
     return result
 
 
-def _applies(consumer: str, phase: str, runtime: str, small: bool, checkpoints: bool) -> bool:
-    parts = consumer.split(":")
-    if parts[0] not in (phase, "all-actions", "all-attributed-actions", "all-mutating-legal-actions") and not (
-        (phase == "inspect" and parts[0] == "native-diagnosis")
-        or (phase in ("review-candidate", "refresh-base") and parts[0] == "review-coordinator")
-    ):
+def _applies(consumer: str, kind: decision_models.ActionKind, runtime: str, small: bool, checkpoints: bool) -> bool:
+    """Match an action or action group whose every further part is a fact of this document."""
+    group, *conditions = consumer.split(":")
+    facts = {
+        runtime,
+        "size_class=small" if small else "size_class=standard|campaign",
+        "declares_checkpoints=true" if checkpoints else "declares_checkpoints=false",
+    }
+    if not facts.issuperset(conditions):
         return False
-    if parts[0] == "all-mutating-legal-actions":
-        try:
-            kind = decision_models.ActionKind(phase)
-        except ValueError:
-            return False
-        if decision_models.action_semantics(kind).lifecycle_effect != decision_models.LifecycleEffect.CHANGES_LIFECYCLE:
-            return False
-    if parts[-1] in RUNTIMES and parts[-1] != runtime:
-        return False
-    if "declares_checkpoints=true" in parts and not checkpoints:
-        return False
-    if "declares_checkpoints=false" in parts and checkpoints:
-        return False
-    if "size_class=small" in parts and not small:
-        return False
-    return not ("size_class=standard|campaign" in parts and small)
+    if group == "all-mutating-legal-actions":
+        effect = decision_models.action_semantics(kind).lifecycle_effect
+        return effect == decision_models.LifecycleEffect.CHANGES_LIFECYCLE
+    if group == "review-coordinator":
+        return kind in (decision_models.ActionKind.REVIEW_CANDIDATE, decision_models.ActionKind.REFRESH_BASE)
+    return group in (kind.value, "all-actions")
 
 
 def expected_files() -> dict[Path, bytes]:
@@ -220,10 +188,28 @@ def _hook_instruction_bytes(runtime: str) -> int:
     return count
 
 
+def _validate_delivery(table: InstructionSources) -> None:
+    """Reject a rule that has no owner entry, or is recorded for a reader that no generated document delivers to."""
+    recorded = {ROOT / owner.source for owner in table.owners.values()}
+    for path in sorted(SOURCES.glob("*.md")):
+        if path not in recorded:
+            raise ValueError(f"Instruction source has no owner: {path.name}")
+    accepts = tuple(_document_consumers().values())
+    delivered = {owner for _body, owners in compile_documents(table).values() for owner in owners}
+    for key, owner in table.owners.items():
+        if owner.kind in RECORD_KINDS:
+            continue
+        for consumer in owner.consumers:
+            if not any(accept(consumer) for accept in accepts):
+                raise ValueError(f"Recorded consumer selects no instruction document: {key}: {consumer}")
+        if key not in delivered:
+            raise ValueError(f"Instruction owner reaches no document: {key}")
+
+
 def _validate_test_links(table: InstructionSources) -> None:
     selectors: set[str] = set()
     for key, owner in table.owners.items():
-        if owner.kind in ("tool-refuses", "tool-returns") and not owner.implementing_tests:
+        if owner.kind in RECORD_KINDS and not owner.implementing_tests:
             raise ValueError(f"Mechanized owner has no implementing-test link: {key}")
         selectors.update(owner.implementing_tests)
     files: dict[str, set[str]] = {}
@@ -252,9 +238,52 @@ def _validate_document_links(path: Path, body: bytes) -> None:
             raise ValueError(f"Generated instruction document has an unresolved link: {path}: {selected}")
 
 
+def _repeated_runs(words: tuple[str, ...], windows: frozenset[tuple[str, ...]]) -> tuple[str, ...]:
+    """Join overlapping matches so each copied passage is reported once at its full length."""
+    runs: list[str] = []
+    start = end = 0
+    for index in range(len(words) - DUPLICATE_PROSE_WORDS + 1):
+        if words[index : index + DUPLICATE_PROSE_WORDS] not in windows:
+            continue
+        if index >= end:
+            if end:
+                runs.append(" ".join(words[start:end]))
+            start = index
+        end = index + DUPLICATE_PROSE_WORDS
+    if end:
+        runs.append(" ".join(words[start:end]))
+    return tuple(runs)
+
+
+def check_duplicate_prose(texts: Mapping[str, str]) -> None:
+    """Reject prose repeated between source files, ignoring case, punctuation and line breaks."""
+    words = {name: tuple(re.findall(r"\w+", text.lower())) for name, text in sorted(texts.items())}
+    windows = {
+        name: frozenset(
+            sequence[index : index + DUPLICATE_PROSE_WORDS]
+            for index in range(len(sequence) - DUPLICATE_PROSE_WORDS + 1)
+        )
+        for name, sequence in words.items()
+    }
+    copies: list[str] = []
+    for first, second in itertools.combinations(words, 2):
+        # Each tool description must equal the text registered with its own MCP tool, so two of them cannot share an owner.
+        if first.startswith(TOOL_CONTRACT_PREFIX) and second.startswith(TOOL_CONTRACT_PREFIX):
+            continue
+        if common := windows[first] & windows[second]:
+            copies.extend(f'{first} and {second} repeat "{run}"' for run in _repeated_runs(words[first], common))
+    if copies:
+        raise ValueError("Instruction prose is copied between source owners; give it one owner:\n" + "\n".join(copies))
+
+
+def validate_single_owner_prose() -> None:
+    check_duplicate_prose({path.name: path.read_text() for path in SOURCES.glob("*.md")})
+
+
 def validate_generated() -> None:
     table = source()
     _validate_test_links(table)
+    _validate_delivery(table)
     for relative in ("server.py", "cancellation_operations.py", "consolidation_operations.py"):
         for node in ast.walk(ast.parse((ROOT / "src/pinboard/mcp" / relative).read_text())):
             if isinstance(node, ast.Call):

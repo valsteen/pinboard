@@ -1,0 +1,1 @@
+Escalate one Codex command through the current execution tool's `sandbox_permissions: "require_escalated"`, with a justification naming its reason, authorized action and target. Request only that exact invocation; do not add a persistent approval rule.

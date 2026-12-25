@@ -587,6 +587,7 @@ def main() -> None:
     sys.dont_write_bytecode = True
     from instruction_catalog import (  # noqa: PLC0415 - read-only validation disables bytecode writes before loading its compiler
         validate_generated,
+        validate_single_owner_prose,
         validate_startup_composition,
     )
 
@@ -608,6 +609,7 @@ def main() -> None:
     for path in skill_paths:
         validate_skill(path)
     validate_capped_skill_sizes()
+    validate_single_owner_prose()
     validate_generated()
     validate_startup_composition()
     validate_markdown_links((*sorted(ROOT.glob("*.md")), *sorted((ROOT / "skills").rglob("*.md"))))

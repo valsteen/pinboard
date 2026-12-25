@@ -1,12 +1,11 @@
 {
-  "schema": "pinboard-guidance-classification/v2",
+  "schema": "pinboard-guidance-classification/v3",
   "owners": {
     "core.route": {
       "consumers": [
         "coordinator"
       ],
       "kind": "host-core",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/core.route.md",
       "implementing_tests": []
@@ -16,7 +15,6 @@
         "coordinator"
       ],
       "kind": "host-core",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/core.authority.md",
       "implementing_tests": []
@@ -26,7 +24,6 @@
         "coordinator"
       ],
       "kind": "host-core",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/core.human.md",
       "implementing_tests": []
@@ -36,184 +33,32 @@
         "coordinator"
       ],
       "kind": "host-core",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/core.scope.md",
       "implementing_tests": []
     },
-    "core.questions": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.questions.md",
-      "implementing_tests": []
-    },
-    "core.discussion": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.discussion.md",
-      "implementing_tests": []
-    },
-    "core.status": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.status.md",
-      "implementing_tests": [
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_branch_leaf_maps_live_kept_reused_and_rebound_branches",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_item_leaf_reports_closure_by_completion_and_direct_close",
-        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_protected_commit_candidate_is_found_by_every_integration_style",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_returned_verdict_survives_pause_block_resume_and_rebind_until_resubmission"
-      ]
-    },
-    "core.product": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.product.md",
-      "implementing_tests": []
-    },
-    "core.decisions": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.decisions.md",
-      "implementing_tests": []
-    },
-    "core.concerns": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.concerns.md",
-      "implementing_tests": []
-    },
-    "core.report": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.report.md",
-      "implementing_tests": []
-    },
-    "core.links": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.links.md",
-      "implementing_tests": []
-    },
-    "core.safe": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.safe.md",
-      "implementing_tests": []
-    },
-    "core.continuation": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.continuation.md",
-      "implementing_tests": []
-    },
-    "core.target-sync": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.target-sync.md",
-      "implementing_tests": []
-    },
-    "core.ending": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.ending.md",
-      "implementing_tests": [
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_committed_transitions_return_current_subject_status",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_status_read_failure_after_transition_preserves_commit_and_names_recovery",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_branch_leaf_maps_live_kept_reused_and_rebound_branches",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_item_leaf_reports_closure_by_completion_and_direct_close",
-        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_protected_commit_candidate_is_found_by_every_integration_style",
-        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_returned_verdict_survives_pause_block_resume_and_rebind_until_resubmission"
-      ]
-    },
-    "core.cancellation": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.cancellation.md",
-      "implementing_tests": []
-    },
-    "core.native": {
-      "consumers": [
-        "coordinator"
-      ],
-      "kind": "host-core",
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/core.native.md",
-      "implementing_tests": []
-    },
     "procedure.intake": {
       "consumers": [
-        "create-proposal:explicit-save-or-immediate-start-request; supplied-route-facts",
-        "merge-proposal:recorded-proposal-route-facts"
+        "create-proposal",
+        "merge-proposal"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.intake.md",
       "implementing_tests": []
     },
     "procedure.prepare": {
       "consumers": [
-        "prepare:ready-classified-current-definition-before-claim:account-for-saved-design-note",
-        "activate:classified-current-definition",
-        "rebind-attempt:classified-current-definition",
-        "resume:classified-current-definition"
+        "prepare",
+        "activate",
+        "rebind-attempt",
+        "resume"
       ],
       "kind": "action-attached",
-      "clauses": [],
-      "includes": [],
+      "includes": [
+        "shared.falsified-mechanisms",
+        "shared.design-note-precedence"
+      ],
       "source": "skills/pinboard/sources/procedure.prepare.md",
       "implementing_tests": []
     },
@@ -224,61 +69,62 @@
         "continue:size_class=small:declares_checkpoints=false"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.small-inline.md",
       "implementing_tests": []
     },
     "procedure.brief": {
       "consumers": [
-        "activate:size_class=standard|campaign:brief-records-advisory-pickup",
-        "rebind-attempt:size_class=standard|campaign:brief-records-advisory-pickup"
+        "prepare:size_class=standard|campaign",
+        "activate:size_class=standard|campaign",
+        "rebind-attempt:size_class=standard|campaign"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [
-        "core.target-sync"
+        "core.target-sync",
+        "shared.platform-ceilings",
+        "shared.technical-limits",
+        "shared.claim-basis"
       ],
       "source": "skills/pinboard/sources/procedure.brief.md",
       "implementing_tests": []
     },
     "procedure.dispatch": {
       "consumers": [
-        "dispatch:current-classified-active-attempt"
+        "dispatch"
       ],
       "kind": "action-attached",
-      "clauses": [],
-      "includes": [],
+      "includes": [
+        "shared.consolidation-pause"
+      ],
       "source": "skills/pinboard/sources/procedure.dispatch.md",
       "implementing_tests": []
     },
     "procedure.review-coordinator": {
       "consumers": [
-        "submit-review:worker",
         "accept-checkpoint:declares_checkpoints=true",
         "accept-review-and-continue:declares_checkpoints=true",
-        "return-for-correction:current-protected-candidate",
-        "complete:review-and-accounting",
-        "review-coordinator:current-protected-candidate",
-        "brief-review:optional-advisory-note-context"
+        "return-for-correction",
+        "review-coordinator"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [
-        "core.target-sync"
+        "core.target-sync",
+        "shared.base-refresh",
+        "shared.amendment-boundary",
+        "shared.amendment-findings",
+        "shared.consolidation-pause",
+        "shared.checkpoint-advancement",
+        "shared.completion-accounting"
       ],
       "source": "skills/pinboard/sources/procedure.review-coordinator.md",
       "implementing_tests": []
     },
     "procedure.reviewer": {
       "consumers": [
-        "reviewer:brief:account-for-advisory-note",
-        "reviewer:candidate:check-adopted-guidance",
-        "reviewer:correction",
-        "reviewer:landing-difference"
+        "reviewer"
       ],
       "kind": "launched-role",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.reviewer.md",
       "implementing_tests": []
@@ -291,68 +137,233 @@
         "accept-review-and-continue:declares_checkpoints=true"
       ],
       "kind": "action-attached",
-      "clauses": [],
-      "includes": [],
+      "includes": [
+        "shared.atomic-landing"
+      ],
       "source": "skills/pinboard/sources/procedure.campaign.md",
       "implementing_tests": []
     },
     "procedure.revision": {
       "consumers": [
-        "revise-item:nonterminal",
-        "rebind-attempt:active|paused",
-        "return-for-correction:review",
-        "resume:paused"
+        "revise-item",
+        "rebind-attempt",
+        "return-for-correction",
+        "resume"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [
-        "core.target-sync"
+        "core.target-sync",
+        "shared.amendment-boundary"
       ],
       "source": "skills/pinboard/sources/procedure.revision.md",
       "implementing_tests": []
     },
     "procedure.amendment": {
       "consumers": [
-        "record-amendment:active|review"
+        "record-amendment"
       ],
       "kind": "action-attached",
-      "clauses": [],
-      "includes": [],
+      "includes": [
+        "shared.amendment-boundary",
+        "shared.amendment-findings"
+      ],
       "source": "skills/pinboard/sources/procedure.amendment.md",
       "implementing_tests": []
     },
     "procedure.integrate": {
       "consumers": [
-        "complete:external_effects=none|publish|merge|external-service",
-        "close:unstarted-or-superseded"
+        "complete",
+        "close"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [
-        "core.target-sync"
+        "core.target-sync",
+        "shared.base-refresh",
+        "shared.atomic-landing"
       ],
       "source": "skills/pinboard/sources/procedure.integrate.md",
       "implementing_tests": []
     },
     "procedure.parallel": {
       "consumers": [
-        "preview-parallel:explicit-batch-request"
+        "preview-parallel"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.parallel.md",
       "implementing_tests": []
     },
     "procedure.consolidate": {
       "consumers": [
-        "consolidate:explicit-selected-campaign-map"
+        "consolidate"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.consolidate.md",
       "implementing_tests": []
+    },
+    "shared.amendment-boundary": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.amendment-boundary.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_amendment_boundary_follows_revision_into_child_continuation"
+      ]
+    },
+    "shared.amendment-findings": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.amendment-findings.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.atomic-landing": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.atomic-landing.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.base-refresh": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.base-refresh.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.consolidation-pause": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.consolidation-pause.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.checkpoint-advancement": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.checkpoint-advancement.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.completion-accounting": {
+      "consumers": [
+        "complete"
+      ],
+      "kind": "action-attached",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.completion-accounting.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "role.worker": {
+      "kind": "launched-role",
+      "consumers": [
+        "worker"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/role.worker.md",
+      "implementing_tests": []
+    },
+    "shared.decision-roles": {
+      "consumers": [
+        "coordinator",
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.decision-roles.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.falsified-mechanisms": {
+      "consumers": [
+        "coordinator",
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.falsified-mechanisms.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.platform-ceilings": {
+      "consumers": [
+        "coordinator",
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.platform-ceilings.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.technical-limits": {
+      "consumers": [
+        "coordinator",
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.technical-limits.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.write-fences": {
+      "consumers": [
+        "coordinator",
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.write-fences.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.design-note-precedence": {
+      "consumers": [
+        "coordinator",
+        "worker"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.design-note-precedence.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.claim-basis": {
+      "consumers": [
+        "worker",
+        "reviewer"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.claim-basis.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
     },
     "shared.protocol": {
       "kind": "delete-or-fold",
@@ -360,7 +371,6 @@
         "worker",
         "reviewer"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.protocol.md",
       "implementing_tests": []
@@ -370,98 +380,8 @@
       "consumers": [
         "worker"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.protocol.worker-lease.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.codex": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "shared-native-protocol-source"
-      ],
-      "clauses": [
-        "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.verified-record-inputs",
-        "shared.runtime.codex.parent-identity",
-        "shared.runtime.codex.child-identity",
-        "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.workers-and-reviewers",
-        "shared.native-read",
-        "shared.runtime.codex.worker-continuation",
-        "shared.runtime.codex.permission-declarations",
-        "shared.runtime.codex.waiting",
-        "shared.runtime.codex.optional-messaging"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.codex.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.claude-code": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "shared-native-protocol-source"
-      ],
-      "clauses": [
-        "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.verified-record-inputs",
-        "shared.runtime.claude-code.parent-identity",
-        "shared.runtime.claude-code.child-identity",
-        "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.workers-and-reviewers",
-        "shared.native-read",
-        "shared.runtime.claude-code.worker-continuation",
-        "shared.runtime.claude-code.permission-declarations",
-        "shared.runtime.claude-code.waiting",
-        "shared.runtime.claude-code.optional-messaging"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.claude-code.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.antigravity": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "shared-native-protocol-source"
-      ],
-      "clauses": [
-        "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.verified-record-inputs",
-        "shared.runtime.antigravity.parent-identity",
-        "shared.runtime.antigravity.child-identity",
-        "shared.runtime.antigravity.checkout-isolation",
-        "shared.runtime.antigravity.child-checkout-and-shell",
-        "shared.runtime.antigravity.workers-and-reviewers",
-        "shared.runtime.antigravity.brief-sources",
-        "shared.native-read",
-        "shared.runtime.antigravity.worker-continuation",
-        "shared.runtime.antigravity.permission-declarations",
-        "shared.runtime.antigravity.waiting",
-        "shared.runtime.antigravity.child-waiting",
-        "shared.runtime.antigravity.optional-messaging"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.md",
-      "implementing_tests": []
-    },
-    "role.worker": {
-      "kind": "launched-role",
-      "consumers": [
-        "worker:read-brief-accounted-design-note-if-present"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/role.worker.md",
-      "implementing_tests": []
-    },
-    "role.worker.engineering-health": {
-      "kind": "launched-role",
-      "consumers": [
-        "worker:explicit-brief-selection-only"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/role.worker.engineering-health.md",
       "implementing_tests": []
     },
     "recovery.state": {
@@ -473,7 +393,6 @@
         "pinboard_preparation_authority:conflict-or-stale",
         "stateful-tools:SCHEMA_UNSUPPORTED"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/recovery.state.md",
       "implementing_tests": [
@@ -504,7 +423,6 @@
         "pinboard_review_job:launch_recovery",
         "pinboard_attempt_inspect:launch_recovery"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/recovery.launch.md",
       "implementing_tests": [
@@ -516,532 +434,101 @@
     "diagnosis.capture": {
       "kind": "delete-or-fold",
       "consumers": [
-        "core:consequential-anomaly-trigger",
-        "native-diagnosis:selected-invocation",
-        "all-failing-tools:effect-and-retry-follow-up"
+        "inspect"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/diagnosis.capture.md",
       "implementing_tests": []
     },
-    "native.detail.antigravity.runtime-adapter": {
+    "native.detail.mcp-entry": {
+      "consumers": [
+        "inspect"
+      ],
       "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.runtime-adapter.md",
-      "implementing_tests": []
+      "source": "skills/pinboard/sources/native.detail.mcp-entry.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
     },
-    "native.detail.antigravity.connection-and-setup": {
+    "native.detail.ordinary-chat-questions": {
+      "consumers": [
+        "all-actions:codex",
+        "worker:codex",
+        "all-actions:antigravity",
+        "worker:antigravity"
+      ],
       "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.connection-and-setup.md",
+      "source": "skills/pinboard/sources/native.detail.ordinary-chat-questions.md",
       "implementing_tests": []
     },
     "native.detail.antigravity.plugin-and-mcp-configuration": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:connection:antigravity"
+        "inspect:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.detail.antigravity.plugin-and-mcp-configuration.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.lazy-mcp-schemas": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:lazy-schema:antigravity",
-        "worker:antigravity",
-        "reviewer:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.lazy-mcp-schemas.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.hooks": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.hooks.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.hook-registrations": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:connection:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.hook-registrations.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.operations": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.operations.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.close-confirmation": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.close-confirmation.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.close-hook-prompt": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "close:confirmation:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.close-hook-prompt.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.human-questions": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.human-questions.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.question-tool-and-headless-mode": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:human-question:antigravity",
-        "worker:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.question-tool-and-headless-mode.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.setup-permission-retry": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.setup-permission-retry.md",
-      "implementing_tests": []
-    },
-    "native.detail.antigravity.setup-permission-prompt": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:setup-permission-failure:antigravity",
-        "worker:setup-permission-failure:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.antigravity.setup-permission-prompt.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.runtime-adapter": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.runtime-adapter.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.connection": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.connection.md",
       "implementing_tests": []
     },
     "native.detail.claude-code.mcp-configuration-and-reconnect": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:connection:claude-code"
+        "inspect:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.detail.claude-code.mcp-configuration-and-reconnect.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.operations": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.operations.md",
       "implementing_tests": []
     },
     "native.detail.claude-code.optional-messaging": {
       "kind": "delete-or-fold",
       "consumers": [
-        "create-proposal:explicit-notification:claude-code"
+        "create-proposal:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.detail.claude-code.optional-messaging.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.close-confirmation": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.close-confirmation.md",
       "implementing_tests": []
     },
     "native.detail.claude-code.close-interaction-metadata": {
       "kind": "delete-or-fold",
       "consumers": [
-        "close:confirmation:claude-code"
+        "close:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.detail.claude-code.close-interaction-metadata.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.hooks": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.hooks.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.hook-registrations": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:connection:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.hook-registrations.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.hook-attribution": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:connection:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.hook-attribution.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.hook-event-validation": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:connection:claude-code",
-        "worker:claude-code",
-        "reviewer:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.hook-event-validation.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.confined-evidence-write-recovery": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.confined-evidence-write-recovery.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.worktree-write-guard": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:confined-evidence-write-failure:claude-code",
-        "worker:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.worktree-write-guard.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.shared-evidence-destination": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:confined-evidence-write-failure:claude-code",
-        "worker:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.shared-evidence-destination.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.confined-recovery-boundary": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:confined-evidence-write-failure:claude-code",
-        "worker:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.confined-recovery-boundary.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.confined-recovery-steps": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:confined-evidence-write-failure:claude-code",
-        "worker:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.confined-recovery-steps.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.human-questions": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.human-questions.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.question-tool-availability": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:human-question:claude-code",
-        "worker:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.question-tool-availability.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.setup-permission-retry": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.setup-permission-retry.md",
-      "implementing_tests": []
-    },
-    "native.detail.claude-code.setup-permission-prompt": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:setup-permission-failure:claude-code",
-        "worker:setup-permission-failure:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.claude-code.setup-permission-prompt.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.runtime-adapter": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.runtime-adapter.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.connection": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.connection.md",
       "implementing_tests": []
     },
     "native.detail.codex.mcp-configuration": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:connection:codex"
+        "inspect:codex"
       ],
-      "clauses": [],
-      "includes": [],
+      "includes": [
+        "shared.checkpoint-advancement"
+      ],
       "source": "skills/pinboard/sources/native.detail.codex.mcp-configuration.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.operations": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.operations.md",
       "implementing_tests": []
     },
     "native.detail.codex.invalid-or-lost-native-launch": {
       "kind": "delete-or-fold",
       "consumers": [
-        "dispatch:lost-or-invalid-native-launch:codex",
-        "review-coordinator:lost-or-invalid-native-launch:codex"
+        "dispatch:codex",
+        "review-coordinator:codex"
       ],
-      "clauses": [],
       "includes": [
         "recovery.launch"
       ],
       "source": "skills/pinboard/sources/native.detail.codex.invalid-or-lost-native-launch.md",
       "implementing_tests": []
     },
-    "native.detail.codex.close-confirmation": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.close-confirmation.md",
-      "implementing_tests": []
-    },
     "native.detail.codex.close-approval-settings": {
       "kind": "delete-or-fold",
       "consumers": [
-        "close:confirmation:codex"
+        "close:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.detail.codex.close-approval-settings.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.lost-tool-results": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.lost-tool-results.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.lost-read-recovery": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:lost-read-result:codex",
-        "worker:codex",
-        "reviewer:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.lost-read-recovery.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.human-questions": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.human-questions.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.question-tool-selection": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:human-question:codex",
-        "worker:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.question-tool-selection.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.setup-permission-retry": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.setup-permission-retry.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.setup-escalation-request": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:setup-permission-failure:codex",
-        "worker:setup-permission-failure:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.setup-escalation-request.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.protected-project-writes": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.protected-project-writes.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.default-initialization": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:initialize:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.default-initialization.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.work-root-permission-profile": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "inspect:permission-profile:codex",
-        "prepare:permissions:codex",
-        "integrator:permissions:codex",
-        "worker:codex",
-        "reviewer:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.work-root-permission-profile.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.git-command-approval": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:git-effect:codex",
-        "integrator:git-effect:codex",
-        "worker:git-preparation:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.git-command-approval.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.git-escalation-request": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:git-effect:codex",
-        "integrator:git-effect:codex",
-        "worker:git-preparation:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.git-escalation-request.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.git-effect-verification": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:git-effect:codex",
-        "integrator:git-effect:codex",
-        "worker:git-preparation:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.git-effect-verification.md",
-      "implementing_tests": []
-    },
-    "native.detail.codex.sqlite-readonly-recovery": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "all-actions:SQLITE_READONLY:codex",
-        "worker:codex",
-        "reviewer:codex"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/native.detail.codex.sqlite-readonly-recovery.md",
       "implementing_tests": []
     },
     "tool-contract.QUERY_TOOL": {
@@ -1049,7 +536,6 @@
       "consumers": [
         "QUERY_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.QUERY_TOOL.md",
       "implementing_tests": [
@@ -1062,7 +548,6 @@
       "consumers": [
         "ORDER_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ORDER_TOOL.md",
       "implementing_tests": [
@@ -1074,7 +559,6 @@
       "consumers": [
         "PARALLEL_PREVIEW_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.PARALLEL_PREVIEW_TOOL.md",
       "implementing_tests": [
@@ -1086,7 +570,6 @@
       "consumers": [
         "BRIEF_CONTRACT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_CONTRACT_TOOL.md",
       "implementing_tests": [
@@ -1098,7 +581,6 @@
       "consumers": [
         "OBLIGATION_COVERAGE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.OBLIGATION_COVERAGE_TOOL.md",
       "implementing_tests": [
@@ -1110,7 +592,6 @@
       "consumers": [
         "BRIEF_SOURCES_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_SOURCES_TOOL.md",
       "implementing_tests": [
@@ -1123,7 +604,6 @@
       "consumers": [
         "EVIDENCE_READ_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.EVIDENCE_READ_TOOL.md",
       "implementing_tests": [
@@ -1136,7 +616,6 @@
       "consumers": [
         "FIXTURE_REVIEW_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.FIXTURE_REVIEW_TOOL.md",
       "implementing_tests": [
@@ -1149,7 +628,6 @@
       "consumers": [
         "BRIEF_SOURCE_PLAN_OUTPUT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_SOURCE_PLAN_OUTPUT_TOOL.md",
       "implementing_tests": [
@@ -1162,7 +640,6 @@
       "consumers": [
         "ITEM_DEFINITION_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ITEM_DEFINITION_TOOL.md",
       "implementing_tests": [
@@ -1174,7 +651,6 @@
       "consumers": [
         "DESIGN_NOTE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.DESIGN_NOTE_TOOL.md",
       "implementing_tests": [
@@ -1187,7 +663,6 @@
       "consumers": [
         "BRIEF_REVIEW_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_REVIEW_TOOL.md",
       "implementing_tests": [
@@ -1200,7 +675,6 @@
       "consumers": [
         "ITEM_STATUS_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ITEM_STATUS_TOOL.md",
       "implementing_tests": [
@@ -1213,7 +687,6 @@
       "consumers": [
         "PR_REVIEW_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.PR_REVIEW_TOOL.md",
       "implementing_tests": [
@@ -1226,7 +699,6 @@
       "consumers": [
         "PROPOSAL_CREATE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.PROPOSAL_CREATE_TOOL.md",
       "implementing_tests": [
@@ -1238,7 +710,6 @@
       "consumers": [
         "BRIEF_PUBLISH_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_PUBLISH_TOOL.md",
       "implementing_tests": [
@@ -1250,7 +721,6 @@
       "consumers": [
         "BRIEF_PUBLISH_FILE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_PUBLISH_FILE_TOOL.md",
       "implementing_tests": [
@@ -1264,7 +734,6 @@
       "consumers": [
         "BRIEF_DRAFT_EXPORT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_DRAFT_EXPORT_TOOL.md",
       "implementing_tests": [
@@ -1277,7 +746,6 @@
       "consumers": [
         "OVERVIEW_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.OVERVIEW_TOOL.md",
       "implementing_tests": [
@@ -1290,7 +758,6 @@
       "consumers": [
         "ACTIONS_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ACTIONS_TOOL.md",
       "implementing_tests": [
@@ -1303,7 +770,6 @@
       "consumers": [
         "ATTEMPT_INSPECT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ATTEMPT_INSPECT_TOOL.md",
       "implementing_tests": [
@@ -1316,7 +782,6 @@
       "consumers": [
         "RETURN_CONTEXT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.RETURN_CONTEXT_TOOL.md",
       "implementing_tests": [
@@ -1328,7 +793,6 @@
       "consumers": [
         "CORRECTION_CONTEXT_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.CORRECTION_CONTEXT_TOOL.md",
       "implementing_tests": [
@@ -1340,7 +804,6 @@
       "consumers": [
         "BRIEF_LOOKUP_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.BRIEF_LOOKUP_TOOL.md",
       "implementing_tests": [
@@ -1352,7 +815,6 @@
       "consumers": [
         "ARTIFACT_VERIFY_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ARTIFACT_VERIFY_TOOL.md",
       "implementing_tests": [
@@ -1365,7 +827,6 @@
       "consumers": [
         "PREPARATION_AUTHORITY_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.PREPARATION_AUTHORITY_TOOL.md",
       "implementing_tests": [
@@ -1378,7 +839,6 @@
       "consumers": [
         "ATTEMPT_AUTHORITY_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.ATTEMPT_AUTHORITY_TOOL.md",
       "implementing_tests": [
@@ -1390,7 +850,6 @@
       "consumers": [
         "TRANSITION_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.TRANSITION_TOOL.md",
       "implementing_tests": [
@@ -1404,7 +863,6 @@
       "consumers": [
         "CLOSE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.CLOSE_TOOL.md",
       "implementing_tests": [
@@ -1416,7 +874,6 @@
       "consumers": [
         "DISPATCH_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.DISPATCH_TOOL.md",
       "implementing_tests": [
@@ -1429,7 +886,6 @@
       "consumers": [
         "CANDIDATE_OBSERVE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.CANDIDATE_OBSERVE_TOOL.md",
       "implementing_tests": [
@@ -1442,7 +898,6 @@
       "consumers": [
         "CANDIDATE_RESTORE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.CANDIDATE_RESTORE_TOOL.md",
       "implementing_tests": [
@@ -1454,7 +909,6 @@
       "consumers": [
         "REVIEW_JOB_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.REVIEW_JOB_TOOL.md",
       "implementing_tests": [
@@ -1469,7 +923,6 @@
       "consumers": [
         "INITIATIVE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.INITIATIVE_TOOL.md",
       "implementing_tests": [
@@ -1481,7 +934,6 @@
       "consumers": [
         "tool_names.CANCEL_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.tool_names.CANCEL_TOOL.md",
       "implementing_tests": [
@@ -1494,7 +946,6 @@
       "consumers": [
         "tool_names.CONSOLIDATE_TOOL"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.tool_names.CONSOLIDATE_TOOL.md",
       "implementing_tests": [
@@ -1502,49 +953,373 @@
         "tests/test_consolidation.py::ConsolidationTest.test_selected_freshness_wrong_board_and_malformed_confirmation_reject_unchanged"
       ]
     },
-    "shared.runtime.codex.run-pinboard": {
+    "shared.runtime.antigravity.checkout-isolation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:cli-operation:codex",
-        "brief-author:cli-contracts:codex",
+        "prepare:antigravity",
+        "complete:antigravity"
+      ],
+      "includes": [
+        "shared.runtime.antigravity.child-checkout-and-shell"
+      ],
+      "source": "skills/pinboard/sources/shared.runtime.antigravity.checkout-isolation.md",
+      "implementing_tests": []
+    },
+    "shared.native-read": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "worker",
+        "reviewer"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.native-read.md",
+      "implementing_tests": []
+    },
+    "native.detail.antigravity.lazy-mcp-schemas": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:antigravity",
+        "worker:antigravity",
+        "reviewer:antigravity"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.antigravity.lazy-mcp-schemas.md",
+      "implementing_tests": []
+    },
+    "native.detail.antigravity.hook-registrations": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:antigravity"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.antigravity.hook-registrations.md",
+      "implementing_tests": []
+    },
+    "native.detail.antigravity.close-hook-prompt": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "close:antigravity"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.antigravity.close-hook-prompt.md",
+      "implementing_tests": []
+    },
+    "native.detail.antigravity.question-tool-and-headless-mode": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:antigravity",
+        "worker:antigravity"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.antigravity.question-tool-and-headless-mode.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.hook-registrations": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:claude-code",
+        "worker:claude-code",
+        "reviewer:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.hook-registrations.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.hook-attribution": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:claude-code",
+        "worker:claude-code",
+        "reviewer:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.hook-attribution.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.hook-event-validation": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:claude-code",
+        "worker:claude-code",
+        "reviewer:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.hook-event-validation.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.worktree-write-guard": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.worktree-write-guard.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.shared-evidence-destination": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.shared-evidence-destination.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.confined-recovery-boundary": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.confined-recovery-boundary.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.confined-recovery-steps": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.confined-recovery-steps.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.question-tool-availability": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.question-tool-availability.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.lost-read-recovery": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:codex",
         "worker:codex",
         "reviewer:codex"
       ],
-      "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.codex.run-pinboard.md",
+      "source": "skills/pinboard/sources/native.detail.codex.lost-read-recovery.md",
       "implementing_tests": []
     },
-    "shared.runtime.codex.verified-record-inputs": {
+    "native.detail.codex.question-tool-selection": {
       "kind": "delete-or-fold",
       "consumers": [
-        "brief-author:oversized-record:codex",
-        "review-coordinator:oversized-record:codex"
+        "all-actions:codex",
+        "worker:codex"
       ],
-      "clauses": [],
       "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.codex.verified-record-inputs.md",
+      "source": "skills/pinboard/sources/native.detail.codex.question-tool-selection.md",
       "implementing_tests": []
     },
-    "shared.runtime.codex.task-and-host-identity": {
+    "native.detail.codex.default-initialization": {
       "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [
-        "shared.runtime.codex.parent-identity",
-        "shared.runtime.codex.child-identity"
+      "consumers": [
+        "inspect:codex"
       ],
       "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.codex.task-and-host-identity.md",
+      "source": "skills/pinboard/sources/native.detail.codex.default-initialization.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.work-root-permission-profile": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:codex",
+        "prepare:codex",
+        "complete:codex",
+        "worker:codex",
+        "reviewer:codex"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.codex.work-root-permission-profile.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.git-command-approval": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:codex",
+        "complete:codex",
+        "worker:codex"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.codex.git-command-approval.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.escalation-request": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.codex.escalation-request.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "native.detail.codex.git-escalation-request": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:codex",
+        "complete:codex",
+        "worker:codex"
+      ],
+      "includes": [
+        "native.detail.codex.escalation-request"
+      ],
+      "source": "skills/pinboard/sources/native.detail.codex.git-escalation-request.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.git-effect-verification": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:codex",
+        "complete:codex",
+        "worker:codex"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.codex.git-effect-verification.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.sqlite-readonly-recovery": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "all-actions:codex",
+        "worker:codex",
+        "reviewer:codex"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.codex.sqlite-readonly-recovery.md",
+      "implementing_tests": []
+    },
+    "shared.runtime.connected-tools": {
+      "consumers": [
+        "inspect:codex",
+        "prepare:codex",
+        "worker:codex",
+        "reviewer:codex",
+        "inspect:claude-code",
+        "prepare:claude-code",
+        "worker:claude-code",
+        "reviewer:claude-code"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.connected-tools.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.verified-record-inputs": {
+      "consumers": [
+        "prepare",
+        "review-coordinator"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.verified-record-inputs.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.native-launch": {
+      "consumers": [
+        "dispatch",
+        "review-coordinator"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.native-launch.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.launch-argument-retry": {
+      "consumers": [
+        "dispatch:claude-code",
+        "review-coordinator:claude-code",
+        "dispatch:antigravity",
+        "review-coordinator:antigravity"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.launch-argument-retry.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.worker-replacement": {
+      "consumers": [
+        "continue:claude-code",
+        "rebind-attempt:claude-code",
+        "continue:antigravity",
+        "rebind-attempt:antigravity"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.worker-replacement.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.prepared-prompt": {
+      "consumers": [
+        "continue:claude-code",
+        "continue:antigravity"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.prepared-prompt.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.declaration-effect": {
+      "consumers": [
+        "prepare",
+        "dispatch",
+        "complete"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.declaration-effect.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.unavailable-delivery": {
+      "consumers": [
+        "create-proposal"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.unavailable-delivery.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.runtime.codex.run-pinboard": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "inspect:codex",
+        "prepare:codex",
+        "worker:codex",
+        "reviewer:codex"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.codex.run-pinboard.md",
       "implementing_tests": []
     },
     "shared.runtime.codex.checkout-isolation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:checkout:codex",
-        "integrator:checkout:codex",
+        "prepare:codex",
+        "complete:codex",
         "worker:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.checkout-isolation.md",
       "implementing_tests": []
@@ -1552,10 +1327,9 @@
     "shared.runtime.codex.workers-and-reviewers": {
       "kind": "delete-or-fold",
       "consumers": [
-        "dispatch:native-launch:codex",
-        "review-coordinator:native-launch:codex"
+        "dispatch:codex",
+        "review-coordinator:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.workers-and-reviewers.md",
       "implementing_tests": []
@@ -1563,10 +1337,9 @@
     "shared.runtime.codex.worker-continuation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:codex",
-        "rebind-attempt:native-child:codex"
+        "continue:codex",
+        "rebind-attempt:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.worker-continuation.md",
       "implementing_tests": []
@@ -1574,11 +1347,10 @@
     "shared.runtime.codex.permission-declarations": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:permissions:codex",
-        "dispatch:permissions:codex",
-        "integrator:permissions:codex"
+        "prepare:codex",
+        "dispatch:codex",
+        "complete:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.permission-declarations.md",
       "implementing_tests": []
@@ -1586,9 +1358,8 @@
     "shared.runtime.codex.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:codex"
+        "continue:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.waiting.md",
       "implementing_tests": []
@@ -1596,9 +1367,8 @@
     "shared.runtime.codex.optional-messaging": {
       "kind": "delete-or-fold",
       "consumers": [
-        "create-proposal:explicit-notification:codex"
+        "create-proposal:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.optional-messaging.md",
       "implementing_tests": []
@@ -1606,46 +1376,22 @@
     "shared.runtime.claude-code.run-pinboard": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:cli-operation:claude-code",
-        "brief-author:cli-contracts:claude-code",
+        "inspect:claude-code",
+        "prepare:claude-code",
         "worker:claude-code",
         "reviewer:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.run-pinboard.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.claude-code.verified-record-inputs": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "brief-author:oversized-record:claude-code",
-        "review-coordinator:oversized-record:claude-code"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.claude-code.verified-record-inputs.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.claude-code.task-and-host-identity": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [
-        "shared.runtime.claude-code.parent-identity",
-        "shared.runtime.claude-code.child-identity"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.claude-code.task-and-host-identity.md",
       "implementing_tests": []
     },
     "shared.runtime.claude-code.checkout-isolation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:checkout:claude-code",
-        "integrator:checkout:claude-code",
+        "prepare:claude-code",
+        "complete:claude-code",
         "worker:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.checkout-isolation.md",
       "implementing_tests": []
@@ -1653,10 +1399,9 @@
     "shared.runtime.claude-code.workers-and-reviewers": {
       "kind": "delete-or-fold",
       "consumers": [
-        "dispatch:native-launch:claude-code",
-        "review-coordinator:native-launch:claude-code"
+        "dispatch:claude-code",
+        "review-coordinator:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.workers-and-reviewers.md",
       "implementing_tests": []
@@ -1664,13 +1409,13 @@
     "shared.runtime.claude-code.worker-continuation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:claude-code",
-        "rebind-attempt:native-child:claude-code"
+        "continue:claude-code",
+        "rebind-attempt:claude-code"
       ],
-      "clauses": [],
       "includes": [
         "procedure.revision",
-        "core.target-sync"
+        "core.target-sync",
+        "shared.amendment-boundary"
       ],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.worker-continuation.md",
       "implementing_tests": []
@@ -1678,11 +1423,10 @@
     "shared.runtime.claude-code.permission-declarations": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:permissions:claude-code",
-        "dispatch:permissions:claude-code",
-        "integrator:permissions:claude-code"
+        "prepare:claude-code",
+        "dispatch:claude-code",
+        "complete:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.permission-declarations.md",
       "implementing_tests": []
@@ -1690,9 +1434,8 @@
     "shared.runtime.claude-code.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:claude-code"
+        "continue:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.waiting.md",
       "implementing_tests": []
@@ -1700,9 +1443,8 @@
     "shared.runtime.claude-code.optional-messaging": {
       "kind": "delete-or-fold",
       "consumers": [
-        "create-proposal:explicit-notification:claude-code"
+        "create-proposal:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.optional-messaging.md",
       "implementing_tests": []
@@ -1710,49 +1452,13 @@
     "shared.runtime.antigravity.run-pinboard": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:cli-operation:antigravity",
-        "brief-author:cli-contracts:antigravity",
+        "inspect:antigravity",
+        "prepare:antigravity",
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.run-pinboard.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.antigravity.verified-record-inputs": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "brief-author:oversized-record:antigravity",
-        "review-coordinator:oversized-record:antigravity"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.verified-record-inputs.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.antigravity.task-and-host-identity": {
-      "kind": "delete-or-fold",
-      "consumers": [],
-      "clauses": [
-        "shared.runtime.antigravity.parent-identity",
-        "shared.runtime.antigravity.child-identity"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.task-and-host-identity.md",
-      "implementing_tests": []
-    },
-    "shared.runtime.antigravity.checkout-isolation": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "prepare:checkout:antigravity",
-        "integrator:checkout:antigravity"
-      ],
-      "clauses": [],
-      "includes": [
-        "shared.runtime.antigravity.child-checkout-and-shell"
-      ],
-      "source": "skills/pinboard/sources/shared.runtime.antigravity.checkout-isolation.md",
       "implementing_tests": []
     },
     "shared.runtime.antigravity.child-checkout-and-shell": {
@@ -1761,7 +1467,6 @@
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.child-checkout-and-shell.md",
       "implementing_tests": []
@@ -1769,10 +1474,9 @@
     "shared.runtime.antigravity.workers-and-reviewers": {
       "kind": "delete-or-fold",
       "consumers": [
-        "dispatch:native-launch:antigravity",
-        "review-coordinator:native-launch:antigravity"
+        "dispatch:antigravity",
+        "review-coordinator:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.workers-and-reviewers.md",
       "implementing_tests": []
@@ -1780,11 +1484,10 @@
     "shared.runtime.antigravity.brief-sources": {
       "kind": "delete-or-fold",
       "consumers": [
-        "brief-author:source-plan:antigravity",
+        "prepare:size_class=standard|campaign:antigravity",
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.brief-sources.md",
       "implementing_tests": []
@@ -1792,13 +1495,13 @@
     "shared.runtime.antigravity.worker-continuation": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:antigravity",
-        "rebind-attempt:native-child:antigravity"
+        "continue:antigravity",
+        "rebind-attempt:antigravity"
       ],
-      "clauses": [],
       "includes": [
         "procedure.revision",
-        "core.target-sync"
+        "core.target-sync",
+        "shared.amendment-boundary"
       ],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.worker-continuation.md",
       "implementing_tests": []
@@ -1806,11 +1509,10 @@
     "shared.runtime.antigravity.permission-declarations": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:permissions:antigravity",
-        "dispatch:permissions:antigravity",
-        "integrator:permissions:antigravity"
+        "prepare:antigravity",
+        "dispatch:antigravity",
+        "complete:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.permission-declarations.md",
       "implementing_tests": []
@@ -1818,9 +1520,8 @@
     "shared.runtime.antigravity.waiting": {
       "kind": "delete-or-fold",
       "consumers": [
-        "continue:native-child:antigravity"
+        "continue:antigravity"
       ],
-      "clauses": [],
       "includes": [
         "shared.runtime.antigravity.child-waiting"
       ],
@@ -1833,7 +1534,6 @@
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.child-waiting.md",
       "implementing_tests": []
@@ -1841,35 +1541,21 @@
     "shared.runtime.antigravity.optional-messaging": {
       "kind": "delete-or-fold",
       "consumers": [
-        "create-proposal:explicit-notification:antigravity"
+        "create-proposal:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.optional-messaging.md",
-      "implementing_tests": []
-    },
-    "shared.native-read": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "coordinator-startup",
-        "worker",
-        "reviewer"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.native-read.md",
       "implementing_tests": []
     },
     "procedure.human-pr": {
       "kind": "action-attached",
       "consumers": [
-        "start-pr-review:explicit-human-owned-PR-review;ready-current-definition",
-        "review-pr-brief:canonical-human-PR-brief",
-        "observe-pr-head:human-owned-PR",
-        "record-pr-round:exact-observed-head",
-        "close-pr-review:explicit-human-direction"
+        "start-pr-review",
+        "review-pr-brief",
+        "observe-pr-head",
+        "record-pr-round",
+        "close-pr-review"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.human-pr.md",
       "implementing_tests": []
@@ -1877,10 +1563,8 @@
     "procedure.initiative": {
       "kind": "action-attached",
       "consumers": [
-        "inspect-initiative:exact-initiative;current-or-historical-roadmap",
-        "revise-initiative:explicit-accepted-change;current-revision-and-evaluation-context"
+        "inspect-initiative"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.initiative.md",
       "implementing_tests": []
@@ -1888,9 +1572,8 @@
     "procedure.order": {
       "kind": "action-attached",
       "consumers": [
-        "order:explicit-human-priority;complete-same-queue-revision-permutation-or-live-relative-placement"
+        "order"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.order.md",
       "implementing_tests": []
@@ -1898,9 +1581,8 @@
     "procedure.cancel": {
       "kind": "action-attached",
       "consumers": [
-        "cancel:explicit-human-cancellation-request;nonterminal-item;separate-current-preview-confirmation"
+        "cancel"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.cancel.md",
       "implementing_tests": []
@@ -1908,9 +1590,8 @@
     "procedure.transition": {
       "kind": "action-attached",
       "consumers": [
-        "all-mutating-legal-actions:exact-selected-action-and-role"
+        "all-mutating-legal-actions"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.transition.md",
       "implementing_tests": []
@@ -1918,14 +1599,13 @@
     "procedure.records": {
       "kind": "action-attached",
       "consumers": [
-        "pause:new-record",
-        "return-for-correction:new-record",
-        "accept-checkpoint:new-record",
-        "accept-review-and-continue:new-record",
-        "revise-item:new-record",
-        "brief-author:remaining-work"
+        "pause",
+        "return-for-correction",
+        "accept-checkpoint",
+        "accept-review-and-continue",
+        "revise-item",
+        "prepare"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.records.md",
       "implementing_tests": []
@@ -1933,13 +1613,12 @@
     "native.antigravity.setup": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:setup:antigravity",
-        "dispatch:native-launch:antigravity",
-        "review-coordinator:native-launch:antigravity",
+        "inspect:antigravity",
+        "dispatch:antigravity",
+        "review-coordinator:antigravity",
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.antigravity.setup.md",
       "implementing_tests": []
@@ -1947,12 +1626,10 @@
     "native.antigravity.hooks": {
       "kind": "delete-or-fold",
       "consumers": [
-        "inspect:connection:antigravity",
-        "close:confirmation:antigravity",
-        "worker:antigravity",
-        "reviewer:antigravity"
+        "inspect:antigravity",
+        "close:antigravity",
+        "worker:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.antigravity.hooks.md",
       "implementing_tests": []
@@ -1960,11 +1637,10 @@
     "native.antigravity.results": {
       "kind": "delete-or-fold",
       "consumers": [
-        "all-actions:tool-result:antigravity",
+        "all-actions:antigravity",
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/native.antigravity.results.md",
       "implementing_tests": []
@@ -1976,7 +1652,6 @@
         "pinboard_close:rejected-unchanged:ACTION_NOT_AVAILABLE",
         "pinboard_dispatch:rejected-unchanged:STALE_ACTION|ACTION_NOT_AVAILABLE|DISPATCH_ACTION_UNAVAILABLE"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/returned.unavailable-action.md",
       "implementing_tests": [
@@ -1992,7 +1667,6 @@
       "consumers": [
         "pinboard_transition:committed-landed-completion:local_cleanup"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/returned.local-cleanup.md",
       "implementing_tests": [
@@ -2008,7 +1682,6 @@
         "pinboard_review_job:merge_readiness",
         "PostToolUse:gh-pr|git-push:codex|claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/returned.pr-closing-line.md",
       "implementing_tests": [
@@ -2025,7 +1698,6 @@
         "pinboard_transition:committed:item_status",
         "pinboard_close:committed:item_status"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/returned.repository-status.md",
       "implementing_tests": [
@@ -2040,12 +1712,11 @@
     "shared.runtime.codex.parent-identity": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:identity:codex",
-        "create-proposal:identity:codex",
-        "integrator:identity:codex",
-        "all-attributed-actions:identity:codex"
+        "prepare:codex",
+        "create-proposal:codex",
+        "complete:codex",
+        "all-actions:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.parent-identity.md",
       "implementing_tests": []
@@ -2056,7 +1727,6 @@
         "worker:codex",
         "reviewer:codex"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.codex.child-identity.md",
       "implementing_tests": []
@@ -2064,12 +1734,11 @@
     "shared.runtime.claude-code.parent-identity": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:identity:claude-code",
-        "create-proposal:identity:claude-code",
-        "integrator:identity:claude-code",
-        "all-attributed-actions:identity:claude-code"
+        "prepare:claude-code",
+        "create-proposal:claude-code",
+        "complete:claude-code",
+        "all-actions:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.parent-identity.md",
       "implementing_tests": []
@@ -2080,7 +1749,6 @@
         "worker:claude-code",
         "reviewer:claude-code"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.child-identity.md",
       "implementing_tests": []
@@ -2088,12 +1756,11 @@
     "shared.runtime.antigravity.parent-identity": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:identity:antigravity",
-        "create-proposal:identity:antigravity",
-        "integrator:identity:antigravity",
-        "all-attributed-actions:identity:antigravity"
+        "prepare:antigravity",
+        "create-proposal:antigravity",
+        "complete:antigravity",
+        "all-actions:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.parent-identity.md",
       "implementing_tests": []
@@ -2104,40 +1771,214 @@
         "worker:antigravity",
         "reviewer:antigravity"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.antigravity.child-identity.md",
+      "implementing_tests": []
+    },
+    "shared.runtime.missing-child-identity": {
+      "consumers": [
+        "worker:claude-code",
+        "reviewer:claude-code",
+        "worker:antigravity",
+        "reviewer:antigravity"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.missing-child-identity.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.questions": {
+      "consumers": [
+        "coordinator",
+        "worker"
+      ],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.questions.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "core.discussion": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.discussion.md",
+      "implementing_tests": []
+    },
+    "core.status": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.status.md",
+      "implementing_tests": [
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_branch_leaf_maps_live_kept_reused_and_rebound_branches",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_item_leaf_reports_closure_by_completion_and_direct_close",
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_protected_commit_candidate_is_found_by_every_integration_style",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_returned_verdict_survives_pause_block_resume_and_rebind_until_resubmission"
+      ]
+    },
+    "core.product": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.product.md",
+      "implementing_tests": []
+    },
+    "core.decisions": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.decisions.md",
+      "implementing_tests": []
+    },
+    "core.concerns": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.concerns.md",
+      "implementing_tests": []
+    },
+    "core.report": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.report.md",
+      "implementing_tests": []
+    },
+    "core.links": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.links.md",
+      "implementing_tests": []
+    },
+    "core.safe": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.safe.md",
+      "implementing_tests": []
+    },
+    "core.continuation": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.continuation.md",
+      "implementing_tests": []
+    },
+    "core.target-sync": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.target-sync.md",
+      "implementing_tests": []
+    },
+    "core.ending": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.ending.md",
+      "implementing_tests": [
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_committed_transitions_return_current_subject_status",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_status_read_failure_after_transition_preserves_commit_and_names_recovery",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_branch_leaf_maps_live_kept_reused_and_rebound_branches",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_item_leaf_reports_closure_by_completion_and_direct_close",
+        "tests/test_item_integration.py::ItemIntegrationLeafTest.test_protected_commit_candidate_is_found_by_every_integration_style",
+        "tests/test_item_status_facts.py::ItemStatusFactsTest.test_returned_verdict_survives_pause_block_resume_and_rebind_until_resubmission"
+      ]
+    },
+    "core.cancellation": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.cancellation.md",
+      "implementing_tests": []
+    },
+    "core.native": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.native.md",
+      "implementing_tests": []
+    },
+    "native.detail.antigravity.setup-permission-prompt": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:antigravity",
+        "worker:antigravity"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.antigravity.setup-permission-prompt.md",
+      "implementing_tests": []
+    },
+    "native.detail.claude-code.setup-permission-prompt": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:claude-code",
+        "worker:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/native.detail.claude-code.setup-permission-prompt.md",
+      "implementing_tests": []
+    },
+    "native.detail.codex.setup-escalation-request": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "prepare:codex",
+        "worker:codex"
+      ],
+      "includes": [
+        "native.detail.codex.escalation-request"
+      ],
+      "source": "skills/pinboard/sources/native.detail.codex.setup-escalation-request.md",
       "implementing_tests": []
     },
     "procedure.activate": {
       "kind": "action-attached",
       "consumers": [
-        "activate:accepted-brief-reference",
-        "rebind-attempt:accepted-replacement-reference",
-        "resume:accepted-replacement-reference"
+        "activate",
+        "rebind-attempt",
+        "resume"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.activate.md",
-      "implementing_tests": []
-    },
-    "shared.questions": {
-      "kind": "delete-or-fold",
-      "consumers": [
-        "worker"
-      ],
-      "clauses": [],
-      "includes": [],
-      "source": "skills/pinboard/sources/shared.questions.md",
       "implementing_tests": []
     },
     "shared.setup-recovery": {
       "kind": "delete-or-fold",
       "consumers": [
-        "prepare:setup-failure",
-        "worker:setup-failure"
+        "prepare",
+        "worker"
       ],
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/shared.setup-recovery.md",
       "implementing_tests": []
@@ -2153,207 +1994,9 @@
         "accept-review-and-continue"
       ],
       "kind": "action-attached",
-      "clauses": [],
       "includes": [],
       "source": "skills/pinboard/sources/procedure.decisions.md",
       "implementing_tests": []
-    }
-  },
-  "composition": {
-    "coordinator": [
-      "core.*"
-    ],
-    "worker": [
-      "role.worker",
-      "shared.protocol",
-      "shared.protocol.worker-lease",
-      "selected-runtime:worker-clauses",
-      "selected-native-detail:worker-clauses",
-      "shared.questions",
-      "shared.setup-recovery"
-    ],
-    "reviewer": [
-      "procedure.reviewer",
-      "shared.protocol",
-      "selected-runtime:reviewer-clauses",
-      "selected-native-detail:reviewer-clauses"
-    ],
-    "brief_author_actions": [
-      "procedure.prepare",
-      "procedure.brief",
-      "procedure.records",
-      "selected-runtime:brief-author|prepare-clauses",
-      "selected-native-detail:prepare-clauses"
-    ],
-    "integrator_actions": [
-      "procedure.integrate",
-      "procedure.transition",
-      "selected-runtime:integrator-clauses",
-      "selected-native-detail:integrator-clauses"
-    ],
-    "selection": "Recorded consumer, runtime and route facts.",
-    "pre_claim_route": "pinboard_actions project prepare:<ready-item>.",
-    "role_owners": {
-      "worker-codex": [
-        "role.worker",
-        "shared.protocol",
-        "shared.protocol.worker-lease",
-        "shared.native-read",
-        "native.detail.codex.lost-read-recovery",
-        "native.detail.codex.question-tool-selection",
-        "native.detail.codex.work-root-permission-profile",
-        "native.detail.codex.sqlite-readonly-recovery",
-        "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.child-identity",
-        "shared.questions",
-        "native.detail.codex.setup-escalation-request",
-        "shared.setup-recovery"
-      ],
-      "reviewer-codex": [
-        "procedure.reviewer",
-        "shared.protocol",
-        "shared.native-read",
-        "native.detail.codex.lost-read-recovery",
-        "native.detail.codex.work-root-permission-profile",
-        "native.detail.codex.sqlite-readonly-recovery",
-        "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.child-identity"
-      ],
-      "worker-claude-code": [
-        "role.worker",
-        "shared.protocol",
-        "shared.protocol.worker-lease",
-        "shared.native-read",
-        "native.detail.claude-code.hook-registrations",
-        "native.detail.claude-code.hook-attribution",
-        "native.detail.claude-code.hook-event-validation",
-        "native.detail.claude-code.worktree-write-guard",
-        "native.detail.claude-code.shared-evidence-destination",
-        "native.detail.claude-code.confined-recovery-boundary",
-        "native.detail.claude-code.confined-recovery-steps",
-        "native.detail.claude-code.question-tool-availability",
-        "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.child-identity",
-        "shared.questions",
-        "native.detail.claude-code.setup-permission-prompt",
-        "shared.setup-recovery"
-      ],
-      "reviewer-claude-code": [
-        "procedure.reviewer",
-        "shared.protocol",
-        "shared.native-read",
-        "native.detail.claude-code.hook-registrations",
-        "native.detail.claude-code.hook-attribution",
-        "native.detail.claude-code.hook-event-validation",
-        "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.child-identity"
-      ],
-      "worker-antigravity": [
-        "role.worker",
-        "shared.protocol",
-        "shared.protocol.worker-lease",
-        "shared.native-read",
-        "native.detail.antigravity.lazy-mcp-schemas",
-        "native.detail.antigravity.question-tool-and-headless-mode",
-        "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.child-checkout-and-shell",
-        "shared.runtime.antigravity.brief-sources",
-        "shared.runtime.antigravity.child-waiting",
-        "native.antigravity.setup",
-        "native.antigravity.hooks",
-        "native.antigravity.results",
-        "shared.runtime.antigravity.child-identity",
-        "shared.questions",
-        "native.detail.antigravity.setup-permission-prompt",
-        "shared.setup-recovery"
-      ],
-      "reviewer-antigravity": [
-        "procedure.reviewer",
-        "shared.protocol",
-        "shared.native-read",
-        "native.detail.antigravity.lazy-mcp-schemas",
-        "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.child-checkout-and-shell",
-        "shared.runtime.antigravity.brief-sources",
-        "shared.runtime.antigravity.child-waiting",
-        "native.antigravity.setup",
-        "native.antigravity.hooks",
-        "native.antigravity.results",
-        "shared.runtime.antigravity.child-identity"
-      ]
-    },
-    "activity_owners": {
-      "brief-author-codex": [
-        "procedure.prepare",
-        "procedure.brief",
-        "procedure.records",
-        "native.detail.codex.work-root-permission-profile",
-        "native.detail.codex.git-command-approval",
-        "native.detail.codex.git-escalation-request",
-        "native.detail.codex.git-effect-verification",
-        "shared.runtime.codex.run-pinboard",
-        "shared.runtime.codex.verified-record-inputs",
-        "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.permission-declarations",
-        "shared.runtime.codex.parent-identity",
-        "native.detail.codex.setup-escalation-request",
-        "shared.setup-recovery"
-      ],
-      "integrator-codex": [
-        "procedure.integrate",
-        "procedure.transition",
-        "native.detail.codex.work-root-permission-profile",
-        "native.detail.codex.git-command-approval",
-        "native.detail.codex.git-escalation-request",
-        "native.detail.codex.git-effect-verification",
-        "shared.runtime.codex.checkout-isolation",
-        "shared.runtime.codex.permission-declarations",
-        "shared.runtime.codex.parent-identity"
-      ],
-      "brief-author-claude-code": [
-        "procedure.prepare",
-        "procedure.brief",
-        "procedure.records",
-        "shared.runtime.claude-code.run-pinboard",
-        "shared.runtime.claude-code.verified-record-inputs",
-        "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.permission-declarations",
-        "shared.runtime.claude-code.parent-identity",
-        "native.detail.claude-code.setup-permission-prompt",
-        "shared.setup-recovery"
-      ],
-      "integrator-claude-code": [
-        "procedure.integrate",
-        "procedure.transition",
-        "shared.runtime.claude-code.checkout-isolation",
-        "shared.runtime.claude-code.permission-declarations",
-        "shared.runtime.claude-code.parent-identity"
-      ],
-      "brief-author-antigravity": [
-        "procedure.prepare",
-        "procedure.brief",
-        "procedure.records",
-        "shared.runtime.antigravity.run-pinboard",
-        "shared.runtime.antigravity.verified-record-inputs",
-        "shared.runtime.antigravity.checkout-isolation",
-        "shared.runtime.antigravity.brief-sources",
-        "shared.runtime.antigravity.permission-declarations",
-        "shared.runtime.antigravity.parent-identity",
-        "native.detail.antigravity.setup-permission-prompt",
-        "shared.setup-recovery"
-      ],
-      "integrator-antigravity": [
-        "procedure.integrate",
-        "procedure.transition",
-        "shared.runtime.antigravity.checkout-isolation",
-        "shared.runtime.antigravity.permission-declarations",
-        "shared.runtime.antigravity.parent-identity"
-      ],
-      "recovery-launch": [
-        "recovery.launch"
-      ]
     }
   }
 }

@@ -1,0 +1,1 @@
+The implementation request and item authority cover accepting a reviewed checkpoint, binding the next declared brief, obtaining its required review and launching its worker, subject to explicit holds, unresolved product or contract decisions and missing resource permissions.

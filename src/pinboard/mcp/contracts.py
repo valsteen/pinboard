@@ -1368,7 +1368,7 @@ type ResolveDecisionsTransitionRequest = ProjectTransitionRequest[
     Literal["resume"], decision_batches.ResolveDecisionsInput
 ]
 type ReturnForCorrectionTransitionRequest = ProjectTransitionRequest[
-    Literal["return-for-correction"], action_models.ReasonInputPayload
+    Literal["return-for-correction"], action_models.ReturnForCorrectionInputPayload
 ]
 type RetainTemporarilyTransitionRequest = ProjectTransitionRequest[
     Literal["retain-temporarily"], action_models.RetainTemporarilyInputPayload
@@ -2595,7 +2595,7 @@ class ReturnReceiptEvidence(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     subject_id: PathComponent
     artifact_ref_id: None
     authorization: Literal["project"]
-    input_schema: Literal["return-for-correction/v1"]
+    input_schema: Literal["return-for-correction/v1", "pinboard-return-for-correction/v2"]
     input_payload: NonEmptyText
     outcome_schema: Literal["transition-receipt/v1"]
     outcome_payload: NonEmptyText

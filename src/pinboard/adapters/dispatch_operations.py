@@ -19,6 +19,7 @@ from typing import Literal, assert_never, override
 
 import msgspec
 
+from pinboard.adapters import review_operations
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
@@ -30,6 +31,7 @@ from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.application import (
     candidate_snapshots,
     checkpoint_packages,
+    diff_shape,
     queries,
     query_models,
     stored_state,
@@ -293,6 +295,7 @@ class ReturnedEvidence:
     reference: stored_state.EvidenceArtifactReference
     snapshot: candidate_snapshots.CandidateSnapshot
     reason: str
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -810,6 +813,40 @@ def _dispatch_failure(failure: ApplicationDispatchFailure) -> DispatchFailure:
     return DispatchFailure(code, failure.message, failure.details)
 
 
+def _correction_diff_shape_lines(summary: diff_shape.DiffShapeSummary | None) -> str:
+    if summary is None:
+        return "- Diff shape: retouch history unavailable.\n"
+    formatted = diff_shape.format_diff_shape_summary(summary)
+    if formatted:
+        return f"{formatted.lstrip('\n')}\n"
+    history_note = (
+        ", retouch history unavailable"
+        if isinstance(summary.retouch_history, diff_shape.RetouchHistoryUnavailable)
+        else ""
+    )
+    return (
+        f"- Diff shape: {summary.changed_file_count} changed files, "
+        f"{summary.total_hunks} hunks (+{summary.total_added_lines}/-{summary.total_deleted_lines} lines), "
+        f"{summary.correction_return_count} correction returns{history_note}.\n"
+    )
+
+
+def _consolidation_mandate_lines(decision: work_models.ReturnConsolidationDecision | None) -> str:
+    if decision is None:
+        return ""
+    match decision:
+        case work_models.ConsolidateSeam(seam=seam, target_owner=target_owner):
+            return (
+                "- Consolidation decision (consolidate): "
+                f"seam={msgspec.json.encode(seam).decode()}, "
+                f"target_owner={msgspec.json.encode(target_owner).decode()}\n"
+            )
+        case work_models.PatchForwardJustified(reason=reason):
+            return f"- Consolidation decision (patch-forward): reason={msgspec.json.encode(reason).decode()}\n"
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _canonical_prompt(
     work_root: Path,
     attempt_path: Path,
@@ -819,6 +856,8 @@ def _canonical_prompt(
     environment: DispatchEnvironment,
     choice: DispatchPreparationChoice,
     current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
+    diff_shape_summary: diff_shape.DiffShapeSummary | None,
+    consolidation_decision: work_models.ReturnConsolidationDecision | None,
 ) -> str:
     attempt_id = brief.attempt_id
     permissions = ", ".join(sorted(permission.value for permission in environment.permissions)) or "none"
@@ -830,7 +869,9 @@ def _canonical_prompt(
         "Correction context:\n"
         f"- Selected return history ID: {choice.correction_history_id}\n"
         f"- Canonical return reason (JSON string): {msgspec.json.encode(choice.review.correction_input.reason).decode()}\n"
-        f"- Read current review evidence before editing: {work_root / 'attempts' / attempt_id / 'review.md'}\n\n"
+        f"- Read current review evidence before editing: {work_root / 'attempts' / attempt_id / 'review.md'}\n"
+        f"{_correction_diff_shape_lines(diff_shape_summary)}"
+        f"{_consolidation_mandate_lines(consolidation_decision)}\n"
         if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch))
         else ""
     )
@@ -1355,10 +1396,11 @@ def read_returned_evidence(
             "Inspect the exact attempt and selected return identity before retrying.",
             _correction_read_details((FailureFact("selected_return_history_id", history_id),), ()),
         )
-    outcome = checkpoint_packages.decode_correction_outcome(receipt, attempt_id)
-    if isinstance(outcome, DecisionFailure):
+    decoded = checkpoint_packages.decode_correction_receipt(receipt, attempt_id)
+    if isinstance(decoded, DecisionFailure):
         # The correction outcome decoder records no failure details.
-        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, outcome.message, None)
+        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, decoded.message, None)
+    outcome = decoded.outcome
     if outcome.evidence is None:
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, "Canonical return reason is unavailable.", None
@@ -1376,7 +1418,9 @@ def read_returned_evidence(
         )
     reference = verified.reference
     identity = _starting_candidate_identity(reference)
-    return ReturnedEvidence(receipt, identity, reference, verified.snapshot, outcome.evidence)
+    return ReturnedEvidence(
+        receipt, identity, reference, verified.snapshot, outcome.evidence, decoded.consolidation_decision
+    )
 
 
 def _read_matching_returned_evidence(
@@ -2261,6 +2305,8 @@ def _render_dispatch_prompt(
     choice: DispatchPreparationChoice,
     requires_brief_review: bool,
     current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
+    diff_shape_summary: diff_shape.DiffShapeSummary | None,
+    consolidation_decision: work_models.ReturnConsolidationDecision | None,
 ) -> DispatchResult[str]:
     binding_source = (
         _ReviewBindingSource.CORRECTION_CONTEXT
@@ -2282,6 +2328,8 @@ def _render_dispatch_prompt(
         environment,
         choice,
         current_amendments,
+        diff_shape_summary,
+        consolidation_decision,
     )
     if supplied_prompt is not None and supplied_prompt != prompt.encode():
         return DispatchFailure(
@@ -2591,6 +2639,24 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     failure.details,
                     review_selector_facts,
                 )
+    correction_diff_shape: diff_shape.DiffShapeSummary | None = None
+    correction_consolidation: work_models.ReturnConsolidationDecision | None = None
+    if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
+        returned_evidence = read_returned_evidence(
+            store, artifacts, selected_dispatch.attempt.attempt_id, choice.correction_history_id
+        )
+        if not isinstance(returned_evidence, CorrectionReadFailure):
+            correction_consolidation = returned_evidence.consolidation_decision
+        diff_shape_context = store.read_diff_shape_context(
+            selected_dispatch.attempt.attempt_id, choice.correction_history_id
+        )
+        if diff_shape_context is not None:
+            correction_diff_shape = review_operations.analyze_diff_shape_context(
+                source_checkout_root,
+                artifacts.work_root,
+                diff_shape_context,
+                projected_return_increment=0,
+            )
     rendered_prompt = _render_dispatch_prompt(
         validated_brief,
         reviewed_brief_for_validation,
@@ -2604,6 +2670,8 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         choice,
         requires_brief_review,
         attempt.amendments.current,
+        correction_diff_shape,
+        correction_consolidation,
     )
     if isinstance(rendered_prompt, DispatchFailure):
         return _after_publication_failure(

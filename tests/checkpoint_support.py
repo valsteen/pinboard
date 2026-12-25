@@ -371,9 +371,19 @@ class CheckpointPackageSupport(unittest.TestCase):
         self.transition_json(fixture, selected, payload)
         return candidate
 
-    def return_for_correction(self, fixture: CheckpointFixture, reason: str, suffix: str) -> int:
+    def return_for_correction(
+        self,
+        fixture: CheckpointFixture,
+        reason: str,
+        suffix: str,
+        *,
+        consolidation_decision: JsonObject | None = None,
+    ) -> int:
         payload = fixture.project / f"return-{suffix}.json"
-        payload.write_text(json.dumps({"reason": reason}), encoding="utf-8")
+        body: JsonObject = {"reason": reason}
+        if consolidation_decision is not None:
+            body["consolidation_decision"] = consolidation_decision
+        payload.write_text(json.dumps(body), encoding="utf-8")
         rendered = self.transition_json(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),

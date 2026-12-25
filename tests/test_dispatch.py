@@ -32,7 +32,7 @@ from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import artifact_identity, stored_state, work_brief_models
+from pinboard.application import artifact_identity, diff_shape, stored_state, work_brief_models
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
     ArtifactWriteFailure,
@@ -136,6 +136,8 @@ def prepare_dispatch_from_artifact(
         OrdinaryDispatch(),
         requires_brief_review=True,
         current_amendments=(),
+        diff_shape_summary=None,
+        consolidation_decision=None,
     )
 
 
@@ -1141,6 +1143,8 @@ class DispatchTest(unittest.TestCase):
             choice: dispatch_brief.DispatchPreparationChoice,
             requires_brief_review: bool,
             current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
+            diff_shape_summary: diff_shape.DiffShapeSummary | None,
+            consolidation_decision: work_models.ReturnConsolidationDecision | None,
         ) -> DispatchResult[str]:
             rendered = render_prompt(
                 brief,
@@ -1155,6 +1159,8 @@ class DispatchTest(unittest.TestCase):
                 choice,
                 requires_brief_review,
                 current_amendments,
+                diff_shape_summary,
+                consolidation_decision,
             )
             expect_success(
                 store.accept_artifact_reference(
@@ -1389,6 +1395,8 @@ class DispatchTest(unittest.TestCase):
                     OrdinaryDispatch(),
                     requires_brief_review=True,
                     current_amendments=amendments,
+                    diff_shape_summary=None,
+                    consolidation_decision=None,
                 )
             )
         facts = (
@@ -1454,6 +1462,8 @@ class DispatchTest(unittest.TestCase):
                 OrdinaryDispatch(),
                 requires_brief_review=True,
                 current_amendments=(),
+                diff_shape_summary=None,
+                consolidation_decision=None,
             )
         )
         prompt_bytes = rendered.encode()
@@ -1527,6 +1537,8 @@ class DispatchTest(unittest.TestCase):
                 OrdinaryDispatch(),
                 requires_brief_review=True,
                 current_amendments=(),
+                diff_shape_summary=None,
+                consolidation_decision=None,
             )
         )
         prompt_bytes = rendered.encode()

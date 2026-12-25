@@ -77,9 +77,62 @@ class DeclaredSubmitReviewInputPayload(msgspec.Struct, frozen=True, forbid_unkno
 
 
 class ReasonInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Return-for-correction input; its reason is human-read record text."""
+    """Correction-source-review input; its reason is human-read record text."""
 
     reason: RecordText
+
+
+class ConsolidateSeam(msgspec.Struct, tag="consolidate", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    """Consolidate repeated-return churn into one shared seam and owning boundary."""
+
+    seam: RecordText
+    target_owner: RecordText
+
+
+class PatchForwardJustified(
+    msgspec.Struct, tag="patch-forward", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    """Justify patching forward when no shared seam exists across findings."""
+
+    reason: RecordText
+
+
+type ReturnConsolidationDecision = ConsolidateSeam | PatchForwardJustified
+
+
+class ReturnForCorrectionInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Return-for-correction input; repeated returns require an explicit consolidation decision."""
+
+    reason: RecordText
+    consolidation_decision: ReturnConsolidationDecision | None = None
+
+
+class ReturnForCorrectionReceiptV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Versioned return-for-correction receipt written when a consolidation decision is recorded."""
+
+    schema: Literal["pinboard-return-for-correction/v2"]
+    reason: RecordText
+    consolidation_decision: ReturnConsolidationDecision
+
+
+def consolidation_decision_from_payload(value: ReturnConsolidationDecision) -> work_models.ReturnConsolidationDecision:
+    match value:
+        case ConsolidateSeam(seam=seam, target_owner=target_owner):
+            return work_models.ConsolidateSeam(seam, target_owner)
+        case PatchForwardJustified(reason=reason):
+            return work_models.PatchForwardJustified(reason)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def consolidation_decision_payload(value: work_models.ReturnConsolidationDecision) -> ReturnConsolidationDecision:
+    match value:
+        case work_models.ConsolidateSeam(seam=seam, target_owner=target_owner):
+            return ConsolidateSeam(seam, target_owner)
+        case work_models.PatchForwardJustified(reason=reason):
+            return PatchForwardJustified(reason)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 class PlainPauseInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -399,6 +452,7 @@ type InputPayload = (
     | SubmitReviewInputPayload
     | DeclaredSubmitReviewInputPayload
     | ReasonInputPayload
+    | ReturnForCorrectionInputPayload
     | PlainPauseInputPayload
     | RejectProposalInputPayload
     | BlockInputPayload
@@ -449,7 +503,7 @@ def action_input_model(kind: decision_models.ActionKind) -> InputModel | None:  
         case decision_models.ActionKind.PAUSE:
             return PlainPauseInputPayload
         case decision_models.ActionKind.RETURN_FOR_CORRECTION:
-            return ReasonInputPayload
+            return ReturnForCorrectionInputPayload
         case decision_models.ActionKind.REJECT_PROPOSAL:
             return RejectProposalInputPayload
         case decision_models.ActionKind.MERGE_PROPOSAL:

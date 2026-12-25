@@ -15,10 +15,19 @@ from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
     PendingAmendment,
+    PendingReturnForCorrection,
     TransitionInputFailure,
     parse_transition_input,
 )
-from pinboard.application import action_models, actions, ports, query_models, service, work_brief_models
+from pinboard.application import (
+    action_models,
+    actions,
+    diff_shape,
+    ports,
+    query_models,
+    service,
+    work_brief_models,
+)
 from pinboard.application.artifacts import WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
@@ -200,6 +209,47 @@ def resolve_amendment(
     )
 
 
+def resolve_return_for_correction(
+    source_checkout: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    pending: PendingReturnForCorrection,
+) -> decision_models.ReturnForCorrectionCommand:
+    action = pending.action
+    decoded = pending.payload
+    consolidation_decision = (
+        None
+        if decoded.consolidation_decision is None
+        else action_models.consolidation_decision_from_payload(decoded.consolidation_decision)
+    )
+    context = store.read_diff_shape_context(action.capability.subject, None)
+    if context is None:
+        return decision_models.ReturnForCorrectionCommand(
+            action,
+            work_models.ReturnForCorrectionInput(decoded.reason, consolidation_decision, False, ""),
+        )
+    summary = review_operations.analyze_diff_shape_context(
+        source_checkout,
+        artifacts.work_root,
+        context,
+        projected_return_increment=1,
+    )
+    consolidation_required = (
+        isinstance(summary.signal, diff_shape.DiffShapeElevated)
+        and diff_shape.DiffShapeTrigger.REPEATED_CORRECTION_RETURNS in summary.signal.triggers
+    )
+    diagnostic_summary = diff_shape.format_diff_shape_summary(summary).lstrip("\n").removeprefix("- ")
+    return decision_models.ReturnForCorrectionCommand(
+        action,
+        work_models.ReturnForCorrectionInput(
+            decoded.reason,
+            consolidation_decision,
+            consolidation_required,
+            diagnostic_summary,
+        ),
+    )
+
+
 def _validate_bound_schema(
     data: bytes,
 ) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
@@ -315,6 +365,8 @@ def select_transition(
         command = resolve_activation(source_checkout, store, artifacts, decoded)
     elif isinstance(decoded, PendingAmendment):
         command = resolve_amendment(store, artifacts, decoded)
+    elif isinstance(decoded, PendingReturnForCorrection):
+        command = resolve_return_for_correction(source_checkout, store, artifacts, decoded)
     else:
         command = decoded
     if isinstance(command, DecisionFailure):

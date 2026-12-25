@@ -1606,16 +1606,16 @@ def _decode_return(
 
     returned = decision_models.ActionKind.RETURN_FOR_CORRECTION
     match receipt.input_schema:
-        case "return-for-correction/v1":
+        case "return-for-correction/v1" | "pinboard-return-for-correction/v2":
             stored = _stored_receipt(attempt_id, receipt, returned)
             if isinstance(stored, query_models.DamagedTransitionReceipt):
                 return stored
-            outcome = checkpoint_packages.decode_correction_outcome(stored, str(attempt_id))
-            if isinstance(outcome, DecisionFailure):
-                return _damaged(attempt_id, receipt, returned, outcome.message)
-            if outcome.evidence is None:
+            decoded = checkpoint_packages.decode_correction_receipt(stored, str(attempt_id))
+            if isinstance(decoded, DecisionFailure):
+                return _damaged(attempt_id, receipt, returned, decoded.message)
+            if decoded.outcome.evidence is None:
                 return _damaged(attempt_id, receipt, returned, "The return outcome records no reason.")
-            return query_models.ReturnedCondition(receipt.committed_at, outcome.evidence)
+            return query_models.ReturnedCondition(receipt.committed_at, decoded.outcome.evidence)
         case "decision/v1":
             historical = _historical_receipt_outcome(receipt)
             return query_models.RetainedReturnedCondition(

@@ -591,6 +591,18 @@ def _read_return_context(
             evidence.details,
         )
     receipt = evidence.receipt
+    receipt_input_schema: Literal["return-for-correction/v1", "pinboard-return-for-correction/v2"]
+    match receipt.input_schema:
+        case "return-for-correction/v1":
+            receipt_input_schema = "return-for-correction/v1"
+        case "pinboard-return-for-correction/v2":
+            receipt_input_schema = "pinboard-return-for-correction/v2"
+        case other:
+            return _return_rejected(
+                ProducerOnlyCode.RETURN_CONTEXT_INVALID.value,
+                f"Unsupported return receipt input schema {other!r}.",
+                None,
+            )
     receipt_view = contracts.ReturnReceiptEvidence(
         receipt.history_id,
         receipt.project_revision,
@@ -599,7 +611,7 @@ def _read_return_context(
         receipt.subject_id,
         None,
         "project",
-        "return-for-correction/v1",
+        receipt_input_schema,
         bytes(receipt.input_payload).decode(),
         "transition-receipt/v1",
         bytes(receipt.outcome_payload).decode(),

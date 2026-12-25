@@ -214,7 +214,13 @@ class StatefulTransitionCompositionTest(CheckpointPackageSupport):
                             fixture,
                             "return-for-correction",
                             fixture.brief.attempt_id,
-                            {"reason": "Exercise pause/resume composition."},
+                            {
+                                "reason": "Exercise pause/resume composition.",
+                                "consolidation_decision": {
+                                    "kind": "patch-forward",
+                                    "reason": "Test composition return after disposition switch.",
+                                },
+                            },
                         )["status"],
                     )
                     _pause_and_resume_with_decision(self, fixture, "d-comp")

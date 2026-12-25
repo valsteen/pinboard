@@ -1235,7 +1235,10 @@ class SQLiteStoreTest(unittest.TestCase):
         assert isinstance(action, decision_models.ReturnForCorrectionAction)
         decision = decide(
             snapshot,
-            decision_models.ReturnForCorrectionCommand(action, work_models.ReasonInput("Address the review feedback.")),
+            decision_models.ReturnForCorrectionCommand(
+                action,
+                work_models.ReturnForCorrectionInput("Address the review feedback.", None, False, ""),
+            ),
             SQLITE_NOW + timedelta(seconds=1),
         )
 

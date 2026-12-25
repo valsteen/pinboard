@@ -816,6 +816,92 @@ def _read_historical_submission(
 _PRIOR_SUBMISSION_LIMIT = 5
 
 
+def _read_latest_correction_receipt(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    before_history_id: HistoryId,
+) -> stored_state.StoredTransitionReceipt | None:
+    row = connection.execute(
+        f"""
+        SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+        WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id < ?
+          AND action_kind = 'return-for-correction'
+          AND {REVIEW_BASIS_PREDICATE_SQL}
+        ORDER BY history_id DESC LIMIT 1
+        """,
+        (attempt_id, before_history_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return sqlite_state.read_history_receipt(connection, decode_row(row, HistoryIdRow).history_id)
+
+
+def _read_diff_shape_context_facts(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    correction_history_id: HistoryId | None,
+) -> query_models.DiffShapeContextFacts | None:
+    row = connection.execute("SELECT item_id FROM attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
+    if row is None:
+        return None
+    item_id = decode_row(row, ItemIdRow).item_id
+    correction_return_count = _count_correction_returns(connection, attempt_id)
+    candidate_snapshot: (
+        query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts | None
+    )
+    prior_submission_snapshots: tuple[query_models.HistoricalCandidateSnapshotFacts, ...] | None = None
+    returned_candidate_snapshot: query_models.HistoricalCandidateSnapshotFacts | None = None
+    if correction_history_id is not None:
+        correction_receipt = sqlite_state.read_history_receipt(connection, correction_history_id)
+        if (
+            correction_receipt is not None
+            and str(correction_receipt.subject_id) == str(attempt_id)
+            and correction_receipt.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
+        ):
+            candidate_snapshot = _read_returned_candidate_snapshot(connection, attempt_id, item_id, correction_receipt)
+            if candidate_snapshot is not None:
+                prior_submission_snapshots = _read_review_submission_window(
+                    connection, attempt_id, item_id, candidate_snapshot.receipt, _PRIOR_SUBMISSION_LIMIT
+                )
+                prior_return = _read_latest_correction_receipt(connection, attempt_id, correction_receipt.history_id)
+                if (
+                    prior_return is not None
+                    and prior_return.project_revision < candidate_snapshot.receipt.project_revision
+                ):
+                    returned_candidate_snapshot = _read_returned_candidate_snapshot(
+                        connection, attempt_id, item_id, prior_return
+                    )
+        else:
+            candidate_snapshot = None
+    else:
+        try:
+            candidate_snapshot = _read_candidate_snapshot_context_facts(connection, attempt_id, None)
+        except StorageError as error:
+            if error.code != StorageErrorCode.INVALID_STATE:
+                raise
+            candidate_snapshot = None
+        if candidate_snapshot is not None:
+            prior_submission_snapshots = _read_review_submission_window(
+                connection, attempt_id, item_id, candidate_snapshot.receipt, _PRIOR_SUBMISSION_LIMIT
+            )
+            latest_return = _read_latest_correction_receipt(
+                connection, attempt_id, candidate_snapshot.receipt.history_id
+            )
+            if (
+                latest_return is not None
+                and latest_return.project_revision < candidate_snapshot.receipt.project_revision
+            ):
+                returned_candidate_snapshot = _read_returned_candidate_snapshot(
+                    connection, attempt_id, item_id, latest_return
+                )
+    return query_models.DiffShapeContextFacts(
+        candidate_snapshot,
+        prior_submission_snapshots,
+        returned_candidate_snapshot,
+        correction_return_count,
+    )
+
+
 def _read_review_submission_window(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
@@ -1670,6 +1756,24 @@ class SQLiteWorkStore:
                     return None
                 snapshot = _read_returned_candidate_snapshot(connection, attempt_id, item_id, receipt)
                 return query_models.ReturnedCandidateContextFacts(receipt, snapshot)
+        finally:
+            connection.close()
+
+    def read_correction_return_count(self, attempt_id: AttemptId) -> int:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return _count_correction_returns(connection, attempt_id)
+        finally:
+            connection.close()
+
+    def read_diff_shape_context(
+        self, attempt_id: AttemptId, correction_history_id: HistoryId | None
+    ) -> query_models.DiffShapeContextFacts | None:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return _read_diff_shape_context_facts(connection, attempt_id, correction_history_id)
         finally:
             connection.close()
 

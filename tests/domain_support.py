@@ -7,6 +7,7 @@ from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
     PendingAmendment,
+    PendingReturnForCorrection,
     TransitionInputFailure,
 )
 from pinboard.domain import decision_models, work_models
@@ -68,6 +69,8 @@ def expect_transition_command(
         raise AssertionError("Expected a domain command, received an unresolved activation request.")
     if isinstance(value, PendingAmendment):
         raise AssertionError("Expected a domain command, received an unobserved amendment request.")
+    if isinstance(value, PendingReturnForCorrection):
+        raise AssertionError("Expected a domain command, received an unresolved return-for-correction request.")
     return value
 
 

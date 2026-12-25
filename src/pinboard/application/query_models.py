@@ -559,6 +559,14 @@ class ReviewJobContextFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class DiffShapeContextFacts:
+    candidate_snapshot: CandidateSnapshotContextFacts | HistoricalCandidateSnapshotFacts | None
+    prior_submission_snapshots: tuple[HistoricalCandidateSnapshotFacts, ...] | None
+    returned_candidate_snapshot: HistoricalCandidateSnapshotFacts | None
+    correction_return_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateSnapshotContextFacts:
     attempt_id: AttemptId
     work_item_id: WorkItemId
@@ -1489,7 +1497,7 @@ class ReviewedReadyCondition:
 
 @dataclass(frozen=True, slots=True)
 class ReturnedCondition:
-    """A return-for-correction/v1 receipt and its recorded reason."""
+    """A return-for-correction/v1 or pinboard-return-for-correction/v2 receipt and its recorded reason."""
 
     at: datetime
     reason: str

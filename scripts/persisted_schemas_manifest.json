@@ -30964,6 +30964,101 @@
         }
       ]
     },
+    "pinboard-return-for-correction/v2": {
+      "$defs": {
+        "ConsolidateSeam": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "consolidate"
+              ]
+            },
+            "seam": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "target_owner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "seam",
+            "target_owner"
+          ],
+          "title": "ConsolidateSeam",
+          "type": "object"
+        },
+        "PatchForwardJustified": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "patch-forward"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "title": "PatchForwardJustified",
+          "type": "object"
+        },
+        "ReturnForCorrectionReceiptV2": {
+          "additionalProperties": false,
+          "properties": {
+            "consolidation_decision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConsolidateSeam"
+                },
+                {
+                  "$ref": "#/$defs/PatchForwardJustified"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "consolidate": "#/$defs/ConsolidateSeam",
+                  "patch-forward": "#/$defs/PatchForwardJustified"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-return-for-correction/v2"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "reason",
+            "consolidation_decision"
+          ],
+          "title": "ReturnForCorrectionReceiptV2",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.action_models.ReturnForCorrectionReceiptV2"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/ReturnForCorrectionReceiptV2"
+        }
+      ]
+    },
     "pinboard-reviewed-completion/v2": {
       "$defs": {
         "HistoricalCoveredCompletionPackageInputPayload": {

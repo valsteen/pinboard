@@ -265,7 +265,13 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                 returned = self.transition_result(
                     fixture,
                     self.project_action(fixture, "return-for-correction:work-a-1"),
-                    {"reason": "Repair candidate."},
+                    {
+                        "reason": "Repair candidate.",
+                        "consolidation_decision": {
+                            "kind": "patch-forward",
+                            "reason": "Test exclusion format return.",
+                        },
+                    },
                 )
                 history_id = returned["history_id"]
                 assert isinstance(history_id, int)

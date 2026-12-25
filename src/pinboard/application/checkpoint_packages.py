@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 import msgspec
@@ -437,30 +438,57 @@ def _correction_failure(message: str) -> DecisionFailure[Literal[DecisionFailure
     return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, message, None)
 
 
-def decode_correction_outcome(
+@dataclass(frozen=True, slots=True)
+class DecodedCorrectionReceipt:
+    outcome: history.TransitionReceiptOutcome
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
+
+
+def decode_correction_receipt(
     receipt: stored_state.StoredTransitionReceipt,
     attempt_id: str,
-) -> DecisionResult[history.TransitionReceiptOutcome, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+) -> DecisionResult[DecodedCorrectionReceipt, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if (
         receipt.action_kind != decision_models.ActionKind.RETURN_FOR_CORRECTION
         or receipt.authorization != decision_models.AuthorizationKind.PROJECT
         or str(receipt.action_id) != f"return-for-correction:{attempt_id}"
         or str(receipt.subject_id) != attempt_id
         or receipt.artifact_ref_id is not None
-        or receipt.input_schema != "return-for-correction/v1"
         or receipt.outcome_schema != "transition-receipt/v1"
     ):
         return _correction_failure("Selected correction history does not match this attempt's review return.")
-    try:
-        correction_input = msgspec.json.decode(
-            bytes(receipt.input_payload),
-            type=action_models.ReasonInputPayload,
-            strict=True,
-        )
-    except msgspec.DecodeError as error:
-        return _correction_failure(f"Selected correction history has an invalid input: {error}")
-    if msgspec.json.encode(correction_input, order="sorted") != bytes(receipt.input_payload):
-        return _correction_failure("Selected correction history has a noncanonical input.")
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
+    match receipt.input_schema:
+        case "return-for-correction/v1":
+            try:
+                correction_v1 = msgspec.json.decode(
+                    bytes(receipt.input_payload),
+                    type=action_models.ReasonInputPayload,
+                    strict=True,
+                )
+            except msgspec.DecodeError as error:
+                return _correction_failure(f"Selected correction history has an invalid input: {error}")
+            if msgspec.json.encode(correction_v1, order="sorted") != bytes(receipt.input_payload):
+                return _correction_failure("Selected correction history has a noncanonical input.")
+            reason = correction_v1.reason
+            consolidation_decision = None
+        case "pinboard-return-for-correction/v2":
+            try:
+                correction_v2 = msgspec.json.decode(
+                    bytes(receipt.input_payload),
+                    type=action_models.ReturnForCorrectionReceiptV2,
+                    strict=True,
+                )
+            except msgspec.DecodeError as error:
+                return _correction_failure(f"Selected correction history has an invalid input: {error}")
+            if msgspec.json.encode(correction_v2, order="sorted") != bytes(receipt.input_payload):
+                return _correction_failure("Selected correction history has a noncanonical input.")
+            reason = correction_v2.reason
+            consolidation_decision = action_models.consolidation_decision_from_payload(
+                correction_v2.consolidation_decision
+            )
+        case _:
+            return _correction_failure("Selected correction history does not match this attempt's review return.")
     try:
         outcome = msgspec.json.decode(
             bytes(receipt.outcome_payload),
@@ -476,7 +504,17 @@ def decode_correction_outcome(
         or outcome.evidence is None
         or outcome.candidate is None
         or outcome.checkpoint is not None
-        or correction_input.reason != outcome.evidence
+        or reason != outcome.evidence
     ):
         return _correction_failure("Selected correction history does not preserve its candidate and reason.")
-    return outcome
+    return DecodedCorrectionReceipt(outcome, consolidation_decision)
+
+
+def decode_correction_outcome(
+    receipt: stored_state.StoredTransitionReceipt,
+    attempt_id: str,
+) -> DecisionResult[history.TransitionReceiptOutcome, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    decoded = decode_correction_receipt(receipt, attempt_id)
+    if isinstance(decoded, DecisionFailure):
+        return decoded
+    return decoded.outcome

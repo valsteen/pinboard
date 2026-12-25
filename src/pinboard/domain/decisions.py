@@ -1963,6 +1963,25 @@ def _return_for_correction(
             "Returning a review requires the exact protected candidate.",
             None,
         )
+    if value.consolidation_required and value.consolidation_decision is None:
+        message = (
+            "Repeated correction returns require an explicit consolidation_decision "
+            "(kind='consolidate' with seam and target_owner, or kind='patch-forward' with reason)."
+        )
+        if value.diagnostic_summary:
+            message = f"{message} {value.diagnostic_summary}"
+        return DecisionFailure(
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            message,
+            FailureDetails(
+                observed=(),
+                mismatches=(),
+                retry=RetryDisposition.CORRECT_INPUT,
+                effect=EffectDisposition.UNCHANGED,
+                changed_surfaces=(),
+                alternatives=(),
+            ),
+        )
     authority_change = decision_models.AttemptAuthorityChange(
         authority,
         replace(authority, lease_id=None, generation=authority.generation + 1),
@@ -1977,6 +1996,7 @@ def _return_for_correction(
             attempt.protected_candidate_revision,
             authority_change,
             value.reason,
+            value.consolidation_decision,
         ),
         work_item_id=item.work_item_id,
         outcome=None,

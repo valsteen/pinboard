@@ -14,6 +14,7 @@ from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
     PendingAmendment,
+    PendingReturnForCorrection,
     TransitionInputFailure,
     parse_transition_input,
 )
@@ -37,6 +38,8 @@ def expect_transition_command(
         raise AssertionError("Expected a domain command, received an unresolved activation request.")
     if isinstance(value, PendingAmendment):
         raise AssertionError("Expected a domain command, received an unobserved amendment request.")
+    if isinstance(value, PendingReturnForCorrection):
+        raise AssertionError("Expected a domain command, received an unresolved return-for-correction request.")
     return value
 
 
@@ -409,6 +412,8 @@ class TransitionInputTest(unittest.TestCase):
                     self.assertEqual(decoded, parse_transition_input(selected_action, typed_payload))
                 if isinstance(selected_action, decision_models.ActivateAction):
                     self.assertIsInstance(decoded, PendingActivation)
+                elif isinstance(selected_action, decision_models.ReturnForCorrectionAction):
+                    self.assertIsInstance(decoded, PendingReturnForCorrection)
                 else:
                     expect_transition_command(decoded)
                 schema = encoded_action_input_schema(selected_action.kind)
@@ -532,8 +537,12 @@ class RecordTextInputTest(unittest.TestCase):
         for text in (RECORD_TEXT, "x", "  surrounding whitespace  ", "carriage\rreturn", "\n\nleading lines\n"):
             for selected_action, payload in self.record_payloads(text):
                 with self.subTest(kind=selected_action.kind, text=text):
-                    command = expect_transition_command(parse_transition_input(selected_action, json.dumps(payload)))
-                    self.assertEqual(text, _record_text(command))
+                    parsed = parse_transition_input(selected_action, json.dumps(payload))
+                    if isinstance(parsed, PendingReturnForCorrection):
+                        self.assertEqual(text, parsed.payload.reason)
+                    else:
+                        command = expect_transition_command(parsed)
+                        self.assertEqual(text, _record_text(command))
         for selected_action, payload in self.record_payloads(""):
             with self.subTest(kind=selected_action.kind, text=""):
                 rejected = parse_transition_input(selected_action, json.dumps(payload))

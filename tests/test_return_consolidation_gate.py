@@ -3,6 +3,7 @@
 import hashlib
 import json
 import subprocess
+import unittest
 from pathlib import Path
 
 import msgspec
@@ -38,9 +39,9 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import ActionId, AttemptId, HistoryId, HistorySubjectId, HostId, ReviewId, TaskId
 from pinboard.mcp import contracts, read_operations, server
 from pinboard.mcp import execution as mcp_execution
+from tests import test_correction_source_review
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.support import SQLITE_NOW, JsonObject
-from tests.test_correction_source_review import CorrectionSourceReviewTest
 from tests.work_brief_support import ready_review
 
 
@@ -634,21 +635,25 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(DispatchErrorCode.DISPATCH_PROMPT_NOT_CANONICAL, tampered.code)
 
 
-class ConsolidationDispatchEndToEndTest(CorrectionSourceReviewTest):
+class ConsolidationDispatchEndToEndTest(unittest.TestCase):
     def test_v2_consolidation_mandate_and_diff_shape_reach_dispatched_prompt(self) -> None:
-        self.fixed_native_time()
-        fixture = self.correction_fixture()
-        _, choice = self.submit_and_return(fixture, "v2-mandate", committed=True, reason="Collapse hotspot.")
-        dispatched = fixture.call_advertised_tool(
-            server.DISPATCH_TOOL,
-            {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
-        )
-        self.assertEqual("ready", dispatched["status"], dispatched)
-        prompt_reference = self.json_object(dispatched["prompt_reference"])
-        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
-        self.assertIn(
-            'Consolidation decision (patch-forward): reason="v2-mandate"',
-            prompt,
-        )
-        self.assertIn("Elevated diff shape (repeated-correction-returns)", prompt)
-        self.assertIn("Correction delta", prompt)
+        support = test_correction_source_review.CorrectionSourceReviewTest()
+        try:
+            support.fixed_native_time()
+            fixture = support.correction_fixture()
+            _, choice = support.submit_and_return(fixture, "v2-mandate", committed=True, reason="Collapse hotspot.")
+            dispatched = fixture.call_advertised_tool(
+                server.DISPATCH_TOOL,
+                {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
+            )
+            self.assertEqual("ready", dispatched["status"], dispatched)
+            prompt_reference = support.json_object(dispatched["prompt_reference"])
+            prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+            self.assertIn(
+                'Consolidation decision (patch-forward): reason="v2-mandate"',
+                prompt,
+            )
+            self.assertIn("Elevated diff shape (repeated-correction-returns)", prompt)
+            self.assertIn("Correction delta", prompt)
+        finally:
+            support.doCleanups()

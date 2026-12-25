@@ -29,6 +29,7 @@ from pinboard.adapters.files.brief_sources import (
 )
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.application import (
+    action_models,
     candidate_snapshots,
     checkpoint_packages,
     diff_shape,
@@ -291,6 +292,7 @@ class ReviewedCurrentCorrectionStart:
 @dataclass(frozen=True, slots=True)
 class ReturnedEvidence:
     receipt: stored_state.StoredTransitionReceipt
+    input_schema: action_models.ReturnReceiptInputSchema
     identity: work_brief_models.PortableArtifactIdentity
     reference: stored_state.EvidenceArtifactReference
     snapshot: candidate_snapshots.CandidateSnapshot
@@ -335,11 +337,13 @@ class CorrectionContext:
 @dataclass(frozen=True, slots=True)
 class VerifiedReturnedCandidate:
     snapshot: candidate_snapshots.CandidateSnapshot
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
 
 
 @dataclass(frozen=True, slots=True)
 class UnverifiedCheckoutDrift:
     snapshot: candidate_snapshots.CandidateSnapshot
+    consolidation_decision: work_models.ReturnConsolidationDecision | None
     mismatches: tuple[FailureMismatch, ...]
 
 
@@ -1419,7 +1423,13 @@ def read_returned_evidence(
     reference = verified.reference
     identity = _starting_candidate_identity(reference)
     return ReturnedEvidence(
-        receipt, identity, reference, verified.snapshot, outcome.evidence, decoded.consolidation_decision
+        receipt,
+        decoded.input_schema,
+        identity,
+        reference,
+        verified.snapshot,
+        outcome.evidence,
+        decoded.consolidation_decision,
     )
 
 
@@ -1547,7 +1557,9 @@ def _read_correction_snapshot(
     returned = _read_matching_returned_evidence(store, artifacts, brief, correction_history_id, identity, reason)
     if isinstance(returned, CorrectionReadFailure):
         return returned.dispatch_failure()
-    checkout = _verify_returned_checkout(source_checkout_root, brief, returned.snapshot)
+    checkout = _verify_returned_checkout(
+        source_checkout_root, brief, returned.snapshot, returned.consolidation_decision
+    )
     if isinstance(checkout, UnverifiedCheckoutDrift):
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
@@ -1561,6 +1573,7 @@ def _verify_returned_checkout(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     snapshot: candidate_snapshots.CandidateSnapshot,
+    consolidation_decision: work_models.ReturnConsolidationDecision | None,
 ) -> CorrectionCheckoutWitness:
     """Name every way the snapshot or current checkout differs from the exact returned candidate; no effects."""
     mismatches = tuple(
@@ -1626,8 +1639,8 @@ def _verify_returned_checkout(
             assert_never(unreachable)
     differences = (*mismatches, *(value for value in checkout_mismatches if value.expected != value.observed))
     if differences:
-        return UnverifiedCheckoutDrift(snapshot, differences)
-    return VerifiedReturnedCandidate(snapshot)
+        return UnverifiedCheckoutDrift(snapshot, consolidation_decision, differences)
+    return VerifiedReturnedCandidate(snapshot, consolidation_decision)
 
 
 def _read_correction_start(
@@ -1664,7 +1677,7 @@ def _read_correction_start(
                 failure := _validate_current_correction_candidate(source_checkout_root, brief, snapshot, binding)
             ) is not None:
                 return failure.dispatch_failure()
-            return _verify_returned_checkout(source_checkout_root, brief, snapshot)
+            return _verify_returned_checkout(source_checkout_root, brief, snapshot, returned.consolidation_decision)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1863,7 +1876,7 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
     reference = returned.reference
     snapshot = returned.snapshot
     # Source refresh and snapshot checks read only identity, branch and base, which refresh never changes.
-    checkout = _verify_returned_checkout(source_checkout_root, brief, snapshot)
+    checkout = _verify_returned_checkout(source_checkout_root, brief, snapshot, returned.consolidation_decision)
     match start:
         case ReturnedCorrectionStart():
             if isinstance(checkout, UnverifiedCheckoutDrift):
@@ -2587,6 +2600,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 )
         case _ as unreachable:
             assert_never(unreachable)
+    correction_consolidation: work_models.ReturnConsolidationDecision | None = None
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
         checked_start = _recheck_published_correction(
             store,
@@ -2601,6 +2615,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         )
         if isinstance(checked_start, DispatchFailure):
             return checked_start
+        correction_consolidation = checked_start.consolidation_decision
         assert accepted_review_bytes == _correction_review_bytes(choice)
         if isinstance(choice.review, work_brief_models.LocalCorrectionSourceReview):
             if (failure := validate_local_correction_source_review(choice.review, validated_brief)) is not None:
@@ -2640,22 +2655,31 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     review_selector_facts,
                 )
     correction_diff_shape: diff_shape.DiffShapeSummary | None = None
-    correction_consolidation: work_models.ReturnConsolidationDecision | None = None
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
-        returned_evidence = read_returned_evidence(
-            store, artifacts, selected_dispatch.attempt.attempt_id, choice.correction_history_id
-        )
-        if not isinstance(returned_evidence, CorrectionReadFailure):
-            correction_consolidation = returned_evidence.consolidation_decision
-        diff_shape_context = store.read_diff_shape_context(
-            selected_dispatch.attempt.attempt_id, choice.correction_history_id
-        )
-        if diff_shape_context is not None:
-            correction_diff_shape = review_operations.analyze_diff_shape_context(
-                source_checkout_root,
-                artifacts.work_root,
-                diff_shape_context,
-                projected_return_increment=0,
+        try:
+            diff_shape_context = store.read_diff_shape_context(
+                selected_dispatch.attempt.attempt_id, choice.correction_history_id
+            )
+            if diff_shape_context is not None:
+                correction_diff_shape = review_operations.analyze_diff_shape_context(
+                    source_checkout_root,
+                    artifacts.work_root,
+                    diff_shape_context,
+                    projected_return_increment=0,
+                )
+        except (ArtifactError, WorkStoreError) as error:
+            if not review_publication_surfaces or (
+                error.invariant_violation
+                if isinstance(error, WorkStoreError)
+                else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+            ):
+                raise
+            return _after_infrastructure_failure(
+                DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
+                error,
+                review_publication_surfaces,
+                review_scope,
+                review_selector_facts,
             )
     rendered_prompt = _render_dispatch_prompt(
         validated_brief,

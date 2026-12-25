@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import msgspec
 
-from pinboard.adapters import dispatch_operations, review_operations
+from pinboard.adapters import dispatch_prompts, review_operations
 from pinboard.application import action_models, amendments, stored_state
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.decisions import decide as decision_outcome
@@ -325,7 +325,7 @@ class AmendmentPayloadTest(unittest.TestCase):
             ),
             end=None,
         )
-        worker_prompt = dispatch_operations._amendments_context((recorded,))
+        worker_prompt = dispatch_prompts.amendments_context((recorded,))
         self.assertIn("in-scope-behavioral", worker_prompt)
         self.assertIn("observable verification check", worker_prompt)
         self.assertIn("wire/persistence contracts", worker_prompt)

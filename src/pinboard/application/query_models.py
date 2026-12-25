@@ -559,14 +559,6 @@ class ReviewJobContextFacts:
 
 
 @dataclass(frozen=True, slots=True)
-class DiffShapeContextFacts:
-    candidate_snapshot: CandidateSnapshotContextFacts | HistoricalCandidateSnapshotFacts | None
-    prior_submission_snapshots: tuple[HistoricalCandidateSnapshotFacts, ...] | None
-    returned_candidate_snapshot: HistoricalCandidateSnapshotFacts | None
-    correction_return_count: int
-
-
-@dataclass(frozen=True, slots=True)
 class CandidateSnapshotContextFacts:
     attempt_id: AttemptId
     work_item_id: WorkItemId

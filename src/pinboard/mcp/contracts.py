@@ -2574,7 +2574,7 @@ class _CorrectionContextReady[EligibleT, BlockersT](
 
 
 class CorrectionContextReusable(_CorrectionContextReady[Literal[True], Empty], frozen=True):
-    """The returned candidate and accepted review may be reused by a reuse-correction dispatch."""
+    """Returned candidate and accepted review are reusable by reuse-correction."""
 
 
 class CorrectionContextNotReusable(_CorrectionContextReady[Literal[False], ReuseBlockers], frozen=True):

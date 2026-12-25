@@ -18,9 +18,7 @@ from pinboard.adapters.dispatch_operations import (
     DispatchErrorCode,
     DispatchFailure,
     DispatchResult,
-    OrdinaryDispatch,
     ReviewedDispatch,
-    _read_dispatch_brief,
     _render_dispatch_prompt,
     prepare_dispatch,
 )
@@ -59,6 +57,8 @@ from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import seed_brief_review_binding
 from tests.decision_support import discover_actions
+from tests.dispatch_support import prepare_dispatch_from_artifact
+from tests.dispatch_support import render_ordinary_prompt as _render_ordinary
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool, call_native_tool
 from tests.sqlite_support import block_sqlite_commit
@@ -91,54 +91,6 @@ def expect_dispatch_failure[T](result: DispatchResult[T], code: DispatchErrorCod
     if result.code != code:
         raise AssertionError(f"Expected {code.value}, got {result.code.value}: {result.message}")
     return result
-
-
-def prepare_dispatch_from_artifact(
-    attempt_path: Path,
-    attempt_id: str,
-    attempt_branch: str,
-    attempt_base_revision: str,
-    source_checkout_root: Path,
-    checkpoint: str,
-    environment: DispatchEnvironment,
-    *,
-    accepted_item_id: str | None = None,
-    accepted_scope_revision: int | None = None,
-    accepted_scope_digest: str | None = None,
-    supplied_prompt: bytes | None = None,
-    accepted_review: bytes | None = None,
-) -> DispatchResult[str]:
-    brief = _read_dispatch_brief(
-        attempt_path.read_bytes(),
-        attempt_id,
-        attempt_branch,
-        attempt_base_revision,
-        source_checkout_root,
-        checkpoint,
-        environment,
-        accepted_item_id,
-        accepted_scope_revision,
-        accepted_scope_digest,
-        validate_original_authorities=True,
-    )
-    if isinstance(brief, DispatchFailure):
-        return brief
-    return _render_dispatch_prompt(
-        brief,
-        brief,
-        attempt_path.read_bytes(),
-        attempt_path.parent,
-        attempt_path,
-        checkpoint,
-        environment,
-        accepted_review,
-        supplied_prompt,
-        OrdinaryDispatch(),
-        requires_brief_review=True,
-        current_amendments=(),
-        diff_shape_summary=None,
-        consolidation_decision=None,
-    )
 
 
 class DispatchTest(unittest.TestCase):
@@ -1382,8 +1334,7 @@ class DispatchTest(unittest.TestCase):
         prompts: dict[str, str] = {}
         for label, amendments in (("none", ()), ("one", (amendment,))):
             prompts[label] = expect_dispatch_success(
-                _render_dispatch_prompt(
-                    value,
+                _render_ordinary(
                     value,
                     canonical_work_brief_bytes(value),
                     roots.work_root,
@@ -1392,11 +1343,7 @@ class DispatchTest(unittest.TestCase):
                     environment,
                     ready_review(value),
                     None,
-                    OrdinaryDispatch(),
-                    requires_brief_review=True,
-                    current_amendments=amendments,
-                    diff_shape_summary=None,
-                    consolidation_decision=None,
+                    amendments,
                 )
             )
         facts = (
@@ -1449,8 +1396,7 @@ class DispatchTest(unittest.TestCase):
         project, roots, store, value, action, environment = self.initialized()
         reference = store.validated_snapshot().artifact_references[0]
         rendered = expect_dispatch_success(
-            _render_dispatch_prompt(
-                value,
+            _render_ordinary(
                 value,
                 canonical_work_brief_bytes(value),
                 roots.work_root,
@@ -1459,11 +1405,7 @@ class DispatchTest(unittest.TestCase):
                 environment,
                 ready_review(value),
                 None,
-                OrdinaryDispatch(),
-                requires_brief_review=True,
-                current_amendments=(),
-                diff_shape_summary=None,
-                consolidation_decision=None,
+                (),
             )
         )
         prompt_bytes = rendered.encode()
@@ -1524,8 +1466,7 @@ class DispatchTest(unittest.TestCase):
         review_bytes = ready_review(value)
         reference = store.validated_snapshot().artifact_references[0]
         rendered = expect_dispatch_success(
-            _render_dispatch_prompt(
-                value,
+            _render_ordinary(
                 value,
                 canonical_work_brief_bytes(value),
                 roots.work_root,
@@ -1534,11 +1475,7 @@ class DispatchTest(unittest.TestCase):
                 environment,
                 ready_review(value),
                 None,
-                OrdinaryDispatch(),
-                requires_brief_review=True,
-                current_amendments=(),
-                diff_shape_summary=None,
-                consolidation_decision=None,
+                (),
             )
         )
         prompt_bytes = rendered.encode()

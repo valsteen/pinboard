@@ -21,6 +21,7 @@ from pinboard.application import (
     action_models,
     checkpoint_packages,
     diff_shape,
+    ports,
     queries,
     query_models,
     stored_state,
@@ -35,10 +36,11 @@ from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import ActionId, AttemptId, HistoryId, HistorySubjectId, HostId, ReviewId, TaskId
-from pinboard.mcp import contracts, read_operations
+from pinboard.mcp import contracts, read_operations, server
 from pinboard.mcp import execution as mcp_execution
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.support import SQLITE_NOW, JsonObject
+from tests.test_correction_source_review import CorrectionSourceReviewTest
 from tests.work_brief_support import ready_review
 
 
@@ -469,7 +471,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
 
     def test_missing_snapshot_evidence_still_gates_return_2(self) -> None:
         fixture = self.checkpoint_fixture()
-        missing_snapshot_context = query_models.DiffShapeContextFacts(None, None, None, 1)
+        missing_snapshot_context = ports.DiffShapeContextFacts(None, None, None, 1)
         missing_summary = review_operations.analyze_diff_shape_context(
             fixture.project, fixture.work, missing_snapshot_context, projected_return_increment=1
         )
@@ -630,3 +632,23 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertIsInstance(tampered, DispatchFailure)
         assert isinstance(tampered, DispatchFailure)
         self.assertEqual(DispatchErrorCode.DISPATCH_PROMPT_NOT_CANONICAL, tampered.code)
+
+
+class ConsolidationDispatchEndToEndTest(CorrectionSourceReviewTest):
+    def test_v2_consolidation_mandate_and_diff_shape_reach_dispatched_prompt(self) -> None:
+        self.fixed_native_time()
+        fixture = self.correction_fixture()
+        _, choice = self.submit_and_return(fixture, "v2-mandate", committed=True, reason="Collapse hotspot.")
+        dispatched = fixture.call_advertised_tool(
+            server.DISPATCH_TOOL,
+            {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
+        )
+        self.assertEqual("ready", dispatched["status"], dispatched)
+        prompt_reference = self.json_object(dispatched["prompt_reference"])
+        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+        self.assertIn(
+            'Consolidation decision (patch-forward): reason="v2-mandate"',
+            prompt,
+        )
+        self.assertIn("Elevated diff shape (repeated-correction-returns)", prompt)
+        self.assertIn("Correction delta", prompt)

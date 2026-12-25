@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, assert_never
 
 import msgspec
 
@@ -440,8 +440,18 @@ def _correction_failure(message: str) -> DecisionFailure[Literal[DecisionFailure
 
 @dataclass(frozen=True, slots=True)
 class DecodedCorrectionReceipt:
+    input_schema: action_models.ReturnReceiptInputSchema
     outcome: history.TransitionReceiptOutcome
     consolidation_decision: work_models.ReturnConsolidationDecision | None
+
+
+def decode_return_input_schema(schema: str) -> action_models.ReturnReceiptInputSchema | None:
+    """Return the canonical return-for-correction receipt input schema tag, or None for any other tag."""
+    if schema == action_models.RETURN_FOR_CORRECTION_V1_SCHEMA:
+        return action_models.RETURN_FOR_CORRECTION_V1_SCHEMA
+    if schema == action_models.RETURN_FOR_CORRECTION_V2_SCHEMA:
+        return action_models.RETURN_FOR_CORRECTION_V2_SCHEMA
+    return None
 
 
 def decode_correction_receipt(
@@ -457,9 +467,12 @@ def decode_correction_receipt(
         or receipt.outcome_schema != "transition-receipt/v1"
     ):
         return _correction_failure("Selected correction history does not match this attempt's review return.")
+    input_schema = decode_return_input_schema(receipt.input_schema)
+    if input_schema is None:
+        return _correction_failure("Selected correction history does not match this attempt's review return.")
     consolidation_decision: work_models.ReturnConsolidationDecision | None
-    match receipt.input_schema:
-        case "return-for-correction/v1":
+    match input_schema:
+        case action_models.RETURN_FOR_CORRECTION_V1_SCHEMA:
             try:
                 correction_v1 = msgspec.json.decode(
                     bytes(receipt.input_payload),
@@ -472,7 +485,7 @@ def decode_correction_receipt(
                 return _correction_failure("Selected correction history has a noncanonical input.")
             reason = correction_v1.reason
             consolidation_decision = None
-        case "pinboard-return-for-correction/v2":
+        case action_models.RETURN_FOR_CORRECTION_V2_SCHEMA:
             try:
                 correction_v2 = msgspec.json.decode(
                     bytes(receipt.input_payload),
@@ -487,8 +500,8 @@ def decode_correction_receipt(
             consolidation_decision = action_models.consolidation_decision_from_payload(
                 correction_v2.consolidation_decision
             )
-        case _:
-            return _correction_failure("Selected correction history does not match this attempt's review return.")
+        case _ as unreachable:
+            assert_never(unreachable)
     try:
         outcome = msgspec.json.decode(
             bytes(receipt.outcome_payload),
@@ -507,7 +520,7 @@ def decode_correction_receipt(
         or reason != outcome.evidence
     ):
         return _correction_failure("Selected correction history does not preserve its candidate and reason.")
-    return DecodedCorrectionReceipt(outcome, consolidation_decision)
+    return DecodedCorrectionReceipt(input_schema, outcome, consolidation_decision)
 
 
 def decode_correction_outcome(

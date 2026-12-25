@@ -289,16 +289,16 @@ def project_transition_mutation(
         )
     elif isinstance(decision.change, decision_models.ReviewReturnChange):
         if decision.change.consolidation_decision is None:
-            input_schema = "return-for-correction/v1"
+            input_schema = action_models.RETURN_FOR_CORRECTION_V1_SCHEMA
             input_payload = work_models.CanonicalJson(
                 msgspec.json.encode({"reason": decision.change.reason}, order="sorted")
             )
         else:
-            input_schema = "pinboard-return-for-correction/v2"
+            input_schema = action_models.RETURN_FOR_CORRECTION_V2_SCHEMA
             input_payload = work_models.CanonicalJson(
                 msgspec.json.encode(
                     action_models.ReturnForCorrectionReceiptV2(
-                        "pinboard-return-for-correction/v2",
+                        action_models.RETURN_FOR_CORRECTION_V2_SCHEMA,
                         decision.change.reason,
                         action_models.consolidation_decision_payload(decision.change.consolidation_decision),
                     ),

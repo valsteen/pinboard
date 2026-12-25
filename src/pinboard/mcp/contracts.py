@@ -2595,7 +2595,7 @@ class ReturnReceiptEvidence(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     subject_id: PathComponent
     artifact_ref_id: None
     authorization: Literal["project"]
-    input_schema: Literal["return-for-correction/v1", "pinboard-return-for-correction/v2"]
+    input_schema: action_models.ReturnReceiptInputSchema
     input_payload: NonEmptyText
     outcome_schema: Literal["transition-receipt/v1"]
     outcome_payload: NonEmptyText

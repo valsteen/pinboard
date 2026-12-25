@@ -1605,24 +1605,22 @@ def _decode_return(
     """Decode a return-for-correction receipt with the canonical return decoder or the retained decision/v1 reader."""
 
     returned = decision_models.ActionKind.RETURN_FOR_CORRECTION
-    match receipt.input_schema:
-        case "return-for-correction/v1" | "pinboard-return-for-correction/v2":
-            stored = _stored_receipt(attempt_id, receipt, returned)
-            if isinstance(stored, query_models.DamagedTransitionReceipt):
-                return stored
-            decoded = checkpoint_packages.decode_correction_receipt(stored, str(attempt_id))
-            if isinstance(decoded, DecisionFailure):
-                return _damaged(attempt_id, receipt, returned, decoded.message)
-            if decoded.outcome.evidence is None:
-                return _damaged(attempt_id, receipt, returned, "The return outcome records no reason.")
-            return query_models.ReturnedCondition(receipt.committed_at, decoded.outcome.evidence)
-        case "decision/v1":
-            historical = _historical_receipt_outcome(receipt)
-            return query_models.RetainedReturnedCondition(
-                receipt.committed_at, None if historical is None else historical.evidence
-            )
-        case _:
-            return _damaged(attempt_id, receipt, returned, f"Unsupported return input schema {receipt.input_schema!r}.")
+    if checkpoint_packages.decode_return_input_schema(receipt.input_schema) is not None:
+        stored = _stored_receipt(attempt_id, receipt, returned)
+        if isinstance(stored, query_models.DamagedTransitionReceipt):
+            return stored
+        decoded = checkpoint_packages.decode_correction_receipt(stored, str(attempt_id))
+        if isinstance(decoded, DecisionFailure):
+            return _damaged(attempt_id, receipt, returned, decoded.message)
+        if decoded.outcome.evidence is None:
+            return _damaged(attempt_id, receipt, returned, "The return outcome records no reason.")
+        return query_models.ReturnedCondition(receipt.committed_at, decoded.outcome.evidence)
+    if receipt.input_schema == "decision/v1":
+        historical = _historical_receipt_outcome(receipt)
+        return query_models.RetainedReturnedCondition(
+            receipt.committed_at, None if historical is None else historical.evidence
+        )
+    return _damaged(attempt_id, receipt, returned, f"Unsupported return input schema {receipt.input_schema!r}.")
 
 
 def _decode_continuation(

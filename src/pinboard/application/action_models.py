@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import (
     Annotated,
     Any,  # noqa: TID251 - generated JSON Schema is recursive boundary data
+    Final,
     Literal,
     assert_never,
 )
@@ -105,6 +106,11 @@ class ReturnForCorrectionInputPayload(msgspec.Struct, frozen=True, forbid_unknow
 
     reason: RecordText
     consolidation_decision: ReturnConsolidationDecision | None = None
+
+
+RETURN_FOR_CORRECTION_V1_SCHEMA: Final = "return-for-correction/v1"
+RETURN_FOR_CORRECTION_V2_SCHEMA: Final = "pinboard-return-for-correction/v2"
+type ReturnReceiptInputSchema = Literal["return-for-correction/v1", "pinboard-return-for-correction/v2"]
 
 
 class ReturnForCorrectionReceiptV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

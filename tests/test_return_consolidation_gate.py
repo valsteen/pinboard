@@ -8,7 +8,7 @@ from pathlib import Path
 
 import msgspec
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_operations, review_prompts
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
     CurrentCandidateCorrectionDispatch,
@@ -112,7 +112,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertIsInstance(quiet.signal, diff_shape.DiffShapeQuiet)
         self.assertEqual(
             diff_shape.format_diff_shape_summary(quiet),
-            review_operations._diff_shape_prompt(quiet, correction_round=False),
+            review_prompts.diff_shape_prompt(quiet, correction_round=False),
         )
 
         fanout_diff = b"".join(_hunks(f"pkg/f{i}.py", 1) for i in range(5)) + _hunks("pkg/hot.py", 8)
@@ -131,7 +131,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertIn("file-hunk-scatter", formatted)
         self.assertIn("commit-retouch-churn", formatted)
         self.assertIn("'pkg/hot.py' was touched in 3 commits", formatted)
-        review_prompt = review_operations._diff_shape_prompt(elevated, correction_round=True)
+        review_prompt = review_prompts.diff_shape_prompt(elevated, correction_round=True)
         self.assertTrue(review_prompt.startswith(formatted))
         self.assertIn("Next-Sibling Memory-Site Check:", review_prompt)
 
@@ -150,7 +150,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertIn("Correction delta", delta_formatted)
         self.assertIn("submission touches count path appearances", delta_formatted)
         self.assertTrue(
-            review_operations._diff_shape_prompt(delta_summary, correction_round=True).startswith(delta_formatted)
+            review_prompts.diff_shape_prompt(delta_summary, correction_round=True).startswith(delta_formatted)
         )
 
     def test_reason_input_payload_remains_unchanged_and_rejects_consolidation_decision(self) -> None:

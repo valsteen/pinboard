@@ -582,7 +582,16 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             r"use retouch hotspots or scattered files",
         )
         self.assertIn(
-            "Flag even 1 avoidable memory-enforced subset check on an already-closed enum or sealed type",
+            "pick at least one sibling lacking a new test rather than an already-tested sibling",
+            sibling_check,
+        )
+        self.assertIn(
+            "Inspect the touched subsystem for parallel hand-synced inventories or formatters.",
+            sibling_check,
+        )
+        self.assertIn(
+            "Flag even 1 avoidable memory-enforced subset check or new single-variant policy predicate "
+            "on an already-closed enum or sealed type",
             sibling_check,
         )
         self.assertNotIn("'pkg/binary.dat' was touched", prompt)

@@ -1842,6 +1842,15 @@
       "source": "skills/pinboard/sources/core.decisions.md",
       "implementing_tests": []
     },
+    "core.recommendation-rubric": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.recommendation-rubric.md",
+      "implementing_tests": []
+    },
     "core.concerns": {
       "consumers": [
         "coordinator"

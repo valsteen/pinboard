@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from pinboard.adapters.files.root import CurrentHeadCandidate, observe_commit_file_touches, read_current_head_candidate
-from pinboard.adapters.review_operations import _diff_shape_prompt
+from pinboard.adapters.review_prompts import diff_shape_prompt
 from pinboard.application.diff_shape import (
     DiffShapeElevated,
     DiffShapeQuiet,
@@ -181,7 +181,7 @@ class DiffShapeTest(unittest.TestCase):
             ),
             analysis.summary.retouch_history,
         )
-        prompt = _diff_shape_prompt(analysis.summary, correction_round=False)
+        prompt = diff_shape_prompt(analysis.summary, correction_round=False)
         for directory in "abc":
             self.assertIn(f"{directory!r} has 2 changed files", prompt)
             self.assertIn(f"'{directory}/first' has 2 hunks", prompt)

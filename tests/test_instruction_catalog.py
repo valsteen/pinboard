@@ -444,6 +444,11 @@ class GuidanceMetadataTest(unittest.TestCase):
                 body, _owners = compiled[f"reviewer-{runtime}"]
                 text = body.decode()
                 self.assertIn(
+                    "inspect at least one sibling lacking a new test rather than an already-tested sibling", text
+                )
+                self.assertIn("scan the touched subsystem for parallel hand-synced inventories or formatters", text)
+                self.assertIn("or a new single-variant policy predicate, return needs-correction", text)
+                self.assertIn(
                     "On an already-closed enum or sealed type, 1 or more avoidable memory-enforced sites block", text
                 )
                 self.assertIn("A subset predicate that stays correct for any new variant is not such a site", text)
@@ -452,6 +457,44 @@ class GuidanceMetadataTest(unittest.TestCase):
                 )
                 self.assertIn("At 3 or more in one layer, return a needs-correction verdict", text)
                 self.assertIn("If either fix would change scope or an accepted contract", text)
+
+    def test_recommendation_rubric_precedent_check_and_touched_file_cleanup_reach_target_routes(self) -> None:
+        table = instruction_catalog.source()
+        rubric = (instruction_catalog.ROOT / table.owners["core.recommendation-rubric"].source).read_text()
+        compiled = instruction_catalog.compile_documents(table)
+        for runtime in instruction_catalog.RUNTIMES:
+            with self.subTest(role="coordinator", runtime=runtime):
+                body, owners = compiled[f"coordinator-{runtime}"]
+                text = body.decode()
+                self.assertIn("core.recommendation-rubric", owners)
+                self.assertEqual(1, text.count(rubric))
+                self.assertIn("behavior-preserving non-contract cleanup inside files this attempt already edits", text)
+                self.assertIn("Stop at pre-existing code outside edited files and at contract or scope changes", text)
+                self.assertIn("Never recommend a standalone micro-item", text)
+            for route in (
+                f"prepare-{runtime}-standard-single",
+                f"prepare-{runtime}-standard-checkpoints",
+                f"activate-{runtime}-standard-single",
+                f"activate-{runtime}-standard-checkpoints",
+                f"rebind-attempt-{runtime}-standard-single",
+                f"rebind-attempt-{runtime}-standard-checkpoints",
+            ):
+                with self.subTest(role="brief", runtime=runtime, route=route):
+                    text = compiled[route][0].decode()
+                    self.assertIn("Precedent and Shared-Owner Check:", text)
+                    self.assertIn("parallel inventories are consolidated onto one owner upfront", text)
+            for route in (
+                f"review-candidate-{runtime}-standard-single",
+                f"refresh-base-{runtime}-standard-single",
+                f"return-for-correction-{runtime}-standard-single",
+                f"accept-checkpoint-{runtime}-standard-checkpoints",
+                f"accept-review-and-continue-{runtime}-standard-checkpoints",
+            ):
+                with self.subTest(role="review-coordinator", runtime=runtime, route=route):
+                    text = compiled[route][0].decode()
+                    self.assertIn("non-contract tidy-ups that preserve behavior inside already-edited files", text)
+                    self.assertIn("Hold the stop boundary for untouched files' pre-existing defects", text)
+                    self.assertIn("rather than proposing a standalone micro-item", text)
 
     def test_decision_layer_precedence_fallbacks_and_exposed_ceilings_reach_target_routes(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())

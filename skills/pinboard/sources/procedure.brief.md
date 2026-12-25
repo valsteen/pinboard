@@ -1,5 +1,7 @@
 For standard/campaign cross-boundary work freeze the accepted outcome under the current definition. Read the smallest falsifying decision, effect/persistence, caller, consumer and boundary set. Reviewed selectors/digests are receipts, not required preloads. Name stable authorities, exact families, uncertainty and human decisions.
 
+**Precedent and Shared-Owner Check:** Before locking a brief, inspect sibling consumers, precedents, and shared owners in the touched subsystem so duplicate structures, formatters, or parallel inventories are consolidated onto one owner upfront rather than forked.
+
 Keep `reviewed_authorities` for Git source pins. Check that the DesignNote accounting gives the worker usable evidence and decisions.
 
 Classify a material limitation at its foundation. Preserve an acknowledged existing consequence without asking again. Treat an unacknowledged limitation as introduced and settle the fork before preparation: present behavior, supported paths, consequences, reopening condition, unlock, exclusions and recommendation with evidence. A compensating local layer does not settle it. Fix accepted defects. A new material concurrency, durability, security, adversarial, platform or compatibility guarantee needs its own scope decision in existing definition or brief fields.

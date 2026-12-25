@@ -22,7 +22,7 @@ from typing import Literal, Protocol, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence, review_design_notes
+from pinboard.adapters import candidate_evidence, review_design_notes, review_prompts
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
@@ -61,15 +61,7 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.artifacts import BriefArtifactRef, NewArtifact
 from pinboard.application.candidate_identity import candidate_diffs_match
-from pinboard.application.diff_shape import (
-    DiffAnalysis,
-    DiffShapeElevated,
-    DiffShapeSummary,
-    RetouchHistoryObserved,
-    RetouchSource,
-    RoundDeltaSummary,
-    analyze_diff,
-)
+from pinboard.application.diff_shape import DiffAnalysis, DiffShapeSummary, analyze_diff
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
@@ -364,76 +356,6 @@ def _read_required_evidence(
     return str(path), sha256(evidence_bytes).hexdigest(), len(evidence_bytes)
 
 
-_PROMPT_SHAPE_LIMIT = 3
-
-
-def _round_delta_prompt(delta: RoundDeltaSummary) -> str:
-    facts = [f"{len(delta.newly_added_files)} paths newly in the diff", f"{len(delta.modified_files)} modified paths"]
-    if delta.newly_added_files:
-        facts.append("new paths " + ", ".join(repr(path) for path in delta.newly_added_files[:_PROMPT_SHAPE_LIMIT]))
-    if delta.modified_files:
-        facts.append("modified paths " + ", ".join(repr(path) for path in delta.modified_files[:_PROMPT_SHAPE_LIMIT]))
-    facts.extend(
-        f"{cluster.directory!r} has {cluster.changed_file_count} delta files"
-        for cluster in delta.delta_directory_clusters[:_PROMPT_SHAPE_LIMIT]
-    )
-    return "\n- Correction delta (path appearances and +/- text-body changes): " + ", ".join(facts) + "."
-
-
-def _diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> str:
-    signal = summary.signal
-    facts: list[str] = []
-    if isinstance(signal, DiffShapeElevated):
-        facts.extend(
-            (
-                f"{summary.changed_file_count} changed files",
-                f"{summary.total_hunks} hunks (+{summary.total_added_lines}/-{summary.total_deleted_lines} lines)",
-                f"{summary.correction_return_count} correction returns",
-            )
-        )
-    facts.extend(
-        f"{cluster.directory!r} has {cluster.changed_file_count} changed files"
-        for cluster in summary.directory_clusters[:_PROMPT_SHAPE_LIMIT]
-    )
-    facts.extend(f"{file.path!r} has {file.hunk_count} hunks" for file in summary.scattered_files[:_PROMPT_SHAPE_LIMIT])
-    history = summary.retouch_history
-    if isinstance(history, RetouchHistoryObserved):
-        facts.extend(
-            f"{hotspot.path!r} was touched in {hotspot.touch_count} {history.source.value}"
-            for hotspot in history.hotspots[:_PROMPT_SHAPE_LIMIT]
-        )
-        if history.source == RetouchSource.SUBMISSIONS:
-            facts.append("submission touches count path appearances and +/- text-body changes")
-    elif isinstance(signal, DiffShapeElevated):
-        facts.append("retouch history unavailable")
-    lines: list[str] = []
-    if isinstance(signal, DiffShapeElevated):
-        triggers = ", ".join(trigger.value for trigger in signal.triggers)
-        lines.append(f"\n- Elevated diff shape ({triggers}): {', '.join(facts)}.")
-    elif facts:
-        lines.append(f"\n- Diff shape: {', '.join(facts)}.")
-    if summary.round_delta is not None:
-        lines.append(_round_delta_prompt(summary.round_delta))
-    if (
-        isinstance(history, RetouchHistoryObserved) and history.source == RetouchSource.SUBMISSIONS
-    ) or summary.round_delta is not None:
-        lines.append("\n- Use the exact candidate patches to compare binary payloads and file modes.")
-    if isinstance(signal, DiffShapeElevated):
-        focus = (
-            " Look first in the correction delta for a plausible sibling of a newly expanded or re-touched mechanism. "
-            "If the delta is unavailable or offers no plausible sibling, use retouch hotspots or scattered files."
-            if correction_round
-            else ""
-        )
-        lines.append(
-            "\n- Next-Sibling Memory-Site Check:"
-            f"{focus} Identify a plausible next sibling, or explain why the change is a one-off. "
-            "For a sibling, identify file, symbol, and enforcement sites under the current design. "
-            "Flag even 1 avoidable memory-enforced subset check on an already-closed enum or sealed type."
-        )
-    return "".join(lines)
-
-
 def _verification_packet_prompt(packet: ReviewVerificationPacket, *, correction_round: bool) -> str:
     files_text = ", ".join(packet.changed_files) if packet.changed_files else "(none)"
     branch_text = packet.checkout_branch if packet.checkout_branch is not None else "<detached/unavailable>"
@@ -448,7 +370,7 @@ def _verification_packet_prompt(packet: ReviewVerificationPacket, *, correction_
         f"changed files ({len(packet.changed_files)}): {files_text}\n"
         f"- Checkout: branch={branch_text}, HEAD={head_text}, "
         f"matches_candidate={str(packet.checkout_matches_candidate).lower()}"
-        f"{_diff_shape_prompt(packet.diff_shape, correction_round=correction_round)}"
+        f"{review_prompts.diff_shape_prompt(packet.diff_shape, correction_round=correction_round)}"
     )
 
 

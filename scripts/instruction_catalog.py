@@ -19,7 +19,7 @@ OUTPUT = ROOT / "src/pinboard/instructions"
 SOURCES = ROOT / "skills/pinboard/sources"
 RUNTIMES = ("codex", "claude-code", "antigravity")
 NATIVE_READ_BYTES = 46080
-ROLE_BUDGETS = {"coordinator": 17000, "worker": 36000, "reviewer": 18000}
+ROLE_BUDGETS = {"coordinator": 17600, "worker": 36000, "reviewer": 18000}
 # Preparation and completion carry the largest action documents; other actions use the native-read limit.
 ACTION_BUDGETS = {"prepare": 20000, "complete": 20000}
 COORDINATOR_ENTRIES = ("pinboard", "pinboard-intake", "pinboard-deliver")

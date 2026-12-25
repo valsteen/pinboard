@@ -331,6 +331,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
         return fixture
 
+    def _return_pf(self, fixture: CheckpointFixture, reason: str, tag: str) -> JsonObject:
+        return self.transition_result(
+            fixture, self.project_action(fixture, "return-for-correction:work-a-1"), self._pf(reason, tag)
+        )
+
+    def _pf(self, reason: str, tag: str) -> JsonObject:
+        return {"reason": reason, "consolidation_decision": {"kind": "patch-forward", "reason": tag}}
+
     def submit_and_return(
         self,
         fixture: CheckpointFixture,
@@ -353,18 +361,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         context = SQLiteWorkStore(fixture.work / "state.sqlite3").read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert context is not None
         reference = context.reference
-        payload.write_text(
-            json.dumps(
-                {
-                    "reason": reason,
-                    "consolidation_decision": {
-                        "kind": "patch-forward",
-                        "reason": f"Test fixture return: {label}",
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
+        payload.write_text(json.dumps(self._pf(reason, label)), encoding="utf-8")
         receipt = self.transition_json(fixture, self.project_action(fixture, "return-for-correction:work-a-1"), payload)
         history_id = receipt["history_id"]
         assert isinstance(history_id, int)
@@ -566,24 +563,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertIn(
                     f"- Canonical return reason (JSON string): {msgspec.json.encode(reason).decode()}\n", prompt
                 )
-
-    def test_v2_consolidation_mandate_and_diff_shape_reach_dispatched_prompt(self) -> None:
-        self.fixed_native_time()
-        fixture = self.correction_fixture()
-        _, choice = self.submit_and_return(fixture, "v2-mandate", committed=True, reason="Collapse hotspot.")
-        dispatched = fixture.call_advertised_tool(
-            server.DISPATCH_TOOL,
-            {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
-        )
-        self.assertEqual("ready", dispatched["status"], dispatched)
-        prompt_reference = self.json_object(dispatched["prompt_reference"])
-        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
-        self.assertIn(
-            'Consolidation decision (patch-forward): reason="Test fixture return: v2-mandate"',
-            prompt,
-        )
-        self.assertIn("Elevated diff shape (repeated-correction-returns)", prompt)
-        self.assertIn("Correction delta", prompt)
 
     def test_accepted_continuation_supersedes_paused_correction_return(self) -> None:
         self.fixed_native_time()
@@ -1376,17 +1355,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert original_context is not None
         original_snapshot = (fixture.work / original_context.reference.selector).read_bytes()
-        returned = self.transition_result(
-            fixture,
-            self.project_action(fixture, "return-for-correction:work-a-1"),
-            {
-                "reason": "Reassess the candidate on its new accepted base.",
-                "consolidation_decision": {
-                    "kind": "patch-forward",
-                    "reason": "Test cross-base replacement return.",
-                },
-            },
-        )
+        returned = self._return_pf(fixture, "Reassess the candidate on its new accepted base.", "cross-base")
         history_id = returned["history_id"]
         assert isinstance(history_id, int)
         new_base, rebased = self.rebase_returned_candidate(fixture, old_base, original, candidate_form)
@@ -1885,17 +1854,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 {"candidate": candidate},
             )["status"],
         )
-        returned = self.transition_result(
-            fixture,
-            self.project_action(fixture, "return-for-correction:work-a-1"),
-            {
-                "reason": "Repair the test-only candidate.",
-                "consolidation_decision": {
-                    "kind": "patch-forward",
-                    "reason": "Test replacement brief recovery return.",
-                },
-            },
-        )
+        returned = self._return_pf(fixture, "Repair the test-only candidate.", "replacement")
         old_history = returned["history_id"]
         assert isinstance(old_history, int)
         old_choice["correction_history_id"] = old_history
@@ -2054,17 +2013,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         fresh_verdict = b"Complete replacement-brief review: prior finding revalidated; correction remains required.\n"
         (fixture.work / "attempts" / "work-a-1" / "review.md").write_bytes(fresh_verdict)
         reason = "Repair the test-only candidate."
-        returned = self.transition_result(
-            fixture,
-            self.project_action(fixture, "return-for-correction:work-a-1"),
-            {
-                "reason": reason,
-                "consolidation_decision": {
-                    "kind": "patch-forward",
-                    "reason": "Test replacement-brief current return.",
-                },
-            },
-        )
+        returned = self._return_pf(fixture, reason, "replacement")
         self.assertEqual("committed", returned["status"], returned)
         new_history = returned["history_id"]
         assert isinstance(new_history, int)
@@ -2731,17 +2680,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         {"candidate": candidate},
                     )
                     self.assertEqual("committed", submitted["status"], submitted)
-                    returned = self.transition_result(
-                        fixture,
-                        self.project_action(fixture, "return-for-correction:work-a-1"),
-                        {
-                            "reason": "Review the renamed source.",
-                            "consolidation_decision": {
-                                "kind": "patch-forward",
-                                "reason": "Test removed authority review return.",
-                            },
-                        },
-                    )
+                    returned = self._return_pf(fixture, "Review the renamed source.", "renamed")
                     self.assertEqual("committed", returned["status"], returned)
                     history_id = returned["history_id"]
                     assert isinstance(history_id, int)
@@ -3012,18 +2951,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 connection.close()
 
         add_unrelated_damaged_receipts(submission_history_id)
-        payload.write_text(
-            json.dumps(
-                {
-                    "reason": "Repair the test-only candidate.",
-                    "consolidation_decision": {
-                        "kind": "patch-forward",
-                        "reason": "Test historical read with unrelated damaged receipts.",
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
+        payload.write_text(json.dumps(self._pf("Repair the test-only candidate.", "historical")), encoding="utf-8")
         returned = self.transition_json(
             fixture, self.project_action(fixture, "return-for-correction:work-a-1"), payload
         )

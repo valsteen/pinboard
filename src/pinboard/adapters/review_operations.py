@@ -1863,7 +1863,7 @@ def _analyze_candidate_diff(
 def analyze_diff_shape_context(
     source_checkout: Path,
     work_root: Path,
-    context: query_models.DiffShapeContextFacts,
+    context: ports.DiffShapeContextFacts,
     *,
     projected_return_increment: int,
 ) -> DiffShapeSummary:

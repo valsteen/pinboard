@@ -49,6 +49,16 @@ class WorkStoreError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class DiffShapeContextFacts:
+    candidate_snapshot: (
+        query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts | None
+    )
+    prior_submission_snapshots: tuple[query_models.HistoricalCandidateSnapshotFacts, ...] | None
+    returned_candidate_snapshot: query_models.HistoricalCandidateSnapshotFacts | None
+    correction_return_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class ArtifactReferenceAcceptance:
     reference: stored_state.ArtifactReference
     ledger_changed: bool
@@ -221,7 +231,7 @@ class WorkStore(GeneratedViewReader, Protocol):
 
     def read_diff_shape_context(
         self, attempt_id: AttemptId, correction_history_id: HistoryId | None
-    ) -> query_models.DiffShapeContextFacts | None: ...
+    ) -> DiffShapeContextFacts | None: ...
 
     def read_completion_context(self, attempt_id: AttemptId) -> query_models.CompletionContextFacts | None: ...
 

@@ -378,10 +378,13 @@ class CheckpointPackageSupport(unittest.TestCase):
         suffix: str,
         *,
         consolidation_decision: JsonObject | None = None,
+        pf: bool = False,
     ) -> int:
         payload = fixture.project / f"return-{suffix}.json"
         body: JsonObject = {"reason": reason}
-        if consolidation_decision is not None:
+        if pf and consolidation_decision is None:
+            body["consolidation_decision"] = {"kind": "patch-forward", "reason": suffix}
+        elif consolidation_decision is not None:
             body["consolidation_decision"] = consolidation_decision
         payload.write_text(json.dumps(body), encoding="utf-8")
         rendered = self.transition_json(

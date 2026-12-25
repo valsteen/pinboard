@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, assert_never, overload
 
-from pinboard.domain import decision_models, routing, work_models
+from pinboard.domain import decision_models, return_decisions, routing, work_models
 from pinboard.domain.definition_decisions import (
     DefinitionRevisionCode,
     DefinitionRevisionDecision,
@@ -1949,39 +1949,11 @@ def _return_for_correction(
     if isinstance(item, DecisionFailure):
         return item
     authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
-    if len(authorities) != 1:
-        return DecisionFailure(
-            DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
-            "Returning a review requires exactly one current attempt-authority record to fence.",
-            None,
-        )
-    authority = authorities[0]
     attempt = snapshot.attempt(attempt_id)
-    if attempt is None or attempt.protected_candidate_revision is None:
-        return DecisionFailure(
-            DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            "Returning a review requires the exact protected candidate.",
-            None,
-        )
-    if value.consolidation_required and value.consolidation_decision is None:
-        message = (
-            "Repeated correction returns require an explicit consolidation_decision "
-            "(kind='consolidate' with seam and target_owner, or kind='patch-forward' with reason)."
-        )
-        if value.diagnostic_summary:
-            message = f"{message} {value.diagnostic_summary}"
-        return DecisionFailure(
-            DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            message,
-            FailureDetails(
-                observed=(),
-                mismatches=(),
-                retry=RetryDisposition.CORRECT_INPUT,
-                effect=EffectDisposition.UNCHANGED,
-                changed_surfaces=(),
-                alternatives=(),
-            ),
-        )
+    if (failure := return_decisions.validate_return_preconditions(authorities, attempt, value)) is not None:
+        return failure
+    authority = authorities[0]
+    assert attempt is not None and attempt.protected_candidate_revision is not None
     authority_change = decision_models.AttemptAuthorityChange(
         authority,
         replace(authority, lease_id=None, generation=authority.generation + 1),

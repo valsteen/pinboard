@@ -57,12 +57,22 @@ FLASH_PRICE = AgyPrice(0.50, 0.05, 3.00, 0.50, 0.05, 3.00)
 OSS_PRICE = AgyPrice(0.15, 0.075, 0.60, 0.15, 0.075, 0.60)
 
 PRICES_PER_MILLION: dict[str, AgyPrice] = {
+    "claude-sonnet-5-6": SONNET_PRICE,
+    "claude-sonnet-5-6-low": SONNET_PRICE,
+    "claude-sonnet-5-6-medium": SONNET_PRICE,
+    "claude-sonnet-5-6-high": SONNET_PRICE,
+    "claude-sonnet-5-6-max": SONNET_PRICE,
     "claude-sonnet-5-5": SONNET_PRICE,
     "claude-sonnet-5-5-low": SONNET_PRICE,
     "claude-sonnet-5-5-medium": SONNET_PRICE,
     "claude-sonnet-5-5-high": SONNET_PRICE,
     "claude-sonnet-5-5-max": SONNET_PRICE,
     "claude-sonnet-4-6": SONNET_PRICE,
+    "claude-opus-5-6": OPUS_PRICE,
+    "claude-opus-5-6-low": OPUS_PRICE,
+    "claude-opus-5-6-medium": OPUS_PRICE,
+    "claude-opus-5-6-high": OPUS_PRICE,
+    "claude-opus-5-6-max": OPUS_PRICE,
     "claude-opus-5-5": OPUS_PRICE,
     "claude-opus-5-5-low": OPUS_PRICE,
     "claude-opus-5-5-medium": OPUS_PRICE,
@@ -87,8 +97,9 @@ PRICES_PER_MILLION: dict[str, AgyPrice] = {
 PRICE_SOURCE = (
     "Anthropic and Google public API standard list prices per 1M tokens "
     "(https://docs.anthropic.com/en/docs/about-claude/models/overview and https://ai.google.dev/gemini-api/docs/pricing, "
-    "checked 2026-10-27): claude-sonnet-5-5 / claude-sonnet-4-6 short input 3.00, cached 0.30, output 15.00 USD "
-    "(>200K input 6.00, cached 0.60, output 22.50); claude-opus-5-5 / claude-opus-4-6 short input 5.00, cached 0.50, "
+    "checked 2026-10-27): claude-sonnet-5-6 / claude-sonnet-5-5 / claude-sonnet-4-6 short input 3.00, cached 0.30, "
+    "output 15.00 USD (>200K input 6.00, cached 0.60, output 22.50); claude-opus-5-6 / claude-opus-5-5 / "
+    "claude-opus-4-6 short input 5.00, cached 0.50, "
     "output 25.00 (>200K input 10.00, cached 1.00, output 37.50); gemini-4-argon / gemini-3.1-pro short input 2.00, "
     "cached 0.20, output 12.00 (>200K input 4.00, cached 0.40, output 18.00); gemini-3.8-flash / gemini-3-flash "
     "input 0.50, cached 0.05, output 3.00; gpt-oss-120b-medium input 0.15, cached 0.075, output 0.60. "

@@ -472,14 +472,8 @@ def positive(value: str) -> int:
 
 
 def scorer_model(value: str) -> str:
-    if not value.strip():
-        raise argparse.ArgumentTypeError("model must be non-empty")
-    try:
-        if value.startswith("gpt-") and value != oneshot.CODEX_JUDGE:
-            raise argparse.ArgumentTypeError("unsupported Codex judge")
-        oneshot.is_agy_model(value)
-    except agy_driver.AgyUnavailableError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+    if (problem := scoring.judge_model_error(value)) is not None:
+        raise argparse.ArgumentTypeError(problem)
     return value
 
 

@@ -204,6 +204,8 @@ class OneshotAndCliScoreModelTest(unittest.TestCase):
         for rejected in (
             "",
             "   ",
+            " claude-opus-5-6 ",
+            "claude-opus-5-6 ",
             "gemini-3.8-flash",
             "Gemini-3.8-FLASH-High",
             "claude-haiku-4-5",
@@ -219,6 +221,8 @@ class OneshotAndCliScoreModelTest(unittest.TestCase):
                 self.assertIsNotNone(scoring.judge_model_error(rejected))
                 with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                     cli.decode(["score", "--out", "out", "--cap-usd", "5.0", "--model", rejected])
+        with mock.patch.dict(agy_driver.PRICES_PER_MILLION, {"gemini-stealth-cheap": agy_driver.FLASH_PRICE}):
+            self.assertIsNotNone(scoring.judge_model_error("gemini-stealth-cheap"))
         for suffix in ("", "-low", "-medium", "-high", "-max"):
             self.assertIs(agy_driver.SONNET_PRICE, agy_driver.PRICES_PER_MILLION[f"claude-sonnet-5-6{suffix}"])
             self.assertIs(agy_driver.OPUS_PRICE, agy_driver.PRICES_PER_MILLION[f"claude-opus-5-6{suffix}"])

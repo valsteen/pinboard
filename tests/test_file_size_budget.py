@@ -57,31 +57,34 @@ class FileSizeBudgetTest(unittest.TestCase):
             observed_over = check_file_size_budget.measure_repository(root)
             errors = evaluate(observed_over, EMPTY_BASELINE, SRC_BUDGET, TEST_BUDGET)
             self.assertEqual(1, len(errors))
-            self.assertIn(
-                "src/pinboard/utf8.py: exceeds standard ceiling (1 lines / 101 bytes > 10 lines / 100 bytes)", errors[0]
-            )
+            self.assertIn("src/pinboard/utf8.py: exceeds standard ceiling (101 bytes > 100 bytes)", errors[0])
 
     def test_non_grandfathered_over_ceiling_fails_on_lines_or_bytes(self) -> None:
         cases = (
             (
                 "src-lines",
                 _src("src/pinboard/a.py", lines=11, byte_count=50),
-                "11 lines / 50 bytes > 10 lines / 100 bytes",
+                "(11 lines > 10 lines)",
             ),
             (
                 "src-bytes",
                 _src("src/pinboard/b.py", lines=5, byte_count=101),
-                "5 lines / 101 bytes > 10 lines / 100 bytes",
+                "(101 bytes > 100 bytes)",
             ),
             (
                 "test-lines",
                 _test("tests/test_a.py", lines=21, byte_count=50),
-                "21 lines / 50 bytes > 20 lines / 200 bytes",
+                "(21 lines > 20 lines)",
             ),
             (
                 "test-bytes",
                 _test("tests/test_b.py", lines=5, byte_count=201),
-                "5 lines / 201 bytes > 20 lines / 200 bytes",
+                "(201 bytes > 200 bytes)",
+            ),
+            (
+                "src-both",
+                _src("src/pinboard/both.py", lines=11, byte_count=101),
+                "(11 lines > 10 lines, 101 bytes > 100 bytes)",
             ),
         )
         for label, item, expected in cases:
@@ -120,7 +123,7 @@ class FileSizeBudgetTest(unittest.TestCase):
                     _src("src/pinboard/hub.py", lines=31, byte_count=250),
                     _src("src/pinboard/tall.py", lines=25, byte_count=100),
                 ),
-                "src/pinboard/hub.py: grew past grandfathered limit (31 lines / 250 bytes > 30 lines / 300 bytes)",
+                "src/pinboard/hub.py: grew past grandfathered limit (31 lines > 30 lines)",
             ),
             (
                 "bytes-growth",
@@ -128,7 +131,15 @@ class FileSizeBudgetTest(unittest.TestCase):
                     _src("src/pinboard/hub.py", lines=25, byte_count=301),
                     _src("src/pinboard/tall.py", lines=25, byte_count=100),
                 ),
-                "src/pinboard/hub.py: grew past grandfathered limit (25 lines / 301 bytes > 30 lines / 300 bytes)",
+                "src/pinboard/hub.py: grew past grandfathered limit (301 bytes > 300 bytes)",
+            ),
+            (
+                "both-growth",
+                (
+                    _src("src/pinboard/hub.py", lines=31, byte_count=301),
+                    _src("src/pinboard/tall.py", lines=25, byte_count=100),
+                ),
+                "src/pinboard/hub.py: grew past grandfathered limit (31 lines > 30 lines, 301 bytes > 300 bytes)",
             ),
             (
                 "under-ceiling-dimension-growth",
@@ -136,7 +147,7 @@ class FileSizeBudgetTest(unittest.TestCase):
                     _src("src/pinboard/hub.py", lines=30, byte_count=300),
                     _src("src/pinboard/tall.py", lines=25, byte_count=101),
                 ),
-                "src/pinboard/tall.py: grew past grandfathered limit (25 lines / 101 bytes > 25 lines / 100 bytes)",
+                "src/pinboard/tall.py: grew past grandfathered limit (101 bytes > 100 bytes)",
             ),
         )
         for label, measured, expected in growth_cases:
@@ -170,7 +181,7 @@ class FileSizeBudgetTest(unittest.TestCase):
                 "below-standard-entry",
                 GrandfatheredEntry(path="src/pinboard/low.py", max_lines=30, max_bytes=99),
                 (_src("src/pinboard/low.py", lines=30, byte_count=99),),
-                "grandfathered entry src/pinboard/low.py is below standard ceiling",
+                "grandfathered entry src/pinboard/low.py is below standard ceiling (99 bytes < 100 bytes)",
             ),
         )
         for label, entry, measured, expected in cases:

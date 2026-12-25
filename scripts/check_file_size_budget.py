@@ -160,6 +160,26 @@ def encode_baseline(baseline: FileSizeBudgetBaseline) -> bytes:
     return msgspec.json.format(msgspec.json.encode(baseline), indent=2) + b"\n"
 
 
+def _format_dimension_breaches(
+    actual_lines: int, actual_bytes: int, limit_lines: int, limit_bytes: int, comparator: Literal["<", ">"]
+) -> str:
+    parts: list[str] = []
+    match comparator:
+        case "<":
+            if actual_lines < limit_lines:
+                parts.append(f"{actual_lines} lines < {limit_lines} lines")
+            if actual_bytes < limit_bytes:
+                parts.append(f"{actual_bytes} bytes < {limit_bytes} bytes")
+        case ">":
+            if actual_lines > limit_lines:
+                parts.append(f"{actual_lines} lines > {limit_lines} lines")
+            if actual_bytes > limit_bytes:
+                parts.append(f"{actual_bytes} bytes > {limit_bytes} bytes")
+        case _ as unreachable:
+            assert_never(unreachable)
+    return ", ".join(parts)
+
+
 def _evaluate_entry(
     entry: GrandfatheredEntry,
     measured_by_path: dict[str, MeasuredFile],
@@ -168,11 +188,8 @@ def _evaluate_entry(
 ) -> str | None:
     budget = budget_for_category(category_for_path(entry.path), source_budget, test_budget)
     if entry.max_lines < budget.max_lines or entry.max_bytes < budget.max_bytes:
-        return (
-            f"{BASELINE_RELATIVE_PATH}: grandfathered entry {entry.path} is below standard ceiling "
-            f"({entry.max_lines} lines / {entry.max_bytes} bytes < "
-            f"{budget.max_lines} lines / {budget.max_bytes} bytes)."
-        )
+        breaches = _format_dimension_breaches(entry.max_lines, entry.max_bytes, budget.max_lines, budget.max_bytes, "<")
+        return f"{BASELINE_RELATIVE_PATH}: grandfathered entry {entry.path} is below standard ceiling ({breaches})."
     if entry.max_lines == budget.max_lines and entry.max_bytes == budget.max_bytes:
         return (
             f"{BASELINE_RELATIVE_PATH}: redundant grandfathered entry {entry.path} does not exceed standard ceiling "
@@ -191,20 +208,16 @@ def _evaluate_entry(
             f"{budget.max_lines} lines / {budget.max_bytes} bytes); remove it from {BASELINE_RELATIVE_PATH}."
         )
     if actual.lines > entry.max_lines or actual.byte_count > entry.max_bytes:
-        return (
-            f"{entry.path}: grew past grandfathered limit ({actual.lines} lines / {actual.byte_count} bytes > "
-            f"{entry.max_lines} lines / {entry.max_bytes} bytes). {SPLIT_GUIDANCE}"
-        )
+        breaches = _format_dimension_breaches(actual.lines, actual.byte_count, entry.max_lines, entry.max_bytes, ">")
+        return f"{entry.path}: grew past grandfathered limit ({breaches}). {SPLIT_GUIDANCE}"
     return None
 
 
 def _evaluate_unlisted(item: MeasuredFile, source_budget: CategoryBudget, test_budget: CategoryBudget) -> str | None:
     budget = budget_for_category(item.category, source_budget, test_budget)
     if item.lines > budget.max_lines or item.byte_count > budget.max_bytes:
-        return (
-            f"{item.path}: exceeds standard ceiling ({item.lines} lines / {item.byte_count} bytes > "
-            f"{budget.max_lines} lines / {budget.max_bytes} bytes). {SPLIT_GUIDANCE}"
-        )
+        breaches = _format_dimension_breaches(item.lines, item.byte_count, budget.max_lines, budget.max_bytes, ">")
+        return f"{item.path}: exceeds standard ceiling ({breaches}). {SPLIT_GUIDANCE}"
     return None
 
 

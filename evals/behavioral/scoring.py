@@ -45,6 +45,8 @@ def judge_model_error(model: str) -> str | None:
     """Return an error reason when ``model`` is not an eligible frontier-tier judge, or ``None`` if allowed."""
     if not model.strip():
         return "model must be non-empty"
+    if model != model.strip():
+        return f"model must not have leading or trailing whitespace: {model!r}"
     if model.startswith("gpt-") and model != oneshot.CODEX_JUDGE:
         return "unsupported Codex judge"
     if NON_FRONTIER_JUDGE_PATTERN.search(model):

@@ -9,8 +9,8 @@
   "documents": {
     "coordinator-codex": {
       "path": "coordinator-codex.md",
-      "sha256": "b7dc1421b14252fc5619da5501e62275530125337783c8c8614344cafe6e92bc",
-      "size_bytes": 15809,
+      "sha256": "d81a480bbe23fc9dba0ba1707dadc60ed6ee00b423f10ec5c5495bbe59bea2d0",
+      "size_bytes": 15783,
       "owners": [
         "core.route",
         "core.authority",
@@ -41,8 +41,8 @@
     },
     "coordinator-claude-code": {
       "path": "coordinator-claude-code.md",
-      "sha256": "b7dc1421b14252fc5619da5501e62275530125337783c8c8614344cafe6e92bc",
-      "size_bytes": 15809,
+      "sha256": "d81a480bbe23fc9dba0ba1707dadc60ed6ee00b423f10ec5c5495bbe59bea2d0",
+      "size_bytes": 15783,
       "owners": [
         "core.route",
         "core.authority",
@@ -73,8 +73,8 @@
     },
     "coordinator-antigravity": {
       "path": "coordinator-antigravity.md",
-      "sha256": "b7dc1421b14252fc5619da5501e62275530125337783c8c8614344cafe6e92bc",
-      "size_bytes": 15809,
+      "sha256": "d81a480bbe23fc9dba0ba1707dadc60ed6ee00b423f10ec5c5495bbe59bea2d0",
+      "size_bytes": 15783,
       "owners": [
         "core.route",
         "core.authority",

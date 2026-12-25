@@ -1,0 +1,1 @@
+Discover the connected Pinboard MCP tools and pass exact roots.

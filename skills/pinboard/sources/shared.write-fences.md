@@ -1,0 +1,1 @@
+Coordinator write fences never prove human scope, even after compaction. Fenced edits need human approval and a revised brief.

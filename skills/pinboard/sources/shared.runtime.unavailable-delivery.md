@@ -1,0 +1,1 @@
+When intake delivery is unavailable, keep the saved ledger result, report delivery as unavailable, and do not ask the human to relay it.

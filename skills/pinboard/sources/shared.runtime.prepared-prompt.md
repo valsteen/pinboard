@@ -1,0 +1,1 @@
+A prepared dispatch prompt is not a launched worker.

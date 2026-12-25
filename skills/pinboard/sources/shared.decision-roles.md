@@ -1,0 +1,1 @@
+Distinguish three decision roles: required product goals, hard constraints verified read-only at the owning boundary, and instrumental mechanisms or experiments.

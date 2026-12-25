@@ -1,0 +1,1 @@
+Pinboard records declarations but neither grants nor enforces them.

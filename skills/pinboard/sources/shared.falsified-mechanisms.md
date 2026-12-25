@@ -1,0 +1,1 @@
+A falsified exploratory mechanism carries zero independent authority even if previously human-approved. Its removal and any pre-authorized falsification fallback proceed autonomously without a pause. Adopting an unrequested prototype or changing a required product goal remains strictly human-gated.

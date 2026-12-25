@@ -1,0 +1,1 @@
+Before accepting or recording a technical limit, even one stated in scope prose, try to disprove it read-only across fences at the owning layer and its consumers. Escalate conflicts with evidence.

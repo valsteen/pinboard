@@ -2,11 +2,102 @@
 
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
 from msgspec.structs import replace
 from scripts import instruction_catalog
+
+ALL_RUNTIMES = instruction_catalog.RUNTIMES
+CHILD_HANDLE_RUNTIMES = ("claude-code", "antigravity")
+BRIEF_ROUTES = (
+    "prepare-{runtime}-standard-*",
+    "activate-{runtime}-standard-*",
+    "rebind-attempt-{runtime}-standard-*",
+)
+PREPARE_ROUTES = ("prepare-{runtime}-*",)
+PREPARE_PROCEDURE_ROUTES = (
+    *PREPARE_ROUTES,
+    "activate-{runtime}-*",
+    "rebind-attempt-{runtime}-*",
+    "resume-{runtime}-*",
+)
+CHECKPOINT_ACCEPTANCE_ROUTES = (
+    "accept-checkpoint-{runtime}-*-checkpoints",
+    "accept-review-and-continue-{runtime}-*-checkpoints",
+)
+REVIEW_COORDINATOR_ROUTES = (
+    *CHECKPOINT_ACCEPTANCE_ROUTES,
+    "review-candidate-{runtime}-*",
+    "refresh-base-{runtime}-*",
+    "return-for-correction-{runtime}-*",
+)
+INTEGRATE_ROUTES = ("complete-{runtime}-*", "close-{runtime}-*")
+LAUNCH_ROUTES = ("dispatch-{runtime}-*", "review-candidate-{runtime}-*", "refresh-base-{runtime}-*")
+ACTION_ROUTES = ("small-single", "small-checkpoints", "standard-single", "standard-checkpoints")
+ROLES = ("coordinator-{runtime}", "worker-{runtime}", "reviewer-{runtime}")
+SHARED_RULE_ROUTES = {
+    "shared.questions": (ALL_RUNTIMES, ("coordinator-{runtime}", "worker-{runtime}")),
+    "shared.decision-roles": (ALL_RUNTIMES, ROLES),
+    "shared.falsified-mechanisms": (ALL_RUNTIMES, (*ROLES, *PREPARE_PROCEDURE_ROUTES)),
+    "shared.platform-ceilings": (ALL_RUNTIMES, (*ROLES, *BRIEF_ROUTES)),
+    "shared.technical-limits": (ALL_RUNTIMES, (*ROLES, *BRIEF_ROUTES)),
+    "shared.write-fences": (ALL_RUNTIMES, ROLES),
+    "shared.design-note-precedence": (
+        ALL_RUNTIMES,
+        ("coordinator-{runtime}", "worker-{runtime}", *PREPARE_PROCEDURE_ROUTES),
+    ),
+    "shared.claim-basis": (ALL_RUNTIMES, ("worker-{runtime}", "reviewer-{runtime}", *BRIEF_ROUTES)),
+    "shared.amendment-findings": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "record-amendment-{runtime}-*")),
+    "shared.base-refresh": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, *INTEGRATE_ROUTES)),
+    "shared.consolidation-pause": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "dispatch-{runtime}-*")),
+    "shared.checkpoint-advancement": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "inspect-codex-*")),
+    "shared.atomic-landing": (
+        ALL_RUNTIMES,
+        (
+            *INTEGRATE_ROUTES,
+            *CHECKPOINT_ACCEPTANCE_ROUTES,
+            "activate-{runtime}-*-checkpoints",
+            "continue-{runtime}-*-checkpoints",
+        ),
+    ),
+    "shared.runtime.verified-record-inputs": (
+        ALL_RUNTIMES,
+        (*PREPARE_ROUTES, "review-candidate-{runtime}-*", "refresh-base-{runtime}-*"),
+    ),
+    "shared.runtime.native-launch": (ALL_RUNTIMES, LAUNCH_ROUTES),
+    "shared.runtime.launch-argument-retry": (CHILD_HANDLE_RUNTIMES, LAUNCH_ROUTES),
+    "shared.runtime.worker-replacement": (
+        CHILD_HANDLE_RUNTIMES,
+        ("continue-{runtime}-*", "rebind-attempt-{runtime}-*"),
+    ),
+    "shared.runtime.prepared-prompt": (CHILD_HANDLE_RUNTIMES, ("continue-{runtime}-*",)),
+    "shared.runtime.missing-child-identity": (CHILD_HANDLE_RUNTIMES, ("worker-{runtime}", "reviewer-{runtime}")),
+    "shared.runtime.connected-tools": (
+        ("codex", "claude-code"),
+        ("worker-{runtime}", "reviewer-{runtime}", "inspect-{runtime}-*", *PREPARE_ROUTES),
+    ),
+    "shared.runtime.declaration-effect": (
+        ALL_RUNTIMES,
+        (*PREPARE_ROUTES, "complete-{runtime}-*", "dispatch-{runtime}-*"),
+    ),
+    "shared.runtime.unavailable-delivery": (ALL_RUNTIMES, ("create-proposal-{runtime}-*",)),
+    "shared.completion-accounting": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "complete-{runtime}-*")),
+    "native.antigravity.hooks": (
+        ("antigravity",),
+        ("worker-{runtime}", "inspect-{runtime}-*", "close-{runtime}-*"),
+    ),
+    "native.detail.codex.git-command-approval": (
+        ("codex",),
+        ("worker-{runtime}", "complete-{runtime}-*", *PREPARE_ROUTES),
+    ),
+    "native.detail.mcp-entry": (ALL_RUNTIMES, ("inspect-{runtime}-*",)),
+    "native.detail.codex.escalation-request": (
+        ("codex",),
+        ("worker-{runtime}", "complete-{runtime}-*", *PREPARE_ROUTES),
+    ),
+}
 
 
 class GuidanceMetadataTest(unittest.TestCase):
@@ -33,19 +124,13 @@ class GuidanceMetadataTest(unittest.TestCase):
             for phase in ("prepare", "activate", "continue")
             for runtime in instruction_catalog.RUNTIMES
         }
-        carrying = {
-            key
-            for key, (_body, owners) in compiled.items()
-            if "procedure.small-inline" in owners and not key.startswith("brief-author-")
-        }
+        carrying = {key for key, (_body, owners) in compiled.items() if "procedure.small-inline" in owners}
         self.assertEqual(expected, carrying)
 
     def test_brief_author_routes_carry_proportionate_verification_and_workers_keep_required_checks(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
         for runtime in instruction_catalog.RUNTIMES:
             for route in (
-                f"brief-author-{runtime}",
-                f"brief-author-small-{runtime}",
                 f"prepare-{runtime}-standard-single",
                 f"prepare-{runtime}-small-single",
             ):
@@ -58,27 +143,21 @@ class GuidanceMetadataTest(unittest.TestCase):
                     self.assertIn("Keep every check required locally by the repository or accepted scope", text)
 
             with self.subTest(runtime=runtime):
-                standard_body, _owners = compiled[f"brief-author-{runtime}"]
+                standard_body, _owners = compiled[f"prepare-{runtime}-standard-single"]
                 self.assertIn(b"calls for each broad local check", standard_body)
                 self.assertIn(b"keep locally required checks in the brief", standard_body)
                 worker_body, _owners = compiled[f"worker-{runtime}"]
                 self.assertIn(b"every mandatory basis-bearing verification command", worker_body)
                 self.assertIn(b"do not silently replace a complete command by a narrower", worker_body)
 
-    def test_worker_documents_omit_optional_engineering_health_and_duplicate_runtime_owners(self) -> None:
+    def test_worker_documents_omit_duplicate_runtime_owners(self) -> None:
         table = instruction_catalog.source()
-        self.assertEqual(
-            table.owners["role.worker.engineering-health"].consumers,
-            ("worker:explicit-brief-selection-only",),
-        )
-        self.assertNotIn("role.worker.engineering-health", table.composition.worker)
         compiled = instruction_catalog.compile_documents(table)
         for runtime in instruction_catalog.RUNTIMES:
             _body, owners = compiled[f"worker-{runtime}"]
             with self.subTest(runtime=runtime):
                 self.assertIn("shared.protocol.worker-lease", owners)
-                self.assertNotIn("role.worker.engineering-health", owners)
-                self.assertNotIn(f"shared.runtime.{runtime}.verified-record-inputs", owners)
+                self.assertNotIn("shared.runtime.verified-record-inputs", owners)
                 self.assertNotIn(f"shared.runtime.{runtime}.permission-declarations", owners)
                 self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
                 if runtime == "antigravity":
@@ -88,7 +167,6 @@ class GuidanceMetadataTest(unittest.TestCase):
 
     def test_reviewer_documents_omit_worker_and_parent_only_blocks_and_keep_antigravity_child_rules(self) -> None:
         table = instruction_catalog.source()
-        self.assertNotIn("shared.questions", table.composition.reviewer)
         compiled = instruction_catalog.compile_documents(table)
         question_detail_owners = {
             "codex": "native.detail.codex.question-tool-selection",
@@ -103,7 +181,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertNotIn("shared.questions", owners)
                 self.assertNotIn(question_detail_owners[runtime], owners)
                 self.assertNotIn(f"shared.runtime.{runtime}.checkout-isolation", owners)
-                self.assertNotIn(f"shared.runtime.{runtime}.verified-record-inputs", owners)
+                self.assertNotIn("shared.runtime.verified-record-inputs", owners)
                 self.assertNotIn(f"shared.runtime.{runtime}.permission-declarations", owners)
                 self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
                 self.assertNotIn("shared question rules", text)
@@ -125,6 +203,184 @@ class GuidanceMetadataTest(unittest.TestCase):
                     self.assertNotIn("After `invoke_subagent`", text)
                     self.assertNotIn("The parent stays in its primary workspace", text)
 
+    def test_a_recorded_role_consumer_delivers_an_owner_to_exactly_that_role_and_runtime(self) -> None:
+        table = instruction_catalog.source()
+        key = "shared.write-fences"
+        cases: tuple[tuple[str, set[str]], ...] = (
+            ("worker", {f"worker-{runtime}" for runtime in ALL_RUNTIMES}),
+            ("reviewer:codex", {"reviewer-codex"}),
+            ("prepare:codex", {f"prepare-codex-{route}" for route in ACTION_ROUTES}),
+        )
+        for consumer, expected in cases:
+            changed = replace(table, owners=table.owners | {key: replace(table.owners[key], consumers=(consumer,))})
+            with (
+                self.subTest(consumer=consumer),
+                patch.object(instruction_catalog, "_document_budget", return_value=100_000),
+            ):
+                compiled = instruction_catalog.compile_documents(changed)
+                self.assertEqual(expected, {route for route, (_body, owners) in compiled.items() if key in owners})
+
+    def test_optional_engineering_health_is_referenced_by_preparation_and_carried_by_no_document(self) -> None:
+        relative = "skills/pinboard/references/engineering-health.md"
+        title = (instruction_catalog.ROOT / relative).read_text().splitlines()[0]
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        expected = {
+            route
+            for route in compiled
+            for runtime in ALL_RUNTIMES
+            if any(fnmatchcase(route, pattern.format(runtime=runtime)) for pattern in PREPARE_PROCEDURE_ROUTES)
+        }
+        texts = {route: body.decode() for route, (body, _owners) in compiled.items()}
+        self.assertEqual(expected, {route for route, text in texts.items() if relative in text})
+        self.assertEqual(set(), {route for route, text in texts.items() if title in text})
+
+    def test_completion_documents_omit_review_and_correction_procedures(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            for route in ACTION_ROUTES:
+                with self.subTest(runtime=runtime, route=route):
+                    _body, owners = compiled[f"complete-{runtime}-{route}"]
+                    for owner in (
+                        "procedure.review-coordinator",
+                        "shared.amendment-boundary",
+                        "shared.amendment-findings",
+                        "shared.consolidation-pause",
+                        "shared.checkpoint-advancement",
+                    ):
+                        self.assertNotIn(owner, owners)
+
+    def test_preparation_and_completion_documents_have_their_own_size_limit(self) -> None:
+        table = instruction_catalog.source()
+        key = "shared.write-fences"
+        for action in ("prepare", "complete"):
+            with tempfile.TemporaryDirectory() as directory:
+                oversized = Path(directory) / "oversized.md"
+                oversized.write_text("x" * 20_000)
+                owner = replace(table.owners[key], source=str(oversized), consumers=(f"{action}:codex",))
+                with (
+                    self.subTest(action=action),
+                    self.assertRaisesRegex(ValueError, rf"^{action}-codex-[a-z-]+: \d+ bytes exceeds 20000$"),
+                ):
+                    instruction_catalog.compile_documents(replace(table, owners=table.owners | {key: owner}))
+
+    def test_a_rule_that_no_document_delivers_is_rejected(self) -> None:
+        table = instruction_catalog.source()
+        key = "shared.write-fences"
+        for consumers, diagnostic in (
+            (
+                ("worker", "worker:claud-code"),
+                f"Recorded consumer selects no instruction document: {key}: worker:claud-code",
+            ),
+            (("coordinator", "reviewing"), f"Recorded consumer selects no instruction document: {key}: reviewing"),
+            *(
+                (("worker", consumer), f"Recorded consumer selects no instruction document: {key}: {consumer}")
+                for consumer in (
+                    "prepare:size_class=standrd",
+                    "continue:codx",
+                    "all-actions:human-question",
+                    "inspct",
+                )
+            ),
+            ((), f"Instruction owner reaches no document: {key}"),
+        ):
+            changed = replace(table, owners=table.owners | {key: replace(table.owners[key], consumers=consumers)})
+            with (
+                self.subTest(consumers=consumers),
+                patch.object(instruction_catalog, "source", return_value=changed),
+                self.assertRaisesRegex(ValueError, f"^{diagnostic}$"),
+            ):
+                instruction_catalog.validate_generated()
+
+    def test_a_source_file_without_an_owner_is_rejected(self) -> None:
+        table = instruction_catalog.source()
+        owners = {key: owner for key, owner in table.owners.items() if key != "shared.write-fences"}
+        with (
+            patch.object(instruction_catalog, "source", return_value=replace(table, owners=owners)),
+            self.assertRaisesRegex(ValueError, r"^Instruction source has no owner: shared\.write-fences\.md$"),
+        ):
+            instruction_catalog.validate_generated()
+
+    def test_only_markdown_files_count_as_instruction_sources(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(instruction_catalog, "SOURCES", Path(directory)),
+        ):
+            (Path(directory) / ".DS_Store").touch()
+            instruction_catalog.validate_generated()
+            (Path(directory) / "shared.stray.md").touch()
+            with self.assertRaisesRegex(ValueError, r"^Instruction source has no owner: shared\.stray\.md$"):
+                instruction_catalog.validate_generated()
+
+    def test_rules_recorded_for_all_actions_reach_preparation_and_completion(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        question_details = {
+            "codex": "native.detail.codex.question-tool-selection",
+            "claude-code": "native.detail.claude-code.question-tool-availability",
+            "antigravity": "native.detail.antigravity.question-tool-and-headless-mode",
+        }
+        for runtime, detail in question_details.items():
+            for phase in ("prepare", "activate", "complete"):
+                for route in ACTION_ROUTES:
+                    with self.subTest(runtime=runtime, phase=phase, route=route):
+                        self.assertIn(detail, compiled[f"{phase}-{runtime}-{route}"][1])
+
+    def test_shared_rules_reach_every_carrying_route_once(self) -> None:
+        table = instruction_catalog.source()
+        compiled = instruction_catalog.compile_documents(table)
+        for key, (runtimes, patterns) in SHARED_RULE_ROUTES.items():
+            rule = (instruction_catalog.ROOT / table.owners[key].source).read_text()
+            expected = {
+                route
+                for route in compiled
+                for runtime in runtimes
+                if any(fnmatchcase(route, pattern.format(runtime=runtime)) for pattern in patterns)
+            }
+            with self.subTest(owner=key):
+                self.assertEqual(expected, {route for route, (_body, owners) in compiled.items() if key in owners})
+                for route in expected:
+                    self.assertEqual(1, compiled[route][0].decode().count(rule), route)
+
+    def test_launch_with_different_arguments_has_one_recovery_per_runtime(self) -> None:
+        # An invalid Codex launch consumes its task name, so only the other runtimes may reuse the returned recipe.
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            patterns = [pattern.format(runtime=runtime) for pattern in LAUNCH_ROUTES]
+            routes = [route for route in compiled if any(fnmatchcase(route, pattern) for pattern in patterns)]
+            self.assertTrue(routes)
+            retries = int(runtime in CHILD_HANDLE_RUNTIMES)
+            for route in routes:
+                with self.subTest(route=route):
+                    text = compiled[route][0].decode()
+                    self.assertEqual(
+                        retries, text.count("changed neither source nor lifecycle, stop it and retry once")
+                    )
+                    self.assertEqual(
+                        retries, text.count("otherwise, or if that retry fails, obtain a fresh valid recipe")
+                    )
+                    self.assertEqual(
+                        int(route.startswith("dispatch-")),
+                        text.count("apply this runtime's retry rule where one is given and otherwise obtain a fresh"),
+                    )
+        # Text every runtime receives defers to the runtime's rule instead of naming one recovery.
+        self.assertIn(
+            "follow the current runtime's dispatch or review instructions first",
+            compiled["recovery-launch"][0].decode(),
+        )
+        description = (instruction_catalog.SOURCES / "tool-contract.DISPATCH_TOOL.md").read_text()
+        self.assertIn("stop it and recover the launch as the dispatch instructions direct", description)
+
+    def test_amendment_boundary_follows_revision_into_child_continuation(self) -> None:
+        # Includes expand one level, so continuation must name what its included revision procedure includes.
+        table = instruction_catalog.source()
+        rule = (instruction_catalog.ROOT / table.owners["shared.amendment-boundary"].source).read_text()
+        for route, (body, owners) in instruction_catalog.compile_documents(table).items():
+            carries = any(
+                owner in owners
+                for owner in ("procedure.amendment", "procedure.revision", "procedure.review-coordinator")
+            )
+            with self.subTest(route=route):
+                self.assertEqual(int(carries), body.decode().count(rule))
+
     def test_target_sync_rule_reaches_startup_and_every_base_change_route_once(self) -> None:
         table = instruction_catalog.source()
         rule = (instruction_catalog.ROOT / table.owners["core.target-sync"].source).read_text()
@@ -142,8 +398,6 @@ class GuidanceMetadataTest(unittest.TestCase):
         for runtime in instruction_catalog.RUNTIMES:
             routes = [
                 f"coordinator-{runtime}",
-                f"brief-author-{runtime}",
-                f"integrator-{runtime}",
                 *(
                     f"{phase}-{runtime}-standard-{checkpoints}"
                     for phase in ("prepare", "activate")
@@ -208,30 +462,28 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertNotIn("Experiments decide neither adoption nor disposal", text)
                 self.assertIn("Distinguish three decision roles: required product goals", text)
                 self.assertIn("hard constraints verified read-only at the owning boundary", text)
-                self.assertIn("falsified mechanism carries zero independent authority", text)
-                self.assertIn("pre-authorized falsification fallback without a redundant pause", text)
+                self.assertIn("falsified exploratory mechanism carries zero independent authority", text)
+                self.assertIn("pre-authorized falsification fallback proceed autonomously without a pause", text)
                 self.assertIn(
                     "Adopting an unrequested prototype or changing a required product goal remains strictly human-gated",
                     text,
                 )
-                self.assertIn("newly exposed pre-existing external platform ceilings", text)
-                self.assertIn("introduced or widened limitations", text)
+                self.assertIn("newly exposed pre-existing external platform ceiling", text)
+                self.assertIn("introduced or widened limitation", text)
                 self.assertIn("goal served, mechanism or budget and falsification fallback", text)
                 self.assertIn("dominated dead-code or ungrounded investigation options", text)
 
             for route in (
-                f"brief-author-{runtime}",
-                f"brief-author-small-{runtime}",
                 f"prepare-{runtime}-standard-single",
                 f"prepare-{runtime}-small-single",
             ):
                 with self.subTest(role="prepare", runtime=runtime, route=route):
                     body, _owners = compiled[route]
                     text = body.decode()
-                    self.assertIn("drop falsified exploratory mechanisms autonomously", text)
-                    self.assertIn("prototype adoption, required-goal changes", text)
+                    self.assertIn("pre-authorized falsification fallback proceed autonomously without a pause", text)
+                    self.assertIn("Adopting an unrequested prototype or changing a required product goal", text)
 
-            for route in (f"brief-author-{runtime}", f"prepare-{runtime}-standard-single"):
+            for route in (f"prepare-{runtime}-standard-single", f"prepare-{runtime}-standard-checkpoints"):
                 with self.subTest(role="brief", runtime=runtime, route=route):
                     body, _owners = compiled[route]
                     text = body.decode()
@@ -253,10 +505,61 @@ class GuidanceMetadataTest(unittest.TestCase):
                 body, _owners = compiled[f"reviewer-{runtime}"]
                 text = body.decode()
                 self.assertIn("falsified exploratory mechanism carries zero independent authority", text)
-                self.assertIn("legitimately discharges the bounded probe", text)
+                self.assertIn(
+                    "Autonomous removal of a falsified mechanism under a pre-authorized fallback that documents the "
+                    "verified pre-existing external platform ceiling legitimately discharges the bounded probe "
+                    "without a redundant pause.",
+                    text,
+                )
                 self.assertIn("silent abandonment of a required product goal", text)
-                self.assertIn("newly exposed pre-existing external platform ceilings", text)
-                self.assertIn("introduced or widened limitations", text)
+                self.assertIn("newly exposed pre-existing external platform ceiling", text)
+                self.assertIn("introduced or widened limitation", text)
+
+
+class DuplicateProseTest(unittest.TestCase):
+    RULE = "Stop the affected operation, report the exact missing input and wait for the owner."
+
+    def test_a_copied_rule_names_both_owners_and_the_whole_repeated_passage(self) -> None:
+        cases = (
+            ("procedure.first.md", "shared.second.md"),
+            ("shared.runtime.claude-code.launch.md", "shared.runtime.codex.launch.md"),
+            ("procedure.first.md", "tool-contract.FIRST_TOOL.md"),
+        )
+        repeated = "stop the affected operation report the exact missing input and wait for the owner"
+        for first, second in cases:
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError) as raised:
+                instruction_catalog.check_duplicate_prose(
+                    {
+                        first: f"One owner introduces the rule. {self.RULE} Then it continues.",
+                        second: self.RULE.upper().replace(" ", "\n").replace(",", ";"),
+                    }
+                )
+            self.assertIn(f'{first} and {second} repeat "{repeated}"', str(raised.exception))
+
+    def test_separate_copied_passages_are_each_reported(self) -> None:
+        other = "Keep one writer in each checkout until the reviewer has returned a verdict."
+        with self.assertRaises(ValueError) as raised:
+            instruction_catalog.check_duplicate_prose(
+                {"core.first.md": f"{self.RULE} Unrelated text. {other}", "role.second.md": f"{other} {self.RULE}"}
+            )
+        self.assertEqual(2, str(raised.exception).count("core.first.md and role.second.md repeat"))
+
+    def test_two_tool_descriptions_may_share_wording(self) -> None:
+        instruction_catalog.check_duplicate_prose(
+            {"tool-contract.FIRST_TOOL.md": self.RULE, "tool-contract.SECOND_TOOL.md": self.RULE}
+        )
+
+    def test_short_shared_idioms_pass(self) -> None:
+        idiom = "source-checkout, shared-work-root and git-metadata"
+        instruction_catalog.check_duplicate_prose(
+            {
+                "procedure.first.md": f"Report {idiom} before cleanup.",
+                "shared.second.md": f"The map is keyed by {idiom} with one status each.",
+            }
+        )
+
+    def test_current_sources_have_one_owner_per_passage(self) -> None:
+        instruction_catalog.validate_single_owner_prose()
 
 
 def _startup_tree(root: Path) -> Path:

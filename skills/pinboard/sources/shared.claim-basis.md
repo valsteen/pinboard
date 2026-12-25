@@ -1,0 +1,1 @@
+Added behavior, mandatory checks and blocking claims need accepted scope, an exact brief contract/criterion, applicable repository rule, exact reviewed product-authority family, named consumer or observed supported-path defect. Exploratory failures, generic correctness, public narrative, current-change prose and speculation create no guarantee.

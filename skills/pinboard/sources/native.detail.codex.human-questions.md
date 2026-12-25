@@ -1,1 +1,0 @@
-## Native human questions

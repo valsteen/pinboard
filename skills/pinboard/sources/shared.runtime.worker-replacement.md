@@ -1,0 +1,1 @@
+A material new requirement follows definition and brief replacement and the same-attempt rebind route before implementation continues; a direct message cannot authorize it. Confirm that the worker has stopped writing before launching a replacement in the same checkout; if that cannot be confirmed, leave the launch pending.

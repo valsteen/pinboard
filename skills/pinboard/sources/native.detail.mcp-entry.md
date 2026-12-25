@@ -1,0 +1,1 @@
+Every host's MCP configuration starts the shared `pinboard-mcp` entry through the same keyed external XDG cache runtime (`${XDG_CACHE_HOME:-$HOME/.cache}/pinboard/runtimes/<key>/`), keeping the installed plugin root immutable and symlink-free.

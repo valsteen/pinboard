@@ -1,0 +1,1 @@
+After 2 or more correction returns, pause to evaluate consolidation before resuming, handing off or dispatching another worker to take over interrupted repair with a dirty worktree, expanded cross-file footprint or unfinished failing repair tests.

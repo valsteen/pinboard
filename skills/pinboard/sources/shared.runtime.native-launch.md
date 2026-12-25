@@ -1,0 +1,1 @@
+After checking the advertised native launch surface, call the returned `native_launch.tool` with exactly `native_launch.arguments`; never alter, reconstruct or reformat them or paste prompt bytes into the call. If the required callable is absent, stop native execution. Results return to the owning context. The same launch rules apply to workers and candidate-read-only reviewers.

@@ -1,1 +1,0 @@
-# Antigravity runtime adapter

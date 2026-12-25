@@ -1,0 +1,120 @@
+{
+  "schema": "pinboard-file-size-budget-baseline/v1",
+  "grandfathered": [
+    {
+      "path": "src/pinboard/adapters/dispatch_operations.py",
+      "max_lines": 2739,
+      "max_bytes": 123039
+    },
+    {
+      "path": "src/pinboard/adapters/files/views.py",
+      "max_lines": 2901,
+      "max_bytes": 125020
+    },
+    {
+      "path": "src/pinboard/adapters/lifecycle_artifacts.py",
+      "max_lines": 1788,
+      "max_bytes": 76875
+    },
+    {
+      "path": "src/pinboard/adapters/review_operations.py",
+      "max_lines": 2159,
+      "max_bytes": 96770
+    },
+    {
+      "path": "src/pinboard/adapters/sqlite/lifecycle.py",
+      "max_lines": 1852,
+      "max_bytes": 75015
+    },
+    {
+      "path": "src/pinboard/adapters/sqlite/persistence.py",
+      "max_lines": 1650,
+      "max_bytes": 70056
+    },
+    {
+      "path": "src/pinboard/adapters/sqlite/store.py",
+      "max_lines": 1880,
+      "max_bytes": 83221
+    },
+    {
+      "path": "src/pinboard/application/queries.py",
+      "max_lines": 2357,
+      "max_bytes": 104630
+    },
+    {
+      "path": "src/pinboard/application/query_models.py",
+      "max_lines": 1935,
+      "max_bytes": 70000
+    },
+    {
+      "path": "src/pinboard/application/work_briefs.py",
+      "max_lines": 1517,
+      "max_bytes": 70000
+    },
+    {
+      "path": "src/pinboard/domain/decisions.py",
+      "max_lines": 2590,
+      "max_bytes": 105086
+    },
+    {
+      "path": "src/pinboard/mcp/contracts.py",
+      "max_lines": 4505,
+      "max_bytes": 162651
+    },
+    {
+      "path": "src/pinboard/mcp/job_operations.py",
+      "max_lines": 1601,
+      "max_bytes": 70000
+    },
+    {
+      "path": "src/pinboard/mcp/mutation_operations.py",
+      "max_lines": 1971,
+      "max_bytes": 82825
+    },
+    {
+      "path": "src/pinboard/mcp/read_operations.py",
+      "max_lines": 3860,
+      "max_bytes": 169037
+    },
+    {
+      "path": "src/pinboard/mcp/server.py",
+      "max_lines": 1741,
+      "max_bytes": 84775
+    },
+    {
+      "path": "tests/test_board_views.py",
+      "max_lines": 2707,
+      "max_bytes": 128174
+    },
+    {
+      "path": "tests/test_checkpoint_packages.py",
+      "max_lines": 2000,
+      "max_bytes": 91744
+    },
+    {
+      "path": "tests/test_contributor_traces.py",
+      "max_lines": 2000,
+      "max_bytes": 93432
+    },
+    {
+      "path": "tests/test_correction_source_review.py",
+      "max_lines": 3774,
+      "max_bytes": 209500
+    },
+    {
+      "path": "tests/test_dispatch.py",
+      "max_lines": 2028,
+      "max_bytes": 92497
+    },
+    {
+      "path": "tests/test_mcp.py",
+      "max_lines": 6757,
+      "max_bytes": 331282
+    },
+    {
+      "path": "tests/test_mcp_jobs.py",
+      "max_lines": 2000,
+      "max_bytes": 96876
+    }
+  ]
+}

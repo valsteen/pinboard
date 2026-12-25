@@ -190,7 +190,9 @@ Symmetry is a navigation aid, not a quota. A layer may keep a specialized module
 
 Avoid generic `utils`, `writer`, `manager`, and `handlers` modules. A module earns its name from the concept and contract it owns.
 
-Use a module cohesion budget as a review trigger, not a pass/fail metric. At 1,500 source lines or 24 direct imports, inventory the module's top-level responsibilities and import neighborhoods. Split it when two groups can name independent product effects or verbs and each can depend on fewer collaborators. Keep a larger declarative catalog or one closed decision family together when extraction would add re-exports, translation, cycles, or scattered branching. Stop when every remaining module has one thematic owner and another move would increase dependency fan-out.
+`verify-repo` enforces standard Python file-size ceilings through `scripts/check_file_size_budget.py` and `scripts/file_size_budget_baseline.json`: 1,500 lines / 70,000 UTF-8 bytes under `src/`, and 2,000 lines / 90,000 UTF-8 bytes under `tests/`. Existing oversized files are grandfathered in that baseline so they can shrink freely while net growth fails unless explicitly approved, and stale entries fail once a file shrinks back within the standard ceiling or is deleted.
+
+Splits driven by this budget must establish coherent conceptual or test-theme owners named for the product concept, effect, or test journey they own, never mechanical numbered part files (such as `foo_part1.py` or `test_bar_2.py`) or generic catch-all buckets. Also use 24 direct imports as a cohesion review trigger: inventory the module's top-level responsibilities and import neighborhoods, and split when two groups can name independent product effects or verbs and each can depend on fewer collaborators. A grandfathered closed declarative catalog or closed decision family stays together when extraction would add re-exports, translation, cycles, or scattered branching, unless a cohesive split or explicit baseline change is warranted. Stop when every remaining module has one thematic owner and another move would increase dependency fan-out.
 
 ### Make code and guide tell the same story
 

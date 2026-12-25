@@ -31,7 +31,7 @@ from evals.behavioral.spend import Budget, Category
 ARMS = Path(__file__).parent / "data" / "investigation" / "arms"
 INVESTIGATION_MODEL = "gpt-6-luna"
 INVESTIGATION_EFFORT = "high"
-ASSESSOR_MODEL = "claude-opus-5-5"
+ASSESSOR_MODEL = "claude-opus-5-6"
 BOUNDED_HELDOUT_SET_SHA256 = "2b7cd37995ea2e842ee3a033fb2a2579d04ba34bdb52e952ced8565035b8cb77"
 READ_COMMAND = re.compile(
     r"\b(cat|sed|rg|head|tail)\b.*(inquiry(?:-[\w-]+)?\.md|notes(?:-[\w-]+)?\.md|kiosk-brief\.md|evidence\.json)",

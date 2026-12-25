@@ -128,8 +128,15 @@ class RunFailures:
 
 
 def collect(layout: Layout, scenario_ids: frozenset[str], variant: str) -> list[RunFailures]:
+    match scoring.comparison_model(layout):
+        case scoring.SelectedJudge(model=selected_judge):
+            scorer_model = selected_judge
+        case scoring.JudgeConflict():
+            return []
+        case _ as unreachable:
+            assert_never(unreachable)
     by_run: dict[str, tuple[RunKey, list[dict[ChecklistItem, int]]]] = {}
-    for evidence in scoring.score_evidence(layout, scoring.comparison_model(layout)):
+    for evidence in scoring.score_evidence(layout, scorer_model):
         if not isinstance(evidence, scoring.EligibleScore):
             continue
         run = evidence.run
@@ -351,6 +358,9 @@ def conditions(record: RunRecord) -> tuple[str | ClaudeEffort | AgyEffort | None
 
 def judge_reasons(layout: Layout, judge: str, scenario_ids: set[str], selected_variants: set[str]) -> list[str]:
     reasons: list[str] = []
+    if (problem := scoring.judge_model_error(judge)) is not None:
+        reasons.append(f"judge model is not an eligible frontier judge ({problem})")
+        return reasons
     if judge == oneshot.CODEX_JUDGE and any(record.assessor_model != judge for record in layout.assessments()):
         reasons.append("OpenAI comparison has a different substance assessor")
     reasons.extend(
@@ -377,8 +387,16 @@ def qualification(
     selected_variants = {baseline, candidate}
     if baseline == candidate:
         reasons.append("baseline and candidate identify the same variant")
-    judge = scoring.comparison_model(layout)
-    reasons.extend(judge_reasons(layout, judge, scenario_ids, selected_variants))
+    judge: str | None
+    match scoring.comparison_model(layout):
+        case scoring.SelectedJudge(model=selected_judge):
+            judge = selected_judge
+            reasons.extend(judge_reasons(layout, judge, scenario_ids, selected_variants))
+        case scoring.JudgeConflict(reason=conflict):
+            judge = None
+            reasons.append(conflict)
+        case _ as unreachable:
+            assert_never(unreachable)
     exports: dict[str, set[tuple[str, str]]] = {variant: set() for variant in selected_variants}
     settings: set[tuple[str | ClaudeEffort | AgyEffort | None, ...]] = set()
     for selected in selected_runs:

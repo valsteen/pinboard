@@ -196,6 +196,33 @@ class OneshotAndCliScoreModelTest(unittest.TestCase):
         assert isinstance(gemini_score, cli.Score)
         self.assertEqual("gemini-4-argon", gemini_score.model)
 
+    def test_frontier_judge_policy_and_claude_5_6_pricing(self) -> None:
+        self.assertEqual("claude-opus-5-6", scoring.SCORER_MODEL)
+        for allowed in ("claude-opus-5-6", "claude-opus-5-5", "gpt-6-sol", "gemini-4-argon"):
+            with self.subTest(allowed=allowed):
+                self.assertIsNone(scoring.judge_model_error(allowed))
+        for rejected in (
+            "",
+            "   ",
+            "gemini-3.8-flash",
+            "Gemini-3.8-FLASH-High",
+            "claude-haiku-4-5",
+            "CLAUDE-HAIKU",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gemini-nano",
+            "gemini-2.5-flash-lite",
+            "custom-Lite-model",
+            "gemini-unknown-99",
+        ):
+            with self.subTest(rejected=rejected):
+                self.assertIsNotNone(scoring.judge_model_error(rejected))
+                with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    cli.decode(["score", "--out", "out", "--cap-usd", "5.0", "--model", rejected])
+        for suffix in ("", "-low", "-medium", "-high", "-max"):
+            self.assertIs(agy_driver.SONNET_PRICE, agy_driver.PRICES_PER_MILLION[f"claude-sonnet-5-6{suffix}"])
+            self.assertIs(agy_driver.OPUS_PRICE, agy_driver.PRICES_PER_MILLION[f"claude-opus-5-6{suffix}"])
+
 
 if __name__ == "__main__":
     unittest.main()

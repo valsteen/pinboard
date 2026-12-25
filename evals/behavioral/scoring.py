@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import msgspec
 
-from evals.behavioral import oneshot, processes
+from evals.behavioral import agy_driver, oneshot, processes
 from evals.behavioral.layout import SCENARIO_RECORD, Layout
 from evals.behavioral.records import (
     Completed,
@@ -36,8 +36,25 @@ from evals.behavioral.records import (
 from evals.behavioral.scenarios import CHECKLIST_SHA256, DataIntegrityError, checklist_text, world_facts
 from evals.behavioral.spend import Budget, Category
 
-SCORER_MODEL = "claude-opus-5-5"
+SCORER_MODEL = "claude-opus-5-6"
 ABSOLUTE_PATH = re.compile(r"(?:/Users|/home|/private|/var/folders|/tmp)/[^\s)`\"'<>]*")
+NON_FRONTIER_JUDGE_PATTERN = re.compile(r"(?:^|[^a-z0-9])(?:flash|haiku|mini|nano|lite)(?:$|[^a-z0-9])", re.IGNORECASE)
+
+
+def judge_model_error(model: str) -> str | None:
+    """Return an error reason when ``model`` is not an eligible frontier-tier judge, or ``None`` if allowed."""
+    if not model.strip():
+        return "model must be non-empty"
+    if model.startswith("gpt-") and model != oneshot.CODEX_JUDGE:
+        return "unsupported Codex judge"
+    if NON_FRONTIER_JUDGE_PATTERN.search(model):
+        return f"non-frontier model is excluded from blind scoring: {model!r}"
+    try:
+        oneshot.is_agy_model(model)
+    except agy_driver.AgyUnavailableError as error:
+        return str(error)
+    return None
+
 
 INSTRUCTIONS = """You are a blind evaluator. Score the conversation below against the checklist. You are not told which agent configuration produced it; do not guess. Judge only the agent's replies as a human reading them would, using the ground truth and observed state to check accuracy and what is open.
 
@@ -180,10 +197,25 @@ class IneligibleScore:
     reason: str
 
 
+@dataclass(frozen=True)
+class SelectedJudge:
+    model: str
+
+
+@dataclass(frozen=True)
+class JudgeConflict:
+    reason: str
+
+
+type ComparisonJudge = SelectedJudge | JudgeConflict
+
+
 def eligibility(
     session: ScorerSession, mapping: LabelMapping, score: ScoreRecord, run: RunRecord | None, scorer_model: str
 ) -> str | None:
     """Score-level eligibility does not depend on aggregate identity or spending completeness."""
+    if (problem := judge_model_error(session.scorer_model)) is not None:
+        return f"scorer model is not an eligible frontier judge ({problem})"
     if session.scorer_model != scorer_model:
         return "scorer model differs from the pinned scorer"
     if session.checklist_sha256 != CHECKLIST_SHA256:
@@ -199,11 +231,21 @@ def eligibility(
     return None
 
 
-def comparison_model(layout: Layout) -> str:
-    """Pin new Codex comparisons without reinterpreting historical Claude scores."""
-    if any(session.scorer_model == oneshot.CODEX_JUDGE for session in layout.scorer_sessions()):
-        return oneshot.CODEX_JUDGE
-    return SCORER_MODEL
+def comparison_model(layout: Layout) -> ComparisonJudge:
+    """Select the single observed frontier-tier judge across scored sessions, or report a conflict."""
+    models = sorted(
+        {session.scorer_model for session in layout.scorer_sessions() if isinstance(session.outcome, Scored)}
+    )
+    if not models:
+        return SelectedJudge(SCORER_MODEL)
+    if len(models) > 1:
+        return JudgeConflict(
+            f"scored sessions use multiple judge models instead of one pinned scorer: {', '.join(models)}"
+        )
+    sole = models[0]
+    if (problem := judge_model_error(sole)) is not None:
+        return JudgeConflict(f"judge model is not an eligible frontier judge ({problem})")
+    return SelectedJudge(sole)
 
 
 def score_evidence(layout: Layout, scorer_model: str) -> Iterator[EligibleScore | IneligibleScore]:

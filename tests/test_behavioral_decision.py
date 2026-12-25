@@ -617,7 +617,7 @@ class QualificationTest(unittest.TestCase):
                 ).score(source)
             self.assertIsInstance(outcome, Scored)
             self.assertIn("controlled answer", (layout.score_directory("Tfixture") / "prompt.txt").read_text())
-            self.assertEqual("claude-opus-5-5", paid.call_args.args[1])
+            self.assertEqual("claude-opus-5-6", paid.call_args.args[1])
             self.assertEqual(
                 2, scoring.valid_score_counts(Layout(layout.root), scoring.SCORER_MODEL)[source.run.display()]
             )
@@ -802,6 +802,60 @@ class QualificationTest(unittest.TestCase):
             output = decision.compare(Layout(layout.root), registration, "base", "cand")
             self.assertIn("decision: inconclusive", output)
             self.assertIn("inconsistent runtime/model/reasoning", output)
+
+    def test_compare_accepts_consistent_frontier_judges_and_rejects_mixed_or_non_frontier_judges(self) -> None:
+        def rewrite_sessions(layout: Layout, model_for: dict[str, str]) -> None:
+            for session in list(layout.scorer_sessions()):
+                mapping = msgspec.json.decode(layout.label_file(session.label).read_bytes(), type=LabelMapping)
+                model = model_for[mapping.run.variant]
+                path = layout.score_directory(session.label) / "session.json"
+                path.write_bytes(encode(msgspec.structs.replace(session, scorer_model=model)))
+
+        for judge in ("claude-opus-5-6", "claude-opus-5-5", oneshot.CODEX_JUDGE):
+            with self.subTest(consistent_frontier=judge), tempfile.TemporaryDirectory() as directory:
+                layout = Layout(Path(directory))
+                registration = self.prepare(layout)
+                rewrite_sessions(layout, {"base": judge, "cand": judge})
+                if judge == oneshot.CODEX_JUDGE:
+                    for record in list(layout.run_records()):
+                        details = CodexRunDetails(
+                            "high",
+                            "profile",
+                            "workspace-write",
+                            "on-request",
+                            [str(layout.run_directory(record.run))],
+                            "controlled-price",
+                            False,
+                        )
+                        changed = msgspec.structs.replace(record, runtime=Runtime.CODEX, model=judge, details=details)
+                        (layout.run_directory(record.run) / "run.json").write_bytes(encode(changed))
+                        write_new(
+                            layout.run_directory(record.run) / "accounting.json",
+                            CodexAccounting("pinboard-behavioral-codex-accounting/v1", 0.01, True, [], None),
+                        )
+                self.assertEqual(scoring.SelectedJudge(judge), scoring.comparison_model(Layout(layout.root)))
+                output = decision.compare(Layout(layout.root), registration, "base", "cand")
+                self.assertIn("decision: no worse", output)
+
+        with self.subTest(mixed_judges=True), tempfile.TemporaryDirectory() as directory:
+            layout = Layout(Path(directory))
+            registration = self.prepare(layout)
+            rewrite_sessions(layout, {"base": "claude-opus-5-5", "cand": "claude-opus-5-6"})
+            self.assertIsInstance(scoring.comparison_model(Layout(layout.root)), scoring.JudgeConflict)
+            output = decision.compare(Layout(layout.root), registration, "base", "cand")
+            self.assertIn("decision: inconclusive", output)
+            self.assertIn("multiple judge models", output)
+
+        for non_frontier in ("claude-haiku-4-5", "gemini-3.8-flash", "gpt-4o-mini", "gemini-nano", "gemini-2.5-lite"):
+            with self.subTest(non_frontier=non_frontier), tempfile.TemporaryDirectory() as directory:
+                layout = Layout(Path(directory))
+                registration = self.prepare(layout)
+                rewrite_sessions(layout, {"base": non_frontier, "cand": non_frontier})
+                self.assertIsInstance(scoring.comparison_model(Layout(layout.root)), scoring.JudgeConflict)
+                output = decision.compare(Layout(layout.root), registration, "base", "cand")
+                self.assertIn("decision: inconclusive", output)
+                self.assertIn("not an eligible frontier judge", output)
+                self.assertTrue(decision.judge_reasons(Layout(layout.root), non_frontier, {"s1"}, {"base", "cand"}))
 
 
 if __name__ == "__main__":

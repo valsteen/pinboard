@@ -1,5 +1,6 @@
 """Blind Codex judgments under a disposable fake login. No CLI process starts."""
 
+import argparse
 import os
 import tempfile
 import unittest
@@ -8,7 +9,17 @@ from unittest.mock import patch
 
 import msgspec
 
-from evals.behavioral import cli, codex_driver, credentials, oneshot, processes, scoring, spend, substance
+from evals.behavioral import (
+    cli,
+    codex_driver,
+    credentials,
+    investigation_trials,
+    oneshot,
+    processes,
+    scoring,
+    spend,
+    substance,
+)
 from evals.behavioral.layout import Layout
 from evals.behavioral.records import AssessmentFailure, CodexAccounting, RunKey, ScoringFailure
 from tests.test_behavioral_spend import record_run
@@ -282,3 +293,15 @@ class CodexJudgeTests(unittest.TestCase):
         self.assertIsNone(answer.text)
         self.assertIsNone(answer.cost_usd)
         self.assertIsNotNone(answer.problem)
+
+    def test_cli_scorer_model_reuses_canonical_check_and_assessors_default_to_opus_5_6(self) -> None:
+        self.assertEqual("claude-opus-5-6", substance.ASSESSOR_MODEL)
+        self.assertEqual("claude-opus-5-6", investigation_trials.ASSESSOR_MODEL)
+        for allowed in ("claude-opus-5-6", "claude-opus-5-5", oneshot.CODEX_JUDGE):
+            self.assertEqual(allowed, cli.scorer_model(allowed))
+        with (
+            patch.object(scoring, "judge_model_error", return_value="blocked by canonical check") as check,
+            self.assertRaisesRegex(argparse.ArgumentTypeError, "blocked by canonical check"),
+        ):
+            cli.scorer_model("claude-haiku-4-5")
+        check.assert_called_once_with("claude-haiku-4-5")

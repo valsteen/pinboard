@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TextIO, assert_never
 
 from markdown_it import MarkdownIt
-from scripts import check_contract_post_init, check_persisted_schemas
+from scripts import check_contract_post_init, check_file_size_budget, check_persisted_schemas
 from scripts.check_raising_arms import check_production_tree
 
 GUIDE_PARAGRAPH_WORD_LIMIT = 300
@@ -142,6 +142,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
             persisted_schema_status = report_static_check(
                 check_persisted_schemas.check_production_tree(root), log, stream
             )
+            file_size_status = report_static_check(check_file_size_budget.check_repository(root), log, stream)
             status = run_commands(
                 (
                     ("uv", "run", "--locked", "python", "-m", "docs.how_it_works.render", "--check"),
@@ -171,6 +172,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 or arm_status
                 or post_init_status
                 or persisted_schema_status
+                or file_size_status
             )
         case Group.TYPES:
             return run_command(("scripts/check-types",), root, log, stream)

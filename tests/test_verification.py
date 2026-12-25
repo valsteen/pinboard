@@ -28,6 +28,7 @@ class VerificationTest(unittest.TestCase):
                 patch.object(verify, "check_production_tree", return_value=()),
                 patch.object(verify.check_contract_post_init, "check_production_tree", return_value=()),
                 patch.object(verify.check_persisted_schemas, "check_production_tree", return_value=()),
+                patch.object(verify.check_file_size_budget, "check_repository", return_value=()),
                 contextlib.redirect_stdout(output),
             ):
                 status = verify.main(["verify-repo"])
@@ -336,11 +337,37 @@ class VerificationTest(unittest.TestCase):
                     "check_production_tree",
                     return_value=("Persisted schema 'pinboard-example/v1' mutated without bumping",),
                 ),
+                patch.object(verify.check_file_size_budget, "check_repository", return_value=()),
                 contextlib.redirect_stdout(output),
             ):
                 status = verify.main(["verify-repo"])
             self.assertEqual(1, status, output.getvalue())
             self.assertIn("Persisted schema 'pinboard-example/v1' mutated", output.getvalue())
+
+    def test_repo_verification_fails_on_file_size_budget_violation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in verify.GUIDE_FILENAMES:
+                (root / name).write_text("# Guide\n", encoding="utf-8")
+            (root / verify.AGENTS_MD_FILENAME).write_text("# Agents\n", encoding="utf-8")
+            output = io.StringIO()
+            with (
+                patch.object(verify, "__file__", str(root / "scripts/verify.py")),
+                patch.object(verify.tempfile, "mkdtemp", return_value=directory),
+                patch.object(verify, "run_command", return_value=0),
+                patch.object(verify, "check_production_tree", return_value=()),
+                patch.object(verify.check_contract_post_init, "check_production_tree", return_value=()),
+                patch.object(verify.check_persisted_schemas, "check_production_tree", return_value=()),
+                patch.object(
+                    verify.check_file_size_budget,
+                    "check_repository",
+                    return_value=("src/pinboard/new.py: exceeds standard ceiling",),
+                ),
+                contextlib.redirect_stdout(output),
+            ):
+                status = verify.main(["verify-repo"])
+            self.assertEqual(1, status, output.getvalue())
+            self.assertIn("src/pinboard/new.py: exceeds standard ceiling", output.getvalue())
 
     def test_log_write_failure_stops_child_and_fails_group(self) -> None:
         class BrokenLog(io.StringIO):

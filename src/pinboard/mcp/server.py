@@ -130,7 +130,7 @@ DISPATCH: execution.ToolContract[contracts.DispatchRequest, contracts.DispatchRe
 CANDIDATE_OBSERVE: execution.ToolContract[contracts.CandidateObserveRequest, contracts.CandidateObservationResult] = (
     execution.ToolContract(
         name=CANDIDATE_OBSERVE_TOOL,
-        description="Read one attempt's tracked working-tree candidate identity and omitted Git-visible nonignored untracked paths. Arguments are top-level project_root, work_root and attempt_id (no request wrapper). The tool only observes. Implementation authority allows staging intended changes and committing on the registered isolated attempt branch. Follow runtime Git controls for those commands. Reobserve after preparation before submitting a working-tree identity through the leased action. The submission fact reports eligibility. If HEAD differs from the accepted base, submission requires a commit and the fact names that full HEAD and the commit step to use.",
+        description="Read an attempt's tracked working-tree candidate identity and omitted Git-visible nonignored untracked paths. Pass project_root, work_root and attempt_id as top-level arguments. The tool only observes. Implementation authority allows staging intended changes and commits on the registered isolated attempt branch. Follow runtime Git controls. Reobserve after preparation before leased working-tree submission. The submission fact reports eligibility. If HEAD differs from the accepted base, it names that full HEAD and the required commit step.",
         request=contracts.CandidateObserveRequest,
         results=contracts.CandidateObservationResult,
         operate=job_operations._observe_candidate,

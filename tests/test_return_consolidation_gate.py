@@ -539,6 +539,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             current_amendments=(),
             diff_shape_summary=None,
             consolidation_decision=None,
+            early=None,
         )
         assert isinstance(ordinary, str)
         self.assertNotIn("Correction context:", ordinary)
@@ -559,6 +560,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             current_amendments=(),
             diff_shape_summary=summary,
             consolidation_decision=None,
+            early=None,
         )
         assert isinstance(v1_prompt, str)
         self.assertIn(
@@ -582,6 +584,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             current_amendments=(),
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
+            early=None,
         )
         assert isinstance(consolidate_prompt, str)
         self.assertIn("Elevated diff shape", consolidate_prompt)
@@ -606,6 +609,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             current_amendments=(),
             diff_shape_summary=None,
             consolidation_decision=work_models.PatchForwardJustified("Two unrelated formatting fixes."),
+            early=None,
         )
         assert isinstance(patch_forward_prompt, str)
         self.assertIn("Diff shape: retouch history unavailable.", patch_forward_prompt)
@@ -629,6 +633,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             current_amendments=(),
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
+            early=None,
         )
         self.assertIsInstance(tampered, DispatchFailure)
         assert isinstance(tampered, DispatchFailure)

@@ -8,6 +8,8 @@ import msgspec
 from pinboard.application import (
     action_models,
     artifact_identity,
+    base_advances,
+    candidate_snapshots,
     checkpoint_packages,
     dispatch_models,
     history_archives,
@@ -373,6 +375,42 @@ def _validate_completion_landing_decisions(
     return None
 
 
+def _verify_early_completion_scope(
+    package: work_brief_models.VerifiedCompletionReviewPackage
+    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
+    snapshot_reference: stored_state.ArtifactReference,
+    accepted_brief: stored_state.ArtifactReference,
+    prompt: stored_state.ArtifactReference,
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+    binding_history: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    binding_receipt = max(
+        (binding for binding in binding_history if binding.project_revision < snapshot_reference.accepted_revision),
+        key=lambda binding: binding.project_revision,
+        default=None,
+    )
+    if binding_receipt is None or binding_receipt.input_schema != base_advances.EARLY_REBIND_RECEIPT_SCHEMA:
+        return None
+    try:
+        rebind = base_advances.decode_early_rebind_receipt(binding_receipt.input_payload)
+        snapshot = candidate_snapshots.decode_candidate_snapshot(artifact_bytes[snapshot_reference.artifact_ref_id])
+    except (ValueError, KeyError) as error:
+        return _package_provenance_failure(f"Completion's early-continuation evidence is invalid: {error}")
+    early = rebind.early_continuation
+    if (
+        package.landing is None
+        or accepted_brief.accepted_revision > snapshot_reference.accepted_revision
+        or snapshot.branch != rebind.branch
+        or snapshot.accepted_base_revision != rebind.accepted_base_revision
+        or snapshot.preimage_revision != early.landing.followup_preimage
+        or not artifact_bytes.get(prompt.artifact_ref_id, b"").startswith(base_advances.early_commission_marker(early))
+    ):
+        return _package_provenance_failure(
+            "Completion's exact submission and commission must cover the selected early landing and follow-up preimage."
+        )
+    return None
+
+
 def _validate_verified_completion(
     package: (
         work_brief_models.VerifiedCompletionReviewPackage
@@ -386,6 +424,7 @@ def _validate_verified_completion(
     by_key: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     decision_history: landing_decisions.HistoricalLandingDecisions,
+    binding_history: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     brief = work_briefs.decode_canonical_accepted_brief(artifact_bytes[accepted_brief.artifact_ref_id])
     if isinstance(brief, work_brief_models.WorkBriefFailure):
@@ -428,6 +467,10 @@ def _validate_verified_completion(
         or prompt.accepted_revision >= ready_reference.accepted_revision
     ):
         return _package_provenance_failure("Verified completion's original reviewer commission is missing or invalid.")
+    if early_failure := _verify_early_completion_scope(
+        package, snapshot_reference, accepted_brief, prompt, artifact_bytes, binding_history
+    ):
+        return early_failure
     if (
         attempt.candidate_revision != package.candidate
         or attempt.candidate_recorded_at != snapshot_reference.created_at
@@ -466,6 +509,16 @@ def _validate_verified_completion(
     ) is not None:
         return landing_failure
     return _validate_landing_difference(package, receipt, brief.owner_task_id, references, by_key, artifact_bytes)
+
+
+def _index_base_bindings(
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> dict[str, list[stored_state.StoredTransitionReceipt]]:
+    bindings: dict[str, list[stored_state.StoredTransitionReceipt]] = {}
+    for entry in receipts:
+        if entry.action_kind in {decision_models.ActionKind.REBIND_ATTEMPT, decision_models.ActionKind.REFRESH_BASE}:
+            bindings.setdefault(str(entry.subject_id), []).append(entry)
+    return bindings
 
 
 def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
@@ -516,6 +569,7 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
         for receipt in transition_receipts
         if receipt.outcome_schema == "checkpoint-acceptance/v2" and receipt.artifact_ref_id is not None
     }
+    bindings = _index_base_bindings(transition_receipts)
     completed: list[project_export.ProjectExportCompletionReviewPackage] = []
     for receipt in transition_receipts:
         if receipt.outcome_schema != "completion-acceptance/v2":
@@ -585,18 +639,20 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
         ):
             if not isinstance(completion_input, action_models.ReviewedCompletionReceiptPayload):
                 return _package_provenance_failure("Verified completion needs its current decision receipt.")
-            failure = _validate_verified_completion(
-                package,
-                completion_input,
-                receipt,
-                attempt,
-                accepted_brief,
-                references_by_id,
-                references,
-                artifact_bytes,
-                decision_history,
-            )
-            if failure is not None:
+            if (
+                failure := _validate_verified_completion(
+                    package,
+                    completion_input,
+                    receipt,
+                    attempt,
+                    accepted_brief,
+                    references_by_id,
+                    references,
+                    artifact_bytes,
+                    decision_history,
+                    tuple(bindings.get(package.attempt_id, ())),
+                )
+            ) is not None:
                 return failure
         else:
             terminal_result = _completion_reference(package.terminal_result, references, artifact_bytes)

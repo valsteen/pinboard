@@ -485,6 +485,7 @@ class RebindAttemptInput:
     base_revision: str
     brief_artifact_ref_id: ArtifactRefId
     supersessions: tuple[AmendmentSupersession, ...]
+    early_landing: EarlyLandingSelection | None
 
 
 type GitCommitId = Annotated[str, msgspec.Meta(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -591,6 +592,77 @@ class CoveredCompletionPackageInput:
 class LandingTargetDepths:
     pre_landing: int
     landed: int
+
+
+class EarlyLandingRange(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """First-parent endpoints and their positions at the follow-up preimage."""
+
+    target: Annotated[str, msgspec.Meta(min_length=1)]
+    pre_landing_revision: GitCommitId
+    landed_revision: GitCommitId
+    followup_preimage: GitCommitId
+    pre_landing_depth: Annotated[int, msgspec.Meta(ge=1)]
+    landed_depth: Annotated[int, msgspec.Meta(ge=0)]
+
+    @property
+    def depths(self) -> LandingTargetDepths:
+        return LandingTargetDepths(self.pre_landing_depth, self.landed_depth)
+
+
+@dataclass(frozen=True, slots=True)
+class EarlyLandingSelection:
+    landing: EarlyLandingRange
+    operator_observation: str | None
+
+
+class EarlyBranchAttribution(
+    msgspec.Struct, tag="branch-patch", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    branch: Annotated[str, msgspec.Meta(min_length=1)]
+    tip: GitCommitId
+
+
+class EarlySnapshotAttribution(
+    msgspec.Struct, tag="submission-patch", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    artifact_ref_id: Annotated[ArtifactRefId, msgspec.Meta(ge=1)]
+    sha256: Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
+
+
+class EarlyOperatorAttribution(
+    msgspec.Struct, tag="operator-observation", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    observation: Annotated[str, msgspec.Meta(min_length=1)]
+
+
+type EarlyLandingAttribution = EarlyBranchAttribution | EarlySnapshotAttribution | EarlyOperatorAttribution
+
+
+class ObservedEarlyContinuation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Verified Git preimage, selected item range and attribution for one follow-up binding."""
+
+    landing: EarlyLandingRange
+    trusted_base_commit: GitCommitId
+    diff_sha256: Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
+    attribution: EarlyLandingAttribution
+
+    def __post_init__(self) -> None:
+        landing = self.landing
+        if (
+            landing.pre_landing_depth <= landing.landed_depth
+            or landing.pre_landing_revision == landing.landed_revision
+            or (landing.landed_depth == 0) != (landing.landed_revision == landing.followup_preimage)
+            or len(
+                {
+                    len(landing.pre_landing_revision),
+                    len(landing.landed_revision),
+                    len(landing.followup_preimage),
+                    len(self.trusted_base_commit),
+                }
+            )
+            != 1
+        ):
+            raise ValueError("Early continuation requires an ordered first-parent range at the follow-up preimage.")
 
 
 @dataclass(frozen=True, slots=True)

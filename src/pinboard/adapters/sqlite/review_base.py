@@ -31,13 +31,15 @@ class _ResumeHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     history_id: HistoryId
 
 
-type _BaseReceipt = base_advances.RebindReceipt | base_advances.RefreshBaseReceipt
+type _RebindReceipt = base_advances.RebindReceipt | base_advances.EarlyRebindReceipt
+type _BaseReceipt = _RebindReceipt | base_advances.RefreshBaseReceipt
 
 
 def _decode_base_receipt(event: _BaseHistoryRow) -> _BaseReceipt | None:
     schema = event.input_schema
     if (
-        schema == base_advances.REBIND_RECEIPT_SCHEMA and event.action_kind != decision_models.ActionKind.REBIND_ATTEMPT
+        schema in {base_advances.REBIND_RECEIPT_SCHEMA, base_advances.EARLY_REBIND_RECEIPT_SCHEMA}
+        and event.action_kind != decision_models.ActionKind.REBIND_ATTEMPT
     ) or (
         schema == base_advances.REFRESH_RECEIPT_SCHEMA and event.action_kind != decision_models.ActionKind.REFRESH_BASE
     ):
@@ -47,6 +49,8 @@ def _decode_base_receipt(event: _BaseHistoryRow) -> _BaseReceipt | None:
         )
     payload = work_models.CanonicalJson(event.input_json.encode())
     try:
+        if schema == base_advances.EARLY_REBIND_RECEIPT_SCHEMA:
+            return base_advances.decode_early_rebind_receipt(payload)
         if schema == base_advances.REBIND_RECEIPT_SCHEMA:
             return base_advances.decode_rebind_receipt(payload)
         if schema == base_advances.REFRESH_RECEIPT_SCHEMA:
@@ -61,6 +65,8 @@ def _decode_base_receipt(event: _BaseHistoryRow) -> _BaseReceipt | None:
 
 def _receipt_accepted_commit(receipt: _BaseReceipt) -> work_models.GitCommitId | None:
     match receipt:
+        case base_advances.EarlyRebindReceipt(early_continuation=early):
+            return early.trusted_base_commit
         case base_advances.RebindReceipt(commit_ids=commits, accepted_base_revision=revision):
             return base_advances.full_base_commit(revision) if commits is None else commits.accepted
         case base_advances.RefreshBaseReceipt(accepted_base_revision=revision):
@@ -95,14 +101,14 @@ def _bound_resume_brief(
         ) from error
 
 
-def read_bound_base_commit(
+def _read_rebind_binding(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
     brief_ref_id: ArtifactRefId,
     base_revision: str,
     snapshot_ref_id: ArtifactRefId | None,
-) -> work_models.GitCommitId | None:
-    """Use the accepted binding in effect at the selected attempt or exact candidate snapshot."""
+) -> _RebindReceipt | work_models.GitCommitId | None:
+    """Read the rebind in effect at the selected attempt or exact candidate snapshot."""
     if snapshot_ref_id is None:
         row = connection.execute(
             """
@@ -142,15 +148,39 @@ def read_bound_base_commit(
     match _decode_base_receipt(event):
         case base_advances.RefreshBaseReceipt() | None:
             return base_advances.full_base_commit(base_revision)
-        case base_advances.RebindReceipt() as binding:
+        case base_advances.RebindReceipt() | base_advances.EarlyRebindReceipt() as binding:
             effective_brief = (
                 _bound_resume_brief(connection, anchor, event.project_revision) or binding.brief_artifact_ref_id
             )
             if binding.accepted_base_revision != base_revision or effective_brief != brief_ref_id:
                 return None
-            return _receipt_accepted_commit(binding)
+            return binding
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def read_bound_base_commit(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    brief_ref_id: ArtifactRefId,
+    base_revision: str,
+    snapshot_ref_id: ArtifactRefId | None,
+) -> work_models.GitCommitId | None:
+    binding = _read_rebind_binding(connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id)
+    if isinstance(binding, (base_advances.RebindReceipt, base_advances.EarlyRebindReceipt)):
+        return _receipt_accepted_commit(binding)
+    return binding
+
+
+def read_early_continuation(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    brief_ref_id: ArtifactRefId,
+    base_revision: str,
+    snapshot_ref_id: ArtifactRefId | None,
+) -> work_models.ObservedEarlyContinuation | None:
+    binding = _read_rebind_binding(connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id)
+    return binding.early_continuation if isinstance(binding, base_advances.EarlyRebindReceipt) else None
 
 
 def read_review_base_context(
@@ -190,6 +220,9 @@ def read_review_base_context(
             return historical
         if isinstance(receipt, base_advances.RefreshBaseReceipt):
             return base_advances.refresh_base_advance(receipt) or historical
+        if isinstance(receipt, base_advances.EarlyRebindReceipt):
+            review_base_commit = receipt.early_continuation.trusted_base_commit
+            continue
         match base_advances.classify_rebind_base(receipt):
             case base_advances.BaseAdvance() as advance:
                 return advance

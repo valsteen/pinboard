@@ -39,6 +39,7 @@ def render_ordinary_prompt(
         amendments,
         None,
         None,
+        None,
     )
 
 
@@ -69,6 +70,7 @@ def prepare_dispatch_from_artifact(
         accepted_scope_revision,
         accepted_scope_digest,
         validate_original_authorities=True,
+        trusted_base_commit=None,
     )
     if isinstance(brief, DispatchFailure):
         return brief

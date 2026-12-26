@@ -14,6 +14,7 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.application import (
+    active_continuation,
     amendments,
     candidate_snapshots,
     checkpoint_packages,
@@ -254,6 +255,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
     reconciliation: query_models.AttemptReconciliation | None,
     candidate_lineage: query_models.CandidateLineage | None,
     ready_review: bool,
+    active_worker: bool,
 ) -> DecisionResult[
     query_models.NonterminalAttemptContinuation,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.ITEM_STATUS_INCONSISTENT],
@@ -319,8 +321,12 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         case work_models.AttemptState.ACTIVE:
             if not isinstance(groups, ActiveAttemptActionGroups):
                 return _attempt_item_state_disagreement(context)
-            active_actions = (*groups.attempt_actions, *groups.item_actions)
-            active = _select_active_operation(context, active_actions, brief)
+            active_actions = tuple(
+                action
+                for action in (*groups.attempt_actions, *groups.item_actions)
+                if ready_review or not isinstance(action, decision_models.CompleteAction)
+            )
+            active = active_continuation.select_active_operation(context, active_actions, brief, active_worker)
             if isinstance(active, DecisionFailure):
                 return active
             return query_models.ActiveAttemptContinuation(
@@ -635,58 +641,6 @@ def _select_review_operation(
     return _select_unreviewed_review_operation(context.attempt_id, context.candidate_revision, actions)
 
 
-def _rebind_guidance(context: query_models.NonterminalAttemptContextFacts) -> str:
-    if context.checkpoint_requires_rebind:
-        return (
-            "Checkpoint accepted. Item authority covers binding the next declared brief, its required review "
-            "and dispatch. Proceed in this turn unless an explicit hold, unresolved product or contract decision, "
-            "or missing resource permission blocks that step."
-        )
-    if work_briefs.takes_small_brief(context.work_item.route_facts):
-        return (
-            "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
-            "its owning coordinator delivers it inline."
-        )
-    return "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition."
-
-
-def _select_active_operation(
-    context: query_models.NonterminalAttemptContextFacts,
-    actions: tuple[decision_models.ActiveAttemptLegalAction, ...],
-    brief: work_brief_models.AcceptedBrief,
-) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
-    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
-        for action in actions:
-            if isinstance(action, (decision_models.RebindAttemptAction, decision_models.PauseAction)):
-                return query_models.ActiveActionContinuation(action, work_briefs.V4_RECOVERY)
-        return _no_supported_continuation(context)
-    if not isinstance(work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition):
-        for action in actions:
-            if isinstance(action, decision_models.CompleteAction):
-                return query_models.ActiveActionContinuation(
-                    action,
-                    "Completion lacks a protected current candidate. Inspect the accepted work and evidence before deciding what remains.",
-                )
-    for action in actions:
-        if isinstance(action, decision_models.ContinueAction):
-            current = context.amendments.current
-            condition = (
-                "Follow the accepted brief."
-                if not current
-                else f"Follow the accepted brief and its {len(current)} current amendment"
-                f"{'' if len(current) == 1 else 's'}, read from attempt inspection before submitting."
-            )
-            return query_models.ActiveActionContinuation(action, condition)
-    for action in actions:
-        if isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ActiveActionContinuation(action, _rebind_guidance(context))
-        if isinstance(action, decision_models.PauseAction):
-            return query_models.ActiveActionContinuation(
-                action, "Preserve the attempt before binding a revised accepted brief."
-            )
-    return _no_supported_continuation(context)
-
-
 def _select_held_operation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.PausedAttemptLegalAction, ...]
@@ -710,17 +664,7 @@ def _select_held_operation(
         return query_models.DependencyContinuation(
             tuple(history.dependency_payload(value) for value in context.work_item.unsatisfied_dependencies)
         )
-    return _no_supported_continuation(context)
-
-
-def _no_supported_continuation(
-    context: query_models.NonterminalAttemptContextFacts,
-) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
-    return DecisionFailure(
-        DecisionFailureCode.ACTION_NOT_AVAILABLE,
-        f"Attempt '{context.attempt_id}' has no supported continuation among its current legal actions.",
-        None,
-    )
+    return active_continuation.no_supported_continuation(context)
 
 
 def _dependency_key(value: stored_state.ItemDependency) -> tuple[int, str]:
@@ -1678,7 +1622,7 @@ def _review_verdict(
     attempt: query_models.ItemStatusAttemptFacts,
     brief: work_brief_models.AcceptedBrief | work_brief_models.WorkBriefFailure,
     artifacts: ports.ItemStatusArtifactReader,
-) -> query_models.ReviewVerdict | query_models.DamagedTransitionReceipt:
+) -> tuple[query_models.ReviewVerdict, str | None] | query_models.DamagedTransitionReceipt:
     """Derive the current attempt's verdict from its latest review-relevant receipt.
 
     A ready verdict needs the same identity-checked brief the current checkpoint was projected from, so one call
@@ -1687,16 +1631,16 @@ def _review_verdict(
 
     event = attempt.review_event
     if event is None:
-        return query_models.NoReviewVerdict()
+        return query_models.NoReviewVerdict(), None
     match event.action_kind:
         case decision_models.ActionKind.SUBMIT_REVIEW | decision_models.ActionKind.REFRESH_BASE:
             if attempt.state != work_models.AttemptState.REVIEW or isinstance(
                 brief, work_brief_models.WorkBriefFailure
             ):
-                return query_models.NoReviewVerdict()
+                return query_models.NoReviewVerdict(), None
             ready = artifacts.read_ready_candidate_review(attempt, brief)
             if ready is None:
-                return query_models.NoReviewVerdict()
+                return query_models.NoReviewVerdict(), None
             reference = ready.reference
             return query_models.ReadyReviewVerdict(
                 ready.candidate_revision,
@@ -1707,24 +1651,24 @@ def _review_verdict(
                     reference.size_bytes,
                     reference.accepted_revision,
                 ),
-            )
+            ), ready.followup_preimage
         case decision_models.ActionKind.RETURN_FOR_CORRECTION:
             returned = _decode_return(attempt.attempt_id, event.receipt)
             if isinstance(returned, query_models.DamagedTransitionReceipt):
                 return returned
             return query_models.ReturnedForCorrectionVerdict(
                 int(event.receipt.history_id), returned.reason, event.rebound_since
-            )
+            ), None
         case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
             continued = _decode_continuation(attempt.attempt_id, event.receipt)
             if isinstance(continued, query_models.DamagedTransitionReceipt):
                 return continued
-            return query_models.AcceptedAndContinuedVerdict(continued.evidence)
+            return query_models.AcceptedAndContinuedVerdict(continued.evidence), None
         case decision_models.ActionKind.ACCEPT_CHECKPOINT:
             checkpoint = _decode_checkpoint_acceptance(attempt.attempt_id, event.receipt)
             if isinstance(checkpoint, query_models.DamagedTransitionReceipt):
                 return checkpoint
-            return query_models.CheckpointAcceptedVerdict(checkpoint.checkpoint)
+            return query_models.CheckpointAcceptedVerdict(checkpoint.checkpoint), None
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1812,12 +1756,15 @@ def _merge_readiness(
     attempt: query_models.ItemStatusAttemptFacts | None,
     verdict: query_models.ReviewVerdict,
     disposition: work_brief_models.CheckpointDisposition | None,
+    followup_preimage: str | None,
 ) -> query_models.MergeReadiness | None:
     if attempt is None:
         return None
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
-            return query_models.ready_reviewed_merge_readiness(candidate_revision, attempt.base_revision, disposition)
+            return query_models.ready_reviewed_merge_readiness(
+                candidate_revision, followup_preimage or attempt.base_revision, disposition
+            )
         case (
             query_models.ReadyReviewVerdict()
             | query_models.NoReviewVerdict()
@@ -1887,6 +1834,7 @@ def project_item_status(
         )
     attempts: list[query_models.ItemStatusAttempt] = []
     verdict: query_models.ReviewVerdict = query_models.NoReviewVerdict()
+    followup_preimage = None
     disposition: work_brief_models.CheckpointDisposition | None = None
     for selected in facts.attempts:
         if isinstance(selected.pause_reason, query_models.DamagedTransitionReceipt):
@@ -1907,7 +1855,7 @@ def project_item_status(
         selected_verdict = _review_verdict(selected, brief, artifacts)
         if isinstance(selected_verdict, query_models.DamagedTransitionReceipt):
             return selected_verdict
-        verdict = selected_verdict
+        verdict, followup_preimage = selected_verdict
         disposition = (
             None
             if isinstance(brief, work_brief_models.WorkBriefFailure)
@@ -1934,7 +1882,7 @@ def project_item_status(
         query_models.IntakeContext("original-context", item.next_action, item.notes),
         tuple(attempts),
         verdict,
-        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict, disposition),
+        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict, disposition, followup_preimage),
         _project_closure(facts.closure),
         _project_selected_preparation_status(facts.preparation, now),
         board,

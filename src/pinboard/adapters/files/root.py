@@ -627,6 +627,27 @@ def _default_target_branch(cwd: Path) -> str | None:
             return None
 
 
+def branch_tip_on_default_target(cwd: Path, branch: str, tip: str, base_revision: str) -> bool:
+    """Check local target ancestry or exact patch presence after squash or rebase."""
+    target = _default_target_branch(cwd)
+    base = resolve_local_ref_revision(cwd, base_revision)
+    if target is None or branch == target or base is None or base == tip:
+        return False
+    targets = tuple(
+        revision
+        for ref in (f"refs/heads/{target}", f"refs/remotes/origin/{target}")
+        if (revision := resolve_local_ref_revision(cwd, ref)) is not None and revision != base
+    )
+    if any(is_ancestor(cwd, tip, revision) for revision in targets):
+        return True
+    if not targets:
+        return False
+    patch = read_commit_patch(cwd, base, tip)
+    return bool(patch) and any(
+        isinstance(observe_reviewed_diff_at_target(cwd, revision, patch), ReviewedDiffPresent) for revision in targets
+    )
+
+
 def _observe_target_ref(
     cwd: Path, ref: str, base_revision: str, covered_by: tuple[str, ...]
 ) -> TargetBaseFreshness | None:
@@ -717,10 +738,9 @@ def observe_commit_file_touches(cwd: Path, base: str, candidate: str) -> tuple[b
     return tuple(path for path in paths.split(b"\0") if path)
 
 
-def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -> bytes:
-    """Read an applicable binary patch independently of external drivers and presentation settings."""
-    return _git_bytes(
-        cwd,
+def binary_diff_arguments(*revisions: str) -> tuple[str, ...]:
+    """The exact diff invocation used for candidate and landing patches."""
+    return (
         "-c",
         "diff.autoRefreshIndex=false",
         "diff",
@@ -736,8 +756,11 @@ def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -
         "--output-indicator-context= ",
         *revisions,
         "--",
-        unavailable_message=unavailable_message,
     )
+
+
+def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -> bytes:
+    return _git_bytes(cwd, *binary_diff_arguments(*revisions), unavailable_message=unavailable_message)
 
 
 def read_working_tree_candidate(cwd: Path) -> WorkingTreeCandidate:
@@ -792,6 +815,18 @@ def _git_ancestry(
     cwd: Path, ancestor: str, descendant: str, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[bytes]:
     return _run_git_bytes(cwd, env, "--no-optional-locks", "merge-base", "--is-ancestor", ancestor, descendant)
+
+
+def read_commit_patch(cwd: Path, base: str, tip: str) -> bytes:
+    """Read the binary diff between two previously resolved full Git commits."""
+    return _read_candidate_diff(cwd, base, tip, unavailable_message=f"Cannot compare commits '{base}' and '{tip}'.")
+
+
+def first_parent_distance(cwd: Path, ancestor: str, descendant: str) -> int | None:
+    """Return the distance only if the immutable ancestor is on the first-parent chain."""
+    raw = _git_text(cwd, "rev-list", "--first-parent", "--count", f"{ancestor}..{descendant}")
+    depth = int(raw)
+    return depth if resolve_target_commit(cwd, f"{descendant}~{depth}") == ancestor else None
 
 
 def read_landing_range(

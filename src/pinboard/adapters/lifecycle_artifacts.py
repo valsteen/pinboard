@@ -16,7 +16,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence, review_operations
+from pinboard.adapters import candidate_evidence, early_continuations, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
@@ -24,6 +24,7 @@ from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
     DifferentHeadCandidate,
     DirtyHeadCandidate,
+    is_ancestor,
     observe_checkout_identity,
     read_current_head_candidate,
     read_untracked_paths,
@@ -347,16 +348,20 @@ def _observe_review_candidate(
     excluded = _verify_review_exclusions(source_checkout, command.value)
     if isinstance(excluded, DecisionFailure):
         return excluded
-    bound_base_commit = store.read_bound_base_commit(
-        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
-    )
+    comparison, early = early_continuations.candidate_comparison(store, context)
+    if (
+        early is not None
+        and not candidate.startswith("working-tree-state-sha256:")
+        and not is_ancestor(source_checkout, early.landing.followup_preimage, candidate)
+    ):
+        return _unchanged("The follow-up commit must descend from the bound follow-up preimage.", candidate=candidate)
     if candidate.startswith("working-tree-state-sha256:"):
         return _observe_working_tree_review_candidate(
-            source_checkout, context, bound_base_commit, command.value, branch, recorded_at
+            source_checkout, context, comparison, command.value, branch, recorded_at
         )
     try:
         observed_commit = read_current_head_candidate(
-            source_checkout, candidate, bound_base_commit or context.base_revision, excluded_untracked_paths=excluded
+            source_checkout, candidate, comparison or context.base_revision, excluded_untracked_paths=excluded
         )
     except RootError as error:
         return _unchanged(f"Cannot read the commit candidate: {error}", candidate=candidate)
@@ -1348,6 +1353,11 @@ def _complete(
         return failure
     local_cleanup = None
     landing = None
+    if context.review.early_continuation is not None and command.value.landed is None:
+        return _unchanged(
+            "Early-merged continuation requires landed completion with the exact follow-up first-parent range.",
+            candidate=None,
+        )
     if command.value.landed is not None:
         landing = _verify_landing_completion(
             source_checkout, store, artifacts, context, command.value.landed, str(selected.actor_task_id)
@@ -1523,6 +1533,19 @@ def _verify_refresh_prior_review(
         return _unchanged(
             f"Prior candidate review {prior_candidate_review_ref_id} does not cover the current protected "
             f"candidate '{context.candidate_revision}' and accepted brief.",
+            candidate=candidate,
+        )
+    if (
+        store.read_early_continuation(
+            context.attempt_id,
+            context.brief_artifact_ref_id,
+            context.base_revision,
+            snapshot_ref_id=current_snapshot.reference.artifact_ref_id,
+        )
+        is not None
+    ):
+        return _unchanged(
+            "Return the candidate, then rebind with the same early landing and refreshed followup_preimage for full review.",
             candidate=candidate,
         )
     previous = store.read_bound_base_commit(

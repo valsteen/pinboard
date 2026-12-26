@@ -83,18 +83,6 @@ class CheckoutStore:
     head_revision: str
 
 
-@dataclass(frozen=True, slots=True)
-class CheckoutBranchOwners:
-    """Read-only local checkout identity, store handle, and Pinboard owners for its current branch."""
-
-    source_checkout: Path
-    durable: mcp_common.DurableRoots
-    store: mcp_common.SQLiteWorkStore
-    branch: str
-    head_revision: str
-    owners: query_models.BranchOwners
-
-
 def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
     """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
     source_checkout, shared_root = git_root.resolve_checkout_roots(checkout_dir)
@@ -110,24 +98,7 @@ def _open_resolved_checkout_store(source_checkout: Path, durable: mcp_common.Dur
     return CheckoutStore(source_checkout, durable, store, branch, head_revision)
 
 
-def _read_checkout_branch_owners(
-    source_checkout: Path, durable: mcp_common.DurableRoots
-) -> CheckoutBranchOwners | None:
-    opened = _open_resolved_checkout_store(source_checkout, durable)
-    owners = queries.project_branch_owners(opened.store, opened.branch)
-    if owners is None:
-        return None
-    return CheckoutBranchOwners(
-        opened.source_checkout,
-        opened.durable,
-        opened.store,
-        opened.branch,
-        opened.head_revision,
-        owners,
-    )
-
-
-def project_item_status(opened: CheckoutStore | CheckoutBranchOwners, item_id: str) -> query_models.ItemStatus | None:
+def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
     """Project one item's current status read-only, returning None on expected lookup or receipt failures."""
     status = queries.project_item_status(
         opened.store,
@@ -178,7 +149,7 @@ def _checkout_command(words: tuple[LiteralWord, ...]) -> tuple[str, tuple[str, .
         return None
     executable = Path(tokens[cursor]).name
     if executable == "gh" and tokens[cursor + 1 : cursor + 2] == ("pr",):
-        return "pr", (), checkout_environment
+        return ("pr-create" if tokens[cursor + 2 : cursor + 3] == ("create",) else "pr"), (), checkout_environment
     if executable != "git":
         return None
     cursor += 1
@@ -232,7 +203,7 @@ def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEve
             if is_sync:
                 operations.append(operation)
                 continue
-            reminder = _merge_readiness_reminder(source_checkout, durable)
+            reminder = _merge_readiness_reminder(source_checkout, durable, operation in {"push", "pr-create"})
         except Exception:
             # One unavailable checkout or board should not suppress cues for the other visible commands.
             continue
@@ -257,7 +228,7 @@ def _unreviewed_closing_line_cue(head_revision: str) -> str:
 
 
 def _ready_reviewed_head_reminder(
-    opened: CheckoutBranchOwners,
+    opened: CheckoutStore,
     label: str,
     base_revision: str,
     checkpoint: query_models.CurrentCheckpoint,
@@ -312,17 +283,35 @@ def _ready_reviewed_head_reminder(
             assert_never(unreachable)
 
 
-def _merge_readiness_reminder(source_checkout: Path, durable: mcp_common.DurableRoots) -> str | None:
-    """Return the review coverage and matching PR closing line for a live attempt's HEAD, using local reads only."""
-    opened = _read_checkout_branch_owners(source_checkout, durable)
-    if opened is None:
-        return None
-    live_owner = next(
-        (owner for owner in opened.owners.owners if stored_state.live_work_state(owner.item_state) is not None),
-        None,
+def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
+    for attempt in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
+        status = project_item_status(opened, str(attempt.work_item_id))
+        if status is not None and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
+            return (
+                f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
+                f"and {attempt.work_item_id} / {attempt.attempt} still needs a commissioned review. "
+                "If this branch continues that work, inspect the open attempt and use its rebind and "
+                "commissioned review route before inviting merge."
+            )
+    return None
+
+
+def _merge_readiness_reminder(
+    source_checkout: Path, durable: mcp_common.DurableRoots, warn_unbound: bool
+) -> str | None:
+    """Return PR guidance for a live attempt or a relevant command from an unbound branch."""
+    opened = _open_resolved_checkout_store(source_checkout, durable)
+    owners = queries.project_branch_owners(opened.store, opened.branch)
+    live_owner = (
+        None
+        if owners is None
+        else next(
+            (owner for owner in owners.owners if stored_state.live_work_state(owner.item_state) is not None),
+            None,
+        )
     )
     if live_owner is None:
-        return None
+        return _unbound_branch_reminder(opened) if warn_unbound else None
     status = project_item_status(opened, live_owner.item_id)
     if status is None or status.merge_readiness is None:
         return None

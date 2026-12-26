@@ -866,6 +866,7 @@ class RebindAttemptCommand:
     action: RebindAttemptAction
     value: work_models.RebindAttemptInput
     base_commits: work_models.ObservedBaseCommits | None
+    early_continuation: work_models.ObservedEarlyContinuation | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1069,6 +1070,7 @@ class RebindAttemptChange:
     prior_base_revision: str
     base_revision: str
     base_commits: work_models.ObservedBaseCommits | None
+    early_continuation: work_models.ObservedEarlyContinuation | None
     brief_artifact_ref_id: ArtifactRefId
     accepted_scope_revision: int
     accepted_scope_digest: str

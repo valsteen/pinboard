@@ -408,7 +408,7 @@ def run_matrix() -> MatrixRun:
                     )
                     try:
                         continuation = queries.project_nonterminal_attempt_continuation(
-                            context, brief, reconciliation, lineage, ready_review
+                            context, brief, reconciliation, lineage, ready_review, False
                         )
                         if isinstance(continuation, DecisionFailure):
                             failures[(continuation.code.value, continuation.message)] += 1
@@ -498,7 +498,7 @@ class AttemptContinuationMatrixTests(unittest.TestCase):
             pause_reason=False,
             decision_batch=False,
         )
-        continuation = queries.project_nonterminal_attempt_continuation(context, brief, None, None, False)
+        continuation = queries.project_nonterminal_attempt_continuation(context, brief, None, None, False, False)
         if isinstance(continuation, DecisionFailure):
             self.fail(continuation.message)
         selected = mcp_reads._mcp_attempt_continuation(continuation)

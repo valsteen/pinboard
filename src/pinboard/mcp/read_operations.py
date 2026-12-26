@@ -91,7 +91,7 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.domain.ledger import LedgerSnapshot
 from pinboard.domain.ordering import OrderDecisionCode, ReplaceOrder
-from pinboard.mcp import common, contracts, execution, host_profiles, instructions, tool_names
+from pinboard.mcp import attempt_review, common, contracts, execution, host_profiles, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
 
 _ITEM_STATUS_RESULT_SCHEMA = "pinboard-mcp-item-status-result/v3"
@@ -2547,9 +2547,12 @@ def _mcp_action(
             procedure,
             coverage,
         )
+    label = projected.label
+    if focused and isinstance(action, decision_models.DispatchAction):
+        label += ". " + attempt_review.dispatch_guidance(store, artifacts, action.capability.subject)
     return contracts.ActionView(
         identity,
-        projected.label,
+        label,
         projected.subject_revision,
         projected.authorization,
         projected.lease_id,
@@ -2671,44 +2674,6 @@ def _evidence_reference(path: Path) -> contracts.EvidenceReference:
     return contracts.EvidencePresent(str(path), hashlib.sha256(content).hexdigest(), len(content))
 
 
-def _current_candidate_review(
-    durable: DurableRoots,
-    store: WorkStore,
-    context: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.AcceptedBrief,
-    result: contracts.EvidenceReference,
-    review: contracts.EvidenceReference,
-) -> tuple[review_operations.CurrentCandidateReview | None, contracts.CandidateReviewReference]:
-    if not (
-        context.state == work_models.AttemptState.REVIEW
-        and context.candidate_revision is not None
-        and isinstance(result, contracts.EvidencePresent)
-        and isinstance(review, contracts.EvidencePresent)
-    ):
-        return None, contracts.CandidateReviewAbsent()
-    snapshot = store.read_candidate_snapshot_context(AttemptId(context.attempt_id))
-    subject = review_operations.ready_record_subject(
-        brief,
-        context.candidate_revision,
-        None if snapshot is None else snapshot.reference,
-        context.brief_reference,
-        review_operations.AttemptEvidenceDigests(result.sha256, review.sha256),
-    )
-    current = (
-        None if subject is None else review_operations.read_ready_record(store, ArtifactRepository(durable), subject)
-    )
-    if current is None:
-        return None, contracts.CandidateReviewAbsent()
-    reference = current.reference
-    return current, contracts.CandidateReviewPresent(
-        int(reference.artifact_ref_id),
-        reference.selector,
-        reference.content_sha256,
-        reference.size_bytes,
-        reference.accepted_revision,
-    )
-
-
 def _live_item_action(
     action: decision_models.RecordReplacementAction
     | decision_models.RetainTemporarilyAction
@@ -2821,6 +2786,8 @@ def _active_next_action(action: query_models.ActiveNextAction) -> contracts.Acti
     match action:
         case decision_models.ContinueAction():
             return contracts.ActiveNextAction("continue")
+        case decision_models.DispatchAction():
+            return contracts.ActiveNextAction("dispatch")
         case decision_models.RebindAttemptAction():
             return contracts.ActiveNextAction("rebind-attempt")
         case decision_models.PauseAction():
@@ -3358,7 +3325,7 @@ def _read_attempt_inspection(
             str(inspection.project_revision),
         )
     context = inspection.attempt
-    current_review, candidate_review = _current_candidate_review(
+    current_review, candidate_review = attempt_review.current_candidate_review(
         durable, store, context, inspection.brief, result, review
     )
     candidate_lineage = _candidate_lineage_for_disposition(
@@ -3372,12 +3339,16 @@ def _read_attempt_inspection(
     )
     if isinstance(candidate_lineage, contracts.AttemptBriefInvalid):
         return execution.TypedOperationResult(candidate_lineage, "rejected", None)
+    active_worker, continued_ready = attempt_review.active_routing(
+        store, ArtifactRepository(durable), context, datetime.now(UTC)
+    )
     continuation = queries.project_nonterminal_attempt_continuation(
         context,
         inspection.brief,
         request.reconciliation,
         candidate_lineage,
-        current_review is not None,
+        current_review is not None or continued_ready,
+        active_worker,
     )
     if isinstance(continuation, DecisionFailure):
         details = continuation.details

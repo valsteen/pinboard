@@ -1097,6 +1097,7 @@ class DispatchTest(unittest.TestCase):
             current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
             diff_shape_summary: diff_shape.DiffShapeSummary | None,
             consolidation_decision: work_models.ReturnConsolidationDecision | None,
+            early: work_models.ObservedEarlyContinuation | None,
         ) -> DispatchResult[str]:
             rendered = render_prompt(
                 brief,
@@ -1113,6 +1114,7 @@ class DispatchTest(unittest.TestCase):
                 current_amendments,
                 diff_shape_summary,
                 consolidation_decision,
+                early,
             )
             expect_success(
                 store.accept_artifact_reference(

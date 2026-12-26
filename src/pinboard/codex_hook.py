@@ -13,6 +13,7 @@ from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.application import queries, query_models, stored_state, work_brief_models
 from pinboard.domain import work_models
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
 
 _WAITING_STATEMENT_RE = re.compile(
@@ -189,6 +190,42 @@ def _ready_review_stop_reason(
     )
 
 
+def _split_branch_stop_reason(
+    opened: hook_reminders.CheckoutStore,
+    item_id: str,
+    attempt: query_models.ItemStatusAttempt,
+    tip: str | None,
+    readiness: query_models.MergeReadiness | None,
+    reply_requests_input: bool,
+) -> str | None:
+    if (
+        reply_requests_input
+        or attempt.state not in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
+        or not isinstance(readiness, query_models.UnreviewedMergeReadiness)
+    ):
+        return None
+    if tip is None:
+        situation = "is missing locally"
+    else:
+        context = opened.store.read_attempt_context(AttemptId(attempt.attempt_id))
+        early = (
+            opened.store.read_early_continuation(
+                context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+            )
+            if isinstance(context, query_models.NonterminalAttemptContextFacts)
+            else None
+        )
+        base = readiness.base_revision if early is None else early.landing.followup_preimage
+        if not git_root.branch_tip_on_default_target(opened.source_checkout, attempt.branch, tip, base):
+            return None
+        situation = "already merged or has its exact patch on the locally observed target"
+    return (
+        f"Pinboard attempt {item_id} / {attempt.attempt_id}: branch {attempt.branch} {situation}. "
+        "The attempt cannot close without commissioned review. Inspect it with pinboard_attempt_inspect "
+        "and continue the same attempt, binding any follow-up branch through rebind-attempt."
+    )
+
+
 def _session_attempt_stop_reason(
     opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
 ) -> str | None:
@@ -214,6 +251,11 @@ def _session_attempt_stop_reason(
         if attempt is None:
             continue
         branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+        split = _split_branch_stop_reason(
+            opened, str(attempt_record.work_item_id), attempt, branch_tip, status.merge_readiness, reply_requests_input
+        )
+        if split is not None:
+            return split
         reason = _attempt_stop_reason(
             str(attempt_record.work_item_id),
             attempt.branch,
@@ -228,6 +270,18 @@ def _session_attempt_stop_reason(
         if reason is not None:
             return reason
     return None
+
+
+def _session_owns_attempt(opened: hook_reminders.CheckoutStore, item_id: str, attempt_id: str, session_id: str) -> bool:
+    facts = opened.store.read_item_status(WorkItemId(item_id))
+    if facts is None:
+        return False
+    reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
+    for candidate in facts.attempts:
+        if candidate.attempt_id == attempt_id:
+            brief = reader.read_attempt_brief(candidate)
+            return not isinstance(brief, work_brief_models.WorkBriefFailure) and brief.owner_task_id == session_id
+    return False
 
 
 def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, reply_requests_input: bool) -> str | None:
@@ -248,6 +302,22 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
             attempt = next((entry for entry in status.attempts if entry.attempt_id == owner.attempt_id), None)
             if attempt is None:
                 continue
+            if (
+                session_id is not None
+                and (
+                    split := _split_branch_stop_reason(
+                        opened,
+                        owner.item_id,
+                        attempt,
+                        opened.head_revision,
+                        status.merge_readiness,
+                        reply_requests_input,
+                    )
+                )
+                is not None
+                and _session_owns_attempt(opened, owner.item_id, owner.attempt_id, session_id)
+            ):
+                return split
             reason = _attempt_stop_reason(
                 owner.item_id,
                 opened.branch,

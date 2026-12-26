@@ -185,7 +185,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
     def assert_next_dispatch(self, fixture: CheckpointFixture, next_fixture: CheckpointFixture) -> None:
         attempt = fixture.brief.attempt_id
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        self.assertEqual("continue", self.inspection_step(next_fixture))
+        self.assertEqual("dispatch", self.inspection_step(next_fixture))
         action = self.project_action(next_fixture, "dispatch:work-a-1")
         dispatch: JsonObject = {
             "kind": "ordinary",
@@ -359,7 +359,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.assertEqual(not release, any(u.item_id == "work-a" for u in fresh.lifecycle.unblockers))
                 if release:
                     self.assertEqual(
-                        "continue" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
+                        "dispatch" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
                     )
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 for step, snapshot in reversed(reversals):

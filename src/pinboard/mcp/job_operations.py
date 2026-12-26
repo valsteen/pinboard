@@ -19,6 +19,7 @@ from pinboard import diagnostic_codes
 from pinboard.adapters import (
     candidate_evidence,
     dispatch_operations,
+    early_continuations,
     review_operations,
 )
 from pinboard.adapters.files import file_io
@@ -1378,12 +1379,8 @@ def _observe_candidate(
         omitted = git_root.read_untracked_paths(source_checkout)
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot read candidate checkout: {error}", (), ())
-    bound_base_commit = store.read_bound_base_commit(
-        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
-    )
-    match working_tree_submission(
-        context.base_revision, bound_base_commit, candidate.preimage_revision, candidate.diff
-    ):
+    comparison, _ = early_continuations.candidate_comparison(store, context)
+    match working_tree_submission(context.base_revision, comparison, candidate.preimage_revision, candidate.diff):
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()
         case WorkingTreeCommitRequired() as required:

@@ -214,7 +214,8 @@ class TransitionInputTest(unittest.TestCase):
         self.assertEqual(
             decision_models.RebindAttemptCommand(
                 rebind_action,
-                work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(9), ()),
+                work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(9), (), None),
+                None,
                 None,
             ),
             expect_transition_command(

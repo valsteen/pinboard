@@ -1,16 +1,16 @@
 """Compose shared lifecycle selection with checkout and artifact adapters."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import early_continuations, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
-from pinboard.adapters.files.root import classify_checkout, classify_rebind_checkout, observe_checkout_identity
+from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
@@ -297,20 +297,18 @@ def _bind_transition_brief(
         attempt := store.read_attempt_context(command.action.capability.subject),
         query_models.NonterminalAttemptContextFacts,
     ):
-        checkout, base_commits = classify_rebind_checkout(
-            source_checkout,
-            attempt.base_revision,
-            command.value.base_revision,
-            previous_commit_id=store.read_bound_base_commit(
-                attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
-            ),
-        )
-        command = replace(command, base_commits=base_commits)
+        binding = early_continuations.prepare_rebind(source_checkout, store, artifacts, attempt, command)
+        if isinstance(binding, DecisionFailure):
+            return binding
+        checkout, command = binding
     else:
         checkout = classify_checkout(source_checkout)
-    if (failure := validate_executable_work_brief(store, brief, checkout)) is not None:
-        return _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
-    return command
+    failure = validate_executable_work_brief(store, brief, checkout)
+    return (
+        command
+        if failure is None
+        else _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
+    )
 
 
 def select_transition(

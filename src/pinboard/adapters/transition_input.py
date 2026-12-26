@@ -319,6 +319,22 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                 payload := _decode(data, transition_models.RebindAttemptInputPayload), TransitionInputFailure
             ):
                 return payload
+            landing = payload.early_landing
+            early = (
+                None
+                if landing is msgspec.UNSET
+                else work_models.EarlyLandingSelection(
+                    work_models.EarlyLandingRange(
+                        landing.target,
+                        landing.pre_landing_revision,
+                        landing.landed_revision,
+                        landing.followup_preimage,
+                        landing.pre_landing_depth,
+                        landing.landed_depth,
+                    ),
+                    landing.operator_observation,
+                )
+            )
             return decision_models.RebindAttemptCommand(
                 action,
                 work_models.RebindAttemptInput(
@@ -326,7 +342,9 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                     payload.base_revision,
                     ArtifactRefId(payload.brief_artifact_ref_id),
                     supersessions_from_payload(payload.supersessions),
+                    early,
                 ),
+                None,
                 None,
             )
         case decision_models.RefreshBaseAction():

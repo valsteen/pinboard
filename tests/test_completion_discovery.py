@@ -60,8 +60,9 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         )
         active_operation = self.json_object(self.json_object(active_result["continuation"])["next_operation"])
         self.assertEqual("action", active_operation["kind"])
-        self.assertEqual({"target": "attempt", "action_kind": "complete"}, active_operation["action"])
-        self.assertNotIn("submission", str(active_operation["condition"]))
+        self.assertEqual({"target": "attempt", "action_kind": "dispatch"}, active_operation["action"])
+        self.assertIn("pinboard_actions", str(active_operation["condition"]))
+        self.assertIn("candidate-correction", str(self.project_action(active, "dispatch:work-a-1")["label"]))
 
         review = self.terminalize_brief(self.checkpoint_fixture())
         review_result = call_advertised_tool(

@@ -1502,7 +1502,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 ("DISPATCH_BRIEF_REVIEW_STALE", False), (refused["code"], refused["state_changed"]), refused
             )
             self.assertIn(rebased_head, str(refused["message"]))
-            self.assertIn("Commit the candidate on the attempt branch", str(refused["message"]))
+            self.assertIn("Commit the tracked changes on the attempt branch", str(refused["message"]))
             self.assertEqual(
                 [{"field": "preimage_revision", "expected": new_base, "observed": rebased_head}],
                 refused["mismatches"],

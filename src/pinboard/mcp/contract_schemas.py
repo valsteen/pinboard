@@ -400,18 +400,34 @@ def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> No
                     "maxItems": len(surfaces),
                 },
                 **({"local_cleanup": False} if kind != decision_models.ActionKind.COMPLETE else {}),
-            }
+            },
         }
         for kind in decision_models.ActionKind
         for surfaces in _committed_transition_surfaces(kind)
     ]
     for name in ("TransitionCommitted", "TransitionCommittedWithWarning", "TransitionCommittedStatusUnavailable"):
-        definition = definitions.get(name)
-        if isinstance(definition, dict):
+        for prefix in ("", "BaseAdvanced"):
+            definition = definitions.get(prefix + name)
+            if not isinstance(definition, dict):
+                continue
             definition["oneOf"] = alternatives
             required = definition.get("required")
             if isinstance(required, list):
                 required.remove("local_cleanup")
+            if prefix:
+                definition["allOf"] = [
+                    {
+                        "oneOf": [
+                            {
+                                "properties": {
+                                    "action_id": {"properties": {"kind": {"const": source}}},
+                                    "base_advance": {"properties": {"source": {"const": source}}},
+                                }
+                            }
+                            for source in ("refresh-base", "rebind-attempt")
+                        ]
+                    }
+                ]
 
 
 def _prompt_flags(surfaces: tuple[str, ...]) -> dict[str, JsonSchemaValue]:
@@ -430,7 +446,7 @@ def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> N
         ("accepted-artifact-reference", "ledger"),
         ("immutable-artifact", "accepted-artifact-reference", "ledger"),
     )
-    for name in ("DispatchReady", "ReviewJobReady", "LandingDifferenceCommissioned"):
+    for name in ("DispatchReady", "ReviewJobReady", "ReviewJobWithBaseContext", "LandingDifferenceCommissioned"):
         definition = definitions.get(name)
         if isinstance(definition, dict):
             definition["oneOf"] = [
@@ -440,7 +456,12 @@ def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> N
                 }
                 for surfaces in published_sets
             ]
-    for name in ("DispatchReadyUnchanged", "ReviewJobReadyUnchanged", "LandingDifferenceCommissionedUnchanged"):
+    for name in (
+        "DispatchReadyUnchanged",
+        "ReviewJobReadyUnchanged",
+        "ReviewJobWithBaseContextUnchanged",
+        "LandingDifferenceCommissionedUnchanged",
+    ):
         definition = definitions.get(name)
         if isinstance(definition, dict):
             definition["allOf"] = [_prompt_flags(())]

@@ -44,6 +44,17 @@
           }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/pinboard\" --claude-post-tool-use"
+          }
+        ]
+      }
     ]
   }
 }

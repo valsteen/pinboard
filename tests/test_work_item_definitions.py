@@ -497,6 +497,7 @@ class WorkItemDefinitionRevisionDecisionTest(unittest.TestCase):
             work_models.AttemptState.ACTIVE,
             1,
             accepted_digest,
+            base_revision="base-a",
             pause_reason=None,
             pending_decision_batch=None,
             current_amendment_ids=(),

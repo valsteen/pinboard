@@ -57,8 +57,23 @@ from pinboard.domain.errors import (
 )
 from pinboard.domain.identifiers import ActionId, AttemptId, CandidateId
 from tests.candidate_diff_support import historical_candidate_diffs
+from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import action
-from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
+from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
+from tests.test_merge_delta_and_refresh_base import (
+    _advance_target_and_merge,
+    _as_dict,
+    _as_int,
+    _git,
+    _project_transition,
+    _publish_brief,
+    _read_bound_prompt,
+    _rebind_brief,
+    _record_commissioned_ready,
+    _run_refresh_base,
+    _submit_candidate,
+)
+from tests.work_brief_support import ready_review, set_correction_contract_review
 
 
 def _evidence_reference(reference: stored_state.ArtifactReference) -> stored_state.EvidenceArtifactReference:
@@ -96,7 +111,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             with self.subTest(abbreviation=abbreviation, committed=True):
                 self.git(source, "config", "core.abbrev", abbreviation)
                 self.assertEqual(
-                    CurrentHeadCandidate(head, expected.diff),
+                    CurrentHeadCandidate(head, base, expected.diff),
                     read_current_head_candidate(source, head, base, excluded_untracked_paths=()),
                 )
 
@@ -144,7 +159,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         snapshot = decode_candidate_snapshot(canonical_candidate_snapshot_bytes(snapshot))
         _unused, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
+        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
         self.assertEqual(
             query_models.CandidateLineage.WORKING_TREE_CURRENT,
             candidate_evidence.observe_candidate_lineage(source, evidence),
@@ -168,13 +183,13 @@ class CandidateSnapshotTest(unittest.TestCase):
         self.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "candidate")
         head = self.git(source, "rev-parse", "HEAD")
         observed = read_current_head_candidate(source, head, base, excluded_untracked_paths=())
-        self.assertEqual(CurrentHeadCandidate(head, expected.diff), observed)
+        self.assertEqual(CurrentHeadCandidate(head, base, expected.diff), observed)
         self.assertEqual(
             query_models.CandidateLineage.COMMIT_CURRENT, candidate_evidence.observe_candidate_lineage(source, evidence)
         )
         self.assertEqual(b"", read_working_tree_candidate(source).diff)
         self.assertEqual(
-            CurrentHeadCandidate(head, b""),
+            CurrentHeadCandidate(head, head, b""),
             read_current_head_candidate(source, head, head, excluded_untracked_paths=()),
         )
         committed_target = self.clone(source)
@@ -347,7 +362,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             SQLITE_NOW.isoformat(),
             observed.diff,
         )
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
+        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
 
         self.assertEqual(
             query_models.CandidateLineage.WORKING_TREE_CURRENT,
@@ -409,7 +424,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             SQLITE_NOW.isoformat(),
             observed.diff,
         )
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
+        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
         self.git(source, "add", "tracked.txt")
         self.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "reviewed change")
         self.assertEqual(
@@ -420,7 +435,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             patch(
                 "pinboard.adapters.files.root.subprocess.run",
                 side_effect=[
-                    subprocess.CompletedProcess(["git"], 0, head, ""),
+                    subprocess.CompletedProcess(["git"], 0, f"{head}\n{preimage}", ""),
                     subprocess.CompletedProcess(["git"], 0, b"", b""),
                     subprocess.CompletedProcess(["git"], 1, b"", b""),
                 ],
@@ -800,7 +815,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         self.assertEqual(snapshot, decode_candidate_snapshot(canonical_candidate_snapshot_bytes(snapshot)))
         _working_snapshot, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
+        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
         self.assertEqual(
             query_models.CandidateLineage.COMMIT_CURRENT,
             candidate_evidence.observe_candidate_lineage(source, evidence),
@@ -929,7 +944,8 @@ class CandidateSnapshotTest(unittest.TestCase):
             DecisionFailure,
         )
 
-        working_candidate = working_tree_identity("base-revision", b"diff")
+        bound_base = "a" * 40
+        working_candidate = working_tree_identity(bound_base, b"diff")
         working = decision_models.SubmitReviewCommand(
             action(decision_models.SubmitReviewAction, attempt_id),
             work_models.SubmitReviewInput(CandidateId(working_candidate)),
@@ -981,13 +997,14 @@ class CandidateSnapshotTest(unittest.TestCase):
             patch.object(
                 lifecycle_artifacts,
                 "read_working_tree_candidate",
-                return_value=WorkingTreeCandidate(working_candidate, "base-revision", b"diff"),
+                return_value=WorkingTreeCandidate(working_candidate, bound_base, b"diff"),
             ),
+            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
             snapshot = lifecycle_artifacts._observe_review_candidate(checkout, store, working, SQLITE_NOW)
         self.assertIsInstance(snapshot, WorkingTreeCandidateSnapshot)
         assert isinstance(snapshot, WorkingTreeCandidateSnapshot)
-        self.assertEqual("base-revision", snapshot.preimage_revision)
+        self.assertEqual(bound_base, snapshot.preimage_revision)
         with (
             patch.object(lifecycle_artifacts, "observe_checkout_identity", return_value=observed_identity),
             patch.object(
@@ -995,17 +1012,18 @@ class CandidateSnapshotTest(unittest.TestCase):
                 "read_working_tree_candidate",
                 return_value=WorkingTreeCandidate(past_base_candidate, "head", b"diff"),
             ),
+            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
             refused = lifecycle_artifacts._observe_review_candidate(checkout, store, past_base, SQLITE_NOW)
         assert isinstance(refused, DecisionFailure) and refused.details is not None
-        self.assertIn("HEAD head differs from the accepted base base-revision", refused.message)
+        self.assertIn(f"HEAD head differs from the accepted base {bound_base}", refused.message)
         self.assertEqual(
             (RetryDisposition.CORRECT_INPUT, EffectDisposition.UNCHANGED),
             (refused.details.retry, refused.details.effect),
         )
 
         commit_observations = (
-            (CurrentHeadCandidate("commit", b"diff"), CommitCandidateSnapshot),
+            (CurrentHeadCandidate("commit", bound_base, b"diff"), CommitCandidateSnapshot),
             (DifferentHeadCandidate("commit", "other"), DecisionFailure),
             (DirtyHeadCandidate("commit"), DecisionFailure),
         )
@@ -1031,7 +1049,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work_root = checkout
         snapshot, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt)
+        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
 
         self.assertIsInstance(
             candidate_evidence.restore_candidate(checkout, work_root, store, AttemptId("work-a-1"), snapshot.candidate),
@@ -1075,14 +1093,16 @@ class CandidateSnapshotTest(unittest.TestCase):
             "pinboard-candidate-snapshot/v1",
             snapshot.attempt_id,
             snapshot.item_id,
-            "commit",
+            "b" * 40,
             snapshot.branch,
             snapshot.preimage_revision,
             snapshot.accepted_base_revision,
             snapshot.recorded_at,
             b"diff",
         )
-        commit_evidence = CandidateSnapshotEvidence(commit, _evidence_reference(context.reference), context.receipt)
+        commit_evidence = CandidateSnapshotEvidence(
+            commit, _evidence_reference(context.reference), context.receipt, None
+        )
         with (
             patch.object(candidate_evidence, "read_candidate_evidence", return_value=commit_evidence),
             patch.object(
@@ -1204,3 +1224,315 @@ class CandidateSnapshotTest(unittest.TestCase):
             self.assertRaises(StorageError),
         ):
             lifecycle_artifacts._submit_review(checkout, store, artifacts, command, SQLITE_NOW, lambda: SQLITE_NOW)
+
+
+def _bind_base_alias(fixture: CheckpointFixture, alias: str) -> tuple[CheckpointFixture, int]:
+    _git(fixture.project, "branch", alias, fixture.brief.base_revision)
+    brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=alias)
+    reference = _publish_brief(fixture, brief)
+    rebound = _project_transition(
+        fixture,
+        "rebind-attempt",
+        brief.attempt_id,
+        {"branch": brief.branch, "base_revision": alias, "brief_artifact_ref_id": reference},
+    )
+    assert rebound["status"] == "committed" and "base_advance" not in rebound, rebound
+    return replace(fixture, brief=brief), reference
+
+
+class BoundBaseSnapshotTest(CheckpointPackageSupport):
+    def test_bound_receipt_wins_over_a_full_width_spelling_for_another_git_object_format(self) -> None:
+        template = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        _git(template, "init", "--object-format=sha256", "-b", "codex/work-a")
+        (template / ".git" / "info" / "exclude").write_text("/.pinboard/\n", encoding="utf-8")
+        (template / "tracked.txt").write_text("base\n", encoding="utf-8")
+        old_base = self.commit_all(template, "base")
+        with patch.object(self, "_checkpoint_template", return_value=(template, old_base)):
+            fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        abridged = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=old_base[:40])
+        same = _rebind_brief(fixture, abridged)
+        self.assertEqual("committed", same["status"], same)
+        self.assertNotIn("base_advance", same)
+
+        new_base, _ = _advance_target_and_merge(
+            fixture, base_revision=old_base, target_file="next-target.txt", target_content="new target\n"
+        )
+        replacement = msgspec.structs.replace(abridged, artifact_revision=3, base_revision=new_base)
+        rebound = _rebind_brief(fixture, replacement)
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertEqual(
+            {
+                "kind": "base-advance",
+                "source": "rebind-attempt",
+                "previous_base_revision": old_base,
+                "accepted_base_revision": new_base,
+            },
+            rebound["base_advance"],
+        )
+
+    def test_commit_submission_freezes_the_comparison_without_inventing_an_earlier_binding(self) -> None:
+        for legacy_snapshot in (False, True):
+            with self.subTest(legacy_snapshot=legacy_snapshot):
+                self.check_commit_comparison_after_alias_moves(legacy_snapshot=legacy_snapshot)
+
+    def check_commit_comparison_after_alias_moves(self, *, legacy_snapshot: bool) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        old_base = fixture.brief.base_revision
+        candidate = fixture.candidate_revision
+        alias = "unresolved-at-rebind"
+        brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=alias)
+        rebound = _rebind_brief(fixture, brief)
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertNotIn("base_advance", rebound)
+        fixture = replace(fixture, brief=brief)
+        _git(fixture.project, "branch", alias, candidate)
+        observed = fixture.call_advertised_tool(
+            "pinboard_candidate_observe",
+            {"project_root": str(fixture.project), "work_root": str(fixture.work), "attempt_id": brief.attempt_id},
+        )
+        self.assertEqual("commit-required", _as_dict(observed["submission"])["kind"])
+        self.assertIn("cannot be established", str(_as_dict(observed["submission"])["message"]))
+        _git(fixture.project, "branch", "-f", alias, old_base)
+        actual = read_current_head_candidate(fixture.project, candidate, old_base, excluded_untracked_paths=())
+        assert isinstance(actual, CurrentHeadCandidate)
+
+        if legacy_snapshot:
+            # Exercise accepted predecessor bytes with an opaque preimage through the normal snapshot reader.
+            with patch.object(
+                lifecycle_artifacts,
+                "read_current_head_candidate",
+                return_value=replace(actual, preimage_revision=alias),
+            ):
+                submitted = _submit_candidate(fixture, candidate)
+        else:
+            submitted = _submit_candidate(fixture, candidate)
+        self.assertEqual("committed", submitted["status"], submitted)
+        _git(fixture.project, "branch", "-f", alias, candidate)
+        attempt_id = AttemptId(brief.attempt_id)
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        evidence = candidate_evidence.read_candidate_evidence(fixture.work, fresh, attempt_id, candidate)
+        assert isinstance(evidence, CandidateSnapshotEvidence)
+        context = fresh.read_attempt_context(attempt_id)
+        assert isinstance(context, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual(alias, evidence.snapshot.accepted_base_revision)
+        self.assertEqual(alias if legacy_snapshot else old_base, evidence.snapshot.preimage_revision)
+        self.assertEqual(actual.diff, evidence.snapshot.diff)
+        self.assertIsNone(
+            fresh.read_bound_base_commit(
+                attempt_id, context.brief_artifact_ref_id, alias, snapshot_ref_id=evidence.reference.artifact_ref_id
+            )
+        )
+        expected_lineage = None if legacy_snapshot else query_models.CandidateLineage.COMMIT_CURRENT
+        self.assertEqual(expected_lineage, candidate_evidence.observe_candidate_lineage(fixture.project, evidence))
+
+        job = self.review_result(fixture, {"kind": "initial", "candidate_revision": candidate})
+        self.assertEqual("ready", job["status"], job)
+        packet = _as_dict(job["verification_packet"])
+        self.assertEqual(["tracked.txt"], packet["changed_files"])
+        self.assertEqual(not legacy_snapshot, packet["checkout_matches_candidate"])
+        prompt = _read_bound_prompt(fixture, candidate, job)
+        self.assertIn(f"Recorded preimage: {evidence.snapshot.preimage_revision}", prompt)
+        if legacy_snapshot:
+            self.assertIn("immutable comparison unavailable", prompt)
+
+    def test_named_replacement_base_agrees_across_observation_readiness_and_submission(self) -> None:
+        for same_head in (False, True):
+            with self.subTest(same_head=same_head):
+                self.check_named_replacement_candidate(same_head=same_head)
+
+    def check_named_replacement_candidate(self, *, same_head: bool) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        reason = "Reassess the candidate on the replacement base."
+        returned = _project_transition(fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": reason})
+        self.assertEqual("committed", returned["status"], returned)
+        old_base = fixture.brief.base_revision
+        bound_base = fixture.candidate_revision
+        alias = "replacement-base"
+        _git(fixture.project, "branch", alias, bound_base)
+        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=alias)
+        rebound = _rebind_brief(fixture, replacement)
+        self.assertEqual("committed", rebound["status"], rebound)
+        fixture = replace(fixture, brief=replacement)
+        if not same_head:
+            self.commit_all(fixture.project, "commit beyond the bound replacement base", "--allow-empty")
+        head = _git(fixture.project, "rev-parse", "HEAD")
+        _git(fixture.project, "branch", "-f", alias, old_base if same_head else head)
+        (fixture.project / "tracked.txt").write_text("replacement candidate\n", encoding="utf-8")
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        observed = fixture.call_advertised_tool(
+            "pinboard_candidate_observe", roots | {"attempt_id": replacement.attempt_id}
+        )
+        self.assertEqual("observed", observed["status"], observed)
+        self.assertEqual(alias, observed["accepted_base_revision"])
+        self.assertEqual(head, observed["preimage_revision"])
+        self.assertEqual("submittable" if same_head else "commit-required", _as_dict(observed["submission"])["kind"])
+        candidate = observed["candidate"]
+        assert isinstance(candidate, str)
+        ready = self.observe_replacement_readiness(fixture, _as_int(returned["history_id"]), reason, candidate)
+        submitted = _submit_candidate(fixture, candidate)
+        if not same_head:
+            self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ready["code"], ready)
+            self.assertEqual("TRANSITION_INPUT_INVALID", submitted["code"], submitted)
+            self.assertEqual(
+                [{"field": "preimage_revision", "expected": bound_base, "observed": head}], ready["mismatches"]
+            )
+            self.assertEqual(ready["mismatches"], submitted["mismatches"])
+            return
+        self.assertEqual("replacement-ready", ready["status"], ready)
+        self.assertEqual(candidate, ready["candidate_revision"])
+        self.assertEqual("committed", submitted["status"], submitted)
+        current = SQLiteWorkStore(fixture.work / "state.sqlite3").read_candidate_snapshot_context(
+            AttemptId(replacement.attempt_id)
+        )
+        assert current is not None
+        snapshot = verify_candidate_snapshot_context(
+            current, candidate, (fixture.work / current.reference.selector).read_bytes()
+        ).snapshot
+        self.assertEqual((alias, bound_base), (snapshot.accepted_base_revision, snapshot.preimage_revision))
+
+    def observe_replacement_readiness(
+        self, fixture: CheckpointFixture, history_id: int, reason: str, candidate: str
+    ) -> JsonObject:
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        attempt_id = fixture.brief.attempt_id
+        history = fixture.call_advertised_tool(
+            "pinboard_return_context",
+            roots | {"attempt_id": attempt_id, "selection": {"kind": "historical", "return_history_id": history_id}},
+        )
+        self.assertEqual("ready", history["status"], history)
+        brief_review: JsonObject = {
+            "schema": "pinboard-dispatch-correction-source-review/v1",
+            "starting_candidate": _as_dict(history["context"])["starting_candidate"],
+            "correction_input": {"reason": reason},
+            "assessment": "The replacement preserves the contract and identifies the observed candidate.",
+        }
+        set_correction_contract_review(brief_review, ready_review(fixture.brief))
+        action = self.native_actions(fixture, "dispatch", attempt_id)
+        return fixture.call_advertised_tool(
+            "pinboard_dispatch",
+            roots
+            | {
+                "dispatch": {
+                    "kind": "replacement-readiness",
+                    "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+                    "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
+                    "brief_review": brief_review,
+                    "review_id": "replacement-review",
+                    "correction_history_id": history_id,
+                    "current_candidate": candidate,
+                }
+            },
+        )
+
+    def test_moved_alias_rebind_uses_the_canonical_base_at_each_snapshot(self) -> None:
+        alias = "previous-base"
+        for reuse_brief in (False, True):
+            with self.subTest(reuse_brief=reuse_brief):
+                initial = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+                old_base = initial.brief.base_revision
+                fixture, alias_ref = _bind_base_alias(initial, alias)
+                self.assertEqual("committed", _submit_candidate(fixture, fixture.candidate_revision)["status"])
+                _, review = _record_commissioned_ready(
+                    self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+                )
+                prior = _as_int(_as_dict(review["candidate_review"])["artifact_ref_id"])
+                returned = _project_transition(
+                    fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": "Advance target base."}
+                )
+                self.assertEqual("committed", returned["status"], returned)
+                new_base, candidate = _advance_target_and_merge(
+                    fixture, base_revision=old_base, target_file="next-target.txt", target_content="new target\n"
+                )
+                _git(fixture.project, "branch", "-f", alias, new_base)
+                if reuse_brief:
+                    rebound = _project_transition(
+                        fixture,
+                        "rebind-attempt",
+                        fixture.brief.attempt_id,
+                        {"branch": fixture.brief.branch, "base_revision": alias, "brief_artifact_ref_id": alias_ref},
+                    )
+                else:
+                    replacement = msgspec.structs.replace(fixture.brief, artifact_revision=3, base_revision=new_base)
+                    rebound = _rebind_brief(fixture, replacement)
+                    fixture = replace(fixture, brief=replacement)
+                self.assertEqual("committed", rebound["status"], rebound)
+                expected: JsonObject = {
+                    "kind": "base-advance",
+                    "source": "rebind-attempt",
+                    "previous_base_revision": old_base,
+                    "accepted_base_revision": new_base,
+                }
+                self.assertEqual(expected, rebound["base_advance"])
+                self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
+                _git(fixture.project, "branch", "-f", alias, old_base)
+                attempt_id = AttemptId(fixture.brief.attempt_id)
+                evidence = candidate_evidence.read_candidate_evidence(
+                    fixture.work, fixture.store, attempt_id, candidate
+                )
+                assert isinstance(evidence, CandidateSnapshotEvidence)
+                self.assertEqual(fixture.brief.base_revision, evidence.snapshot.accepted_base_revision)
+                self.assertEqual(new_base, evidence.snapshot.preimage_revision)
+                self.assertEqual(
+                    query_models.CandidateLineage.COMMIT_CURRENT,
+                    candidate_evidence.observe_candidate_lineage(fixture.project, evidence),
+                )
+                initial_job = self.review_result(fixture, {"kind": "initial", "candidate_revision": candidate})
+                self.assertEqual(expected, initial_job["base_context"])
+                self.assertIn(
+                    "Product-Gap and No-Op Exclusion Audit", _read_bound_prompt(fixture, candidate, initial_job)
+                )
+
+                delta_job = self.review_result(
+                    fixture,
+                    {"kind": "merge-delta", "candidate_revision": candidate, "prior_candidate_review_ref_id": prior},
+                )
+                self.assertEqual("ready", delta_job["status"], delta_job)
+                self.assertEqual(expected | {"source": "merge-delta"}, delta_job["base_context"])
+                self.assertEqual(["next-target.txt"], _as_dict(delta_job["review_round"])["target_files"])
+
+    def test_refresh_and_merge_delta_use_bound_commit_after_the_prior_alias_moves(self) -> None:
+        alias = "previous-base"
+        for move_before_refresh in (False, True):
+            with self.subTest(move_before_refresh=move_before_refresh):
+                initial = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+                old_base = initial.brief.base_revision
+                fixture, _ = _bind_base_alias(initial, alias)
+                self.assertEqual("committed", _submit_candidate(fixture, fixture.candidate_revision)["status"])
+                _, review = _record_commissioned_ready(
+                    self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
+                )
+                prior = _as_int(_as_dict(review["candidate_review"])["artifact_ref_id"])
+                intermediate, _ = _advance_target_and_merge(
+                    fixture, base_revision=old_base, target_file="target-first.txt", target_content="first\n"
+                )
+                new_base, candidate = _advance_target_and_merge(
+                    fixture, base_revision=intermediate, target_file="target-second.txt", target_content="second\n"
+                )
+                if move_before_refresh:
+                    _git(fixture.project, "branch", "-f", alias, new_base)
+                refreshed = _run_refresh_base(
+                    fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior
+                )
+                self.assertEqual("committed", refreshed["status"], refreshed)
+                expected: JsonObject = {
+                    "kind": "base-advance",
+                    "source": "refresh-base",
+                    "previous_base_revision": old_base,
+                    "accepted_base_revision": new_base,
+                }
+                self.assertEqual(expected, refreshed["base_advance"])
+                _git(fixture.project, "branch", "-f", alias, intermediate)
+                delta_job = self.review_result(
+                    fixture,
+                    {"kind": "merge-delta", "candidate_revision": candidate, "prior_candidate_review_ref_id": prior},
+                )
+                self.assertEqual("ready", delta_job["status"], delta_job)
+                self.assertEqual(expected | {"source": "merge-delta"}, delta_job["base_context"])
+                view = _as_dict(delta_job["review_round"])
+                self.assertTrue(view["clean_auto_merge"])
+                self.assertEqual([], view["overlapping_files"])
+                self.assertEqual(2, view["target_commit_count"])
+                self.assertEqual(["target-first.txt", "target-second.txt"], view["target_files"])
+                self.assertIn(
+                    "Product-Gap and No-Op Exclusion Audit", _read_bound_prompt(fixture, candidate, delta_job)
+                )

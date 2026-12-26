@@ -2,7 +2,9 @@ from collections.abc import Collection, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Literal, NewType, assert_never
+from typing import Annotated, Literal, NewType, assert_never
+
+import msgspec
 
 from pinboard.domain.identifiers import (
     ArtifactRefId,
@@ -485,6 +487,23 @@ class RebindAttemptInput:
     supersessions: tuple[AmendmentSupersession, ...]
 
 
+type GitCommitId = Annotated[str, msgspec.Meta(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
+
+
+class BaseCommitIds(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    previous: GitCommitId | None
+    accepted: GitCommitId
+
+
+class ObservedBaseCommits(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Canonical commit IDs for the two literal revisions selected by a base transition."""
+
+    previous_revision: str
+    accepted_revision: str
+    accepted_commit_id: GitCommitId
+    previous_commit_id: GitCommitId | None
+
+
 @dataclass(frozen=True, slots=True)
 class RefreshBaseInput:
     new_base_revision: str
@@ -915,6 +934,7 @@ class AttemptRecord:
     accepted_scope_digest: str | None = None
     protected_candidate_revision: CandidateId | None = None
     brief_artifact_ref_id: ArtifactRefId | None = None
+    base_revision: str = field(kw_only=True)
     pause_reason: str | None = field(kw_only=True)
     pending_decision_batch: PendingDecisionBatch | None = field(kw_only=True)
     current_amendment_ids: tuple[HistoryId, ...] = field(kw_only=True)

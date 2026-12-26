@@ -9,6 +9,7 @@ import msgspec
 
 from pinboard.application import (
     artifacts,
+    base_advances,
     decision_batches,
     definition_compatibility,
     design_notes,
@@ -556,6 +557,7 @@ class ReviewJobContextFacts:
     returned_candidate_snapshot: HistoricalCandidateSnapshotFacts | None
     prior_submission_snapshots: tuple[HistoricalCandidateSnapshotFacts, ...] | None
     correction_return_count: int
+    base_context: base_advances.ReviewBaseContext | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -609,8 +611,6 @@ class ContinuedCompletionSubmission:
 
 @dataclass(frozen=True, slots=True)
 class CompletionCandidateRequired:
-    """Terminal completion needs the existing protected review candidate."""
-
     attempt_id: AttemptId
 
 

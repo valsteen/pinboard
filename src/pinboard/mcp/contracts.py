@@ -21,27 +21,58 @@ from pinboard.application import (
     work_brief_contract,
     work_brief_models,
 )
+from pinboard.application.base_advances import BaseAdvance, ReviewBaseContext
 from pinboard.application.candidate_identity import CommitStep
 from pinboard.domain import authority_models, decision_models, ordering
 from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
 from pinboard.domain.history import DependencyPayload, Identity, RecordText
 from pinboard.domain.identifiers import RuntimeIdentity
+from pinboard.mcp import action_contracts, contract_values
 from pinboard.mcp.instruction_models import ActionInstructions
+from pinboard.mcp.transition_shapes import (
+    LocalCleanupPlanView as LocalCleanupPlanView,
+)
+from pinboard.mcp.transition_shapes import (
+    TransitionItemStatusUnavailable as TransitionItemStatusUnavailable,
+)
+
+ActionIdentity = action_contracts.ActionIdentity
+ObserverActionsRequest = action_contracts.ObserverActionsRequest
+ProjectActionsRequest = action_contracts.ProjectActionsRequest
+WorkerActionsRequest = action_contracts.WorkerActionsRequest
+PreparerActionsRequest = action_contracts.PreparerActionsRequest
+ActionsRequest = action_contracts.ActionsRequest
+ActionsEnvelope = action_contracts.ActionsEnvelope
+ItemActionSubject = action_contracts.ItemActionSubject
+AttemptActionSubject = action_contracts.AttemptActionSubject
+ActionSubject = action_contracts.ActionSubject
+ObserverSubjectActionsRequest = action_contracts.ObserverSubjectActionsRequest
+ProjectSubjectActionsRequest = action_contracts.ProjectSubjectActionsRequest
+WorkerSubjectActionsRequest = action_contracts.WorkerSubjectActionsRequest
+PreparerSubjectActionsRequest = action_contracts.PreparerSubjectActionsRequest
+SubjectActionsRequest = action_contracts.SubjectActionsRequest
+SubjectActionsEnvelope = action_contracts.SubjectActionsEnvelope
+AttemptInspectRequest = action_contracts.AttemptInspectRequest
+CorrectionContextRequest = action_contracts.CorrectionContextRequest
+HistoricalReturnSelection = action_contracts.HistoricalReturnSelection
+CurrentCandidateReturnSelection = action_contracts.CurrentCandidateReturnSelection
+ReturnSelection = action_contracts.ReturnSelection
+ReturnContextRequest = action_contracts.ReturnContextRequest
+CandidateObserveRequest = action_contracts.CandidateObserveRequest
+CandidateRestoreRequest = action_contracts.CandidateRestoreRequest
+
+RootPath = contract_values.RootPath
+PositiveInt = contract_values.PositiveInt
+PathComponent = contract_values.PathComponent
+NonEmptyText = contract_values.NonEmptyText
 
 type JsonScalar = bool | int | float | str | None
 
 
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
 type JsonSchemaValue = JsonScalar | list[JsonSchemaValue] | dict[str, JsonSchemaValue]
-type NonEmptyText = Annotated[str, msgspec.Meta(min_length=1)]
-type RootPath = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\x00]+\z")]
-type PositiveInt = Annotated[int, msgspec.Meta(ge=1)]
 type NonNegativeInt = Annotated[int, msgspec.Meta(ge=0)]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
-type PathComponent = Annotated[
-    str,
-    msgspec.Meta(min_length=1, pattern=r"\A(?!\.{1,2}\z)[^/\r\n\x00]+\z"),
-]
 type Empty = tuple[()]
 type LedgerSurface = tuple[Literal["ledger"]]
 type ArtifactSurface = tuple[Literal["immutable-artifact"]]
@@ -802,132 +833,6 @@ class BriefReviewStatusRequest(
 
 class BriefReviewEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     request: BriefReviewPublishRequest | BriefReviewPublishFileRequest | BriefReviewStatusRequest
-
-
-class ActionIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    kind: decision_models.ActionKind
-    subject: PathComponent
-
-
-class _ActionRoots(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-
-
-class _LeasedActionRoots(_ActionRoots, frozen=True):
-    lease_id: RuntimeIdentity
-    generation: PositiveInt
-
-
-class ObserverActionsRequest(_ActionRoots, tag="observer", tag_field="role", frozen=True):
-    action_id: ActionIdentity | None = None
-
-
-class ProjectActionsRequest(_ActionRoots, tag="project", tag_field="role", frozen=True):
-    action_id: ActionIdentity | None = None
-
-
-class WorkerActionsRequest(_LeasedActionRoots, tag="worker", tag_field="role", frozen=True):
-    action_id: ActionIdentity | None = None
-
-
-class PreparerActionsRequest(_LeasedActionRoots, tag="preparer", tag_field="role", frozen=True):
-    action_id: ActionIdentity | None = None
-
-
-type ActionsRequest = ObserverActionsRequest | ProjectActionsRequest | WorkerActionsRequest | PreparerActionsRequest
-
-
-class ActionsEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    request: ActionsRequest
-
-
-class ItemActionSubject(msgspec.Struct, tag="item", tag_field="kind", frozen=True, forbid_unknown_fields=True):
-    item_id: PathComponent
-
-
-class AttemptActionSubject(msgspec.Struct, tag="attempt", tag_field="kind", frozen=True, forbid_unknown_fields=True):
-    attempt_id: PathComponent
-
-
-type ActionSubject = ItemActionSubject | AttemptActionSubject
-
-
-class ObserverSubjectActionsRequest(_ActionRoots, tag="observer", tag_field="role", frozen=True):
-    subject: ActionSubject
-
-
-class ProjectSubjectActionsRequest(_ActionRoots, tag="project", tag_field="role", frozen=True):
-    subject: ActionSubject
-
-
-class WorkerSubjectActionsRequest(_LeasedActionRoots, tag="worker", tag_field="role", frozen=True):
-    subject: ActionSubject
-
-
-class PreparerSubjectActionsRequest(_LeasedActionRoots, tag="preparer", tag_field="role", frozen=True):
-    subject: ActionSubject
-
-
-type SubjectActionsRequest = (
-    ObserverSubjectActionsRequest
-    | ProjectSubjectActionsRequest
-    | WorkerSubjectActionsRequest
-    | PreparerSubjectActionsRequest
-)
-
-
-class SubjectActionsEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    request: SubjectActionsRequest
-
-
-class AttemptInspectRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    attempt_id: PathComponent
-    reconciliation: query_models.AttemptReconciliation | None
-
-
-class CorrectionContextRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    attempt_id: PathComponent
-    correction_history_id: PositiveInt
-
-
-class HistoricalReturnSelection(
-    msgspec.Struct, tag="historical", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
-    return_history_id: PositiveInt
-
-
-class CurrentCandidateReturnSelection(
-    msgspec.Struct, tag="current-candidate", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
-    return_history_id: PositiveInt
-
-
-type ReturnSelection = HistoricalReturnSelection | CurrentCandidateReturnSelection
-
-
-class ReturnContextRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    attempt_id: PathComponent
-    selection: ReturnSelection
-
-
-class CandidateObserveRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    attempt_id: PathComponent
-
-
-class CandidateRestoreRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    project_root: RootPath
-    work_root: RootPath
-    attempt_id: PathComponent
-    candidate: NonEmptyText
 
 
 class ArtifactVerifyRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -2945,25 +2850,14 @@ def _committed_transition_surfaces(kind: decision_models.ActionKind) -> tuple[tu
             assert_never(unreachable)
 
 
-class TransitionItemStatusUnavailable(
-    msgspec.Struct, tag="unavailable", tag_field="status", frozen=True, forbid_unknown_fields=True
-):
-    item_id: NonEmptyText
-    resource: NonEmptyText
-    code: NonEmptyText
-    message: NonEmptyText
-    recovery: NonEmptyText
+type _TransitionV1 = Literal["pinboard-mcp-transition-result/v1"]
+type _TransitionV2 = Literal["pinboard-mcp-transition-result/v2"]
 
 
-class LocalCleanupPlanView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    branch: NonEmptyText
-    disposition: Literal["remove", "retain"]
-
-
-class CommittedTransitionResult[StatusT: str, WarningT: WarningResult | None, ItemStatusT](
+class CommittedTransitionResult[SchemaT: str, StatusT: str, WarningT: WarningResult | None, ItemStatusT](
     msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
-    schema: Literal["pinboard-mcp-transition-result/v1"]
+    schema: SchemaT
     status: StatusT
     action_id: ActionIdentity
     committed_revision: PositiveInt
@@ -2987,19 +2881,58 @@ class CommittedTransitionResult[StatusT: str, WarningT: WarningResult | None, It
             raise ValueError("local cleanup requires a committed completion")
 
 
-class TransitionCommitted(CommittedTransitionResult[Literal["committed"], None, query_models.ItemStatus], frozen=True):
+class _BaseAdvancedTransitionResult[StatusT: str, WarningT: WarningResult | None, ItemStatusT](
+    CommittedTransitionResult[_TransitionV2, StatusT, WarningT, ItemStatusT], frozen=True
+):
+    base_advance: BaseAdvance
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if (
+            self.base_advance.source != self.action_id.kind.value
+            or self.base_advance.source == "merge-delta"
+            or self.base_advance.previous_base_revision == self.base_advance.accepted_base_revision
+        ):
+            raise ValueError("a committed base advance requires a matching refresh or rebind and different bases")
+
+
+class TransitionCommitted(
+    CommittedTransitionResult[_TransitionV1, Literal["committed"], None, query_models.ItemStatus], frozen=True
+):
     pass
 
 
 class TransitionCommittedWithWarning(
-    CommittedTransitionResult[Literal["committed-with-warning"], WarningResult, query_models.ItemStatus],
+    CommittedTransitionResult[_TransitionV1, Literal["committed-with-warning"], WarningResult, query_models.ItemStatus],
     frozen=True,
 ):
     """The transition committed and its generated views need the warning's repair."""
 
 
 class TransitionCommittedStatusUnavailable(
-    CommittedTransitionResult[Literal["committed-with-warning"], WarningResult, TransitionItemStatusUnavailable],
+    CommittedTransitionResult[
+        _TransitionV1, Literal["committed-with-warning"], WarningResult, TransitionItemStatusUnavailable
+    ],
+    frozen=True,
+):
+    pass
+
+
+class BaseAdvancedTransitionCommitted(
+    _BaseAdvancedTransitionResult[Literal["committed"], None, query_models.ItemStatus], frozen=True
+):
+    pass
+
+
+class BaseAdvancedTransitionCommittedWithWarning(
+    _BaseAdvancedTransitionResult[Literal["committed-with-warning"], WarningResult, query_models.ItemStatus],
+    frozen=True,
+):
+    pass
+
+
+class BaseAdvancedTransitionCommittedStatusUnavailable(
+    _BaseAdvancedTransitionResult[Literal["committed-with-warning"], WarningResult, TransitionItemStatusUnavailable],
     frozen=True,
 ):
     pass
@@ -3826,8 +3759,8 @@ class ReplacementReadinessUnchanged(_ReplacementReadiness, frozen=True):
     warning: None
 
 
-class _ReviewJobReady(PublishedJobReady, frozen=True):
-    schema: Literal["pinboard-mcp-review-job-result/v4"]
+class _ReviewJobReady[SchemaT: str](PublishedJobReady, frozen=True):
+    schema: SchemaT
     attempt_id: PathComponent
     candidate_revision: NonEmptyText
     candidate_recovery: CandidateRecoveryPresent
@@ -3846,7 +3779,7 @@ class _ReviewJobReady(PublishedJobReady, frozen=True):
     record_ready: ReviewInvocation[RecordReadyReviewStarter]
 
 
-class ReviewJobReady(_ReviewJobReady, frozen=True):
+class _ReviewJobPublished[SchemaT: str](_ReviewJobReady[SchemaT], frozen=True):
     """The review job published or accepted its reviewer prompt."""
 
     state_changed: Literal[True]
@@ -3855,7 +3788,7 @@ class ReviewJobReady(_ReviewJobReady, frozen=True):
     changed_surfaces: PublishedSurfaces
 
 
-class ReviewJobReadyUnchanged(_ReviewJobReady, frozen=True):
+class _ReviewJobUnchanged[SchemaT: str](_ReviewJobReady[SchemaT], frozen=True):
     """The reviewer prompt was already accepted; the review job changed nothing."""
 
     state_changed: Literal[False]
@@ -3863,6 +3796,22 @@ class ReviewJobReadyUnchanged(_ReviewJobReady, frozen=True):
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
     warning: None
+
+
+class ReviewJobReady(_ReviewJobPublished[Literal["pinboard-mcp-review-job-result/v4"]], frozen=True):
+    pass
+
+
+class ReviewJobReadyUnchanged(_ReviewJobUnchanged[Literal["pinboard-mcp-review-job-result/v4"]], frozen=True):
+    pass
+
+
+class ReviewJobWithBaseContext(_ReviewJobPublished[Literal["pinboard-mcp-review-job-result/v5"]], frozen=True):
+    base_context: ReviewBaseContext
+
+
+class ReviewJobWithBaseContextUnchanged(_ReviewJobUnchanged[Literal["pinboard-mcp-review-job-result/v5"]], frozen=True):
+    base_context: ReviewBaseContext
 
 
 class _CandidateReviewRecorded(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -4134,6 +4083,8 @@ class LandingDifferenceRecordedUnchanged(_LandingDifferenceRecorded, frozen=True
 type ReviewJobResult = (
     ReviewJobReady
     | ReviewJobReadyUnchanged
+    | ReviewJobWithBaseContext
+    | ReviewJobWithBaseContextUnchanged
     | CandidateReviewRecorded
     | CandidateReviewRecordedUnchanged
     | LandingDifferenceObserved
@@ -4360,6 +4311,9 @@ type TransitionResult = (
     TransitionCommitted
     | TransitionCommittedWithWarning
     | TransitionCommittedStatusUnavailable
+    | BaseAdvancedTransitionCommitted
+    | BaseAdvancedTransitionCommittedWithWarning
+    | BaseAdvancedTransitionCommittedStatusUnavailable
     | TransitionRejected
     | TransitionFailedAfterPublication
     | TransitionBusyAfterPublication

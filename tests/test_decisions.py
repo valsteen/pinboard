@@ -481,6 +481,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                     decision_models.RebindAttemptCommand(
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+                        None,
                     ),
                     NOW,
                 )
@@ -540,6 +541,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                     decision_models.RebindAttemptCommand(
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+                        None,
                     ),
                     NOW,
                 )
@@ -596,6 +598,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                     decision_models.RebindAttemptCommand(
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+                        None,
                     ),
                     NOW,
                 )
@@ -614,6 +617,7 @@ class LifecycleDecisionTest(unittest.TestCase):
         command = decision_models.RebindAttemptCommand(
             action(decision_models.RebindAttemptAction, AttemptId("target-1")),
             work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+            None,
         )
         cases = (
             (

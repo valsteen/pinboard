@@ -72,6 +72,8 @@ EXEMPTIONS = (
         "TracePreflightResult",
         # The changed surfaces belong to the committed action kind, and only completion carries local cleanup.
         "CommittedTransitionResult",
+        # An advance names the committed action and the previous and accepted revisions must differ.
+        "_BaseAdvancedTransitionResult",
         # Dispatch prompt reference flags report only effects that the changed surfaces name.
         "_DispatchReady",
     ),

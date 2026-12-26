@@ -89,6 +89,7 @@ def attempt_record(
         accepted_scope_revision,
         accepted_scope_digest,
         CandidateId(protected_candidate_revision) if protected_candidate_revision is not None else None,
+        base_revision="base-a",
         pause_reason=None,
         pending_decision_batch=None,
         current_amendment_ids=(),

@@ -219,6 +219,9 @@ class ClaudeHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     post_tool_use: Annotated[tuple[ClaudePostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="PostToolUse")
     )
+    post_tool_use_failure: Annotated[tuple[ClaudePostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
+        msgspec.field(name="PostToolUseFailure")
+    )
 
 
 class ClaudeHookConfiguration(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

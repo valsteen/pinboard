@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from shlex import quote
 from typing import Literal, assert_never, overload
 from uuid import uuid4
 
@@ -28,6 +27,7 @@ from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import (
     action_models,
     authority_operations,
+    base_advances,
     brief_source_codec,
     brief_source_models,
     ports,
@@ -72,6 +72,13 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.mcp import common, contracts, execution, tool_names
 from pinboard.mcp.contracts import JsonValue
+from pinboard.mcp.transition_presentation import (
+    TransitionCommit,
+    base_audit_continuation,
+    local_cleanup_steps,
+    transition_committed,
+    transition_status_unavailable,
+)
 
 # Transition and authority rejections both reach the shared retry decision, so their codes are its input.
 # Selecting a transition adds the advisory-action refusal to every transition execution failure.
@@ -1102,7 +1109,7 @@ def _apply_transition(
                 committed.local_cleanup.branch,
                 "retain" if committed.local_cleanup.retain_local_resources else "remove",
             )
-            cleanup_continuation = _local_cleanup_steps(cleanup)
+            cleanup_continuation = local_cleanup_steps(cleanup)
         changed_surfaces = (
             ("immutable-artifact", "accepted-artifact-reference", "ledger")
             if committed.published_selectors
@@ -1111,6 +1118,11 @@ def _apply_transition(
     else:
         committed_effect = committed
         changed_surfaces = ("ledger",)
+    persisted = committed_effect.receipt
+    base_evidence = base_advances.committed_base_evidence(
+        persisted.input_schema, persisted.input_payload, persisted.history_id
+    )
+    base_advance = base_evidence if isinstance(base_evidence, base_advances.BaseAdvance) else None
     refreshed = common._refresh_affected_views(
         durable,
         store,
@@ -1124,97 +1136,35 @@ def _apply_transition(
     assert item_id is not None
     item_status = _committed_item_status(durable, store, item_id, datetime.now(UTC))
     replacement_notice = _brief_replacement_notice(selected.command)
-    action_notice = _transition_action_continuation(identity.kind)
+    action_notice = _transition_action_continuation(identity.kind) + base_audit_continuation(base_evidence)
     continuation = (
         replacement_notice + action_notice + _transition_current_state_route(identity.kind, item_status_returned=True)
     )
-    schema = "pinboard-mcp-transition-result/v1"
-    revision = committed_effect.receipt.project_revision
-    history_id = int(committed_effect.receipt.history_id)
+    commit: TransitionCommit = (
+        identity,
+        persisted.project_revision,
+        int(persisted.history_id),
+        True,
+        "committed",
+        "do-not-retry",
+        changed_surfaces,
+    )
     if isinstance(item_status, contracts.TransitionItemStatusUnavailable):
-        warning_result = contracts.WarningResult(
-            item_status.message if warning is None else f"{warning.message} {item_status.message}",
-            item_status.recovery if warning is None else f"{warning.repair} {item_status.recovery}",
+        return transition_status_unavailable(
+            commit,
+            cleanup_continuation + replacement_notice + action_notice,
+            warning,
+            item_status,
+            cleanup,
+            base_advance,
         )
-        result = contracts.TransitionCommittedStatusUnavailable(
-            schema=schema,
-            status="committed-with-warning",
-            action_id=identity,
-            committed_revision=revision,
-            history_id=history_id,
-            state_changed=True,
-            effect="committed",
-            retry="do-not-retry",
-            changed_surfaces=changed_surfaces,
-            continuation=cleanup_continuation + replacement_notice + action_notice + item_status.recovery,
-            warning=warning_result,
-            item_status=item_status,
-            local_cleanup=cleanup,
-        )
-        return execution.TypedOperationResult(result, "committed-warning", str(revision))
-    return _transition_committed(
-        (identity, revision, history_id, True, "committed", "do-not-retry", changed_surfaces),
+    return transition_committed(
+        commit,
         cleanup_continuation + continuation,
         warning,
         (item_status, cleanup),
+        base_advance,
     )
-
-
-def _local_cleanup_steps(cleanup: contracts.LocalCleanupPlanView) -> str:
-    """Name the post-merge Git steps for the returned branch; the coordinator runs them after the commit."""
-    match cleanup.disposition:
-        case "retain":
-            return f"Keep both the worktree and the local branch {cleanup.branch}, as the human asked. "
-        case "remove":
-            branch = quote(cleanup.branch)
-            local_ref = f"refs/heads/{cleanup.branch}"
-            origin_ref = f"refs/remotes/origin/{cleanup.branch}"
-            return (
-                "Apply this local cleanup in this turn from the primary checkout, through native exact-command "
-                "approval. (1) Run `git worktree list --porcelain` and find the record whose branch is exactly "
-                f"{local_ref}. Decode a quoted path. No record means the worktree is already absent. (2) Run "
-                "`git worktree remove -- <path>` with that path quoted for the shell and without force. Git alone "
-                "decides whether it can go, including for ignored files. (3) Run `git for-each-ref "
-                f"--format='%(refname) %(objectname)' -- {quote(local_ref)} {quote(origin_ref)}` and compare only "
-                "those exact refs. No local ref means the branch is already absent. (4) Only when both tips are "
-                f"equal, run `git branch -D -- {branch}`. If the origin ref is absent or differs, keep the local "
-                "branch and report its tip and the reason. (5) Report the worktree and the branch separately as "
-                "deleted, already absent or kept, with any exact Git diagnostic or permission denial. A Git refusal "
-                "leaves the item done. Keep this chat open in the surviving checkout. "
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def _transition_committed(
-    commit: tuple[
-        contracts.ActionIdentity,
-        int,
-        int,
-        Literal[True],
-        Literal["committed"],
-        Literal["do-not-retry"],
-        contracts.PublicationSurfaces | contracts.ReferenceSurfaces | contracts.LedgerSurface,
-    ],
-    continuation: str,
-    warning: ViewWarning | None,
-    status: tuple[query_models.ItemStatus, contracts.LocalCleanupPlanView | msgspec.UnsetType],
-) -> execution.TypedOperationResult[contracts.TransitionResult]:
-    """Select the committed record whose status names whether its generated views need repair."""
-    schema = "pinboard-mcp-transition-result/v1"
-    revision = str(commit[1])
-    if warning is None:
-        committed = contracts.TransitionCommitted(schema, "committed", *commit, continuation, None, *status)
-        return execution.TypedOperationResult(committed, "committed", revision)
-    warned = contracts.TransitionCommittedWithWarning(
-        schema,
-        "committed-with-warning",
-        *commit,
-        continuation,
-        contracts.WarningResult(warning.message, warning.repair),
-        *status,
-    )
-    return execution.TypedOperationResult(warned, "committed-warning", revision)
 
 
 def _nested_live_attempt_continuation(

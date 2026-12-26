@@ -28,12 +28,14 @@ from pinboard.adapters.files.root import (
     TargetBaseLinearAdvance,
     TargetBaseUnknown,
     classify_checkout,
+    classify_rebind_checkout,
     ensure_git_exclude,
     observe_checkout_identity,
     observe_merge_delta,
     observe_target_base_freshness,
     read_current_head_candidate,
     resolve_checkout_roots,
+    resolve_command_checkout_roots,
     resolve_shared_repository_root,
     resolve_source_checkout_root,
 )
@@ -262,7 +264,7 @@ class RootResolutionTest(unittest.TestCase):
 
     def test_combined_root_query_preserves_newlines_in_checkout_paths(self) -> None:
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        primary = temporary / "primary\n--max-age=946684800"
+        primary = temporary / "primary\r\n--max-age=946684800 "
         linked = temporary / "linked\n--min-age=946684800"
         self.run_git(temporary, "init", "-b", "main", str(primary))
         self.run_git(
@@ -283,12 +285,34 @@ class RootResolutionTest(unittest.TestCase):
         with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
             self.assertEqual((linked, primary), resolve_checkout_roots(nested))
             self.assertEqual(1, git.call_count)
+        self.assertEqual((linked, primary), resolve_command_checkout_roots(nested, (), {}))
+        self.assertEqual(primary, resolve_source_checkout_root(primary))
+        self.assertEqual(primary, resolve_shared_repository_root(nested))
         for checkout, expected in (
             (primary, work_models.CheckoutSelection.MAIN),
             (nested, work_models.CheckoutSelection.ISOLATED),
         ):
             with self.subTest(checkout=checkout):
                 self.assertEqual(expected, classify_checkout(checkout))
+
+        full = self.run_git(primary, "rev-parse", "HEAD").strip()
+        abbreviated = self.run_git(primary, "rev-parse", "--short=14", full).strip()
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            checkout, bases = classify_rebind_checkout(primary, full, abbreviated, previous_commit_id=full)
+            self.assertEqual(1, git.call_count)
+        self.assertEqual(work_models.CheckoutSelection.MAIN, checkout)
+        self.assertEqual(work_models.ObservedBaseCommits(full, abbreviated, full, full), bases)
+        self.assertEqual(
+            (
+                work_models.CheckoutSelection.ISOLATED,
+                work_models.ObservedBaseCommits("missing", abbreviated, full, None),
+            ),
+            classify_rebind_checkout(nested, "missing", abbreviated, previous_commit_id=None),
+        )
+        self.assertEqual(
+            (work_models.CheckoutSelection.ISOLATED, None),
+            classify_rebind_checkout(nested, full, "missing", previous_commit_id=full),
+        )
 
     def check_stdio_root_discovery(self, temporary: Path, repository: Path, linked: Path) -> None:
         external = temporary / "external"

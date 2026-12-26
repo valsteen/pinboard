@@ -210,6 +210,15 @@ class WorkStore(GeneratedViewReader, Protocol):
 
     def read_attempt_context(self, attempt_id: AttemptId) -> query_models.AttemptContextFacts | None: ...
 
+    def read_bound_base_commit(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.GitCommitId | None: ...
+
     def read_candidate_snapshot_context(
         self, attempt_id: AttemptId
     ) -> query_models.CandidateSnapshotContextFacts | None: ...

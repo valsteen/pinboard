@@ -823,6 +823,10 @@ class PluginPackagingTests(unittest.TestCase):
             ),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {k: v for k, v in hooks.items() if k != "PostToolUse"}})),
             ("hooks/claude-hooks.json", json.dumps({"hooks": {**hooks, "PostToolUse": []}})),
+            (
+                "hooks/claude-hooks.json",
+                json.dumps({"hooks": {key: value for key, value in hooks.items() if key != "PostToolUseFailure"}}),
+            ),
             ("mcp-codex.json", '{"mcpServers":{"pinboard":{"command":"sh","args":["--mcp"],"cwd":"."}}}'),
             (
                 "mcp-codex.json",

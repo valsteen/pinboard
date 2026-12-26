@@ -1,0 +1,54 @@
+# Invocation evidence
+
+Load this phase when exact capture or a consequential Pinboard invocation anomaly needs investigation. The coordinator owns concern disposition and the human picture. Capture is private evidence, never ledger authority.
+
+### Capture and reconcile consequential invocation evidence
+
+For an initialized project, `<work-root>/contributor-traces.config` decides whether normal Pinboard invocations are captured. The selected work root is the shared ignored `.pinboard` by default; an explicit work root keeps its own setting and traces. Its project mode is created explicitly `off`; an item override of `inherit`, `on`, or `off` changes the effective mode for that item, and the runtime rereads it before each supported CLI or MCP invocation. Effective on declares that exact arguments and results are safe to persist locally without redaction. Automatic traces are private ignored files under `<work-root>/invocation-traces/` with newest-100 retention. A ledger or lifecycle read can still initialize that local setting or publish a trace; read-only ledger behavior does not promise a non-writing filesystem invocation.
+
+Both `pinboard_brief_sources` and `pinboard_brief_source_plan_output` bypass automatic and manual MCP capture. The former reads plans and verified batches without writing; the latter writes only its explicitly selected plan destination. Neither initializes trace settings or publishes invocation traces. Other manual capture remains available through the CLI `--capture-evidence <file> --safe-to-persist-exactly --` wrapper or a dedicated MCP `--capture-evidence-dir <existing-directory> --safe-to-persist-exactly` process, with caller-owned destination and retention and no environment snapshot. Capture setup, toggling and deletion remain contributor operations; this procedure grants no authority to change them.
+
+Treat captured files as private evidence, not accepted ledger truth. CLI records preserve the complete launcher argv, original stdout and stderr bytes, and exit status; MCP records preserve the exact SDK-decoded arguments and the encoded typed result when available, without transport bytes or pre-callback client events. A callback or result encoding error records the result as unavailable with reason `callback-error`. If the review job cannot project its result after publishing a prompt, that capture keeps the publication classification and commit reference before the error propagates. Distinguish pre-publication `capture-unavailable` from `capture-committed-with-warning`, whose filename retains the published digest and size after a post-publication failure. Never replay a mutation to replace missing, interrupted or externally truncated evidence.
+
+During any work on an enabled Pinboard project or item, investigate consequential Pinboard anomalies when they arise, regardless of the current work item or Codex task. Routine success stays quiet. Inspect the relevant trace, but report selectors and conclusions rather than raw values that may contain secrets. Reconcile evidence at a natural task or review boundary, consolidate recurrence, and keep one compact record for each distinct consequential observation with:
+
+- attempted outcome;
+- observed behavior, exact evidence selector when available, and confidence in the conclusion;
+- recovery outcome;
+- measured command, time or token cost when available, without inventing absent measurements;
+- classification as Pinboard product behavior or discovery, evidence handling, caller or harness error, runtime or environment constraint, external client behavior, or model limitation;
+- disposition and rationale;
+- observable reopening condition for deferred or accepted friction.
+
+Use one explicit disposition: fixed and verified in authorized scope; incorporated into an exact admitted item whose accepted definition covers it; admitted separately with saved priority; deferred because cost, uncertainty or an external constraint prevents a useful remedy; accepted friction with proportionate demonstrated recovery; or unresolved because evidence is insufficient. An actionable Pinboard-owned or project-owned observation is not disposed until it is fixed and verified or an exact admitted item owns it with a saved priority decision. When that ownership needs human authority, ask one admission or priority question at the existing result or review boundary instead of leaving a TODO or creating another workflow stage.
+
+
+Every host's MCP configuration starts the shared `pinboard-mcp` entry through the same keyed external XDG cache runtime (`${XDG_CACHE_HOME:-$HOME/.cache}/pinboard/runtimes/<key>/`), keeping the installed plugin root immutable and symlink-free.
+
+Claude's root `mcp-claude.json` declares `${CLAUDE_PLUGIN_ROOT}/scripts/pinboard --mcp`; the client expands that root in the command. Claude Code's SessionStart hook can also prepare an unprepared plugin version; the `.preparing` lock inside the keyed runtime directory serializes it with MCP startup. If the connection remains unavailable after preparation, reconnect it with `/mcp` or restart Claude Code.
+
+The Claude manifest registers `./hooks/claude-hooks.json` via `"${CLAUDE_PLUGIN_ROOT}/scripts/pinboard"`. `SessionStart` runs `--claude-session-start`, `SubagentStart` runs `--claude-subagent-start`, and `PreToolUse` on `mcp__plugin_pinboard_pinboard__.*` runs `--claude-pre-tool-use`. The `Bash` matchers for `PostToolUse` and `PostToolUseFailure` both run `--claude-post-tool-use`. `PreToolUse` emits one `allow` for valid Pinboard tool events without reading state. Claude still enforces deny/ask rules and `pinboard_close`'s `anthropic/requiresUserInteraction` prompt (v2.1.199+). The Bash hook is non-blocking and fail-open. It reads local `.pinboard` and Git state, writes nothing and uses no network. Registration grants no trust.
+
+
+The parent entry validates the current SessionStart record and samples the machine name with `socket.gethostname()`. It adds only `Pinboard native parent task_id: "<actual session_id>"; host_id: "<actual machine name>"`, a concise attribution instruction and a pointer to this reference through native additional context. The host's SessionStart delivery refreshes those values on startup, resume and other native session refreshes; an emitted hook result alone does not prove native ingestion or agent adherence. The worker entry independently adds only `Pinboard native worker task_id: "<actual agent_id>"` to that worker's startup context and supplies no host value; its verified dispatch host remains separate.
+
+Each entry decodes its exact Claude-owned event, validates required fields and ignores unrelated additive host fields. Ignored extensions, cwd and transcript paths are never forwarded. Pinboard-owned outputs, requests and artifacts remain strict regardless of sender. Missing or malformed required fields, a wrong event kind or invalid identity emit no attribution and only a payload-free diagnostic; machine-source failure cannot supply a guessed host. None of the three entries reads project state, creates a task, acquires a lease, authenticates credentials or changes saved permission policy; only the PreToolUse entry emits an approval decision. Prepare that plugin version before native launch; attribution does not replace prompt verification, canonical brief reading, own leased acquisition or actual runtime approvals.
+
+A `PreToolUse:Write` refusal that names the isolated worktree and says the attempt path is in the base repo checkout comes from Claude Code's built-in worktree guard. [Claude's isolation documentation](https://code.claude.com/docs/en/worktrees#how-claude-code-enforces-isolation) describes location-based checks that block `Edit`, `Write`, and `NotebookEdit` in the main checkout, including for subagents of an isolated session. Pinboard's separate PreToolUse hook matches only `mcp__plugin_pinboard_pinboard__.*` and emits `allow`; it does not govern `Write`.
+
+Ignored `.pinboard` files under the main checkout are still in that checkout, so the guard can refuse the exact shared-work-root `result.md`, `blocker.md`, or `review.md` destination. Keep that destination: the refusal's suggested worktree-local `.pinboard` path is not the shared board and would not record its evidence. Human authorization for the evidence write does not disable the guard; Claude documents that it cannot be turned off.
+
+Use the existing recovery below for this refusal; do not relocate attempt evidence, edit saved permission policy, remove the checkout, or retry through another path.
+
+- **Confined worker.** Write the complete intended file to your own session scratchpad. Return to the owning task naming the refused exact attempt path and the scratch path, and state that the evidence is not yet recorded.
+- **Owning session in its launch directory.** Copy those exact bytes to the named attempt path with one approved command, such as `cp <scratch-path> <attempt-path>`, and verify that both files have the same SHA-256. Then continue the same worker through its native handle so it can finish from the recorded evidence.
+- **Confined owning session.** Ask the human whether to leave the worktree with `ExitWorktree` action `keep`. Its tool description states that `keep` leaves the worktree directory and branch on disk and restores the session to the directory it had before `EnterWorktree`. After that exit, write or copy the evidence from the launch directory as above.
+- **No active worktree session.** `ExitWorktree` acts only on a worktree entered with `EnterWorktree` in the current session; otherwise it reports that no worktree session is active and changes nothing, and `keep` does not restore the launch directory. In that case stop, keep the scratch copy, and give the human the refused exact attempt path, the scratch path, and the scratch file's SHA-256 so they can copy it from a session in the launch directory and verify the digest.
+
+Use only the currently exposed and permitted Claude native question capability; otherwise ask in ordinary chat under the inlined shared question rules.
+
+Discover the connected Pinboard MCP tools and pass exact roots.
+
+For CLI-only operations, use the substituted absolute `${CLAUDE_PLUGIN_ROOT}` as `<launcher-root>` and run `PINBOARD_RUNTIME=claude "${CLAUDE_PLUGIN_ROOT}/scripts/pinboard" ...`.
+
+Use current Pinboard native parent task_id/host_id injected by the installed SessionStart hook: actual local session_id and sampled socket.gethostname, refreshed by native SessionStart delivery. If absent, use trusted current local runtime context or read only CLAUDE_CODE_SESSION_ID in this parent's own Bash tool with trusted host. Remote Control links and a possibly stale MCP startup environment are no identity source. Missing trusted context stops attribution; never invent identity or enumerate environment.

@@ -59,6 +59,7 @@ class PlannedReplacementTests(unittest.TestCase):
                     AttemptId("old-work-1"),
                     WorkItemId("old-work"),
                     attempt_state,
+                    base_revision="base-a",
                     pause_reason=None,
                     pending_decision_batch=None,
                     current_amendment_ids=(),

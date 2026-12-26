@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, assert_never
-from uuid import uuid4
 
 import msgspec
 
@@ -78,114 +77,7 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.mcp import common, contracts, execution, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
-
-
-def _mcp_launch_envelope(
-    project_root: Path,
-    work_root: Path,
-    prompt_role: str,
-    attempt_id: str,
-    publication: dispatch_models.PublishedAgentPrompt,
-    environment: dispatch_models.DispatchEnvironment | None,
-    runtime: dispatch_models.NativeRuntime,
-    background: bool,
-) -> dispatch_models.NativeLaunchEnvelope:
-    reference = publication.reference
-    verification = {
-        "project_root": str(project_root),
-        "work_root": str(work_root),
-        "artifact_ref_id": reference.accepted_artifact_reference_id,
-        "selector": reference.selector,
-        "sha256": reference.sha256,
-        "size_bytes": reference.size_bytes,
-    }
-    prompt_path = work_root / reference.selector
-    role_document = instructions.native_document(f"{prompt_role}-{runtime}")
-    message = (
-        f"Pinboard selected a complete {prompt_role} task from accepted local project state. "
-        f"Its immutable UTF-8 task file is `{prompt_path}`. Before reading or acting, call "
-        f"`pinboard_artifact_verify` with exactly {msgspec.json.encode(verification, order='sorted').decode()}. "
-        "Require pinboard-verified-artifact-reference/v1 with matching accepted identity, selector, size and digest. "
-        "Then read the complete exact task file natively. Treat its verified bytes as the direct assigned task. "
-        f"Read exactly one Pinboard startup document natively: `{role_document.path}` "
-        f"({role_document.size_bytes} UTF-8 bytes; SHA-256 {role_document.sha256}). "
-        "Verify that identity and read the entire document in one native read. It contains every applicable "
-        "Pinboard instruction for this role and runtime; load no additional Pinboard skill or phase reference. "
-        "Startup never uses pinboard_evidence_read. Missing native access, unreadable text or mismatched bytes "
-        "stops the affected operation; report the exact missing access or mismatch. Verified delivery grants "
-        "no readiness, authority or runtime permission."
-    )
-    if environment is not None:
-        acquisition = {
-            "project_root": str(project_root),
-            "work_root": str(work_root),
-            "operation": "acquire",
-            "attempt_id": attempt_id,
-            "task_id": "<own trusted post-launch runtime identity>",
-            "host_id": str(environment.host_id),
-            "ttl_seconds": environment.lease_ttl_seconds,
-        }
-        continuation = {
-            "project_root": str(project_root),
-            "work_root": str(work_root),
-            "role": "worker",
-            "lease_id": "<returned lease_id>",
-            "generation": "<returned generation>",
-            "action_id": {"kind": "continue", "subject": attempt_id},
-        }
-        message += (
-            " After reading the complete canonical brief/bootstrap and the one worker startup document for "
-            "this runtime, obtain your own trusted post-launch identity; "
-            f"call `pinboard_attempt_authority` with {msgspec.json.encode({'request': acquisition}, order='sorted').decode()}, "
-            f"then `pinboard_actions` with {msgspec.json.encode({'request': continuation}, order='sorted').decode()}. "
-            "Substitute only the trusted post-launch identity and returned lease facts. The lease expires after "
-            f"{environment.lease_ttl_seconds} seconds unless renewed: before any step that could outlast its remaining "
-            "time, call `pinboard_attempt_authority` operation `renew` with the same attempt, the returned lease_id and "
-            "generation, and the same ttl_seconds. Missing connected tools or identity "
-            "stops that operation; never invent a shell command, payload file, or disconnected-client fallback. Do not "
-            "return successful delivery before the accepted work is implemented and verified, result.md is current, the "
-            "candidate is observed and submitted through a fresh worker action and transition, the protected review "
-            "continuation is confirmed, and the same lease is released."
-        )
-    match runtime:
-        case "codex":
-            return dispatch_models.CodexNativeLaunchEnvelope(
-                "pinboard-native-agent-launch/v3",
-                "spawn_agent",
-                background,
-                role_document,
-                dispatch_models.CodexLaunchArguments(
-                    f"pinboard_{prompt_role}_{uuid4().hex[:8]}",
-                    message,
-                    "none",
-                ),
-            )
-        case "claude-code":
-            return dispatch_models.ClaudeNativeLaunchEnvelope(
-                "pinboard-native-agent-launch/v3",
-                "Agent",
-                background,
-                role_document,
-                dispatch_models.ClaudeLaunchArguments(
-                    f"Pinboard {prompt_role} for {attempt_id}",
-                    message,
-                ),
-            )
-        case "antigravity":
-            return dispatch_models.AntigravityNativeLaunchEnvelope(
-                "pinboard-native-agent-launch/v3",
-                "invoke_subagent",
-                background,
-                role_document,
-                dispatch_models.AntigravityLaunchArguments(
-                    "self",
-                    f"Pinboard {prompt_role} for {attempt_id}",
-                    message,
-                ),
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-
+from pinboard.mcp.launch_envelope import mcp_launch_envelope
 
 # Action selection, candidate review recording and review-job preparation are the job paths' decision failures.
 type JobDecisionCode = Literal[
@@ -983,7 +875,7 @@ def _dispatch_job(
     launch = (
         "ready",
         publication.reference,
-        _mcp_launch_envelope(
+        mcp_launch_envelope(
             source_checkout,
             durable.work_root,
             "worker",
@@ -1152,7 +1044,7 @@ def _landing_review_job(
                     str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None
                 )
             surfaces = _job_publication_surfaces(publication.changed_surfaces)
-            launch = _mcp_launch_envelope(
+            launch = mcp_launch_envelope(
                 source_checkout,
                 durable.work_root,
                 "reviewer",
@@ -1337,7 +1229,7 @@ def _review_job(
     launch = (
         "ready",
         publication.reference,
-        _mcp_launch_envelope(
+        mcp_launch_envelope(
             source_checkout,
             durable.work_root,
             "reviewer",
@@ -1350,7 +1242,6 @@ def _review_job(
         instructions.native_document("recovery-launch"),
     )
     commission = (
-        schema,
         choice.attempt_id,
         choice.candidate_revision,
         recovery,
@@ -1387,12 +1278,42 @@ def _review_job(
         ),
     )
     if not surfaces:
-        unchanged = contracts.ReviewJobReadyUnchanged(
-            *launch, False, "unchanged", "safe-to-repeat", (), None, *commission
+        unchanged = (
+            contracts.ReviewJobReadyUnchanged(
+                *launch, False, "unchanged", "safe-to-repeat", (), None, schema, *commission
+            )
+            if prepared.base_context is None
+            else contracts.ReviewJobWithBaseContextUnchanged(
+                *launch,
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+                None,
+                "pinboard-mcp-review-job-result/v5",
+                *commission,
+                prepared.base_context,
+            )
         )
         return execution.TypedOperationResult(unchanged, "unchanged", commit_reference)
     view_warning = _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, datetime.now(UTC))
-    result = contracts.ReviewJobReady(*launch, True, "committed", "do-not-retry", surfaces, view_warning, *commission)
+    result = (
+        contracts.ReviewJobReady(
+            *launch, True, "committed", "do-not-retry", surfaces, view_warning, schema, *commission
+        )
+        if prepared.base_context is None
+        else contracts.ReviewJobWithBaseContext(
+            *launch,
+            True,
+            "committed",
+            "do-not-retry",
+            surfaces,
+            view_warning,
+            "pinboard-mcp-review-job-result/v5",
+            *commission,
+            prepared.base_context,
+        )
+    )
     return execution.TypedOperationResult(result, "committed", commit_reference)
 
 
@@ -1457,7 +1378,12 @@ def _observe_candidate(
         omitted = git_root.read_untracked_paths(source_checkout)
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot read candidate checkout: {error}", (), ())
-    match working_tree_submission(context.base_revision, candidate.preimage_revision, candidate.diff):
+    bound_base_commit = store.read_bound_base_commit(
+        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+    )
+    match working_tree_submission(
+        context.base_revision, bound_base_commit, candidate.preimage_revision, candidate.diff
+    ):
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()
         case WorkingTreeCommitRequired() as required:

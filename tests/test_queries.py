@@ -700,7 +700,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         )
         self.assertIsInstance(drifted, query_models.ReviewActionContinuation)
         assert isinstance(drifted, query_models.ReviewActionContinuation)
-        self.assertIn("no longer matches the checkout", drifted.condition)
+        self.assertIn("could not be verified against the protected candidate", drifted.condition)
         self.assertIn("same attempt", drifted.condition)
         self.assertIn("history_id", drifted.condition)
         self.assertIn("correction-source review", drifted.condition)

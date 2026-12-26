@@ -25,6 +25,7 @@ from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import InitReceipt, OpenMode
 from pinboard.application import (
+    base_advances,
     cancellation,
     candidate_snapshots,
     close_compatibility,
@@ -38,6 +39,7 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
     work_brief_views,
+    work_briefs,
 )
 from pinboard.cli.errors import (
     CliEffectFailure,
@@ -45,7 +47,7 @@ from pinboard.cli.errors import (
     ViewRefreshFailure,
 )
 from pinboard.cli.work_state_models import Diagnostic, Severity, ValidationDiagnosticCode, ValidationReport
-from pinboard.domain import decision_models
+from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
 
@@ -152,6 +154,33 @@ def _close_decision_failure(receipt: stored_state.StoredTransitionReceipt) -> st
             return f"Close history {int(receipt.history_id)} has unsupported input schema {receipt.input_schema!r}."
 
 
+def _rebind_receipt_failure(
+    receipt: stored_state.StoredTransitionReceipt,
+    brief_bytes: Mapping[ArtifactRefId, bytes],
+) -> str | None:
+    """Validate a versioned rebind against the exact replacement brief named in its receipt."""
+    prefix = f"Rebind history {int(receipt.history_id)}"
+    if receipt.input_schema == "decision/v1" and bytes(receipt.input_payload) == b"{}":
+        return None
+    if receipt.input_schema != base_advances.REBIND_RECEIPT_SCHEMA:
+        return f"{prefix} has unsupported input schema {receipt.input_schema!r}."
+    try:
+        binding = base_advances.decode_rebind_receipt(receipt.input_payload)
+    except msgspec.DecodeError as error:
+        return f"{prefix} has invalid typed evidence: {error}"
+    content = brief_bytes.get(binding.brief_artifact_ref_id)
+    if content is None:
+        return f"{prefix} does not name verified replacement brief bytes."
+    brief = work_briefs.decode_canonical_accepted_brief(content)
+    if (
+        isinstance(brief, work_brief_models.WorkBriefFailure)
+        or brief.attempt_id != receipt.subject_id
+        or brief.base_revision != binding.accepted_base_revision
+    ):
+        return f"{prefix} does not match the replacement brief's attempt and base."
+    return None
+
+
 def validate_loaded_work_state(
     work_root: Path,
     state: stored_state.StoredWorkState,
@@ -232,6 +261,17 @@ def validate_loaded_work_state(
         for receipt in state.transition_receipts
         if receipt.action_kind == decision_models.ActionKind.CANCEL
         and (message := cancellation.receipt_failure(receipt)) is not None
+    )
+    brief_bytes = {
+        reference.artifact_ref_id: verified_artifacts[reference.artifact_ref_id]
+        for reference in state.artifact_references
+        if reference.kind == work_models.ArtifactKind.BRIEF and reference.artifact_ref_id in verified_artifacts
+    }
+    diagnostics.extend(
+        _error_diagnostic(ValidationDiagnosticCode.TRANSITION_RECEIPT_DAMAGED.value, work_root, message)
+        for receipt in state.transition_receipts
+        if receipt.action_kind == decision_models.ActionKind.REBIND_ATTEMPT
+        and (message := _rebind_receipt_failure(receipt, brief_bytes)) is not None
     )
     view_root = work_root / "views"
     try:

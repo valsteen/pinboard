@@ -214,6 +214,17 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                 fixture.project, command, "merge-tree" if should_cue else None, bash_status=0
             )
 
+        # A redirect-only stage ends the pipeline here. A bare pipe continues into the group.
+        owned_tree = shlex.quote(str(fixture.project))
+        for cwd, destination, pipeline, operation in (
+            (fixture.project, foreign_tree, "printf '' | >/dev/null", None),
+            (foreign, owned_tree, "printf '' | >/dev/null", "merge-tree"),
+            (fixture.project, foreign_tree, "printf '' |", "merge-tree"),
+            (foreign, owned_tree, "printf '' |", None),
+        ):
+            command = f"{pipeline}\n{{ cd {destination}; }}\ngit merge-tree --trivial-merge HEAD HEAD HEAD"
+            self.assert_registered_sync_cue(cwd, command, operation, bash_status=0)
+
         owned_gitdir = shlex.quote(str(fixture.project / ".git"))
         for cwd, command, operation in (
             (foreign, f"GIT_DIR={owned_gitdir} git merge --ff-only HEAD", None),

@@ -31,9 +31,10 @@ class _ResumeHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     history_id: HistoryId
 
 
-def _decode_base_receipt(
-    event: _BaseHistoryRow,
-) -> base_advances.RebindReceipt | base_advances.RefreshBaseReceipt | None:
+type _BaseReceipt = base_advances.RebindReceipt | base_advances.RefreshBaseReceipt
+
+
+def _decode_base_receipt(event: _BaseHistoryRow) -> _BaseReceipt | None:
     schema = event.input_schema
     if (
         schema == base_advances.REBIND_RECEIPT_SCHEMA and event.action_kind != decision_models.ActionKind.REBIND_ATTEMPT
@@ -56,6 +57,16 @@ def _decode_base_receipt(
             f"Base reconciliation history {event.history_id} has invalid typed evidence.",
         ) from error
     return None
+
+
+def _receipt_accepted_commit(receipt: _BaseReceipt) -> work_models.GitCommitId | None:
+    match receipt:
+        case base_advances.RebindReceipt(commit_ids=commits, accepted_base_revision=revision):
+            return base_advances.full_base_commit(revision) if commits is None else commits.accepted
+        case base_advances.RefreshBaseReceipt(accepted_base_revision=revision):
+            return base_advances.full_base_commit(revision)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _bound_resume_brief(
@@ -114,7 +125,6 @@ def read_bound_base_commit(
         ).fetchone()
     if row is None:
         return None
-    spelled_commit = base_advances.full_base_commit(base_revision)
     anchor = decode_row(row, _BindingAnchor)
     event_row = connection.execute(
         f"""
@@ -127,18 +137,18 @@ def read_bound_base_commit(
         (attempt_id, anchor.project_revision),
     ).fetchone()
     if event_row is None:
-        return spelled_commit
+        return base_advances.full_base_commit(base_revision)
     event = decode_row(event_row, _BaseHistoryRow)
     match _decode_base_receipt(event):
         case base_advances.RefreshBaseReceipt() | None:
-            return spelled_commit
+            return base_advances.full_base_commit(base_revision)
         case base_advances.RebindReceipt() as binding:
             effective_brief = (
                 _bound_resume_brief(connection, anchor, event.project_revision) or binding.brief_artifact_ref_id
             )
             if binding.accepted_base_revision != base_revision or effective_brief != brief_ref_id:
                 return None
-            return spelled_commit if binding.commit_ids is None else binding.commit_ids.accepted
+            return _receipt_accepted_commit(binding)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -170,11 +180,7 @@ def read_review_base_context(
         receipt = _decode_base_receipt(event)
         if receipt is None:
             return historical
-        accepted_commit = (
-            receipt.commit_ids.accepted
-            if isinstance(receipt, base_advances.RebindReceipt) and receipt.commit_ids is not None
-            else base_advances.full_base_commit(receipt.accepted_base_revision)
-        )
+        accepted_commit = _receipt_accepted_commit(receipt)
         matches_review_base = (
             accepted_commit == review_base_commit
             if accepted_commit is not None and review_base_commit is not None

@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_diff_shape, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.root import classify_checkout, classify_rebind_checkout, observe_checkout_identity
@@ -22,6 +22,7 @@ from pinboard.adapters.transition_input import (
 from pinboard.application import (
     action_models,
     actions,
+    checkpoint_packages,
     diff_shape,
     ports,
     query_models,
@@ -214,7 +215,10 @@ def resolve_return_for_correction(
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     pending: PendingReturnForCorrection,
-) -> decision_models.ReturnForCorrectionCommand:
+) -> DecisionResult[
+    decision_models.ReturnForCorrectionCommand,
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
+]:
     action = pending.action
     decoded = pending.payload
     consolidation_decision = (
@@ -222,21 +226,32 @@ def resolve_return_for_correction(
         if decoded.consolidation_decision is None
         else action_models.consolidation_decision_from_payload(decoded.consolidation_decision)
     )
-    context = store.read_diff_shape_context(action.capability.subject, None)
-    if context is None:
-        return decision_models.ReturnForCorrectionCommand(
-            action,
-            work_models.ReturnForCorrectionInput(decoded.reason, consolidation_decision, False, ""),
-        )
-    summary = review_operations.analyze_diff_shape_context(
-        source_checkout,
-        artifacts.work_root,
-        context,
-        projected_return_increment=1,
+    human_continue = (
+        None
+        if decoded.human_continue is None
+        else action_models.human_correction_continue_from_payload(decoded.human_continue)
     )
-    consolidation_required = (
-        isinstance(summary.signal, diff_shape.DiffShapeElevated)
-        and diff_shape.DiffShapeTrigger.REPEATED_CORRECTION_RETURNS in summary.signal.triggers
+    attempt_id = action.capability.subject
+    context = store.read_proposed_correction_return(attempt_id)
+    if context is None:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt for this correction return is unavailable.", None
+        )
+    returned_candidates: list[str | None] = []
+    previous_decision = None
+    for index, round_facts in enumerate(context.returned_rounds):
+        if round_facts.receipt.input_schema == "decision/v1":
+            # A historical return has no canonical correction input or typed consolidation.
+            returned_candidates.append(None)
+            continue
+        returned = checkpoint_packages.decode_correction_receipt(round_facts.receipt, attempt_id)
+        if isinstance(returned, DecisionFailure):
+            return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, returned.message, returned.details)
+        returned_candidates.append(returned.outcome.candidate)
+        if index == 0:
+            previous_decision = returned.consolidation_decision
+    summary, repeated_paths = review_diff_shape.observe_proposed_correction_return(
+        source_checkout, artifacts.work_root, context, tuple(returned_candidates)
     )
     diagnostic_summary = diff_shape.format_diff_shape_summary(summary).lstrip("\n").removeprefix("- ")
     return decision_models.ReturnForCorrectionCommand(
@@ -244,8 +259,10 @@ def resolve_return_for_correction(
         work_models.ReturnForCorrectionInput(
             decoded.reason,
             consolidation_decision,
-            consolidation_required,
-            diagnostic_summary,
+            human_continue,
+            work_models.CorrectionReturnHistory(
+                context.diff_shape.correction_return_count, previous_decision, repeated_paths, diagnostic_summary
+            ),
         ),
     )
 

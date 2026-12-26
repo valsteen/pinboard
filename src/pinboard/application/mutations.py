@@ -292,23 +292,9 @@ def project_transition_mutation(
             )
         )
     elif isinstance(decision.change, decision_models.ReviewReturnChange):
-        if decision.change.consolidation_decision is None:
-            input_schema = action_models.RETURN_FOR_CORRECTION_V1_SCHEMA
-            input_payload = work_models.CanonicalJson(
-                msgspec.json.encode({"reason": decision.change.reason}, order="sorted")
-            )
-        else:
-            input_schema = action_models.RETURN_FOR_CORRECTION_V2_SCHEMA
-            input_payload = work_models.CanonicalJson(
-                msgspec.json.encode(
-                    action_models.ReturnForCorrectionReceiptV2(
-                        action_models.RETURN_FOR_CORRECTION_V2_SCHEMA,
-                        decision.change.reason,
-                        action_models.consolidation_decision_payload(decision.change.consolidation_decision),
-                    ),
-                    order="sorted",
-                )
-            )
+        input_schema, input_payload = action_models.encode_correction_return(
+            decision.change.reason, decision.change.consolidation_decision, decision.change.human_continue
+        )
     elif isinstance(decision.change, decision_models.WorkItemClosureChange):
         closure = decision.change
         input_schema = "pinboard-close-decision/v1"

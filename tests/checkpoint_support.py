@@ -277,6 +277,16 @@ class CheckpointPackageSupport(unittest.TestCase):
         kind, subject = action_id.split(":", 1)
         return self.native_actions(fixture, kind, subject)
 
+    def correction_approval(
+        self, fixture: CheckpointFixture, action: JsonObject, candidate: str, words: str
+    ) -> JsonObject:
+        return {
+            "attempt_id": fixture.brief.attempt_id,
+            "subject_revision": action["subject_revision"],
+            "candidate": candidate,
+            "human_decision": words,
+        }
+
     def active_fixture(self) -> CheckpointFixture:
         fixture = self.checkpoint_fixture()
         action = self.project_action(fixture, "return-for-correction:work-a-1")
@@ -379,6 +389,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         *,
         consolidation_decision: JsonObject | None = None,
         pf: bool = False,
+        human_continue: JsonObject | None = None,
     ) -> int:
         payload = fixture.project / f"return-{suffix}.json"
         body: JsonObject = {"reason": reason}
@@ -386,6 +397,8 @@ class CheckpointPackageSupport(unittest.TestCase):
             body["consolidation_decision"] = {"kind": "patch-forward", "reason": suffix}
         elif consolidation_decision is not None:
             body["consolidation_decision"] = consolidation_decision
+        if human_continue is not None:
+            body["human_continue"] = human_continue
         payload.write_text(json.dumps(body), encoding="utf-8")
         rendered = self.transition_json(
             fixture,

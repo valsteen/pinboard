@@ -59,6 +59,18 @@ class DiffShapeContextFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class ReturnedRoundFacts:
+    receipt: stored_state.StoredTransitionReceipt
+    snapshot: query_models.HistoricalCandidateSnapshotFacts | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProposedCorrectionReturnFacts:
+    diff_shape: DiffShapeContextFacts
+    returned_rounds: tuple[ReturnedRoundFacts, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ArtifactReferenceAcceptance:
     reference: stored_state.ArtifactReference
     ledger_changed: bool
@@ -239,8 +251,10 @@ class WorkStore(GeneratedViewReader, Protocol):
     def read_correction_return_count(self, attempt_id: AttemptId) -> int: ...
 
     def read_diff_shape_context(
-        self, attempt_id: AttemptId, correction_history_id: HistoryId | None
+        self, attempt_id: AttemptId, correction_history_id: HistoryId
     ) -> DiffShapeContextFacts | None: ...
+
+    def read_proposed_correction_return(self, attempt_id: AttemptId) -> ProposedCorrectionReturnFacts | None: ...
 
     def read_completion_context(self, attempt_id: AttemptId) -> query_models.CompletionContextFacts | None: ...
 

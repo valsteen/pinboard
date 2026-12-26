@@ -57,7 +57,11 @@ class _CommandSubstitution:
     commands: tuple[LiteralCommand, ...]
 
 
-type _CommandToken = _CommandWord | _CommandSeparator | _CommandSubstitution
+class _CommandRedirection(Enum):
+    OPERATOR = "operator"
+
+
+type _CommandToken = _CommandWord | _CommandSeparator | _CommandSubstitution | _CommandRedirection
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +148,7 @@ def _lex_commands(command: str) -> list[_CommandToken]:
         match kind:
             case "redirect":
                 redirect = token
+                tokens.append(_CommandRedirection.OPERATOR)
             case "word":
                 if redirect in {"<<", "<<-"}:
                     (delimiter,) = shlex.split(token)
@@ -177,6 +182,7 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     brace_scopes = _BraceScopes([], None)
     subshell_depth = 0
     follows_pipe = False
+    segment_occupied = False
     tokens = _lex_commands(command)
     tokens.append(_CommandSeparator("\n"))
     for token in tokens:
@@ -186,8 +192,12 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
         if isinstance(token, _CommandWord):
             if words or not token.prefix:
                 words.append(token.word)
+                segment_occupied = True
             else:
                 follows_pipe = brace_scopes.accept_prefix(token.word.value, len(commands), follows_pipe)
+            continue
+        if isinstance(token, _CommandRedirection):
+            segment_occupied = True
             continue
         if token.value == "(" and words:
             return ()
@@ -201,10 +211,10 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
                 else (command_words,)
             )
             words.clear()
-            follows_pipe = False
-        # A line break can follow a pipe before its next command begins.
-        if token.value != "\n":
+        # A newline only continues a pipe while the next segment is still empty.
+        if segment_occupied or token.value != "\n":
             follows_pipe = precedes_pipe
+        segment_occupied = False
         if token.value == "(":
             commands.append(SubshellBoundary.ENTER)
             subshell_depth += 1
@@ -213,6 +223,4 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
                 return ()
             commands.append(SubshellBoundary.LEAVE)
             subshell_depth -= 1
-    if subshell_depth:
-        return ()
-    return tuple(commands)
+    return () if subshell_depth else tuple(commands)

@@ -4,6 +4,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from enum import Enum
+from typing import assert_never
 
 _ESCAPE = r"\\."
 _SINGLE_QUOTED = r"'[^']*'"
@@ -175,6 +176,17 @@ def _lex_commands(command: str) -> list[_CommandToken]:
     return [] if redirect is not None or documents else tokens
 
 
+def _append_segment_words(commands: list[LiteralCommand], words: list[LiteralWord], in_pipeline: bool) -> None:
+    if not words:
+        return
+    command_words = tuple(words)
+    if in_pipeline:
+        commands.extend((SubshellBoundary.ENTER, command_words, SubshellBoundary.LEAVE))
+    else:
+        commands.append(command_words)
+    words.clear()
+
+
 def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     """Split literal command positions and expose subshell boundaries for checkout discovery."""
     commands: list[LiteralCommand] = []
@@ -186,41 +198,34 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     tokens = _lex_commands(command)
     tokens.append(_CommandSeparator("\n"))
     for token in tokens:
-        if isinstance(token, _CommandSubstitution):
-            commands.extend((SubshellBoundary.ENTER, *token.commands, SubshellBoundary.LEAVE))
-            continue
-        if isinstance(token, _CommandWord):
-            if words or not token.prefix:
-                words.append(token.word)
+        match token:
+            case _CommandSubstitution():
+                commands.extend((SubshellBoundary.ENTER, *token.commands, SubshellBoundary.LEAVE))
+            case _CommandWord():
+                if words or not token.prefix:
+                    words.append(token.word)
+                    segment_occupied = True
+                else:
+                    follows_pipe = brace_scopes.accept_prefix(token.word.value, len(commands), follows_pipe)
+            case _CommandRedirection.OPERATOR:
                 segment_occupied = True
-            else:
-                follows_pipe = brace_scopes.accept_prefix(token.word.value, len(commands), follows_pipe)
-            continue
-        if isinstance(token, _CommandRedirection):
-            segment_occupied = True
-            continue
-        if token.value == "(" and words:
-            return ()
-        precedes_pipe = token.value in _PIPE_OPERATORS
-        brace_scopes.close_segment(commands, precedes_pipe)
-        if words:
-            command_words = tuple(words)
-            commands.extend(
-                (SubshellBoundary.ENTER, command_words, SubshellBoundary.LEAVE)
-                if follows_pipe or precedes_pipe
-                else (command_words,)
-            )
-            words.clear()
-        # A newline only continues a pipe while the next segment is still empty.
-        if segment_occupied or token.value != "\n":
-            follows_pipe = precedes_pipe
-        segment_occupied = False
-        if token.value == "(":
-            commands.append(SubshellBoundary.ENTER)
-            subshell_depth += 1
-        elif token.value == ")":
-            if subshell_depth == 0:
-                return ()
-            commands.append(SubshellBoundary.LEAVE)
-            subshell_depth -= 1
+            case _CommandSeparator(value=separator):
+                if separator == "(" and words:
+                    return ()
+                precedes_pipe = separator in _PIPE_OPERATORS
+                brace_scopes.close_segment(commands, precedes_pipe)
+                _append_segment_words(commands, words, follows_pipe or precedes_pipe)
+                # A newline only continues a pipe while the next segment is still empty.
+                follows_pipe = follows_pipe if not segment_occupied and separator == "\n" else precedes_pipe
+                segment_occupied = False
+                if separator == "(":
+                    commands.append(SubshellBoundary.ENTER)
+                    subshell_depth += 1
+                elif separator == ")":
+                    if subshell_depth == 0:
+                        return ()
+                    commands.append(SubshellBoundary.LEAVE)
+                    subshell_depth -= 1
+            case _ as unreachable:
+                assert_never(unreachable)
     return () if subshell_depth else tuple(commands)

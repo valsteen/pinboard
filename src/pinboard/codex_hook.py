@@ -163,8 +163,9 @@ def _ready_review_stop_reason(
         source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision
     )
     correction = (
-        "return-for-correction, rebind after any required new-base brief review, "
-        "resubmit, and obtain fresh full candidate review"
+        "return-for-correction, rebind after any required brief review, "
+        "resubmit, and obtain fresh full candidate review. For a combined early continuation, "
+        "rebind with the same early_landing and a refreshed followup_preimage"
     )
     route = f"Use {correction}."
     match observation:
@@ -175,9 +176,9 @@ def _ready_review_stop_reason(
             # A ready working-tree identity covers a snapshot, even when its branch tip is known.
             if merge_readiness.candidate_revision == head_revision:
                 route = (
-                    "With ready review of the prior commit, unchanged reviewed authorities, and a clean "
-                    "resulting commit, use refresh-base and independent merge-delta review. If authorities drifted, "
-                    f"use {correction}."
+                    "With a single-range ready review of the prior commit, unchanged reviewed authorities, and a "
+                    "clean resulting commit, use refresh-base and independent merge-delta review. For a combined "
+                    f"early continuation or changed authorities, use {correction}."
                 )
         case git_root.TargetBaseDiverged(ref=ref, revision=revision):
             movement = f"diverged from reviewed base {base_revision} and now points to {revision}"

@@ -1489,7 +1489,7 @@ class ReviewedReadyCondition:
 
 @dataclass(frozen=True, slots=True)
 class ReturnedCondition:
-    """A return-for-correction/v1 or pinboard-return-for-correction/v2 receipt and its recorded reason."""
+    """A canonical return-for-correction receipt and its recorded reason."""
 
     at: datetime
     reason: str

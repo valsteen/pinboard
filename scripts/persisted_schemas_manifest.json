@@ -31190,6 +31190,142 @@
         }
       ]
     },
+    "pinboard-return-for-correction/v3": {
+      "$defs": {
+        "ConsolidateSeam": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "consolidate"
+              ]
+            },
+            "seam": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "target_owner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "seam",
+            "target_owner"
+          ],
+          "title": "ConsolidateSeam",
+          "type": "object"
+        },
+        "HumanCorrectionContinuePayload": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "candidate": {
+              "minLength": 1,
+              "pattern": "\\A[^\\n]+\\z",
+              "type": "string"
+            },
+            "human_decision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "subject_revision": {
+              "pattern": "\\A[1-9][0-9]{0,18}\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "attempt_id",
+            "subject_revision",
+            "candidate",
+            "human_decision"
+          ],
+          "title": "HumanCorrectionContinuePayload",
+          "type": "object"
+        },
+        "PatchForwardJustified": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "patch-forward"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "title": "PatchForwardJustified",
+          "type": "object"
+        },
+        "ReturnForCorrectionReceiptV3": {
+          "additionalProperties": false,
+          "properties": {
+            "consolidation_decision": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ConsolidateSeam"
+                    },
+                    {
+                      "$ref": "#/$defs/PatchForwardJustified"
+                    }
+                  ],
+                  "discriminator": {
+                    "mapping": {
+                      "consolidate": "#/$defs/ConsolidateSeam",
+                      "patch-forward": "#/$defs/PatchForwardJustified"
+                    },
+                    "propertyName": "kind"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "human_continue": {
+              "$ref": "#/$defs/HumanCorrectionContinuePayload"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-return-for-correction/v3"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "reason",
+            "consolidation_decision",
+            "human_continue"
+          ],
+          "title": "ReturnForCorrectionReceiptV3",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.action_models.ReturnForCorrectionReceiptV3"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/ReturnForCorrectionReceiptV3"
+        }
+      ]
+    },
     "pinboard-reviewed-completion/v2": {
       "$defs": {
         "HistoricalCoveredCompletionPackageInputPayload": {

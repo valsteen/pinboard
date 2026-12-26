@@ -331,14 +331,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
         return fixture
 
-    def _return_pf(self, fixture: CheckpointFixture, reason: str, tag: str) -> JsonObject:
-        return self.transition_result(
-            fixture, self.project_action(fixture, "return-for-correction:work-a-1"), self._pf(reason, tag)
-        )
-
-    def _pf(self, reason: str, tag: str) -> JsonObject:
-        return {"reason": reason, "consolidation_decision": {"kind": "patch-forward", "reason": tag}}
-
     def submit_and_return(
         self,
         fixture: CheckpointFixture,
@@ -346,6 +338,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         *,
         committed: bool,
         reason: str = "Repair the test-only candidate.",
+        approved: bool = False,
     ) -> tuple[int, JsonObject]:
         (fixture.project / "tests" / "test_only.py").write_text(f"assert {label!r}\n", encoding="utf-8")
         candidate = (
@@ -361,8 +354,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         context = SQLiteWorkStore(fixture.work / "state.sqlite3").read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert context is not None
         reference = context.reference
-        payload.write_text(json.dumps(self._pf(reason, label)), encoding="utf-8")
-        receipt = self.transition_json(fixture, self.project_action(fixture, "return-for-correction:work-a-1"), payload)
+        receipt = self._return_pf(fixture, reason, label, approved_candidate=candidate if approved else None)
+        self.assertEqual("committed", receipt["status"], receipt)
         history_id = receipt["history_id"]
         assert isinstance(history_id, int)
         return history_id, self.correction_choice(fixture, label, reference, history_id, reason)
@@ -2013,7 +2006,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         fresh_verdict = b"Complete replacement-brief review: prior finding revalidated; correction remains required.\n"
         (fixture.work / "attempts" / "work-a-1" / "review.md").write_bytes(fresh_verdict)
         reason = "Repair the test-only candidate."
-        returned = self._return_pf(fixture, reason, "replacement")
+        returned = self._return_pf(fixture, reason, "replacement", approved_candidate=candidate)
         self.assertEqual("committed", returned["status"], returned)
         new_history = returned["history_id"]
         assert isinstance(new_history, int)
@@ -2121,7 +2114,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         test_file.write_text("assert True\n", encoding="utf-8")
         (fixture.project / "tracked.txt").write_text("another committed state\n", encoding="utf-8")
         second_head = self.commit_all(fixture.project, "different starting code")
-        _, second = self.submit_and_return(fixture, "same-test", committed=True)
+        _, second = self.submit_and_return(fixture, "same-test", committed=True, approved=True)
         self.assertNotEqual(first_head, second_head)
         old_snapshot = deepcopy(second)
         self.json_object(old_snapshot["brief_review"])["starting_candidate"] = self.json_object(first["brief_review"])[
@@ -2178,7 +2171,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual(
             "unchanged", mcp_execution.wire_content(replay.record)["effect"], mcp_execution.wire_content(replay.record)
         )
-        second_history, second = self.submit_and_return(fixture, "second-test", committed=False)
+        second_history, second = self.submit_and_return(fixture, "second-test", committed=False, approved=True)
         self.assertEqual(
             self.json_object(first["brief_review"])["contract_review"],
             self.json_object(second["brief_review"])["contract_review"],
@@ -2219,7 +2212,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
     def test_wrong_snapshot_reason_candidate_preimage_and_stale_return_reject_before_publication(self) -> None:
         fixture = self.correction_fixture()
         first_history, first = self.submit_and_return(fixture, "first-test", committed=False)
-        _, choice = self.submit_and_return(fixture, "second-test", committed=False)
+        _, choice = self.submit_and_return(fixture, "second-test", committed=False, approved=True)
         fixture = self.pause_and_resume(fixture, 1)
         action = self.project_action(fixture, "dispatch:work-a-1")
         choice["receipt"] = {"action_id": action["action_id"], "subject_revision": action["subject_revision"]}

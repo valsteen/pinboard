@@ -287,6 +287,20 @@ class CheckpointPackageSupport(unittest.TestCase):
             "human_decision": words,
         }
 
+    def _return_pf(
+        self, fixture: CheckpointFixture, reason: str, tag: str, *, approved_candidate: str | None = None
+    ) -> JsonObject:
+        action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+        payload = self._pf(reason, tag)
+        if approved_candidate is not None:
+            payload["human_continue"] = self.correction_approval(
+                fixture, action, approved_candidate, f"Continue the {tag} review return."
+            )
+        return self.transition_result(fixture, action, payload)
+
+    def _pf(self, reason: str, tag: str) -> JsonObject:
+        return {"reason": reason, "consolidation_decision": {"kind": "patch-forward", "reason": tag}}
+
     def active_fixture(self) -> CheckpointFixture:
         fixture = self.checkpoint_fixture()
         action = self.project_action(fixture, "return-for-correction:work-a-1")

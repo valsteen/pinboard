@@ -16,6 +16,7 @@ from pinboard.domain.identifiers import HistoryId
 class _ReviewActionAnchor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     history_id: HistoryId
     action_kind: decision_models.ActionKind
+    readable_json: int
 
 
 def read_continued_completion_submission(
@@ -27,7 +28,8 @@ def read_continued_completion_submission(
         decode_row(row, _ReviewActionAnchor)
         for row in connection.execute(
             f"""
-            SELECT history_id, action_kind FROM transition_history INDEXED BY review_basis_history_by_subject
+            SELECT history_id, action_kind, (json_valid(input_json) AND json_valid(outcome_json)) AS readable_json
+            FROM transition_history INDEXED BY review_basis_history_by_subject
             WHERE subject_id = ? AND (action_kind = 'resume') = 0
               AND {REVIEW_BASIS_PREDICATE_SQL}
             ORDER BY history_id DESC LIMIT 2
@@ -38,6 +40,9 @@ def read_continued_completion_submission(
     if len(receipts) != 2:
         return None
     accepted, submitted = receipts
+    # Malformed evidence cannot qualify a continued submission. Item status diagnoses the exact receipt.
+    if not accepted.readable_json or not submitted.readable_json:
+        return None
     if accepted.action_kind not in {
         decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE,
         decision_models.ActionKind.ACCEPT_CHECKPOINT,

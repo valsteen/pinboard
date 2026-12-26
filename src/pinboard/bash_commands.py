@@ -12,7 +12,7 @@ _SIMPLE_SUBSTITUTION = rf"""\$\((?:{_SINGLE_QUOTED}|"{_DOUBLE_QUOTED_LITERAL}*"|
 _DOUBLE_QUOTED = rf'"(?:{_SIMPLE_SUBSTITUTION}|{_DOUBLE_QUOTED_LITERAL})*"'
 _LEXEME = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
-    r"""(?P<redirect><<<|<<-?|[<>](?:[<>&|])?)|(?P<boundary>[;&|\n()])|"""
+    r"""(?P<redirect><<<|<<-?|[<>](?:[<>&|])?)|(?P<boundary>\|\||\|&|[;&|\n()])|"""
     rf"""(?P<word>(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED}|{_SIMPLE_SUBSTITUTION}|"""
     r"""\\[^\n]|[^\s'"\\$;&|()<>]|\$(?!\())+)""",
     re.DOTALL,
@@ -24,6 +24,7 @@ _WORD_SUBSTITUTIONS = re.compile(
 _QUOTED_SUBSTITUTIONS = re.compile(rf"(?P<substitution>{_SIMPLE_SUBSTITUTION})|{_ESCAPE}", re.DOTALL)
 _ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=")
 _COMMAND_PREFIXES = frozenset({"{", "}", "!", "if", "then", "elif", "else", "while", "until", "do"})
+_PIPE_OPERATORS = frozenset({"|", "|&"})
 
 
 class SubshellBoundary(Enum):
@@ -146,7 +147,10 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     commands: list[LiteralCommand] = []
     words: list[LiteralWord] = []
     subshell_depth = 0
-    for token in _lex_commands(command):
+    follows_pipe = False
+    tokens = _lex_commands(command)
+    tokens.append(_CommandSeparator("\n"))
+    for token in tokens:
         if isinstance(token, _CommandSubstitution):
             commands.extend((SubshellBoundary.ENTER, *token.commands, SubshellBoundary.LEAVE))
             continue
@@ -156,9 +160,19 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
             continue
         if token.value == "(" and words:
             return ()
+        precedes_pipe = token.value in _PIPE_OPERATORS
         if words:
-            commands.append(tuple(words))
+            command_words = tuple(words)
+            commands.extend(
+                (SubshellBoundary.ENTER, command_words, SubshellBoundary.LEAVE)
+                if follows_pipe or precedes_pipe
+                else (command_words,)
+            )
             words.clear()
+            follows_pipe = False
+        # A line break can follow a pipe before its next command begins.
+        if token.value != "\n":
+            follows_pipe = precedes_pipe
         if token.value == "(":
             commands.append(SubshellBoundary.ENTER)
             subshell_depth += 1
@@ -169,6 +183,4 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
             subshell_depth -= 1
     if subshell_depth:
         return ()
-    if words:
-        commands.append(tuple(words))
     return tuple(commands)

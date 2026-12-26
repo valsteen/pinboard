@@ -11,6 +11,7 @@ from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId, WorkItemId
+from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject, JsonValue
 from tests.test_brief_lineage_and_invariants import (

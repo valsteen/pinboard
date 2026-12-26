@@ -143,6 +143,18 @@ def _complete_attempt(
 ) -> None:
     actions = _assert_action_truthfulness(test, fixture)
     test.assertIn("complete", actions)
+    if disposition == "terminal":
+        inspection = fixture.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": fixture.brief.attempt_id,
+                "reconciliation": None,
+            },
+        )
+        operation = test.json_object(test.json_object(inspection["continuation"])["next_operation"])
+        test.assertEqual("complete", test.json_object(operation["action"])["action_kind"])
     attempt_dir = fixture.work / "attempts" / fixture.brief.attempt_id
     attempt_ctx = fixture.store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
     assert isinstance(attempt_ctx, query_models.NonterminalAttemptContextFacts)

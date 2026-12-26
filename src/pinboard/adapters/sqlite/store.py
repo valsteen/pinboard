@@ -1490,9 +1490,7 @@ class SQLiteWorkStore:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             return (
                 read_attempt_authority_status(connection, attempt.attempt_id),
-                None
-                if attempt.candidate_revision is None
-                else continued_completion.read_continued_completion_submission(connection, attempt),
+                continued_completion.read_continued_completion_submission(connection, attempt),
             )
 
     def read_candidate_snapshot_context(

@@ -27,6 +27,7 @@ def select_active_operation(
     actions: tuple[decision_models.ActiveAttemptLegalAction, ...],
     brief: work_brief_models.AcceptedBrief,
     active_worker: bool,
+    continued_ready: bool,
 ) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
         for action in actions:
@@ -36,6 +37,7 @@ def select_active_operation(
     completion = next((action for action in actions if isinstance(action, decision_models.CompleteAction)), None)
     if (
         completion is not None
+        and continued_ready
         and not context.checkpoint_requires_rebind
         and not isinstance(
             work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition

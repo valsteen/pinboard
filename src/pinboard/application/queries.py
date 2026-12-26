@@ -321,12 +321,10 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         case work_models.AttemptState.ACTIVE:
             if not isinstance(groups, ActiveAttemptActionGroups):
                 return _attempt_item_state_disagreement(context)
-            active_actions = tuple(
-                action
-                for action in (*groups.attempt_actions, *groups.item_actions)
-                if ready_review or not isinstance(action, decision_models.CompleteAction)
+            active_actions = (*groups.attempt_actions, *groups.item_actions)
+            active = active_continuation.select_active_operation(
+                context, active_actions, brief, active_worker, ready_review
             )
-            active = active_continuation.select_active_operation(context, active_actions, brief, active_worker)
             if isinstance(active, DecisionFailure):
                 return active
             return query_models.ActiveAttemptContinuation(

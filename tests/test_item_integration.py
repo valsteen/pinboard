@@ -33,9 +33,10 @@ from pinboard.application import action_models, candidate_snapshots, work_brief_
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common as mcp_common
-from pinboard.mcp import contracts, mutation_operations
+from pinboard.mcp import contracts
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
+from pinboard.mcp.transition_presentation import local_cleanup_steps
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, native_tools
@@ -608,7 +609,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
 
     def test_cleanup_steps_quote_a_branch_with_shell_syntax(self) -> None:
         branch = "feature/it's-$(touch-x);y"
-        steps = mutation_operations._local_cleanup_steps(contracts.LocalCleanupPlanView(branch, "remove"))
+        steps = local_cleanup_steps(contracts.LocalCleanupPlanView(branch, "remove"))
         commands = re.findall(r"`(git [^`]+)`", steps)
         self.assertEqual(
             [f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"], shlex.split(commands[2])[-2:], commands

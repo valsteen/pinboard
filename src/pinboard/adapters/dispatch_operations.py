@@ -57,6 +57,7 @@ from pinboard.application.candidate_identity import (
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
     candidate_diffs_match,
+    commit_required_message,
     working_tree_identity,
     working_tree_submission,
 )
@@ -1033,13 +1034,18 @@ def _replacement_readiness_context(
     if isinstance(returned, CorrectionReadFailure):
         return returned.dispatch_failure()
     snapshot = returned.snapshot
+    bound_base_commit = store.read_bound_base_commit(
+        attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
+    )
     if (
-        failure := _validate_replacement_candidate(source_checkout_root, brief, snapshot, current_candidate)
+        failure := _validate_replacement_candidate(
+            source_checkout_root, brief, bound_base_commit, snapshot, current_candidate
+        )
     ) is not None:
         return failure
     if (
         failure := _validate_replacement_sources(
-            source_checkout_root, brief.base_revision, checkpoint.reviewed_authorities
+            source_checkout_root, bound_base_commit or brief.base_revision, checkpoint.reviewed_authorities
         )
     ) is not None:
         return failure
@@ -1344,6 +1350,7 @@ def _read_matching_returned_evidence(
 def _validate_replacement_candidate(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
+    bound_base_commit: work_models.GitCommitId | None,
     historical_snapshot: candidate_snapshots.CandidateSnapshot,
     current_candidate: str,
 ) -> DispatchFailure | None:
@@ -1355,24 +1362,18 @@ def _validate_replacement_candidate(
         mismatches.append(FailureMismatch("current_candidate", current_candidate, current.identity))
         if (stale := _stale_replacement_candidate(mismatches)) is not None:
             return stale
-        match working_tree_submission(brief.base_revision, current.preimage_revision, current.diff):
+        match working_tree_submission(brief.base_revision, bound_base_commit, current.preimage_revision, current.diff):
             case WorkingTreeSubmittable():
                 return None
             case WorkingTreeCommitRequired() as required:
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-                    f"Replacement readiness cannot certify working-tree candidate {current_candidate}: HEAD "
-                    f"{required.head_revision} differs from the replacement brief base "
-                    f"{required.accepted_base_revision}, so submit-review would refuse it. Commit the candidate on "
-                    "the attempt branch so its HEAD is clean, then obtain a fresh independent assessment of that "
-                    "clean HEAD commit identity before a new readiness request.",
+                    f"Replacement readiness cannot certify working-tree candidate {current_candidate}. "
+                    f"{commit_required_message(required)} Obtain a fresh independent assessment of the clean HEAD "
+                    "commit identity before a new readiness request.",
                     _fresh_review_details(
                         (FailureFact("current_head_revision", required.head_revision),),
-                        (
-                            FailureMismatch(
-                                "preimage_revision", required.accepted_base_revision, required.head_revision
-                            ),
-                        ),
+                        (FailureMismatch("preimage_revision", required.bound_base_commit, required.head_revision),),
                     ),
                 )
             case _ as unreachable:
@@ -1380,7 +1381,7 @@ def _validate_replacement_candidate(
     committed = root.read_current_head_candidate(
         source_checkout_root,
         current_candidate,
-        brief.base_revision,
+        bound_base_commit or brief.base_revision,
         excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(historical_snapshot),
     )
     match committed:
@@ -1475,10 +1476,14 @@ def _verify_returned_checkout(
                     )
                 )
         case candidate_snapshots.CommitCandidateSnapshot() | candidate_snapshots.DeclaredCommitCandidateSnapshot():
+            preimage = candidate_snapshots.live_comparison_preimage(snapshot)
+            if preimage is None:
+                unproven = FailureMismatch("snapshot_preimage", "full Git commit ID", snapshot.preimage_revision)
+                return UnverifiedCheckoutDrift(snapshot, consolidation_decision, (*mismatches, unproven))
             committed = root.read_current_head_candidate(
                 source_checkout_root,
                 snapshot.candidate,
-                snapshot.accepted_base_revision,
+                preimage,
                 excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(snapshot),
             )
             match committed:

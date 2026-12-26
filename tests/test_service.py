@@ -316,6 +316,7 @@ class ServiceTest(unittest.TestCase):
                             replacement.artifact_ref_id,
                             (),
                         ),
+                        None,
                     )
                 )
                 identity = WorkBriefIdentity(

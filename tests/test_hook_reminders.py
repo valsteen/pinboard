@@ -2,6 +2,8 @@
 
 import io
 import json
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,19 +17,24 @@ from pinboard import hook_reminders
 from pinboard.application import work_brief_models
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.support import JsonObject
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def _post_tool_use_payload(cwd: Path, command: str) -> bytes:
-    return json.dumps(
-        {
-            "session_id": "session-1",
-            "cwd": str(cwd),
-            "hook_event_name": "PostToolUse",
-            "tool_name": "Bash",
-            "tool_input": {"command": command, "description": "extra additive host field"},
-            "tool_response": {"stdout": "ok"},
-        }
-    ).encode("utf-8")
+def _post_tool_use_payload(cwd: Path, command: str, *, error: str | None = None) -> bytes:
+    event: JsonObject = {
+        "session_id": "session-1",
+        "cwd": str(cwd),
+        "hook_event_name": "PostToolUse" if error is None else "PostToolUseFailure",
+        "tool_name": "Bash",
+        "tool_input": {"command": command, "description": "extra additive host field"},
+    }
+    if error is None:
+        event["tool_response"] = {"stdout": "ok"}
+    else:
+        event.update({"error": error, "is_interrupt": False})
+    return json.dumps(event).encode("utf-8")
 
 
 def _run_post_tool_use(payload: bytes, argv: list[str] | None = None) -> tuple[int, str, str]:
@@ -42,6 +49,16 @@ def _run_post_tool_use(payload: bytes, argv: list[str] | None = None) -> tuple[i
     ):
         code = hook_reminders.post_tool_use_main()
     return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _run_registered_hook(host: str, event: str, cwd: Path, payload: bytes) -> subprocess.CompletedProcess[bytes]:
+    config = json.loads((ROOT / "hooks" / f"{host}-hooks.json").read_bytes())
+    (matcher,) = config["hooks"][event]
+    assert matcher["matcher"] == "Bash"
+    (entry,) = matcher["hooks"]
+    root_variable = "CLAUDE_PLUGIN_ROOT" if host == "claude" else "PLUGIN_ROOT"
+    invocation = [word.replace(f"${{{root_variable}}}", str(ROOT)) for word in shlex.split(entry["command"])]
+    return subprocess.run(invocation, cwd=cwd, input=payload, capture_output=True, check=False)
 
 
 def _commit_change(project: Path, filename: str, content: str, message: str) -> str:
@@ -87,6 +104,229 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn("If the PR head is this commit", context)
         self.assertIn("already marked ready to draft", context)
         self.assertNotIn("independent review covers this head", context)
+
+    def assert_registered_sync_cue(self, cwd: Path, command: str, operation: str | None, *, bash_status: int) -> None:
+        bash = subprocess.run(["/bin/bash", "-c", command], cwd=cwd, check=False, capture_output=True)
+        self.assertEqual(bash_status, bash.returncode, bash.stderr)
+        for host in ("claude", "codex"):
+            with self.subTest(host=host, cwd=cwd, command=command):
+                result = _run_registered_hook(host, "PostToolUse", cwd, _post_tool_use_payload(cwd, command))
+                self.assertEqual((0, b""), (result.returncode, result.stderr))
+                if operation is None:
+                    self.assertEqual(b"", result.stdout)
+                else:
+                    decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
+                    context = decoded.hook_specific_output
+                    self.assertEqual("PostToolUse", context.hook_event_name)
+                    self.assertTrue(context.additional_context.endswith(f"Visible Git commands: {operation}."))
+
+    def test_git_sync_commands_use_read_only_checkout_discovery_on_both_hosts(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        db_before = (fixture.work / "state.sqlite3").read_bytes()
+        for host in ("claude", "codex"):
+            for operation in ("merge", "rebase", "cherry-pick", "merge-tree"):
+                with self.subTest(host=host, operation=operation):
+                    code, stdout, stderr = _run_post_tool_use(
+                        _post_tool_use_payload(fixture.project.parent, f"git -C '{fixture.project}' {operation} main"),
+                        argv=[f"pinboard-{host}-post-tool-use"],
+                    )
+                    self.assertEqual((0, ""), (code, stderr))
+                    context = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
+                    self.assertIn(operation, context.hook_specific_output.additional_context)
+                    self.assertIn("Product-Gap and No-Op Exclusion", context.hook_specific_output.additional_context)
+        combined = self._context(
+            fixture, "git --git-dir .git --work-tree . merge main && git merge-tree main HEAD && git push"
+        )
+        self.assertEqual(1, combined.count("Product-Gap and No-Op Exclusion"))
+        self.assertIn("merge, merge-tree", combined)
+        self._assert_stays_draft_only(combined, fixture.candidate_revision)
+        self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+    def test_sync_cue_uses_selected_git_directory_and_ignores_non_invocations(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        foreign = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init"], cwd=foreign, check=True, capture_output=True)
+        for command in (
+            "git status",
+            "git -C",
+            "git -C 'unterminated merge main",
+            "echo 'git merge main'",
+            "printf '%s' ';' git merge main",
+            "git commit -m 'git merge main'",
+            f"git -C '{foreign}' merge main",
+            f"git --git-dir='{foreign / '.git'}' --work-tree=. rebase main",
+        ):
+            with self.subTest(command=command):
+                reply = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+                self.assertEqual((0, "", ""), reply)
+
+    def test_registered_hooks_cue_on_supported_visible_git_commands(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        foreign = scratch / "foreign checkout"
+        linked = scratch / "linked checkout"
+        subprocess.run(["git", "clone", "--quiet", str(fixture.project), str(foreign)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "worktree", "add", "--quiet", "--detach", str(linked), "HEAD"],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+        )
+        foreign_tree = shlex.quote(str(foreign))
+        foreign_gitdir = shlex.quote(str(foreign / ".git"))
+        linked_tree = shlex.quote(str(linked))
+        for command, should_cue in (
+            ("(git merge-tree HEAD HEAD)", True),
+            ("{ git merge-tree HEAD HEAD; }", True),
+            ("command git merge-tree HEAD HEAD", True),
+            ("command -p -- git merge-tree HEAD HEAD", True),
+            ("env GIT_OPTIONAL_LOCKS=0 git merge-tree HEAD HEAD", True),
+            ("printf '%s\\n' \"$(git merge-tree HEAD HEAD)\"", True),
+            ("printf '%s\\n' $(git merge-tree HEAD HEAD)", True),
+            ("true || git merge-tree HEAD HEAD", True),
+            ('operation=merge-tree; git "$operation" HEAD HEAD', False),
+            ("git -C . merge-tree HEAD HEAD", True),
+            ("git -C. merge-tree HEAD HEAD || true", False),
+            (f"GIT_DIR={foreign_gitdir} git merge-tree HEAD HEAD", False),
+            (f"GIT_WORK_TREE={foreign_tree} git merge-tree HEAD HEAD", False),
+            (f"env GIT_WORK_TREE={foreign_tree} git merge-tree HEAD HEAD", False),
+            (f"GIT_DIR={foreign_gitdir} GIT_WORK_TREE={foreign_tree} git merge-tree HEAD HEAD", False),
+            ("env GIT_DIR=.git GIT_WORK_TREE=. git merge-tree HEAD HEAD", True),
+            (f"env GIT_WORK_TREE={linked_tree} git -C {linked_tree} merge-tree HEAD HEAD", True),
+            (f"GIT_DIR={foreign_gitdir} git --git-dir=.git merge-tree HEAD HEAD", True),
+            (f"GIT_WORK_TREE={foreign_tree} git --work-tree . merge-tree HEAD HEAD", True),
+            (f"git --work-tree {foreign_tree} merge-tree HEAD HEAD", False),
+            (f"git --work-tree={foreign_tree} merge-tree HEAD HEAD", False),
+            ("git --work-tree=. merge-tree HEAD HEAD", True),
+            (f"git -C {linked_tree} --work-tree {linked_tree} merge-tree HEAD HEAD", True),
+            (f"GIT_WORK_TREE=. git --work-tree={foreign_tree} merge-tree HEAD HEAD", False),
+            ("command -v git merge-tree HEAD HEAD || true", False),
+            ("printf '%s\\n' '(git merge-tree HEAD HEAD)'", False),
+            ("printf '%s\\n' '$(git merge-tree HEAD HEAD)'", False),
+            ("printf '%s\\n' \"\\$(git merge-tree HEAD HEAD)\"", False),
+            ("cat <<'EOF'\ngit merge-tree HEAD HEAD\nEOF", False),
+            ("cat <<'EOF'\n$(git merge-tree HEAD HEAD)\nEOF", False),
+            ("cat <<-'EOF'\n\tgit merge-tree HEAD HEAD\n\tEOF", False),
+            ("cat <<'FIRST' <<'SECOND'\ngit merge-tree HEAD HEAD\nFIRST\n(git merge-tree HEAD HEAD)\nSECOND", False),
+            ("cat <<'EOF'\ngit merge-tree HEAD HEAD\nEOF\ncommand git merge-tree HEAD HEAD", True),
+        ):
+            self.assert_registered_sync_cue(
+                fixture.project, command, "merge-tree" if should_cue else None, bash_status=0
+            )
+
+        owned_gitdir = shlex.quote(str(fixture.project / ".git"))
+        for cwd, command, operation in (
+            (foreign, f"GIT_DIR={owned_gitdir} git merge --ff-only HEAD", None),
+            (fixture.project, f"git -C {foreign_tree} --git-dir={owned_gitdir} merge --ff-only HEAD", None),
+            (fixture.project, f"GIT_DIR={owned_gitdir} git merge --ff-only HEAD", "merge"),
+            (fixture.project, f"git --git-dir={owned_gitdir} merge --ff-only HEAD", "merge"),
+        ):
+            self.assert_registered_sync_cue(cwd, command, operation, bash_status=0)
+
+    def test_registered_hooks_preserve_trailing_spaces_in_selected_checkout_paths(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        foreign = fixture.project.with_name(f"{fixture.project.name} ")
+        self.addCleanup(shutil.rmtree, foreign, ignore_errors=True)
+        subprocess.run(["git", "clone", "--quiet", str(fixture.project), str(foreign)], check=True, capture_output=True)
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        linked = scratch / "linked checkout "
+        subprocess.run(
+            ["git", "worktree", "add", "--quiet", "--detach", str(linked), "HEAD"],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+        )
+        self.assert_registered_sync_cue(
+            fixture.project,
+            f"GIT_WORK_TREE={shlex.quote(str(foreign))} git merge-tree HEAD HEAD",
+            None,
+            bash_status=0,
+        )
+        self.assert_registered_sync_cue(
+            fixture.project, f"git -C {shlex.quote(str(linked))} merge-tree HEAD HEAD", "merge-tree", bash_status=0
+        )
+
+    def test_registered_hooks_preserve_line_endings_in_linked_checkout_markers(self) -> None:
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for label, line_ending in (("CR", "\r"), ("CRLF", "\r\n")):
+            with self.subTest(line_ending=label):
+                primary = scratch / f"primary{line_ending}checkout"
+                linked = scratch / f"linked {label}"
+                subprocess.run(["git", "init", "--quiet", "-b", "main", str(primary)], check=True, capture_output=True)
+                _commit_change(primary, "tracked.txt", "initial\n", "Initial commit")
+                code, _stdout, stderr = self.run_cli("--project-root", str(primary), "init")
+                self.assertEqual((0, ""), (code, stderr))
+                subprocess.run(
+                    ["git", "worktree", "add", "--quiet", "--detach", str(linked), "HEAD"],
+                    cwd=primary,
+                    check=True,
+                    capture_output=True,
+                )
+                self.assert_registered_sync_cue(
+                    scratch, f"git -C {shlex.quote(str(linked))} merge-tree HEAD HEAD", "merge-tree", bash_status=0
+                )
+
+    def test_assignment_syntax_at_both_git_sync_hook_launchers(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        for prefix, operation, status in (
+            ("'GIT_DIR=.git'", None, 127),
+            ("GIT_DIR'=.git'", None, 127),
+            ("GIT_DIR='.git'", "merge-tree", 0),
+            ("env 'GIT_DIR=.git'", "merge-tree", 0),
+        ):
+            self.assert_registered_sync_cue(
+                fixture.project, f"{prefix} git merge-tree HEAD HEAD", operation, bash_status=status
+            )
+
+    def test_conflict_stopped_rebase_cues_while_head_is_detached(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        subprocess.run(
+            ["git", "checkout", "-b", "overlapping-target", fixture.brief.base_revision],
+            cwd=fixture.project,
+            check=True,
+            capture_output=True,
+        )
+        _commit_change(fixture.project, "tracked.txt", "target conflict\n", "Target changed the same line")
+        subprocess.run(["git", "checkout", fixture.brief.branch], cwd=fixture.project, check=True, capture_output=True)
+        conflict = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Pinboard Tests",
+                "-c",
+                "user.email=pinboard@example.invalid",
+                "rebase",
+                "overlapping-target",
+            ],
+            cwd=fixture.project,
+            check=False,
+            capture_output=True,
+        )
+        self.assertNotEqual(0, conflict.returncode)
+        self.assertIn(b"CONFLICT", conflict.stdout)
+        detached = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "HEAD"], cwd=fixture.project, check=False, capture_output=True
+        )
+        self.assertEqual(1, detached.returncode)
+        command = "git rebase overlapping-target"
+        result = _run_registered_hook(
+            "claude",
+            "PostToolUseFailure",
+            fixture.project,
+            _post_tool_use_payload(fixture.project, command, error=(conflict.stdout + conflict.stderr).decode()),
+        )
+        self.assertEqual((0, b""), (result.returncode, result.stderr))
+        context = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput).hook_specific_output
+        self.assertEqual("PostToolUseFailure", context.hook_event_name)
+        self.assertIn("Product-Gap and No-Op Exclusion", context.additional_context)
+        self.assertIn("Visible Git commands: rebase.", context.additional_context)
+        sibling = _run_registered_hook(
+            "claude",
+            "PostToolUseFailure",
+            fixture.project,
+            _post_tool_use_payload(fixture.project, "gh pr ready 42", error="could not mark the pull request ready"),
+        )
+        self.assertEqual((0, b"", b""), (sibling.returncode, sibling.stdout, sibling.stderr))
 
     def _ready_commit_fixture(
         self, final_disposition: work_brief_models.CheckpointDisposition | None = None
@@ -135,11 +375,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         for command in (
             "gh pr create --draft --title test",
             "git push -u origin feature/work-a",
-            f"git -C {fixture.project} push origin feature/work-a",
-            f"git -C{fixture.project} push origin feature/work-a",
         ):
             with self.subTest(command=command):
-                cwd = fixture.project.parent if "-C" in command else fixture.project
+                cwd = fixture.project
                 code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(cwd, command))
                 self.assertEqual(0, code)
                 self.assertEqual("", stderr)
@@ -155,6 +393,40 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git status"))
         self.assertEqual((0, "", ""), (code, stdout, stderr))
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
+
+    def test_pr_and_push_use_the_literal_command_checkout(self) -> None:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        _link_default_board(fixture)
+        foreign = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init"], cwd=foreign, check=True, capture_output=True)
+        owned = shlex.quote(str(fixture.project))
+        elsewhere = shlex.quote(str(foreign))
+        for cwd, command, should_cue in (
+            (foreign, f"cd {owned} && gh pr create --draft", True),
+            (foreign, f"env git -C {elsewhere} -C {owned} push", True),
+            (foreign, f'printf "%s" "$(git -C {owned} push)"', True),
+            (foreign, f"env GIT_DIR={owned}/.git GIT_WORK_TREE={owned} git push", True),
+            (fixture.project, f"git -C {elsewhere} status; git push", True),
+            (fixture.project, f"(cd {elsewhere}); gh pr view", True),
+            (fixture.project, f"git status; git -C {elsewhere} push", False),
+            (fixture.project, f"git -C{owned} push", False),
+            (fixture.project, f"git -C {elsewhere}/missing push", False),
+            (fixture.project, f"GIT_DIR={elsewhere}/.git GIT_WORK_TREE={elsewhere} git push", False),
+            (fixture.project, "printf '%s' 'gh pr create' 'git push'", False),
+            (fixture.project, "cat <<'EOF'\ngh pr create\ngit push\nEOF", False),
+        ):
+            for host in ("claude", "codex"):
+                with self.subTest(host=host, command=command):
+                    payload = _post_tool_use_payload(cwd, command)
+                    result = _run_registered_hook(host, "PostToolUse", cwd, payload)
+                    self.assertEqual((0, b""), (result.returncode, result.stderr))
+                    if should_cue:
+                        decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
+                        self._assert_stays_draft_only(
+                            decoded.hook_specific_output.additional_context, fixture.candidate_revision
+                        )
+                    else:
+                        self.assertEqual(b"", result.stdout)
 
     def test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line(self) -> None:
         for disposition in (

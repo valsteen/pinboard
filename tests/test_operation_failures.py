@@ -201,6 +201,7 @@ class OperationFailureTest(unittest.TestCase):
                 ArtifactRefId(1),
                 (),
             ),
+            None,
         )
         supplied = WorkBriefIdentity("wrong-attempt", "wrong-item", "wrong-branch", "wrong-base", 2, "f" * 64, ())
 

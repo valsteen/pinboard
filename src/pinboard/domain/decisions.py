@@ -1766,8 +1766,6 @@ def _rebind_attempt(
             replace(authorities[0], lease_id=None, generation=authorities[0].generation + 1),
         )
     )
-    # A paused attempt's latest receipt is its only readable pause reason, so the rebind receipt carries it forward;
-    # its current unblocker is copied forward unchanged the same way.
     paused = expected_attempt_state == work_models.AttemptState.PAUSED
     carried_pause_reason = attempt.pause_reason if paused else None
     carried_unblocker = item.unblocker if paused else None
@@ -1777,6 +1775,12 @@ def _rebind_attempt(
             "The paused attempt records no current unblocker to carry forward.",
             None,
         )
+    commits = command.base_commits
+    if commits is not None and (commits.previous_revision, commits.accepted_revision) != (
+        attempt.base_revision,
+        value.base_revision,
+    ):
+        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Rebind bases changed.", None)
     return _accepted_transition_decision(
         snapshot,
         action,
@@ -1786,7 +1790,9 @@ def _rebind_attempt(
             attempt_id,
             expected_attempt_state,
             value.branch,
+            attempt.base_revision,
             value.base_revision,
+            commits,
             value.brief_artifact_ref_id,
             definition.revision,
             definition.digest,
@@ -1915,6 +1921,7 @@ def _refresh_base(
         decision_models.RefreshBaseChange(
             item.work_item_id,
             attempt_id,
+            attempt.base_revision,
             value.new_base_revision,
             attempt.protected_candidate_revision,
             value.candidate,

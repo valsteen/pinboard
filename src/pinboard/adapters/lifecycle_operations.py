@@ -1,7 +1,7 @@
 """Compose shared lifecycle selection with checkout and artifact adapters."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -10,7 +10,7 @@ from typing import Literal, assert_never
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
-from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
+from pinboard.adapters.files.root import classify_checkout, classify_rebind_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
@@ -261,12 +261,12 @@ def _validate_bound_schema(
     return None
 
 
-def _validate_transition_brief(
+def _bind_transition_brief(
     source_checkout: Path,
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     command: decision_models.TransitionCommand,
-) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
+) -> DecisionResult[decision_models.TransitionCommand, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     match command:
         case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
             reference_id = value.brief_artifact_ref_id
@@ -274,28 +274,43 @@ def _validate_transition_brief(
         case decision_models.ResumeCommand(action=action):
             held = store.read_item_status(action.capability.subject)
             if held is None or not held.attempts:
-                return None
+                return command
             reference = held.attempts[0].brief_reference
-            return _validate_bound_schema(artifacts.read(reference))
+            return _validate_bound_schema(artifacts.read(reference)) or command
         case decision_models.AcceptReviewAndContinueCommand() | decision_models.CompleteCommand():
             attempt = store.read_attempt_context(command.action.capability.subject)
             if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-                return None
-            return _validate_bound_schema(artifacts.read(attempt.brief_reference))
+                return command
+            return _validate_bound_schema(artifacts.read(attempt.brief_reference)) or command
         case decision_models.RebindAttemptCommand(value=value):
             reference_id = value.brief_artifact_ref_id
             operation = "rebind"
         case _:
-            return None
+            return command
     reference = store.read_artifact_reference_by_id(reference_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return _input_failure(f"The {operation} operation requires one existing brief artifact reference.", ())
     brief = decode_canonical_accepted_brief(artifacts.read(reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(f"The selected brief artifact is invalid: {brief.message}", ())
-    if (failure := validate_executable_work_brief(store, brief, classify_checkout(source_checkout))) is not None:
+    if isinstance(command, decision_models.RebindAttemptCommand) and isinstance(
+        attempt := store.read_attempt_context(command.action.capability.subject),
+        query_models.NonterminalAttemptContextFacts,
+    ):
+        checkout, base_commits = classify_rebind_checkout(
+            source_checkout,
+            attempt.base_revision,
+            command.value.base_revision,
+            previous_commit_id=store.read_bound_base_commit(
+                attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
+            ),
+        )
+        command = replace(command, base_commits=base_commits)
+    else:
+        checkout = classify_checkout(source_checkout)
+    if (failure := validate_executable_work_brief(store, brief, checkout)) is not None:
         return _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
-    return None
+    return command
 
 
 def select_transition(
@@ -371,8 +386,9 @@ def select_transition(
         command = decoded
     if isinstance(command, DecisionFailure):
         return command
-    if (failure := _validate_transition_brief(source_checkout, store, artifacts, command)) is not None:
-        return failure
+    command = _bind_transition_brief(source_checkout, store, artifacts, command)
+    if isinstance(command, DecisionFailure):
+        return command
     if isinstance(
         command,
         (

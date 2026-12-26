@@ -5,8 +5,10 @@ import json
 import os
 import sqlite3
 import subprocess
+import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,12 +16,15 @@ import msgspec
 
 from pinboard.adapters.files import file_io
 from pinboard.adapters.files.file_io import resolve_durable_roots
+from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
+from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import candidate_snapshots, query_models, work_brief_models
+from pinboard.application import base_advances, candidate_snapshots, query_models, stored_state, work_brief_models
 from pinboard.application.diff_shape import DiffShapeElevated, RetouchHistoryObserved, RetouchSource
-from pinboard.domain import decision_models
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain import decision_models, work_models
+from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import common as mcp_common
+from pinboard.mcp import contracts, mutation_operations
 from pinboard.mcp.contracts import JsonValue, ReviewJobReady, ReviewJobReadyUnchanged
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
@@ -53,7 +58,12 @@ def _as_int(value: JsonValue) -> int:
 
 def _read_bound_prompt(fixture: CheckpointFixture, candidate: str, job: JsonObject) -> str:
     wire = msgspec.json.encode(job)
-    if job["state_changed"] is True:
+    if job["schema"] == "pinboard-mcp-review-job-result/v5":
+        if job["state_changed"] is True:
+            msgspec.json.decode(wire, type=contracts.ReviewJobWithBaseContext)
+        else:
+            msgspec.json.decode(wire, type=contracts.ReviewJobWithBaseContextUnchanged)
+    elif job["state_changed"] is True:
         msgspec.json.decode(wire, type=ReviewJobReady)
     else:
         msgspec.json.decode(wire, type=ReviewJobReadyUnchanged)
@@ -219,6 +229,27 @@ def _publish_brief(fixture: CheckpointFixture, brief: work_brief_models.Accepted
     return _as_int(_as_dict(published["reference"])["artifact_ref_id"])
 
 
+def _rebind_brief(fixture: CheckpointFixture, replacement: work_brief_models.AcceptedBrief) -> JsonObject:
+    return _project_transition(
+        fixture,
+        "rebind-attempt",
+        replacement.attempt_id,
+        {
+            "branch": replacement.branch,
+            "base_revision": replacement.base_revision,
+            "brief_artifact_ref_id": _publish_brief(fixture, replacement),
+        },
+    )
+
+
+def _use_opaque_rebind_history(fixture: CheckpointFixture, history_id: JsonValue) -> None:
+    with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+        connection.execute(
+            "UPDATE transition_history SET input_schema = 'decision/v1', input_json = '{}' WHERE history_id = ?",
+            (_as_int(history_id),),
+        )
+
+
 def _submit_candidate(fixture: CheckpointFixture, candidate: str) -> JsonObject:
     acquired = fixture.call_advertised_tool(
         "pinboard_attempt_authority",
@@ -304,6 +335,401 @@ def _create_orphan_commit(project: Path, branch_name: str, file_name: str) -> st
 
 
 class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
+    def assert_refreshed_attempt(self, fixture: CheckpointFixture, new_base: str, new_candidate: str) -> None:
+        store = mcp_common.compose_store(resolve_durable_roots(fixture.project, fixture.work))
+        with store.review_job_snapshot(collect_diff_shape_evidence=False) as snapshot:
+            facts = snapshot.read_review_job_context(AttemptId(fixture.brief.attempt_id), None, None, None, None)
+        assert facts is not None
+        reloaded = facts.attempt
+        assert isinstance(reloaded, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual("review", reloaded.state.value)
+        self.assertEqual(new_base, reloaded.base_revision)
+        self.assertEqual(new_candidate, reloaded.candidate_revision)
+        self.assertEqual(fixture.brief.artifact_revision + 1, reloaded.brief_reference.revision)
+        refreshed_brief = json.loads((fixture.work / reloaded.brief_reference.selector).read_text(encoding="utf-8"))
+        self.assertEqual(new_base, refreshed_brief["base_revision"])
+        self.assertEqual(fixture.brief.artifact_revision + 1, refreshed_brief["artifact_revision"])
+        self.assertEqual(fixture.brief.title, refreshed_brief["title"])
+        context = facts.candidate_snapshot
+        assert context is not None
+        encoded = (fixture.work / context.reference.selector).read_bytes()
+        evidence = candidate_snapshots.verify_candidate_snapshot_context(context, new_candidate, encoded)
+        receipt = base_advances.decode_refresh_receipt(evidence.receipt.input_payload)
+        drifted = msgspec.structs.replace(receipt, accepted_base_revision=new_candidate)
+        drifted_payload = work_models.CanonicalJson(msgspec.json.encode(drifted, order="sorted"))
+        wrong_base = replace(context, receipt=replace(evidence.receipt, input_payload=drifted_payload))
+        with self.assertRaisesRegex(ValueError, "accepted base"):
+            candidate_snapshots.verify_candidate_snapshot_context(wrong_base, new_candidate, encoded)
+
+    def test_base_rebind_before_first_submission_survives_same_base_rebind_and_reaches_each_runtime(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        old_base = fixture.brief.base_revision
+        new_base, candidate = _advance_target_and_merge(
+            fixture, base_revision=old_base, target_file="clean_target.txt", target_content="new target behavior\n"
+        )
+        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=new_base)
+        replacement_ref = _publish_brief(fixture, replacement)
+        rebind: JsonObject = {
+            "branch": replacement.branch,
+            "base_revision": new_base,
+            "brief_artifact_ref_id": replacement_ref,
+        }
+        rejected = _project_transition(
+            fixture, "rebind-attempt", replacement.attempt_id, rebind | {"base_revision": old_base}
+        )
+        self.assertEqual("rejected", rejected["status"], rejected)
+        self.assertNotIn("base_advance", rejected)
+        unavailable = contracts.TransitionItemStatusUnavailable(
+            "work-a", str(fixture.work), "ITEM_STATUS_UNAVAILABLE", "Status unavailable.", "Read status again."
+        )
+        with patch.object(mutation_operations, "_committed_item_status", return_value=unavailable):
+            rebound = _project_transition(fixture, "rebind-attempt", replacement.attempt_id, rebind)
+        self.assertEqual("committed-with-warning", rebound["status"], rebound)
+        self.assertEqual("pinboard-mcp-transition-result/v2", rebound["schema"])
+        self.assertEqual("unavailable", _as_dict(rebound["item_status"])["status"])
+        advance = {
+            "kind": "base-advance",
+            "source": "rebind-attempt",
+            "previous_base_revision": old_base,
+            "accepted_base_revision": new_base,
+        }
+        self.assertEqual(advance, rebound["base_advance"])
+        abridged = _git(fixture.project, "rev-parse", "--short=14", new_base)
+        later = msgspec.structs.replace(replacement, artifact_revision=3, base_revision=abridged)
+        unchanged = _project_transition(
+            fixture,
+            "rebind-attempt",
+            replacement.attempt_id,
+            rebind | {"base_revision": abridged, "brief_artifact_ref_id": _publish_brief(fixture, later)},
+        )
+        self.assertEqual("committed", unchanged["status"], unchanged)
+        self.assertEqual("pinboard-mcp-transition-result/v1", unchanged["schema"])
+        self.assertNotIn("base_advance", unchanged)
+        self.assertNotIn("Product-Gap and No-Op Exclusion", _as_str(unchanged["continuation"]))
+        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        receipt = next(
+            receipt for receipt in reloaded.transition_receipts if receipt.history_id == rebound["history_id"]
+        )
+        self.assertEqual("pinboard-rebind-attempt/v1", receipt.input_schema)
+        (alias_receipt,) = (
+            value for value in reloaded.transition_receipts if value.history_id == unchanged["history_id"]
+        )
+        alias_binding = base_advances.decode_rebind_receipt(alias_receipt.input_payload)
+        self.assertEqual(
+            (new_base, abridged), (alias_binding.previous_base_revision, alias_binding.accepted_base_revision)
+        )
+        self.assertEqual(work_models.BaseCommitIds(new_base, new_base), alias_binding.commit_ids)
+        self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
+        for runtime in ("codex", "claude-code", "antigravity"):
+            with self.subTest(runtime=runtime):
+                job = self.review_result(
+                    fixture, {"kind": "initial", "candidate_revision": candidate, "runtime": runtime}
+                )
+                self.assertEqual("ready", job["status"], job)
+                self.assertEqual(advance, job["base_context"])
+                prompt = _read_bound_prompt(fixture, candidate, job)
+                self.assertEqual(1, prompt.count("Product-Gap and No-Op Exclusion Audit"))
+                self.assertIn("even after a clean merge on disjoint paths", prompt)
+
+        self.assert_rebind_history_links_by_commit(fixture, receipt, alias_receipt)
+
+    def assert_rebind_history_links_by_commit(
+        self,
+        fixture: CheckpointFixture,
+        receipt: stored_state.StoredTransitionReceipt,
+        alias_receipt: stored_state.StoredTransitionReceipt,
+    ) -> None:
+        # A historical same-commit link can name the previous commit with another spelling.
+        alias_binding = base_advances.decode_rebind_receipt(alias_receipt.input_payload)
+        differently_spelled = msgspec.structs.replace(
+            alias_binding, previous_base_revision=alias_binding.accepted_base_revision
+        )
+        self.replace_rebind_evidence(fixture, alias_receipt.history_id, differently_spelled)
+        binding = base_advances.decode_rebind_receipt(receipt.input_payload)
+        commits = binding.commit_ids
+        assert commits is not None and commits.previous is not None
+        store = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        with store.review_job_snapshot(collect_diff_shape_evidence=False) as snapshot:
+            facts = snapshot.read_review_job_context(AttemptId(fixture.brief.attempt_id), None, None, None, None)
+            assert facts is not None
+            self.assertEqual(
+                base_advances.BaseAdvance("rebind-attempt", commits.previous, commits.accepted), facts.base_context
+            )
+
+        # Use a symbolic accepted spelling with no stable commit ID. A broken historical link requires an audit.
+        self.replace_rebind_evidence(
+            fixture,
+            receipt.history_id,
+            msgspec.structs.replace(binding, accepted_base_revision="prior-target", commit_ids=None),
+        )
+        with store.review_job_snapshot(collect_diff_shape_evidence=False) as snapshot:
+            facts = snapshot.read_review_job_context(AttemptId(fixture.brief.attempt_id), None, None, None, None)
+            assert facts is not None
+            self.assertEqual(
+                base_advances.HistoricalBaseReconciliation("rebind-attempt", receipt.history_id), facts.base_context
+            )
+
+    def test_partial_rebind_evidence_binds_the_new_alias_without_inventing_its_predecessor(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        old_base = fixture.brief.base_revision
+        _git(fixture.project, "branch", "old-base", old_base)
+        old_brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision="old-base")
+        previous = _rebind_brief(fixture, old_brief)
+        self.assertEqual("committed", previous["status"], previous)
+        _use_opaque_rebind_history(fixture, previous["history_id"])
+
+        first_base, _ = _advance_target_and_merge(
+            fixture, base_revision=old_base, target_file="first.txt", target_content="first\n"
+        )
+        _git(fixture.project, "branch", "next-base", first_base)
+        replacement = msgspec.structs.replace(old_brief, artifact_revision=3, base_revision="next-base")
+        rebound = _rebind_brief(fixture, replacement)
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertNotIn("base_advance", rebound)
+        self.assertIn("does not establish both base commits", _as_str(rebound["continuation"]))
+
+        second_base, _ = _advance_target_and_merge(
+            fixture, base_revision=first_base, target_file="second.txt", target_content="second\n"
+        )
+        _git(fixture.project, "branch", "-f", "next-base", second_base)
+        latest = _rebind_brief(fixture, msgspec.structs.replace(replacement, artifact_revision=4))
+        self.assertEqual("committed", latest["status"], latest)
+        self.assertEqual(
+            {
+                "kind": "base-advance",
+                "source": "rebind-attempt",
+                "previous_base_revision": first_base,
+                "accepted_base_revision": second_base,
+            },
+            latest["base_advance"],
+        )
+
+    def replace_rebind_evidence(
+        self, fixture: CheckpointFixture, history_id: HistoryId, binding: base_advances.RebindReceipt
+    ) -> None:
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE transition_history SET input_json = ? WHERE history_id = ?",
+                (msgspec.json.encode(binding, order="sorted").decode(), history_id),
+            )
+
+    def assert_shallow_rebind_rejects_mixed_id_widths(
+        self, fixture: CheckpointFixture, history_id: HistoryId, binding: base_advances.RebindReceipt
+    ) -> None:
+        commits = binding.commit_ids
+        assert commits is not None
+        wrong_width = "a" * (64 if len(commits.accepted) == 40 else 40)
+        invalid = msgspec.structs.replace(binding, commit_ids=work_models.BaseCommitIds(wrong_width, commits.accepted))
+        self.replace_rebind_evidence(fixture, history_id, invalid)
+        code, output, _ = self.run_cli(*fixture.common, "validate", "--json")
+        self.assertEqual(10, code)
+        self.assertIn("full commit IDs have different widths", output)
+        store = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        with (
+            store.review_job_snapshot(collect_diff_shape_evidence=False) as snapshot,
+            self.assertRaisesRegex(StorageError, "invalid typed evidence"),
+        ):
+            snapshot.read_review_job_context(AttemptId(fixture.brief.attempt_id), None, None, None, None)
+
+    def shallow_candidate_checkout(
+        self, fixture: CheckpointFixture, old_base: str, new_base: str, candidate: str
+    ) -> Path:
+        shallow = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        _git(shallow, "clone", "--depth=2", "--branch", fixture.brief.branch, fixture.project.as_uri(), ".")
+        self.assertEqual("true", _git(shallow, "rev-parse", "--is-shallow-repository"))
+        self.assertEqual(candidate, _git(shallow, "rev-parse", "HEAD"))
+        self.assertEqual(new_base, _git(shallow, "rev-parse", f"{new_base}^{{commit}}"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(shallow, "cat-file", "-e", f"{old_base}^{{commit}}")
+        return shallow
+
+    def assert_reopened_rebind_export(
+        self, fixture: CheckpointFixture, receipt: stored_state.StoredTransitionReceipt
+    ) -> None:
+        exported = self.run_json_cli(*fixture.common, "export")
+        (exported_receipt,) = (
+            row
+            for row in map(_as_dict, self.json_array(exported["transitions"]))
+            if row["history_id"] == receipt.history_id
+        )
+        self.assertEqual(receipt.input_schema, exported_receipt["input_schema"])
+        self.assertEqual(json.loads(bytes(receipt.input_payload)), exported_receipt["input"])
+
+    def test_shallow_rebind_uses_recorded_commits_and_preserves_opaque_history(self) -> None:
+        _, old_base = self._checkpoint_template()
+        for previous, opaque in (
+            (old_base, False),
+            (old_base.upper(), False),
+            (old_base[:14], False),
+            ("previous-base", False),
+            (old_base[:14], True),
+            ("previous-base", True),
+        ):
+            with self.subTest(previous=previous, opaque=opaque):
+                fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+                if previous == "previous-base":
+                    _git(fixture.project, "branch", previous, old_base)
+                binding_brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=previous)
+                same_commit = _rebind_brief(fixture, binding_brief)
+                self.assertEqual("committed", same_commit["status"], same_commit)
+                self.assertNotIn("base_advance", same_commit)
+                if opaque:
+                    _use_opaque_rebind_history(fixture, same_commit["history_id"])
+                fixture = replace(fixture, brief=binding_brief)
+                new_base, candidate = _advance_target_and_merge(
+                    fixture, base_revision=old_base, target_file="clean_target.txt", target_content="target behavior\n"
+                )
+                shallow = self.shallow_candidate_checkout(fixture, old_base, new_base, candidate)
+                fixture = replace(fixture, project=shallow)
+                replacement = msgspec.structs.replace(fixture.brief, artifact_revision=3, base_revision=new_base)
+                rebound = _rebind_brief(fixture, replacement)
+                self.assertEqual("committed", rebound["status"], rebound)
+                reopened = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                (receipt,) = (
+                    value for value in reopened.transition_receipts if value.history_id == rebound["history_id"]
+                )
+                self.assertEqual("pinboard-rebind-attempt/v1", receipt.input_schema)
+                binding = base_advances.decode_rebind_receipt(receipt.input_payload)
+                if not opaque:
+                    self.assertEqual("pinboard-mcp-transition-result/v2", rebound["schema"])
+                    self.assertEqual(previous, binding.previous_base_revision)
+                    self.assertEqual(work_models.BaseCommitIds(old_base, new_base), binding.commit_ids)
+                    context = {
+                        "kind": "base-advance",
+                        "source": "rebind-attempt",
+                        "previous_base_revision": old_base,
+                        "accepted_base_revision": new_base,
+                    }
+                    self.assertEqual(context, rebound["base_advance"])
+                else:
+                    self.assertNotIn("base_advance", rebound)
+                    self.assertIn("Product-Gap and No-Op Exclusion", _as_str(rebound["continuation"]))
+                    self.assertEqual(work_models.BaseCommitIds(None, new_base), binding.commit_ids)
+                    context = {
+                        "kind": "historical-base-reconciliation",
+                        "source": "rebind-attempt",
+                        "history_id": rebound["history_id"],
+                    }
+                self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+                self.assert_reopened_rebind_export(fixture, receipt)
+                self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
+                job = self.review_result(fixture, {"kind": "initial", "candidate_revision": candidate})
+                self.assertEqual("ready", job["status"], job)
+                self.assertEqual(context, job["base_context"])
+                prompt = _read_bound_prompt(fixture, candidate, job)
+                self.assertEqual(1, prompt.count("Product-Gap and No-Op Exclusion Audit"))
+                if not opaque:
+                    self.assertIn(old_base, prompt)
+                    self.assertIn(new_base, prompt)
+                else:
+                    self.assertIn("does not identify both bases", prompt)
+
+                if previous == old_base:
+                    self.assert_shallow_rebind_rejects_mixed_id_widths(fixture, receipt.history_id, binding)
+
+    def test_ordinary_review_ignores_unbound_brief_but_audits_historical_rebind_without_a_base_pair(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        base = fixture.brief.base_revision
+        abridged = _git(fixture.project, "rev-parse", "--short=14", base)
+        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=abridged)
+        rebound = _project_transition(
+            fixture,
+            "rebind-attempt",
+            replacement.attempt_id,
+            {
+                "branch": replacement.branch,
+                "base_revision": abridged,
+                "brief_artifact_ref_id": _publish_brief(fixture, replacement),
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertNotIn("base_advance", rebound)
+        _publish_brief(
+            fixture, msgspec.structs.replace(replacement, artifact_revision=3, base_revision=fixture.candidate_revision)
+        )
+        candidate = fixture.candidate_revision
+        self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
+        choice: JsonObject = {"kind": "initial", "candidate_revision": candidate}
+        ordinary = self.review_result(fixture, choice)
+        self.assertEqual("pinboard-mcp-review-job-result/v4", ordinary["schema"])
+        self.assertNotIn("base_context", ordinary)
+        self.assertNotIn("Product-Gap and No-Op Exclusion Audit", _read_bound_prompt(fixture, candidate, ordinary))
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE transition_history SET input_schema = 'decision/v1', input_json = '{}' WHERE history_id = ?",
+                (rebound["history_id"],),
+            )
+        historical = self.review_result(fixture, choice)
+        self.assertEqual(
+            {"kind": "historical-base-reconciliation", "source": "rebind-attempt", "history_id": rebound["history_id"]},
+            historical["base_context"],
+        )
+        prompt = _read_bound_prompt(fixture, candidate, historical)
+        self.assertIn("Product-Gap and No-Op Exclusion Audit", prompt)
+        self.assertIn("does not identify both bases", prompt)
+
+    def test_amendment_delta_uses_ready_review_that_covered_the_rebound_base(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        new_base, candidate = _advance_target_and_merge(
+            fixture,
+            base_revision=fixture.brief.base_revision,
+            target_file="target_change.txt",
+            target_content="new target behavior\n",
+        )
+        abridged = _git(fixture.project, "rev-parse", "--short=14", new_base)
+        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=abridged)
+        rebound = _project_transition(
+            fixture,
+            "rebind-attempt",
+            replacement.attempt_id,
+            {
+                "branch": replacement.branch,
+                "base_revision": abridged,
+                "brief_artifact_ref_id": _publish_brief(fixture, replacement),
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
+        full_review, ready = _record_commissioned_ready(
+            self, fixture, {"kind": "initial", "candidate_revision": candidate}
+        )
+        self.assertIn("Product-Gap and No-Op Exclusion Audit", _read_bound_prompt(fixture, candidate, full_review))
+        refused = _run_refresh_base(
+            fixture,
+            new_base_revision=new_base,
+            candidate=candidate,
+            prior_candidate_review_ref_id=_as_int(_as_dict(ready["candidate_review"])["artifact_ref_id"]),
+        )
+        self.assertEqual("rejected", refused["status"], refused)
+        self.assertIn("distinct from the current base commit", _as_str(refused["message"]))
+        self.assertNotIn("base_advance", refused)
+        amendment = _project_transition(
+            fixture,
+            "record-amendment",
+            replacement.attempt_id,
+            {
+                "schema": "pinboard-attempt-amendment/v1",
+                "amendment_class": "stale-documentation",
+                "change": "Correct the documented command.",
+                "reason": "The example refers to the previous command.",
+                "human_decision": "Correct this example.",
+            },
+        )
+        self.assertEqual("committed", amendment["status"], amendment)
+        (fixture.project / "commands.md").write_text("Run the updated command.\n", encoding="utf-8")
+        _git(fixture.project, "add", "commands.md")
+        _git(fixture.project, "commit", "-m", "Correct command documentation")
+        amended_head = _git(fixture.project, "rev-parse", "HEAD")
+        self.assertEqual("committed", _submit_candidate(fixture, amended_head)["status"])
+        delta = self.review_result(fixture, {"kind": "amendment-delta", "candidate_revision": amended_head})
+        self.assertEqual("ready", delta["status"], delta)
+        round_view = _as_dict(delta["review_round"])
+        self.assertEqual(("amendment-delta", candidate), (round_view["kind"], round_view["reviewed_candidate"]))
+        self.assertNotIn("base_context", delta)
+        prompt = _read_bound_prompt(fixture, amended_head, delta)
+        self.assertIn("recorded amendment classes and actual diff", prompt)
+        self.assertNotIn("Product-Gap and No-Op Exclusion Audit", prompt)
+
     def test_refresh_base_reports_published_brief_when_snapshot_link_fails(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         _, review = _record_commissioned_ready(
@@ -761,22 +1187,19 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", refreshed["status"], refreshed)
         self.assertIn("merge-delta", _as_str(refreshed["continuation"]))
+        self.assertEqual("pinboard-mcp-transition-result/v2", refreshed["schema"])
+        self.assertEqual(
+            {
+                "kind": "base-advance",
+                "source": "refresh-base",
+                "previous_base_revision": old_base,
+                "accepted_base_revision": new_base,
+            },
+            refreshed["base_advance"],
+        )
         self.assertEqual("unreviewed", _as_dict(_as_dict(refreshed["item_status"])["merge_readiness"])["kind"])
 
-        fresh_store = mcp_common.compose_store(resolve_durable_roots(fixture.project, fixture.work))
-        reloaded = fresh_store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
-        self.assertIsInstance(reloaded, query_models.NonterminalAttemptContextFacts)
-        assert isinstance(reloaded, query_models.NonterminalAttemptContextFacts)
-        self.assertEqual("review", reloaded.state.value)
-        self.assertEqual(new_base, reloaded.base_revision)
-        self.assertEqual(new_candidate, reloaded.candidate_revision)
-        self.assertEqual(fixture.brief.artifact_revision + 1, reloaded.brief_reference.revision)
-        refreshed_brief_json = json.loads(
-            (fixture.work / reloaded.brief_reference.selector).read_text(encoding="utf-8")
-        )
-        self.assertEqual(new_base, refreshed_brief_json["base_revision"])
-        self.assertEqual(fixture.brief.artifact_revision + 1, refreshed_brief_json["artifact_revision"])
-        self.assertEqual(fixture.brief.title, refreshed_brief_json["title"])
+        self.assert_refreshed_attempt(fixture, new_base, new_candidate)
 
         delta_job, delta_recorded = _record_commissioned_ready(
             self,
@@ -802,6 +1225,16 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(1, round_view["target_commit_count"])
         delta_prompt = _read_bound_prompt(fixture, new_candidate, delta_job)
         self.assertEqual(
+            {
+                "kind": "base-advance",
+                "source": "merge-delta",
+                "previous_base_revision": old_base,
+                "accepted_base_revision": new_base,
+            },
+            delta_job["base_context"],
+        )
+        self.assertIn("Product-Gap and No-Op Exclusion Audit", delta_prompt)
+        self.assertEqual(
             {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )
         self.assertNotIn("Next-Sibling Memory-Site Check", delta_prompt)
@@ -826,13 +1259,17 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             target_content="second target change\n",
             extra_branch_file="manual_followup.txt",
         )
-        refreshed_2 = _run_refresh_base(
-            fixture,
-            new_base_revision=new_base_2,
-            candidate=new_candidate_2,
-            prior_candidate_review_ref_id=second_review_ref_id,
-        )
-        self.assertEqual("committed", refreshed_2["status"], refreshed_2)
+        warning = ViewRefreshResult(1, ViewWarning("Views are stale.", "Rebuild the views."))
+        with patch.object(mcp_common, "_refresh_affected_views", return_value=warning):
+            refreshed_2 = _run_refresh_base(
+                fixture,
+                new_base_revision=new_base_2,
+                candidate=new_candidate_2,
+                prior_candidate_review_ref_id=second_review_ref_id,
+            )
+        self.assertEqual("committed-with-warning", refreshed_2["status"], refreshed_2)
+        self.assertEqual("committed", refreshed_2["effect"])
+        self.assertEqual(new_base_2, _as_dict(refreshed_2["base_advance"])["accepted_base_revision"])
         delta_job_2, _ = _record_commissioned_ready(
             self,
             fixture,

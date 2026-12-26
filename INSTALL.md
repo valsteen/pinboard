@@ -129,7 +129,7 @@ Start Claude Code in the target project and ask it to set up Pinboard there. See
 
 Claude Code copies each installed version to `~/.claude/plugins/cache/pinboard/pinboard/<version>/`, where `<version>` is the plugin version with `+` written as `-`. `claude plugin list --json` reports the exact `installPath`. To use a local checkout as the marketplace source, run `claude plugin marketplace add /path/to/pinboard`.
 
-The Claude manifest selects `mcp-claude.json` and `hooks/claude-hooks.json`. Claude expands `${CLAUDE_PLUGIN_ROOT}` in its command and invokes that root's `scripts/pinboard --mcp`, independent of the target project's current directory. In addition to startup attribution and Pinboard MCP tool approval, `hooks/claude-hooks.json` registers a non-blocking `PostToolUse` reminder on `Bash`. It reads local `.pinboard` and Git state, writes nothing, uses no network and fails open. [ARCHITECTURE.md](ARCHITECTURE.md#mcp) describes it.
+The Claude manifest selects `mcp-claude.json` and `hooks/claude-hooks.json`. Claude expands `${CLAUDE_PLUGIN_ROOT}` in its command and invokes that root's `scripts/pinboard --mcp`, independent of the target project's current directory. The non-blocking Bash hook uses `PostToolUse` for Git sync and PR readiness, and `PostToolUseFailure` for Git sync after Bash exits unsuccessfully. It reads local `.pinboard` and Git state and fails open. [ARCHITECTURE.md](ARCHITECTURE.md#mcp) describes the hooks.
 
 ### Permissions
 

@@ -237,6 +237,7 @@ def project_decision_snapshot(state: stored_state.StoredWorkState, now: datetime
                 attempt.accepted_scope_digest,
                 CandidateId(attempt.candidate_revision) if attempt.candidate_revision is not None else None,
                 attempt.brief_artifact_ref_id,
+                base_revision=attempt.base_revision,
                 pause_reason=None
                 if (latest := receipts_by_revision.get(attempt.subject_revision)) is None
                 else _decision_pause_reason(attempt, latest),

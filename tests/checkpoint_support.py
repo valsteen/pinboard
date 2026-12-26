@@ -586,7 +586,65 @@ class CheckpointPackageSupport(unittest.TestCase):
                 (candidate, SQLITE_NOW.isoformat()),
             )
 
-    def checkpoint_fixture(  # noqa: PLR0915 - one persisted candidate and review fixture
+    def _bind_fixture_brief_review(
+        self,
+        roots: DurableRoots,
+        store: SQLiteWorkStore,
+        attempt: stored_state.StoredAttempt,
+        brief: work_brief_models.WorkBrief,
+        now: datetime,
+        review_condition: Literal["ready", "malformed", "stale", "wrong-owner", "original"],
+    ) -> None:
+        checkpoint = brief.checkpoint
+        assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        review_bytes = ready_review(brief)
+        review = msgspec.json.decode(review_bytes, type=work_brief_models.WorkBriefReview)
+        if review_condition == "malformed":
+            review_bytes = b"not-json\n"
+        elif review_condition == "stale":
+            review_bytes = canonical_work_brief_review_bytes(replace_struct(review, checkpoint_sha256="f" * 64))
+        elif review_condition == "wrong-owner":
+            review_bytes = canonical_work_brief_review_bytes(
+                replace_struct(review, reviewer_task_id=brief.owner_task_id)
+            )
+        elif review_condition == "original":
+            original_review = msgspec.to_builtins(review)
+            assert isinstance(original_review, dict)
+            original_review["schema"] = "pinboard-work-brief-review/v2"
+            del original_review["accepted_brief_sha256"]
+            review_bytes = msgspec.json.encode(original_review, order="sorted") + b"\n"
+        published_review = write_revision(
+            roots,
+            NewArtifact(
+                work_models.ArtifactKind.EVIDENCE,
+                f"work-a-1-brief-review-{work_briefs.ready_review_key_sha256(brief)}",
+                1,
+                ".json",
+                review_bytes,
+            ),
+        )
+        accepted_review = store.accept_artifact_reference(
+            roots.work_root,
+            published_review,
+            now,
+            ownership=artifact_identity.AttemptMembership(
+                AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ),
+        )
+        if isinstance(accepted_review, DecisionFailure):
+            self.fail(str(accepted_review))
+        seed_brief_review_binding(
+            roots.database_path,
+            work_models.BriefReviewBinding(
+                attempt.brief_artifact_ref_id,
+                AttemptId(brief.attempt_id),
+                accepted_review.reference.artifact_ref_id,
+                attempt.brief_artifact_ref_id,
+                work_models.BriefReviewBindingKind.DIRECT,
+            ),
+        )
+
+    def checkpoint_fixture(
         self,
         *,
         local: bool = False,
@@ -597,6 +655,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         checkpoint_id: str | None = None,
         review_condition: Literal["ready", "missing", "malformed", "stale", "wrong-owner", "original"] = "ready",
         additional_scope: tuple[str, ...] = (),
+        submitted: bool = True,
     ) -> CheckpointFixture:
         state = complete_sqlite_state()
         now = datetime.now(UTC)
@@ -605,7 +664,12 @@ class CheckpointPackageSupport(unittest.TestCase):
             lifecycle=replace(
                 state.lifecycle,
                 work_items=tuple(
-                    replace(value, state=stored_state.StoredWorkItemState.REVIEW)
+                    replace(
+                        value,
+                        state=stored_state.StoredWorkItemState.REVIEW
+                        if submitted
+                        else stored_state.StoredWorkItemState.ACTIVE,
+                    )
                     if value.item_id == WorkItemId("work-a")
                     else value
                     for value in state.lifecycle.work_items
@@ -613,9 +677,9 @@ class CheckpointPackageSupport(unittest.TestCase):
                 attempts=tuple(
                     replace(
                         value,
-                        state=work_models.AttemptState.REVIEW,
-                        candidate_revision="candidate-a",
-                        candidate_recorded_at=now,
+                        state=work_models.AttemptState.REVIEW if submitted else work_models.AttemptState.ACTIVE,
+                        candidate_revision="candidate-a" if submitted else None,
+                        candidate_recorded_at=now if submitted else None,
                     )
                     if value.attempt_id == AttemptId("work-a-1")
                     else value
@@ -671,7 +735,11 @@ class CheckpointPackageSupport(unittest.TestCase):
             lifecycle=replace(
                 state.lifecycle,
                 attempts=tuple(
-                    replace(value, candidate_revision=candidate_revision, base_revision=brief_base_revision)
+                    replace(
+                        value,
+                        candidate_revision=candidate_revision if submitted else None,
+                        base_revision=brief_base_revision,
+                    )
                     if value.attempt_id == AttemptId("work-a-1")
                     else value
                     for value in state.lifecycle.attempts
@@ -705,66 +773,20 @@ class CheckpointPackageSupport(unittest.TestCase):
         store = SQLiteWorkStore(roots.database_path)
         initialize_store(store, replace(state, artifact_references=(brief_reference,)))
         attempt = next(value for value in state.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
-        self.accept_candidate_snapshot(
-            roots,
-            store,
-            attempt,
-            candidate_form,
-            candidate_revision,
-            candidate_diff,
-            preimage_revision if candidate_form == "working-tree" else brief_base_revision,
-            brief_base_revision,
-            now,
-        )
-        if not local and review_condition != "missing":
-            checkpoint = brief.checkpoint
-            assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-            review_bytes = ready_review(brief)
-            review = msgspec.json.decode(review_bytes, type=work_brief_models.WorkBriefReview)
-            if review_condition == "malformed":
-                review_bytes = b"not-json\n"
-            elif review_condition == "stale":
-                review_bytes = canonical_work_brief_review_bytes(replace_struct(review, checkpoint_sha256="f" * 64))
-            elif review_condition == "wrong-owner":
-                review_bytes = canonical_work_brief_review_bytes(
-                    replace_struct(review, reviewer_task_id=brief.owner_task_id)
-                )
-            elif review_condition == "original":
-                original_review = msgspec.to_builtins(review)
-                assert isinstance(original_review, dict)
-                original_review["schema"] = "pinboard-work-brief-review/v2"
-                del original_review["accepted_brief_sha256"]
-                review_bytes = msgspec.json.encode(original_review, order="sorted") + b"\n"
-            published_review = write_revision(
+        if submitted:
+            self.accept_candidate_snapshot(
                 roots,
-                NewArtifact(
-                    work_models.ArtifactKind.EVIDENCE,
-                    f"work-a-1-brief-review-{work_briefs.ready_review_key_sha256(brief)}",
-                    1,
-                    ".json",
-                    review_bytes,
-                ),
-            )
-            accepted_review = store.accept_artifact_reference(
-                roots.work_root,
-                published_review,
+                store,
+                attempt,
+                candidate_form,
+                candidate_revision,
+                candidate_diff,
+                preimage_revision if candidate_form == "working-tree" else brief_base_revision,
+                brief_base_revision,
                 now,
-                ownership=artifact_identity.AttemptMembership(
-                    AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE
-                ),
             )
-            if isinstance(accepted_review, DecisionFailure):
-                self.fail(str(accepted_review))
-            seed_brief_review_binding(
-                roots.database_path,
-                work_models.BriefReviewBinding(
-                    attempt.brief_artifact_ref_id,
-                    AttemptId(brief.attempt_id),
-                    accepted_review.reference.artifact_ref_id,
-                    attempt.brief_artifact_ref_id,
-                    work_models.BriefReviewBindingKind.DIRECT,
-                ),
-            )
+        if not local and review_condition != "missing":
+            self._bind_fixture_brief_review(roots, store, attempt, brief, now, review_condition)
         attempt_root = roots.work_root / "attempts" / "work-a-1"
         attempt_root.mkdir(parents=True)
         (attempt_root / "result.md").write_text("candidate result\n", encoding="utf-8")

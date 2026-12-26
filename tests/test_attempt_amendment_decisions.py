@@ -49,6 +49,7 @@ def snapshot(
                 scope_digest,
                 CANDIDATE if attempt_state == work_models.AttemptState.REVIEW else None,
                 BRIEF,
+                base_revision="base-a",
                 pause_reason=None,
                 pending_decision_batch=None,
                 current_amendment_ids=(),

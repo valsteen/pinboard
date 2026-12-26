@@ -2,7 +2,7 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.application import action_models, decision_batches, stored_state, unblockers
+from pinboard.application import action_models, base_advances, decision_batches, stored_state, unblockers
 from pinboard.application.artifacts import (
     ArtifactRef,
     CheckpointArtifacts,
@@ -231,6 +231,25 @@ def _transition_receipt[SubjectT: SubjectId](
     )
 
 
+def _pause_receipt_input(change: decision_models.AttemptStateChange) -> tuple[str, work_models.CanonicalJson]:
+    match change.pause_input:
+        case work_models.DecisionBatchInput() as batch:
+            return "pinboard-pause-decisions/v1", work_models.CanonicalJson(
+                msgspec.json.encode(decision_batches.pause_payload(batch), order="sorted")
+            )
+        case work_models.PlainPauseInput(reason=reason, unblocker=unblocker):
+            return unblockers.PLAIN_PAUSE_RECEIPT_SCHEMA, work_models.CanonicalJson(
+                msgspec.json.encode(
+                    unblockers.PlainPauseReceiptInput(
+                        unblockers.PLAIN_PAUSE_RECEIPT_SCHEMA, reason, unblockers.unblocker_payload(unblocker)
+                    ),
+                    order="sorted",
+                )
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def project_transition_mutation(
     allocation: MutationAllocation,
     decision: decision_models.TransitionDecision,
@@ -242,24 +261,7 @@ def project_transition_mutation(
     input_schema = "decision/v1"
     input_payload = work_models.CanonicalJson(b"{}")
     if isinstance(decision.change, decision_models.AttemptStateChange):
-        match decision.change.pause_input:
-            case work_models.DecisionBatchInput() as batch:
-                input_schema = "pinboard-pause-decisions/v1"
-                input_payload = work_models.CanonicalJson(
-                    msgspec.json.encode(decision_batches.pause_payload(batch), order="sorted")
-                )
-            case work_models.PlainPauseInput(reason=reason, unblocker=unblocker):
-                input_schema = unblockers.PLAIN_PAUSE_RECEIPT_SCHEMA
-                input_payload = work_models.CanonicalJson(
-                    msgspec.json.encode(
-                        unblockers.PlainPauseReceiptInput(
-                            unblockers.PLAIN_PAUSE_RECEIPT_SCHEMA, reason, unblockers.unblocker_payload(unblocker)
-                        ),
-                        order="sorted",
-                    )
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
+        input_schema, input_payload = _pause_receipt_input(decision.change)
     elif isinstance(decision.change, decision_models.BlockAttemptChange | decision_models.BlockWorkItemChange):
         input_schema = unblockers.HOLD_RECEIPT_SCHEMA
         input_payload = work_models.CanonicalJson(
@@ -270,6 +272,8 @@ def project_transition_mutation(
                 order="sorted",
             )
         )
+    elif isinstance(decision.change, decision_models.RebindAttemptChange):
+        input_schema, input_payload = base_advances.encode_rebind_receipt(decision.change)
     elif isinstance(decision.change, decision_models.ResumeAttemptChange):
         resolved = decision.change.resolved_decisions
         resolution = None if resolved is None else decision_batches.resolution_payload(resolved)
@@ -414,11 +418,14 @@ def project_refresh_base_mutation(
     refreshed_brief: ArtifactRef,
     candidate_snapshot: EvidenceArtifactRef,
     candidate_snapshot_schema: str,
+    previous_base_commit: work_models.GitCommitId,
     actor_task_id: TaskId | None,
     actor_host_id: HostId | None,
 ) -> RefreshBaseMutation:
     """Project one coordinator base refresh with atomic acceptance of its refreshed brief and candidate snapshot."""
 
+    change = decision.change
+    assert isinstance(change, decision_models.RefreshBaseChange)
     refreshed_brief_id, snapshot_id = _artifact_ids(allocation, (refreshed_brief, candidate_snapshot))
     return RefreshBaseMutation(
         decision,
@@ -430,13 +437,17 @@ def project_refresh_base_mutation(
             snapshot_id,
             actor_task_id,
             actor_host_id,
-            candidate_snapshot_schema,
+            base_advances.REFRESH_RECEIPT_SCHEMA,
             work_models.CanonicalJson(
                 msgspec.json.encode(
-                    {
-                        "candidate": str(candidate),
-                        "snapshot_artifact_ref_id": int(snapshot_id),
-                    },
+                    base_advances.RefreshBaseReceipt(
+                        base_advances.REFRESH_RECEIPT_SCHEMA,
+                        str(candidate),
+                        snapshot_id,
+                        candidate_snapshot_schema,
+                        previous_base_commit,
+                        change.new_base_revision,
+                    ),
                     order="sorted",
                 )
             ),

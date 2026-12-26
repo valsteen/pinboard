@@ -922,6 +922,7 @@ def decide_and_commit_refresh_base(
     candidate_snapshot: EvidenceArtifactRef,
     candidate_snapshot_schema: str,
     *,
+    previous_base_commit: work_models.GitCommitId,
     transition_brief_identity: CurrentAttemptWorkBriefIdentity,
     actor_task_id: TaskId | None,
     actor_host_id: HostId | None,
@@ -943,6 +944,7 @@ def decide_and_commit_refresh_base(
             refreshed_brief=refreshed_brief,
             candidate_snapshot=candidate_snapshot,
             candidate_snapshot_schema=candidate_snapshot_schema,
+            previous_base_commit=previous_base_commit,
             actor_task_id=actor_task_id,
             actor_host_id=actor_host_id,
         )

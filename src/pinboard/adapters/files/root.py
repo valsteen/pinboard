@@ -21,6 +21,10 @@ from pinboard.application.candidate_identity import candidate_diffs_match, worki
 from pinboard.domain import work_models
 
 _READ_CHUNK_BYTES = 64 * 1024
+_DATE_SINCE = "--since=2000-01-01T00:00:00Z"
+_DATE_UNTIL = "--until=2000-01-01T00:00:00Z"
+_MAX_AGE_LINE = "\n--max-age=946684800\n"
+_MIN_AGE_LINE = "\n--min-age=946684800\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +37,7 @@ class WorkingTreeCandidate:
 @dataclass(frozen=True, slots=True)
 class CurrentHeadCandidate:
     identity: str
+    preimage_revision: str
     diff: bytes
 
 
@@ -213,21 +218,27 @@ def _verify_checkout_directory_links(cwd: Path, code: RootErrorCode) -> None:
             assert_never(unreachable)
 
 
-def _run_git_path_query(cwd: Path, selectors: tuple[str, ...], unavailable_message: str) -> str:
+def _run_git_path_query(
+    cwd: Path,
+    git_options: tuple[str, ...],
+    selectors: tuple[str, ...],
+    unavailable_message: str,
+    environment: dict[str, str] | None,
+) -> str:
     _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE)
     result = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", *selectors],
+        ["git", *git_options, "rev-parse", "--path-format=absolute", *selectors],
         cwd=cwd,
-        text=True,
+        env=environment,
         capture_output=True,
         check=False,
     )
     if result.returncode != 0:
         raise RootError(
             RootErrorCode.PROJECT_GIT_ROOT_UNAVAILABLE,
-            result.stderr.strip() or unavailable_message,
+            os.fsdecode(result.stderr).strip() or unavailable_message,
         )
-    return result.stdout
+    return os.fsdecode(result.stdout)
 
 
 def _validated_git_common_directory(common_directory: Path) -> Path:
@@ -240,44 +251,108 @@ def _validated_git_common_directory(common_directory: Path) -> Path:
 
 
 def _resolve_git_common_directory(cwd: Path) -> Path:
-    output = _run_git_path_query(cwd, ("--git-common-dir",), f"'{cwd}' is not inside a Git repository.")
-    return _validated_git_common_directory(Path(output.strip()).resolve())
+    output = _run_git_path_query(cwd, (), ("--git-common-dir",), f"'{cwd}' is not inside a Git repository.", None)
+    return _validated_git_common_directory(Path(output.removesuffix("\n")).resolve())
 
 
 def resolve_source_checkout_root(cwd: Path) -> Path:
-    output = _run_git_path_query(cwd, ("--show-toplevel",), f"'{cwd}' is not inside a Git checkout.")
-    return Path(output.strip()).resolve()
+    output = _run_git_path_query(cwd, (), ("--show-toplevel",), f"'{cwd}' is not inside a Git checkout.", None)
+    return Path(output.removesuffix("\n")).resolve()
 
 
-def _resolve_checkout_git_paths(cwd: Path) -> tuple[Path, Path, Path]:
+def _query_git_paths_and_bases(
+    cwd: Path,
+    git_options: tuple[str, ...],
+    path_selectors: tuple[str, ...],
+    base_revisions: tuple[str, str] | None,
+    environment: dict[str, str] | None,
+) -> tuple[str, work_models.ObservedBaseCommits | None]:
+    # A leading option is not a literal revision selector. Keep ordinary checkout discovery independent of it.
+    if base_revisions is not None and any(revision.startswith("-") for revision in base_revisions):
+        base_revisions = None
+    if base_revisions is not None:
+        previous, accepted = base_revisions
+        selectors = (
+            *path_selectors,
+            _DATE_SINCE,
+            "--revs-only",
+            f"{accepted}^{{commit}}",
+            _DATE_UNTIL,
+            *((f"{previous}^{{commit}}",) if previous else ()),
+        )
+    else:
+        selectors = path_selectors
+    output = _run_git_path_query(cwd, git_options, selectors, f"'{cwd}' is not inside a Git checkout.", environment)
+    if base_revisions is None:
+        return output, None
+    # rev-parse can stop emitting revisions and flags after an unresolved spelling while still exiting zero.
+    # Resolve the accepted base first so a missing previous object does not hide the resulting commit ID.
+    paths, _, commits = ("\n" + output if not path_selectors else output).rpartition(_MAX_AGE_LINE)
+    accepted_id, boundary, previous_line = commits.partition(_MIN_AGE_LINE)
+    if not boundary or (previous_line and not previous_line.endswith("\n")):
+        return paths + "\n", None
+    try:
+        observation = msgspec.convert(
+            {
+                "previous_revision": base_revisions[0],
+                "accepted_revision": base_revisions[1],
+                "accepted_commit_id": accepted_id,
+                "previous_commit_id": previous_line[:-1] or None,
+            },
+            type=work_models.ObservedBaseCommits,
+        )
+    except msgspec.ValidationError:
+        return paths + "\n", None
+    return paths + "\n", observation
+
+
+def verify_advanced_base(cwd: Path, previous: str, accepted: str) -> str | None:
+    """Return the first Git condition that prevents refreshing to the requested base."""
+    _, commits = _query_git_paths_and_bases(cwd, (), (), (previous, accepted), None)
+    if commits is None or commits.previous_commit_id != previous or commits.accepted_commit_id != accepted:
+        return (
+            f"Cannot verify the current base '{previous}' and new_base_revision '{accepted}' as full local commit IDs."
+        )
+    if commits.previous_commit_id == commits.accepted_commit_id:
+        return "Base refresh requires a new_base_revision distinct from the current base commit."
+    if not is_ancestor(cwd, previous, accepted):
+        return f"new_base_revision '{accepted}' does not descend from current base '{previous}'."
+    return None
+
+
+def _resolve_checkout_git_paths(
+    cwd: Path,
+    git_options: tuple[str, ...],
+    base_revisions: tuple[str, str] | None,
+    environment: dict[str, str] | None,
+) -> tuple[Path, Path, Path, work_models.ObservedBaseCommits | None]:
     # rev-parse writes literal newlines inside paths, including with --sq. The two
     # copies have equal lengths and differ only at the two inserted date flags.
     # A matching line inside a path appears unchanged in both copies.
-    since = "--since=2000-01-01T00:00:00Z"
-    until = "--until=2000-01-01T00:00:00Z"
-    output = _run_git_path_query(
+    output, commits = _query_git_paths_and_bases(
         cwd,
+        git_options,
         (
             "--show-toplevel",
-            since,
+            _DATE_SINCE,
             "--git-common-dir",
-            since,
+            _DATE_SINCE,
             "--git-dir",
             "--show-toplevel",
-            until,
+            _DATE_UNTIL,
             "--git-common-dir",
-            until,
+            _DATE_UNTIL,
             "--git-dir",
         ),
-        f"'{cwd}' is not inside a Git checkout.",
+        base_revisions,
+        environment,
     )
-    separator = "\n--max-age=946684800\n"
     half = len(output) // 2
     first, second = output[:half], output[half:]
     boundaries = [
         match.start()
-        for match in re.finditer(f"(?={re.escape(separator)})", first)
-        if second.startswith("\n--min-age=946684800\n", match.start())
+        for match in re.finditer(f"(?={re.escape(_MAX_AGE_LINE)})", first)
+        if second.startswith(_MIN_AGE_LINE, match.start())
     ]
     if len(boundaries) != 2:
         raise RootError(
@@ -285,26 +360,80 @@ def _resolve_checkout_git_paths(cwd: Path) -> tuple[Path, Path, Path]:
             f"Cannot resolve the Git directory for '{cwd}'.",
         )
     common_start, git_start = boundaries
-    source_root = Path(first[:common_start].strip()).resolve()
-    common_directory = Path(first[common_start + len(separator) : git_start].strip()).resolve()
-    git_directory = Path(first[git_start + len(separator) :].strip()).resolve()
-    return source_root, _validated_git_common_directory(common_directory), git_directory
+    source_root = Path(first[:common_start]).resolve()
+    common_directory = Path(first[common_start + len(_MAX_AGE_LINE) : git_start]).resolve()
+    git_directory = Path(first[git_start + len(_MAX_AGE_LINE) :].removesuffix("\n")).resolve()
+    return source_root, _validated_git_common_directory(common_directory), git_directory, commits
 
 
 def resolve_checkout_roots(cwd: Path) -> tuple[Path, Path]:
     """Resolve the source checkout and the repository containing its shared Git state."""
 
-    source_root, common_directory, _git_directory = _resolve_checkout_git_paths(cwd)
+    source_root, common_directory, _git_directory, _commits = _resolve_checkout_git_paths(cwd, (), None, None)
+    return source_root, common_directory.parent
+
+
+def _checkout_marker_matches(source_root: Path, git_directory: Path) -> bool:
+    marker = source_root / ".git"
+    if marker.is_dir():
+        return marker.resolve() == git_directory
+    if not marker.is_file():
+        return False
+    try:
+        # Decode the gitfile without translating CR or CRLF inside its pathname.
+        contents = os.fsdecode(marker.read_bytes().rstrip(b"\r\n"))
+    except OSError:
+        return False
+    return (
+        contents.startswith("gitdir: ") and (source_root / contents.removeprefix("gitdir: ")).resolve() == git_directory
+    )
+
+
+def resolve_command_checkout_roots(
+    cwd: Path, git_options: tuple[str, ...], checkout_environment: dict[str, str]
+) -> tuple[Path, Path]:
+    """Resolve the visible command's checkout and verify its Git directory belongs to it."""
+    environment = os.environ | checkout_environment if checkout_environment else None
+    source_root, common_directory, git_directory, _commits = _resolve_checkout_git_paths(
+        cwd, git_options, None, environment
+    )
+    if not _checkout_marker_matches(source_root, git_directory):
+        raise RootError(
+            RootErrorCode.PROJECT_GIT_LAYOUT_UNSUPPORTED,
+            f"Selected worktree '{source_root}' does not belong to Git directory '{git_directory}'.",
+        )
     return source_root, common_directory.parent
 
 
 def classify_checkout(cwd: Path) -> work_models.CheckoutSelection:
     """Classify one supported Git checkout without relying on its current branch name."""
 
-    source_root, common_directory, git_directory = _resolve_checkout_git_paths(cwd)
+    return _classify_checkout(cwd, None)[0]
+
+
+def classify_rebind_checkout(
+    cwd: Path, previous: str, accepted: str, *, previous_commit_id: work_models.GitCommitId | None
+) -> tuple[work_models.CheckoutSelection, work_models.ObservedBaseCommits | None]:
+    """Resolve the replacement against the fixed prior identity, even when its object is absent."""
+    checkout, observed = _classify_checkout(cwd, ("", accepted))
+    if observed is None:
+        return checkout, None
+    accepted_id = observed.accepted_commit_id
+    return checkout, work_models.ObservedBaseCommits(
+        previous,
+        accepted,
+        accepted_id,
+        previous_commit_id if previous_commit_id is not None and len(previous_commit_id) == len(accepted_id) else None,
+    )
+
+
+def _classify_checkout(
+    cwd: Path, base_revisions: tuple[str, str] | None
+) -> tuple[work_models.CheckoutSelection, work_models.ObservedBaseCommits | None]:
+    source_root, common_directory, git_directory, commits = _resolve_checkout_git_paths(cwd, (), base_revisions, None)
     primary_root = common_directory.parent.resolve()
     if source_root == primary_root and git_directory == common_directory:
-        return work_models.CheckoutSelection.MAIN
+        return work_models.CheckoutSelection.MAIN, commits
     registered = _git_bytes(
         cwd,
         "worktree",
@@ -319,7 +448,7 @@ def classify_checkout(cwd: Path) -> work_models.CheckoutSelection:
         if field.startswith(b"worktree ")
     }
     if source_root != primary_root and git_directory != common_directory and source_root in worktree_roots:
-        return work_models.CheckoutSelection.ISOLATED
+        return work_models.CheckoutSelection.ISOLATED, commits
     raise RootError(
         RootErrorCode.PROJECT_GIT_LAYOUT_UNSUPPORTED,
         f"Checkout '{source_root}' is neither the primary checkout nor a registered linked worktree.",
@@ -801,6 +930,8 @@ def _resolve_merge_delta_revisions(
             return MergeDeltaUnavailable("unresolvable-revision", f"Cannot resolve local commit for {label} '{rev}'.")
         resolved.append(commit)
     resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = resolved
+    if (resolved_old_base, resolved_new_base) != (old_base, new_base):
+        return MergeDeltaUnavailable("unresolvable-revision", "Merge-delta requires the exact full base commit IDs.")
     if resolved_old_base == resolved_new_base:
         return MergeDeltaUnavailable(
             "base-unchanged", f"New base '{resolved_new_base}' is identical to prior base '{resolved_old_base}'."
@@ -941,7 +1072,7 @@ def observe_checkout_candidate_match(
     *,
     expected_branch: str,
     candidate: str,
-    preimage_revision: str,
+    preimage_revision: str | None,
     diff: bytes,
     excluded_untracked_paths: tuple[str, ...],
 ) -> tuple[str | None, str | None, bool]:
@@ -949,7 +1080,7 @@ def observe_checkout_candidate_match(
 
     try:
         branch, head = observe_candidate_checkout_identity(cwd)
-        if branch != expected_branch:
+        if branch != expected_branch or preimage_revision is None:
             return branch, head, False
         if candidate.startswith("working-tree-state-sha256:"):
             if head != preimage_revision:
@@ -976,18 +1107,19 @@ def read_current_head_candidate(
 ) -> CommittedCandidateObservation:
     """Read a clean exact-HEAD candidate from a comparison revision without changing Git."""
 
-    current_head = _git_text(cwd, "rev-parse", "--verify", "HEAD")
+    current_head, _, comparison = _git_text(
+        cwd, "rev-parse", "--revs-only", "--end-of-options", "HEAD^{commit}", f"{comparison_revision}^{{commit}}"
+    ).partition("\n")
     if current_head != candidate_revision:
         return DifferentHeadCandidate(candidate_revision, current_head)
     if _has_unexcluded_changes(_working_tree_status(cwd), excluded_untracked_paths):
         return DirtyHeadCandidate(candidate_revision)
-    diff = _read_candidate_diff(
-        cwd,
-        comparison_revision,
-        candidate_revision,
-        unavailable_message=f"Cannot compare candidate '{candidate_revision}' with comparison revision '{comparison_revision}'.",
-    )
-    return CurrentHeadCandidate(candidate_revision, diff)
+    unavailable = f"Cannot compare candidate '{candidate_revision}' with comparison revision '{comparison_revision}'."
+    # Git may omit an unresolved revision while still returning HEAD successfully.
+    if len(comparison) != len(current_head) or re.fullmatch(r"[0-9a-f]+", comparison) is None:
+        raise RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, unavailable)
+    diff = _read_candidate_diff(cwd, comparison, current_head, unavailable_message=unavailable)
+    return CurrentHeadCandidate(current_head, comparison, diff)
 
 
 def _working_tree_status(cwd: Path) -> bytes:

@@ -258,12 +258,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
     query_models.NonterminalAttemptContinuation,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.ITEM_STATUS_INCONSISTENT],
 ]:
-    """Select a live continuation using the attempt's verified accepted brief.
-
-    The attempt's state partitions the selection: each state selects only among its own operations and legal
-    actions. A lifecycle state does not prove that a human decision is missing. Recorded pause conditions and
-    accepted scope still determine whether the task must ask.
-    """
+    """Select a live continuation from the verified brief, lifecycle state and recorded pause conditions."""
     item = context.work_item
     requires_brief_review = (
         isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV4))
@@ -278,6 +273,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         context.accepted_scope_digest,
         None if context.candidate_revision is None else CandidateId(context.candidate_revision),
         context.brief_artifact_ref_id,
+        base_revision=context.base_revision,
         checkpoint_requires_rebind=context.checkpoint_requires_rebind,
         pause_reason=context.pause_reason,
         pending_decision_batch=None
@@ -444,8 +440,8 @@ def _select_repository_disposition(
 
 def _lineage_correction_condition(brief: work_brief_models.AcceptedBrief) -> str:
     returned = (
-        "The protected candidate no longer matches the checkout. Apply return-for-correction to the same attempt "
-        "with this lineage mismatch as the reason, preserve its history_id, "
+        "The checkout could not be verified against the protected candidate. Return the same attempt for "
+        "correction with the lineage evidence as the reason, preserve its history_id, "
     )
     match brief:
         case work_brief_models.CompatibilityWorkBriefV4():

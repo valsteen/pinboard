@@ -24,13 +24,11 @@ from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
     DifferentHeadCandidate,
     DirtyHeadCandidate,
-    WorkingTreeCandidate,
-    is_ancestor,
     observe_checkout_identity,
     read_current_head_candidate,
     read_untracked_paths,
     read_working_tree_candidate,
-    resolve_local_ref_revision,
+    verify_advanced_base,
 )
 from pinboard.adapters.lifecycle_operations import SelectedArtifactTransition
 from pinboard.adapters.sqlite.errors import StorageError
@@ -269,53 +267,10 @@ def _verify_review_exclusions(
             assert_never(unreachable)
 
 
-def _review_snapshot(
-    context: query_models.NonterminalAttemptContextFacts,
-    value: work_models.SubmitReviewInput | work_models.DeclaredSubmitReviewInput,
-    branch: str,
-    recorded_at: datetime,
-    observed: WorkingTreeCandidate | CurrentHeadCandidate,
-) -> candidate_snapshots.CandidateSnapshot:
-    """Convert qualified Git facts and the selected input to their exact snapshot form."""
-
-    fields = (
-        str(context.attempt_id),
-        str(context.work_item_id),
-        str(value.candidate),
-        branch,
-        observed.preimage_revision if isinstance(observed, WorkingTreeCandidate) else context.base_revision,
-        context.base_revision,
-        recorded_at.isoformat(),
-        observed.diff,
-    )
-    match observed:
-        case WorkingTreeCandidate():
-            match value:
-                case work_models.DeclaredSubmitReviewInput():
-                    return candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot(
-                        "pinboard-candidate-snapshot/v3", *fields, value.excluded_untracked_paths
-                    )
-                case work_models.SubmitReviewInput():
-                    return candidate_snapshots.WorkingTreeCandidateSnapshot("pinboard-candidate-snapshot/v2", *fields)
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case CurrentHeadCandidate():
-            match value:
-                case work_models.DeclaredSubmitReviewInput():
-                    return candidate_snapshots.DeclaredCommitCandidateSnapshot(
-                        "pinboard-candidate-snapshot/v3", *fields, value.excluded_untracked_paths
-                    )
-                case work_models.SubmitReviewInput():
-                    return candidate_snapshots.CommitCandidateSnapshot("pinboard-candidate-snapshot/v1", *fields)
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def _observe_working_tree_review_candidate(
     source_checkout: Path,
     context: query_models.NonterminalAttemptContextFacts,
+    bound_base_commit: work_models.GitCommitId | None,
     value: work_models.SubmitReviewInput | work_models.DeclaredSubmitReviewInput,
     branch: str,
     recorded_at: datetime,
@@ -345,10 +300,12 @@ def _observe_working_tree_review_candidate(
                 alternatives=(),
             ),
         )
-    submission = working_tree_submission(context.base_revision, observed.preimage_revision, observed.diff)
+    submission = working_tree_submission(
+        context.base_revision, bound_base_commit, observed.preimage_revision, observed.diff
+    )
     match submission:
         case WorkingTreeSubmittable():
-            return _review_snapshot(context, value, branch, recorded_at, observed)
+            return candidate_evidence.snapshot_observed_candidate(context, value, branch, recorded_at, observed)
         case WorkingTreeCommitRequired():
             return DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
@@ -358,7 +315,9 @@ def _observe_working_tree_review_candidate(
                         FailureFact("candidate_revision", candidate),
                         FailureFact("current_head_revision", submission.head_revision),
                     ),
-                    mismatches=(FailureMismatch("preimage_revision", context.base_revision, submission.head_revision),),
+                    mismatches=(
+                        FailureMismatch("preimage_revision", submission.bound_base_commit, submission.head_revision),
+                    ),
                     retry=RetryDisposition.CORRECT_INPUT,
                     effect=EffectDisposition.UNCHANGED,
                     changed_surfaces=(),
@@ -388,17 +347,24 @@ def _observe_review_candidate(
     excluded = _verify_review_exclusions(source_checkout, command.value)
     if isinstance(excluded, DecisionFailure):
         return excluded
+    bound_base_commit = store.read_bound_base_commit(
+        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+    )
     if candidate.startswith("working-tree-state-sha256:"):
-        return _observe_working_tree_review_candidate(source_checkout, context, command.value, branch, recorded_at)
+        return _observe_working_tree_review_candidate(
+            source_checkout, context, bound_base_commit, command.value, branch, recorded_at
+        )
     try:
         observed_commit = read_current_head_candidate(
-            source_checkout, candidate, context.base_revision, excluded_untracked_paths=excluded
+            source_checkout, candidate, bound_base_commit or context.base_revision, excluded_untracked_paths=excluded
         )
     except RootError as error:
         return _unchanged(f"Cannot read the commit candidate: {error}", candidate=candidate)
     match observed_commit:
         case CurrentHeadCandidate():
-            return _review_snapshot(context, command.value, branch, recorded_at, observed_commit)
+            return candidate_evidence.snapshot_observed_candidate(
+                context, command.value, branch, recorded_at, observed_commit
+            )
         case DifferentHeadCandidate():
             return _unchanged(
                 "Review submission requires a commit candidate to match the exact current HEAD.", candidate=None
@@ -1420,26 +1386,17 @@ def _complete(
 def _validate_refresh_base_checkout(
     source_checkout: Path,
     context: query_models.NonterminalAttemptContextFacts,
+    previous_base_commit: work_models.GitCommitId,
     new_base_revision: str,
     candidate: str,
 ) -> DecisionResult[tuple[str, CurrentHeadCandidate], Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if new_base_revision == context.base_revision:
         return _unchanged(
-            "Base refresh requires a new_base_revision distinct from the current base_revision.",
-            candidate=candidate,
+            "Base refresh requires a new_base_revision distinct from the current base_revision.", candidate=candidate
         )
     try:
-        if resolve_local_ref_revision(source_checkout, new_base_revision) != new_base_revision:
-            return _unchanged(
-                f"Cannot resolve local commit for new_base_revision '{new_base_revision}'.",
-                candidate=candidate,
-            )
-        if not is_ancestor(source_checkout, context.base_revision, new_base_revision):
-            return _unchanged(
-                f"new_base_revision '{new_base_revision}' does not descend from current base "
-                f"'{context.base_revision}'.",
-                candidate=candidate,
-            )
+        if (failure := verify_advanced_base(source_checkout, previous_base_commit, new_base_revision)) is not None:
+            return _unchanged(failure, candidate=candidate)
         branch, _ = observe_checkout_identity(source_checkout)
         if branch != context.branch:
             return _unchanged("Base refresh requires the attempt's exact branch.", candidate=candidate)
@@ -1550,7 +1507,7 @@ def _verify_refresh_prior_review(
     context: query_models.NonterminalAttemptContextFacts,
     prior_candidate_review_ref_id: ArtifactRefId,
     candidate: str,
-) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
+) -> DecisionResult[work_models.GitCommitId, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     verified_review = review_operations.verify_commissioned_ready_review_by_id(
         store, artifacts, attempt_id=context.attempt_id, review_ref_id=prior_candidate_review_ref_id
     )
@@ -1568,7 +1525,19 @@ def _verify_refresh_prior_review(
             f"candidate '{context.candidate_revision}' and accepted brief.",
             candidate=candidate,
         )
-    return None
+    previous = store.read_bound_base_commit(
+        context.attempt_id,
+        context.brief_artifact_ref_id,
+        context.base_revision,
+        snapshot_ref_id=current_snapshot.reference.artifact_ref_id,
+    )
+    if previous is None:
+        return _unchanged(
+            "Cannot establish the base commit bound to the reviewed candidate from its accepted history. "
+            "Use return-for-correction, rebind to the exact target commit and commission a full review.",
+            candidate=candidate,
+        )
+    return previous
 
 
 def _refresh_base(
@@ -1595,13 +1564,14 @@ def _refresh_base(
     brief = _read_current_attempt_brief(artifacts, context)
     if isinstance(brief, DecisionFailure):
         return brief
-    if (
-        prior_failure := _verify_refresh_prior_review(
-            store, artifacts, context, value.prior_candidate_review_ref_id, candidate
-        )
-    ) is not None:
-        return prior_failure
-    checked = _validate_refresh_base_checkout(source_checkout, context, value.new_base_revision, candidate)
+    previous_base_commit = _verify_refresh_prior_review(
+        store, artifacts, context, value.prior_candidate_review_ref_id, candidate
+    )
+    if isinstance(previous_base_commit, DecisionFailure):
+        return previous_base_commit
+    checked = _validate_refresh_base_checkout(
+        source_checkout, context, previous_base_commit, value.new_base_revision, candidate
+    )
     if isinstance(checked, DecisionFailure):
         return checked
     branch, observed_commit = checked
@@ -1637,9 +1607,9 @@ def _refresh_base(
         "pinboard-candidate-snapshot/v1",
         str(context.attempt_id),
         str(context.work_item_id),
-        candidate,
+        observed_commit.identity,
         branch,
-        value.new_base_revision,
+        observed_commit.preimage_revision,
         value.new_base_revision,
         operation_time.isoformat(),
         observed_commit.diff,
@@ -1694,6 +1664,7 @@ def _refresh_base(
             brief_ref,
             snapshot_ref,
             snapshot.schema,
+            previous_base_commit=previous_base_commit,
             transition_brief_identity=current_attempt_work_brief_identity(brief, context.brief_artifact_ref_id),
             actor_task_id=selected.actor_task_id,
             actor_host_id=selected.actor_host_id,

@@ -89,6 +89,7 @@ def _commit_same_rebind(
     selected_command = decision_models.RebindAttemptCommand(
         action,
         work_models.RebindAttemptInput("codex/corrected-work-a", "corrected-base", ArtifactRefId(99), ()),
+        None,
     )
     decision = expect_success(decide(snapshot, selected_command, SQLITE_NOW))
     assert isinstance(decision, decision_models.TransitionDecision)

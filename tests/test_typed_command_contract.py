@@ -210,6 +210,7 @@ class TypedTransitionContractTest(unittest.TestCase):
                     WorkItemId("ready-item"),
                     work_models.AttemptState.PAUSED,
                     brief_artifact_ref_id=ArtifactRefId(1),
+                    base_revision="base-a",
                     pause_reason=None,
                     pending_decision_batch=None,
                     current_amendment_ids=(),

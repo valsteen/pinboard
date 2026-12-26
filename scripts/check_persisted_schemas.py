@@ -24,6 +24,7 @@ from pinboard.adapters import dispatch_operations
 from pinboard.adapters.sqlite.migration import schema_procedure, schema_unblockers_v12
 from pinboard.application import (
     action_models,
+    base_advances,
     brief_source_models,
     cancellation_models,
     candidate_snapshots,
@@ -110,6 +111,8 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-close-decision/v1": (close_compatibility.StoredCloseDecisionInput,),
     "pinboard-covered-completion/v1": (work_brief_compatibility_models.HistoricalCoveredCompletionInput,),
     "pinboard-hold/v1": (unblockers.HoldReceiptInput,),
+    "pinboard-rebind-attempt/v1": (base_advances.RebindReceipt,),
+    "pinboard-refresh-base/v1": (base_advances.RefreshBaseReceipt,),
     "pinboard-item-revision/v1": (action_models.ReviseItemInputPayload,),
     "pinboard-live-order/v1": (ordering.OrderRequest,),
     "pinboard-live-order-placement-receipt/v1": (ordering.PlaceOrderReceipt,),

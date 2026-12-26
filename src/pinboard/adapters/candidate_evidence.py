@@ -6,6 +6,7 @@ The integration content check only reads the ledger, accepted artifacts and Git.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, assert_never
 
@@ -17,6 +18,7 @@ from pinboard.adapters.files.errors import ArtifactError, RootError, RootErrorCo
 from pinboard.application import (
     candidate_snapshots,
     checkpoint_packages,
+    dispatch_models,
     ports,
     queries,
     query_models,
@@ -67,6 +69,75 @@ type ItemIntegrationObservation = (
 )
 
 
+def snapshot_observed_candidate(
+    context: query_models.NonterminalAttemptContextFacts,
+    value: work_models.SubmitReviewInput | work_models.DeclaredSubmitReviewInput,
+    branch: str,
+    recorded_at: datetime,
+    observed: root.WorkingTreeCandidate | root.CurrentHeadCandidate,
+) -> candidate_snapshots.CandidateSnapshot:
+    """Convert qualified Git facts and the selected input to their exact snapshot form."""
+
+    fields = (
+        str(context.attempt_id),
+        str(context.work_item_id),
+        observed.identity,
+        branch,
+        observed.preimage_revision,
+        context.base_revision,
+        recorded_at.isoformat(),
+        observed.diff,
+    )
+    match observed:
+        case root.WorkingTreeCandidate():
+            match value:
+                case work_models.DeclaredSubmitReviewInput():
+                    return candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot(
+                        "pinboard-candidate-snapshot/v3", *fields, value.excluded_untracked_paths
+                    )
+                case work_models.SubmitReviewInput():
+                    return candidate_snapshots.WorkingTreeCandidateSnapshot("pinboard-candidate-snapshot/v2", *fields)
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case root.CurrentHeadCandidate():
+            match value:
+                case work_models.DeclaredSubmitReviewInput():
+                    return candidate_snapshots.DeclaredCommitCandidateSnapshot(
+                        "pinboard-candidate-snapshot/v3", *fields, value.excluded_untracked_paths
+                    )
+                case work_models.SubmitReviewInput():
+                    return candidate_snapshots.CommitCandidateSnapshot("pinboard-candidate-snapshot/v1", *fields)
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def verify_review_snapshot_binding(
+    artifacts: dispatch_models.DispatchArtifactPort,
+    reference: stored_state.ArtifactReference,
+    review: work_brief_models.CandidateReview,
+    brief: work_brief_models.AcceptedBrief,
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    try:
+        snapshot = candidate_snapshots.decode_candidate_snapshot(artifacts.read(reference))
+    except (ArtifactError, ValueError) as error:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE, f"Prior candidate snapshot cannot be read: {error}", None
+        )
+    if (snapshot.attempt_id, snapshot.candidate, snapshot.accepted_base_revision) != (
+        review.attempt_id,
+        review.candidate,
+        brief.base_revision,
+    ):
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE,
+            "Prior candidate snapshot does not match the reviewed attempt, candidate and brief.",
+            None,
+        )
+    return None
+
+
 def read_candidate_evidence(
     work_root: Path,
     store: ports.WorkStore,
@@ -102,7 +173,7 @@ def read_candidate_evidence_from_context(
 def observe_candidate_lineage(
     source_checkout: Path,
     evidence: candidate_snapshots.CandidateSnapshotEvidence,
-) -> DecisionResult[query_models.CandidateLineage, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+) -> DecisionResult[query_models.CandidateLineage | None, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     snapshot = evidence.snapshot
     excluded = candidate_snapshots.excluded_untracked_paths(snapshot)
     try:
@@ -128,11 +199,13 @@ def observe_candidate_lineage(
                     return query_models.CandidateLineage.COMMIT_CURRENT
                 return query_models.CandidateLineage.DRIFTED
             case candidate_snapshots.CommitCandidateSnapshot() | candidate_snapshots.DeclaredCommitCandidateSnapshot():
+                comparison = candidate_snapshots.live_comparison_preimage(snapshot)
+                if head != snapshot.candidate:
+                    return query_models.CandidateLineage.DRIFTED
+                if comparison is None:
+                    return None
                 current = root.read_current_head_candidate(
-                    source_checkout,
-                    snapshot.candidate,
-                    snapshot.accepted_base_revision,
-                    excluded_untracked_paths=excluded,
+                    source_checkout, snapshot.candidate, comparison, excluded_untracked_paths=excluded
                 )
                 if isinstance(current, root.CurrentHeadCandidate) and candidate_diffs_match(
                     snapshot.diff, current.diff
@@ -176,11 +249,18 @@ def restore_candidate(
                     excluded_untracked_paths=excluded,
                 )
             case candidate_snapshots.CommitCandidateSnapshot() | candidate_snapshots.DeclaredCommitCandidateSnapshot():
+                comparison = candidate_snapshots.live_comparison_preimage(snapshot)
+                if comparison is None:
+                    return DecisionFailure(
+                        DecisionFailureCode.TRANSITION_INPUT_INVALID,
+                        "The accepted commit patch has no immutable comparison commit for live restoration.",
+                        None,
+                    )
                 restored = root.restore_commit_candidate(
                     source_checkout,
                     expected_branch=snapshot.branch,
                     preimage_revision=snapshot.preimage_revision,
-                    accepted_base_revision=snapshot.accepted_base_revision,
+                    accepted_base_revision=comparison,
                     candidate=snapshot.candidate,
                     diff=snapshot.diff,
                     excluded_untracked_paths=excluded,

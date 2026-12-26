@@ -30300,6 +30300,137 @@
         }
       ]
     },
+    "pinboard-rebind-attempt/v1": {
+      "$defs": {
+        "BaseCommitIds": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "previous": {
+              "anyOf": [
+                {
+                  "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "previous",
+            "accepted"
+          ],
+          "title": "BaseCommitIds",
+          "type": "object"
+        },
+        "RebindReceipt": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_base_revision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "brief_artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "commit_ids": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BaseCommitIds"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previous_base_revision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-rebind-attempt/v1"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "brief_artifact_ref_id",
+            "previous_base_revision",
+            "accepted_base_revision",
+            "commit_ids"
+          ],
+          "title": "RebindReceipt",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.base_advances.RebindReceipt"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/RebindReceipt"
+        }
+      ]
+    },
+    "pinboard-refresh-base/v1": {
+      "$defs": {
+        "RefreshBaseReceipt": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_base_revision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "candidate": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "previous_base_revision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-refresh-base/v1"
+              ]
+            },
+            "snapshot_artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "snapshot_schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "candidate",
+            "snapshot_artifact_ref_id",
+            "snapshot_schema",
+            "previous_base_revision",
+            "accepted_base_revision"
+          ],
+          "title": "RefreshBaseReceipt",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.base_advances.RefreshBaseReceipt"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/RefreshBaseReceipt"
+        }
+      ]
+    },
     "pinboard-replacement-disposition/v1": {
       "$defs": {
         "RetainTemporarilyInputPayload": {

@@ -7,16 +7,19 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol, assert_never
 
 import msgspec
 
-from pinboard.application import action_models, query_models, stored_state
+from pinboard.application import action_models, base_advances, query_models, stored_state
 from pinboard.application.candidate_identity import working_tree_identity
 from pinboard.domain import decision_models, history, work_models
-from pinboard.domain.identifiers import ArtifactRefId, AttemptId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId
 
 if TYPE_CHECKING:
     from pinboard.application.history_archives import HistoryArchive
 
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\r\n]+\z")]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
+_SNAPSHOT_SCHEMAS = frozenset(
+    {"pinboard-candidate-snapshot/v1", "pinboard-candidate-snapshot/v2", "pinboard-candidate-snapshot/v3"}
+)
 
 
 class HistoricalWorkingTreeCandidateSnapshotV1(
@@ -151,6 +154,7 @@ class CandidateSnapshotEvidence:
     snapshot: CandidateSnapshot
     reference: stored_state.EvidenceArtifactReference
     receipt: stored_state.StoredTransitionReceipt
+    base_context: base_advances.ReviewBaseContext | None
 
 
 class CandidateSnapshotState(Protocol):
@@ -179,13 +183,21 @@ def candidate_kind(snapshot: CandidateSnapshot) -> Literal["working-tree", "comm
 
 
 def compared_from_revision(snapshot: CandidateSnapshot) -> str:
-    """Name the revision the recorded diff starts from: a working tree's preimage or a commit's accepted base."""
+    """Name the comparison stored at observation, which can resolve a literal brief base."""
+    return snapshot.preimage_revision
 
+
+def live_comparison_preimage(snapshot: CandidateSnapshot) -> str | None:
+    """Return the immutable comparison for a live Git claim, if recorded."""
     match snapshot:
         case WorkingTreeCandidateSnapshot() | DeclaredWorkingTreeCandidateSnapshot():
             return snapshot.preimage_revision
         case CommitCandidateSnapshot() | DeclaredCommitCandidateSnapshot():
-            return snapshot.accepted_base_revision
+            return (
+                base_advances.full_base_commit(snapshot.preimage_revision)
+                if len(snapshot.preimage_revision) == len(snapshot.candidate)
+                else None
+            )
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -235,6 +247,40 @@ def candidate_snapshot_artifact_key(attempt_id: str, candidate: str, recorded_at
     return f"{attempt_id}-candidate-snapshot-{hashlib.sha256(identity).hexdigest()}"
 
 
+def _read_snapshot_receipt(
+    receipt: stored_state.StoredTransitionReceipt,
+) -> tuple[CandidateSnapshotReceiptInput | base_advances.RefreshBaseReceipt, str]:
+    """Decode one snapshot receipt without conflating the refresh and snapshot schema versions."""
+    if receipt.input_schema == base_advances.REFRESH_RECEIPT_SCHEMA:
+        if receipt.action_kind != decision_models.ActionKind.REFRESH_BASE:
+            raise ValueError("A base refresh receipt must record a refresh-base action.")
+        refresh = base_advances.decode_refresh_receipt(receipt.input_payload)
+        return refresh, refresh.snapshot_schema
+    snapshot = msgspec.json.decode(bytes(receipt.input_payload), type=CandidateSnapshotReceiptInput)
+    if msgspec.json.encode(snapshot, order="sorted") != bytes(receipt.input_payload):
+        raise ValueError("The candidate snapshot receipt input is not canonical.")
+    return snapshot, receipt.input_schema
+
+
+def _snapshot_base_context(
+    receipt_input: CandidateSnapshotReceiptInput | base_advances.RefreshBaseReceipt,
+    snapshot: CandidateSnapshot,
+    history_id: HistoryId,
+) -> base_advances.ReviewBaseContext | None:
+    """Validate and project the exact typed receipt after generic snapshot checks."""
+    match receipt_input:
+        case CandidateSnapshotReceiptInput():
+            return None
+        case base_advances.RefreshBaseReceipt() as refresh:
+            if refresh.accepted_base_revision != snapshot.accepted_base_revision:
+                raise ValueError("The candidate snapshot receipt accepted base does not match its accepted bytes.")
+            return base_advances.refresh_base_advance(refresh) or base_advances.HistoricalBaseReconciliation(
+                "refresh-base", history_id
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def verify_candidate_snapshot_context(
     context: query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts,
     candidate: str | None,
@@ -246,15 +292,8 @@ def verify_candidate_snapshot_context(
     reference = context.reference
     if receipt.artifact_ref_id is None or receipt.artifact_ref_id != reference.artifact_ref_id:
         raise ValueError("The candidate snapshot receipt has no matching accepted artifact reference.")
-    receipt_input = msgspec.json.Decoder(CandidateSnapshotReceiptInput, strict=True).decode(
-        bytes(receipt.input_payload)
-    )
-    if (
-        receipt.input_schema
-        not in {"pinboard-candidate-snapshot/v1", "pinboard-candidate-snapshot/v2", "pinboard-candidate-snapshot/v3"}
-        or msgspec.json.encode(receipt_input, order="sorted") != bytes(receipt.input_payload)
-        or receipt_input.snapshot_artifact_ref_id != int(reference.artifact_ref_id)
-    ):
+    receipt_input, snapshot_schema = _read_snapshot_receipt(receipt)
+    if snapshot_schema not in _SNAPSHOT_SCHEMAS or receipt_input.snapshot_artifact_ref_id != reference.artifact_ref_id:
         raise ValueError("The candidate snapshot receipt input is not canonical or correlated.")
     if candidate is not None and receipt_input.candidate != candidate:
         raise ValueError("The latest candidate snapshot does not match the protected candidate.")
@@ -266,7 +305,7 @@ def verify_candidate_snapshot_context(
     ):
         raise ValueError("The candidate snapshot bytes differ from the accepted artifact reference.")
     snapshot = decode_candidate_snapshot(artifact_bytes)
-    if receipt.input_schema != snapshot.schema:
+    if snapshot_schema != snapshot.schema:
         raise ValueError("The candidate snapshot receipt schema does not match its accepted bytes.")
     outcome = msgspec.json.Decoder(history.TransitionReceiptOutcome, strict=True).decode(bytes(receipt.outcome_payload))
     if (
@@ -295,7 +334,12 @@ def verify_candidate_snapshot_context(
         )
     ):
         raise ValueError("The live review attempt does not match its immutable candidate snapshot.")
-    return CandidateSnapshotEvidence(snapshot, stored_state.evidence_reference(reference, reference.kind), receipt)
+    return CandidateSnapshotEvidence(
+        snapshot,
+        stored_state.evidence_reference(reference, reference.kind),
+        receipt,
+        _snapshot_base_context(receipt_input, snapshot, receipt.history_id),
+    )
 
 
 def validate_candidate_snapshot_history(
@@ -317,14 +361,9 @@ def validate_candidate_snapshot_history(
         ):
             continue
         if (
-            receipt.input_schema
-            not in {
-                "pinboard-candidate-snapshot/v1",
-                "pinboard-candidate-snapshot/v2",
-                "pinboard-candidate-snapshot/v3",
-            }
-            or receipt.artifact_ref_id is None
-        ):
+            receipt.input_schema not in _SNAPSHOT_SCHEMAS
+            and receipt.input_schema != base_advances.REFRESH_RECEIPT_SCHEMA
+        ) or receipt.artifact_ref_id is None:
             raise ValueError("Every review submission must retain one accepted candidate snapshot.")
         attempt_id = AttemptId(str(receipt.subject_id))
         attempt = attempts.get(attempt_id)

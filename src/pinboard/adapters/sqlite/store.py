@@ -15,7 +15,7 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite import cancellation, design_notes, overview, pr_review
+from pinboard.adapters.sqlite import cancellation, design_notes, overview, pr_review, review_base
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import diff_shape as diff_shape_storage
 from pinboard.adapters.sqlite import hotspot_map as hotspot_map_storage
@@ -115,6 +115,7 @@ from pinboard.adapters.sqlite.replacements import read_current_replacements
 from pinboard.application import (
     amendments,
     artifact_identity,
+    base_advances,
     cancellation_models,
     candidate_snapshots,
     consolidation_models,
@@ -1038,6 +1039,15 @@ class SQLiteReviewJobSnapshot:
             returned_candidate_snapshot,
             prior_submission_snapshots,
             diff_shape_storage.count_correction_returns(connection, attempt_id),
+            None
+            if (
+                candidate_snapshot is None
+                or candidate_snapshot.state != work_models.AttemptState.REVIEW
+                or candidate_snapshot.receipt.input_schema == base_advances.REFRESH_RECEIPT_SCHEMA
+            )
+            else review_base.read_review_base_context(
+                connection, attempt_id, candidate_snapshot.receipt.history_id, candidate_snapshot.base_revision
+            ),
         )
 
     def select_for_review(
@@ -1547,6 +1557,19 @@ class SQLiteWorkStore:
                 return _read_candidate_snapshot_context_facts(connection, attempt_id, None)
         finally:
             connection.close()
+
+    def read_bound_base_commit(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.GitCommitId | None:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return review_base.read_bound_base_commit(
+                connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id
+            )
 
     @contextmanager
     def review_job_snapshot(self, *, collect_diff_shape_evidence: bool) -> Generator[SQLiteReviewJobSnapshot]:

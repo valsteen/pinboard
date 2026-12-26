@@ -31,33 +31,43 @@ class WorkingTreeSubmittable:
 
 @dataclass(frozen=True, slots=True)
 class WorkingTreeCommitRequired:
-    """HEAD differs from the accepted base, so a working-tree diff covers none of the commits between them."""
+    """The observed HEAD could not qualify this working-tree identity for submission."""
 
     head_revision: str
     accepted_base_revision: str
+    bound_base_commit: str | None
     step: CommitStep
 
 
 type WorkingTreeSubmission = WorkingTreeSubmittable | WorkingTreeCommitRequired
 
 
-def working_tree_submission(accepted_base_revision: str, preimage_revision: str, diff: bytes) -> WorkingTreeSubmission:
-    """Accept a working-tree identity only at the accepted base; otherwise name the commit to submit."""
+def working_tree_submission(
+    accepted_base_revision: str, bound_base_commit: str | None, preimage_revision: str, diff: bytes
+) -> WorkingTreeSubmission:
+    """Accept a working-tree identity only at the proven accepted base."""
 
-    if preimage_revision == accepted_base_revision:
+    # An unbound spelling proves equality only if it is itself the observed full Git ID.
+    if preimage_revision == (bound_base_commit or accepted_base_revision):
         return WorkingTreeSubmittable()
     step = CommitStep.COMMIT_TRACKED_CHANGES if diff else CommitStep.SUBMIT_HEAD_COMMIT
-    return WorkingTreeCommitRequired(preimage_revision, accepted_base_revision, step)
+    return WorkingTreeCommitRequired(preimage_revision, accepted_base_revision, bound_base_commit, step)
 
 
 def commit_required_message(required: WorkingTreeCommitRequired) -> str:
     """State why the working-tree identity is refused and the exact commit step that replaces it."""
 
-    reason = (
-        f"This working-tree identity cannot be submitted for review: HEAD {required.head_revision} differs from "
-        f"the accepted base {required.accepted_base_revision}, so a working-tree diff covers none of the commits "
-        "between them."
-    )
+    if required.bound_base_commit is None:
+        reason = (
+            f"This working-tree identity cannot be submitted for review: the commit bound to the accepted base "
+            f"{required.accepted_base_revision} cannot be established for HEAD {required.head_revision}."
+        )
+    else:
+        reason = (
+            f"This working-tree identity cannot be submitted for review: HEAD {required.head_revision} differs from "
+            f"the accepted base {required.bound_base_commit}, so a working-tree diff covers none of the commits "
+            "between them."
+        )
     match required.step:
         case CommitStep.SUBMIT_HEAD_COMMIT:
             step = (

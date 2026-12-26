@@ -1,0 +1,174 @@
+"""Extract literal Bash command words for the read-only Git and PR reminders."""
+
+import re
+import shlex
+from dataclasses import dataclass
+from enum import Enum
+
+_ESCAPE = r"\\."
+_SINGLE_QUOTED = r"'[^']*'"
+_DOUBLE_QUOTED_LITERAL = r"""(?:\\.|[^"\\$]|\$(?!\())"""
+_SIMPLE_SUBSTITUTION = rf"""\$\((?:{_SINGLE_QUOTED}|"{_DOUBLE_QUOTED_LITERAL}*"|\\.|[^()'"\\$\n]|\$(?!\())*\)"""
+_DOUBLE_QUOTED = rf'"(?:{_SIMPLE_SUBSTITUTION}|{_DOUBLE_QUOTED_LITERAL})*"'
+_LEXEME = re.compile(
+    r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
+    r"""(?P<redirect><<<|<<-?|[<>](?:[<>&|])?)|(?P<boundary>[;&|\n()])|"""
+    rf"""(?P<word>(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED}|{_SIMPLE_SUBSTITUTION}|"""
+    r"""\\[^\n]|[^\s'"\\$;&|()<>]|\$(?!\())+)""",
+    re.DOTALL,
+)
+_WORD_SUBSTITUTIONS = re.compile(
+    rf"(?P<substitution>{_SIMPLE_SUBSTITUTION})|(?P<quoted>{_DOUBLE_QUOTED})|{_SINGLE_QUOTED}|{_ESCAPE}",
+    re.DOTALL,
+)
+_QUOTED_SUBSTITUTIONS = re.compile(rf"(?P<substitution>{_SIMPLE_SUBSTITUTION})|{_ESCAPE}", re.DOTALL)
+_ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=")
+_COMMAND_PREFIXES = frozenset({"{", "}", "!", "if", "then", "elif", "else", "while", "until", "do"})
+
+
+class SubshellBoundary(Enum):
+    ENTER = "enter"
+    LEAVE = "leave"
+
+
+@dataclass(frozen=True, slots=True)
+class LiteralWord:
+    value: str
+    shell_assignment: bool
+
+
+type LiteralCommand = tuple[LiteralWord, ...] | SubshellBoundary
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandWord:
+    word: LiteralWord
+    prefix: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandSeparator:
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandSubstitution:
+    commands: tuple[LiteralCommand, ...]
+
+
+type _CommandToken = _CommandWord | _CommandSeparator | _CommandSubstitution
+
+
+def is_assignment_argument(word: LiteralWord) -> bool:
+    """Match the dequoted argument consumed by env."""
+    return bool(_ASSIGNMENT.match(word.value))
+
+
+def _literal_word(raw: str) -> tuple[str, list[_CommandSubstitution]]:
+    substitutions: list[_CommandSubstitution] = []
+
+    def replace(match: re.Match[str]) -> str:
+        if match.lastgroup == "quoted":
+            return _QUOTED_SUBSTITUTIONS.sub(replace, match[0])
+        if match.lastgroup == "substitution":
+            commands = literal_commands(match[0][2:-1])
+            if commands:
+                substitutions.append(_CommandSubstitution(commands))
+            # Keep a dynamic portion of the outer argument opaque.
+            return "$()"
+        return match[0]
+
+    (word,) = shlex.split(_WORD_SUBSTITUTIONS.sub(replace, raw))
+    return word, substitutions
+
+
+def _after_here_documents(command: str, offset: int, documents: list[tuple[str, bool]]) -> int | None:
+    for delimiter, strip_tabs in documents:
+        while offset < len(command):
+            line_end = command.find("\n", offset)
+            if line_end == -1:
+                line_end = len(command)
+            line = command[offset:line_end]
+            offset = min(line_end + 1, len(command))
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+        else:
+            return None
+    return offset
+
+
+def _lex_commands(command: str) -> list[_CommandToken]:
+    """Scan command tokens while consuming redirect operands and here-document bodies."""
+    tokens: list[_CommandToken] = []
+    documents: list[tuple[str, bool]] = []
+    redirect: str | None = None
+    offset = 0
+    while offset < len(command):
+        match = _LEXEME.match(command, offset)
+        if match is None:
+            return []
+        token = match[0]
+        offset = match.end()
+        kind = match.lastgroup
+        if redirect is not None and kind in {"redirect", "boundary"}:
+            return []
+        match kind:
+            case "redirect":
+                redirect = token
+            case "word":
+                if redirect in {"<<", "<<-"}:
+                    (delimiter,) = shlex.split(token)
+                    documents.append((delimiter, redirect == "<<-"))
+                else:
+                    word, substitutions = _literal_word(token)
+                    tokens.extend(substitutions)
+                    if redirect is None:
+                        tokens.append(
+                            _CommandWord(LiteralWord(word, bool(_ASSIGNMENT.match(token))), token in _COMMAND_PREFIXES)
+                        )
+                redirect = None
+            case "boundary":
+                tokens.append(_CommandSeparator(token))
+                if token == "\n" and documents:
+                    after = _after_here_documents(command, offset, documents)
+                    if after is None:
+                        return []
+                    offset = after
+                    documents.clear()
+            case _:
+                # Whitespace and comments do not contribute command words.
+                continue
+    return [] if redirect is not None or documents else tokens
+
+
+def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
+    """Split literal command positions and expose subshell boundaries for checkout discovery."""
+    commands: list[LiteralCommand] = []
+    words: list[LiteralWord] = []
+    subshell_depth = 0
+    for token in _lex_commands(command):
+        if isinstance(token, _CommandSubstitution):
+            commands.extend((SubshellBoundary.ENTER, *token.commands, SubshellBoundary.LEAVE))
+            continue
+        if isinstance(token, _CommandWord):
+            if words or not token.prefix:
+                words.append(token.word)
+            continue
+        if token.value == "(" and words:
+            return ()
+        if words:
+            commands.append(tuple(words))
+            words.clear()
+        if token.value == "(":
+            commands.append(SubshellBoundary.ENTER)
+            subshell_depth += 1
+        elif token.value == ")":
+            if subshell_depth == 0:
+                return ()
+            commands.append(SubshellBoundary.LEAVE)
+            subshell_depth -= 1
+    if subshell_depth:
+        return ()
+    if words:
+        commands.append(tuple(words))
+    return tuple(commands)

@@ -91,6 +91,7 @@ class _AttemptRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     attempt_id: AttemptId
     item_id: WorkItemId
     state: work_models.AttemptState
+    base_revision: str
     accepted_scope_revision: int
     accepted_scope_digest: str
     candidate_revision: str | None
@@ -473,6 +474,7 @@ def _attempt_records(
             attempt.accepted_scope_digest,
             None if attempt.candidate_revision is None else CandidateId(attempt.candidate_revision),
             attempt.brief_artifact_ref_id,
+            base_revision=attempt.base_revision,
             checkpoint_requires_rebind=attempt.attempt_id in pending,
             pause_reason=pause_reasons.get(attempt.attempt_id),
             pending_decision_batch=None
@@ -551,7 +553,7 @@ def read_current_snapshot(
                 decode_row(row, _AttemptRow)
                 for row in connection.execute(
                     """
-                    SELECT attempt_id, item_id, state, accepted_scope_revision, accepted_scope_digest,
+                    SELECT attempt_id, item_id, state, base_revision, accepted_scope_revision, accepted_scope_digest,
                            candidate_revision, brief_artifact_ref_id, result_artifact_ref_id, subject_revision
                     FROM attempts INDEXED BY one_live_attempt_per_item
                     WHERE state != 'done'

@@ -1,7 +1,5 @@
 """Shared read-only local checkout/status lookup and Claude/Codex PostToolUse Bash reminders."""
 
-import re
-import shlex
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,15 +11,37 @@ import msgspec
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files import views
+from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import queries, query_models, stored_state
+from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.hook_values import NativeText
 from pinboard.mcp import common as mcp_common
 
-_GH_PR_RE = re.compile(r"(?:^|[\s;&|()])gh\s+pr(?:\s|$)")
-_GIT_PUSH_RE = re.compile(
-    r"(?:^|[\s;&|()])git(?:\s+(?:-[Cc](?:\s+\S+|\S+)|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)))*\s+push(?:\s|$)"
+_GIT_SYNC_COMMANDS = frozenset({"merge", "rebase", "cherry-pick", "merge-tree"})
+_GIT_CHECKOUT_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
+_GIT_GLOBAL_FLAGS = frozenset(
+    {
+        "-p",
+        "-P",
+        "--paginate",
+        "--no-pager",
+        "--no-replace-objects",
+        "--no-optional-locks",
+        "--no-lazy-fetch",
+        "--literal-pathspecs",
+        "--no-literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+    }
+)
+_GIT_CHECKOUT_ENVIRONMENT = frozenset({"GIT_DIR", "GIT_WORK_TREE"})
+_SYNC_REMINDER = (
+    "Pinboard Product-Gap and No-Op Exclusion check: compare target and branch behavior even after a clean sync "
+    "or on disjoint paths. Check the owning contract and consumers before excluding behavior, and surface "
+    "collisions between positive product principles for a human decision."
 )
 
 
@@ -31,17 +51,20 @@ class BashToolInput(msgspec.Struct, frozen=True):
     command: str
 
 
+type BashCompletionEvent = Literal["PostToolUse", "PostToolUseFailure"]
+
+
 class PostToolUse(msgspec.Struct, frozen=True):
-    """Project a Claude/Codex PostToolUse Bash event; ignore unrelated host extensions."""
+    """Project a Claude or Codex Bash completion event; ignore unrelated host extensions."""
 
     cwd: NativeText
-    hook_event_name: Literal["PostToolUse"]
+    hook_event_name: BashCompletionEvent
     tool_name: Literal["Bash"]
     tool_input: BashToolInput
 
 
 class PostToolUseContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    hook_event_name: Literal["PostToolUse"] = msgspec.field(name="hookEventName")
+    hook_event_name: BashCompletionEvent = msgspec.field(name="hookEventName")
     additional_context: str = msgspec.field(name="additionalContext")
 
 
@@ -75,20 +98,22 @@ class CheckoutBranchOwners:
 def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
     """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
     source_checkout, shared_root = git_root.resolve_checkout_roots(checkout_dir)
-    work_root = shared_root / ".pinboard"
-    if not work_root.is_dir():
+    durable = resolve_durable_roots(shared_root)
+    if not durable.database_path.is_file():
         return None
-    source_checkout, durable = mcp_common.resolve_mcp_roots(str(source_checkout), str(work_root))
+    return _open_resolved_checkout_store(source_checkout, durable)
+
+
+def _open_resolved_checkout_store(source_checkout: Path, durable: mcp_common.DurableRoots) -> CheckoutStore:
     branch, head_revision = git_root.observe_checkout_identity(source_checkout)
     store = mcp_common.compose_store(durable)
     return CheckoutStore(source_checkout, durable, store, branch, head_revision)
 
 
-def open_checkout_branch_owners(checkout_dir: Path) -> CheckoutBranchOwners | None:
-    """Resolve one checkout's local .pinboard store and branch owners without network or writes."""
-    opened = open_checkout_store(checkout_dir)
-    if opened is None:
-        return None
+def _read_checkout_branch_owners(
+    source_checkout: Path, durable: mcp_common.DurableRoots
+) -> CheckoutBranchOwners | None:
+    opened = _open_resolved_checkout_store(source_checkout, durable)
     owners = queries.project_branch_owners(opened.store, opened.branch)
     if owners is None:
         return None
@@ -116,38 +141,105 @@ def project_item_status(opened: CheckoutStore | CheckoutBranchOwners, item_id: s
     return status
 
 
-def _matches_pr_or_push_command(command: str) -> bool:
-    return bool(_GH_PR_RE.search(command) or _GIT_PUSH_RE.search(command))
-
-
-def _resolve_command_checkout(cwd: Path, command: str) -> Path:
-    """Resolve an optional `git -C <dir>` checkout target against cwd, falling back to cwd."""
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return cwd
-    for index, token in enumerate(tokens):
-        if token != "git":
-            continue
-        cursor = index + 1
-        while cursor < len(tokens):
-            option = tokens[cursor]
-            if option == "-C" and cursor + 1 < len(tokens):
-                candidate = Path(tokens[cursor + 1])
-                resolved = candidate if candidate.is_absolute() else (cwd / candidate)
-                return resolved if resolved.is_dir() else cwd
-            if option.startswith("-C") and len(option) > 2:
-                candidate = Path(option[2:])
-                resolved = candidate if candidate.is_absolute() else (cwd / candidate)
-                return resolved if resolved.is_dir() else cwd
-            if option in {"-c", "--git-dir", "--work-tree"}:
-                cursor += 2
-                continue
-            if option.startswith(("--git-dir=", "--work-tree=")):
-                cursor += 1
-                continue
+def _checkout_assignments(
+    words: tuple[LiteralWord, ...], cursor: int, checkout_environment: dict[str, str], *, env_arguments: bool
+) -> int:
+    while cursor < len(words):
+        word = words[cursor]
+        if not (is_assignment_argument(word) if env_arguments else word.shell_assignment):
             break
-    return cwd
+        variable, _, value = word.value.partition("=")
+        if variable in _GIT_CHECKOUT_ENVIRONMENT:
+            checkout_environment[variable] = value
+        cursor += 1
+    return cursor
+
+
+def _command_executable_index(words: tuple[LiteralWord, ...], checkout_environment: dict[str, str]) -> int:
+    # Bash's command -v and -V report lookup results. Only -p and -- can prefix execution.
+    cursor = _checkout_assignments(words, 0, checkout_environment, env_arguments=False)
+    while cursor < len(words) and words[cursor].value == "command":
+        cursor += 1
+        if cursor < len(words) and words[cursor].value == "-p":
+            cursor += 1
+        if cursor < len(words) and words[cursor].value == "--":
+            cursor += 1
+    if cursor < len(words) and Path(words[cursor].value).name == "env":
+        cursor = _checkout_assignments(words, cursor + 1, checkout_environment, env_arguments=True)
+    return cursor
+
+
+def _checkout_command(words: tuple[LiteralWord, ...]) -> tuple[str, tuple[str, ...], dict[str, str]] | None:
+    """Find a command that can cue and capture only its literal checkout selectors."""
+    checkout_environment: dict[str, str] = {}
+    cursor = _command_executable_index(words, checkout_environment)
+    tokens = tuple(word.value for word in words)
+    if cursor == len(tokens):
+        return None
+    executable = Path(tokens[cursor]).name
+    if executable == "gh" and tokens[cursor + 1 : cursor + 2] == ("pr",):
+        return "pr", (), checkout_environment
+    if executable != "git":
+        return None
+    cursor += 1
+    git_options: list[str] = []
+    while cursor < len(tokens):
+        option = tokens[cursor]
+        cursor += 1
+        if option in _GIT_SYNC_COMMANDS or option == "push":
+            return option, tuple(git_options), checkout_environment
+        if option in _GIT_CHECKOUT_OPTIONS or option in {"-c", "--namespace", "--config-env"}:
+            if cursor == len(tokens):
+                return None
+            if option in _GIT_CHECKOUT_OPTIONS:
+                git_options.extend((option, tokens[cursor]))
+            cursor += 1
+        elif option.startswith(("--git-dir=", "--work-tree=")) or option == "--bare":
+            git_options.append(option)
+        elif not option.startswith(("--config-env=", "--namespace=")) and option not in _GIT_GLOBAL_FLAGS:
+            return None
+    return None
+
+
+def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEvent) -> tuple[str, ...]:
+    operations: list[str] = []
+    pr_reminders: list[str] = []
+    outer_directories: list[Path] = []
+    for tokens in literal_commands(command):
+        if tokens is SubshellBoundary.ENTER:
+            outer_directories.append(cwd)
+            continue
+        if tokens is SubshellBoundary.LEAVE:
+            cwd = outer_directories.pop()
+            continue
+        if len(tokens) == 2 and tokens[0].value == "cd" and (cwd / tokens[1].value).is_dir():
+            cwd = cwd / tokens[1].value
+            continue
+        invocation = _checkout_command(tokens)
+        if invocation is None:
+            continue
+        operation, git_options, checkout_environment = invocation
+        is_sync = operation in _GIT_SYNC_COMMANDS
+        if not is_sync and event != "PostToolUse":
+            continue
+        try:
+            source_checkout, shared_root = git_root.resolve_command_checkout_roots(
+                cwd, git_options, checkout_environment
+            )
+            durable = resolve_durable_roots(shared_root)
+            if not durable.database_path.is_file():
+                continue
+            if is_sync:
+                operations.append(operation)
+                continue
+            reminder = _merge_readiness_reminder(source_checkout, durable)
+        except Exception:
+            # One unavailable checkout or board should not suppress cues for the other visible commands.
+            continue
+        if reminder is not None and reminder not in pr_reminders:
+            pr_reminders.append(reminder)
+    sync_reminders = (f"{_SYNC_REMINDER} Visible Git commands: {', '.join(operations)}.",) if operations else ()
+    return (*sync_reminders, *pr_reminders)
 
 
 _RETURN_TO_DRAFT = "Return a PR already marked ready to draft before reporting that it stays draft."
@@ -220,9 +312,9 @@ def _ready_reviewed_head_reminder(
             assert_never(unreachable)
 
 
-def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
+def _merge_readiness_reminder(source_checkout: Path, durable: mcp_common.DurableRoots) -> str | None:
     """Return the review coverage and matching PR closing line for a live attempt's HEAD, using local reads only."""
-    opened = open_checkout_branch_owners(checkout_dir)
+    opened = _read_checkout_branch_owners(source_checkout, durable)
     if opened is None:
         return None
     live_owner = next(
@@ -262,22 +354,23 @@ def _merge_readiness_reminder(checkout_dir: Path) -> str | None:
 
 
 def post_tool_use_main() -> int:
-    """Emit a non-blocking review-coverage and closing-line cue after gh pr or git push; always fail open."""
+    """Emit non-blocking Git sync and PR review cues; always fail open."""
     if len(sys.argv) != 1:
         return 0
     try:
         event = msgspec.json.decode(sys.stdin.buffer.read(), type=PostToolUse)
     except msgspec.DecodeError:
         return 0
-    if not _matches_pr_or_push_command(event.tool_input.command):
+    if event.hook_event_name == "PostToolUseFailure" and Path(sys.argv[0]).name != "pinboard-claude-post-tool-use":
         return 0
+    cwd = Path(event.cwd)
+    command = event.tool_input.command
     try:
-        checkout_dir = _resolve_command_checkout(Path(event.cwd), event.tool_input.command)
-        reminder = _merge_readiness_reminder(checkout_dir)
+        reminders = _visible_command_reminders(cwd, command, event.hook_event_name)
     except Exception:
         return 0
-    if reminder is None:
+    if not reminders:
         return 0
-    output = PostToolUseHookOutput(PostToolUseContext("PostToolUse", reminder))
+    output = PostToolUseHookOutput(PostToolUseContext(event.hook_event_name, "\n".join(reminders)))
     print(msgspec.json.encode(output).decode())
     return 0

@@ -865,6 +865,7 @@ class ResumeCommand:
 class RebindAttemptCommand:
     action: RebindAttemptAction
     value: work_models.RebindAttemptInput
+    base_commits: work_models.ObservedBaseCommits | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1065,7 +1066,9 @@ class RebindAttemptChange:
     attempt: AttemptId
     attempt_state: work_models.AttemptState
     branch: str
+    prior_base_revision: str
     base_revision: str
+    base_commits: work_models.ObservedBaseCommits | None
     brief_artifact_ref_id: ArtifactRefId
     accepted_scope_revision: int
     accepted_scope_digest: str
@@ -1087,6 +1090,7 @@ class ReviewSubmissionChange:
 class RefreshBaseChange:
     work_item_id: WorkItemId
     attempt: AttemptId
+    prior_base_revision: str
     new_base_revision: str
     prior_candidate: CandidateId
     protected_candidate_after: CandidateId

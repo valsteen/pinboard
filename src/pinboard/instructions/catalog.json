@@ -105,8 +105,8 @@
     },
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "f95eb9ad79c8570dab89c2b094c53d83973fa79733be6d6fb5b03cc0c935db88",
-      "size_bytes": 30806,
+      "sha256": "8d502a2ab213c94968958252ea11a3677b9e1b30e05ba6ad8a1514669c9e6d94",
+      "size_bytes": 30815,
       "owners": [
         "role.worker",
         "shared.decision-roles",
@@ -139,8 +139,8 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "ec5a90f39162bed70513378e7ebdf6d13bdb11849388f94514261ea4a4edc8c3",
-      "size_bytes": 32639,
+      "sha256": "fcdb920711c4f2873fae064109d840f0520e4fc5a2dadc007e6672f54d96d35d",
+      "size_bytes": 32648,
       "owners": [
         "role.worker",
         "shared.decision-roles",
@@ -173,8 +173,8 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "aa19d6337776854339b9a50bbd448504fa8058ce2abccc8fd11359a9ac688a64",
-      "size_bytes": 31928,
+      "sha256": "4212882aa7d6672d3ac2a3c979dd7c441a3a4f4f376f786c15446de7b3ce9319",
+      "size_bytes": 31937,
       "owners": [
         "role.worker",
         "shared.decision-roles",

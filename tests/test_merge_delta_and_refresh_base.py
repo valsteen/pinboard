@@ -92,11 +92,14 @@ def _advance_target_and_merge(
 
     project = fixture.project
     branch = fixture.brief.branch
-    _git(project, "checkout", "-B", "target-main", base_revision)
-    (project / target_file).write_text(target_content, encoding="utf-8")
-    _git(project, "add", target_file)
-    _git(project, "commit", "-m", f"advance target: {target_file}")
-    new_base = _git(project, "rev-parse", "HEAD")
+    target = (
+        fixture.work.parent if fixture.brief.checkout_selection == work_models.CheckoutSelection.ISOLATED else project
+    )
+    _git(target, "checkout", "-B", "target-main", base_revision)
+    (target / target_file).write_text(target_content, encoding="utf-8")
+    _git(target, "add", target_file)
+    _git(target, "commit", "-m", f"advance target: {target_file}")
+    new_base = _git(target, "rev-parse", "HEAD")
 
     _git(project, "checkout", branch)
     _git(project, "merge", "--no-edit", "target-main")
@@ -1160,10 +1163,14 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual({"kind": "unavailable"}, degraded["retouch_history"])
         self.assertEqual(shape["round_delta"], degraded["round_delta"])
 
-    def test_refresh_base_persists_reloads_and_powers_disjoint_and_diverged_merge_delta_reviews(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+    def test_isolated_submission_refreshes_and_powers_disjoint_and_diverged_merge_delta_reviews(self) -> None:
+        fixture = self.checkpoint_fixture(
+            candidate_form="current-head", submitted=False, checkout_selection=work_models.CheckoutSelection.ISOLATED
+        )
         old_base = fixture.brief.base_revision
         old_candidate = fixture.candidate_revision
+        submitted = _submit_candidate(fixture, old_candidate)
+        self.assertEqual("committed", submitted["status"], submitted)
 
         _, initial_recorded = _record_commissioned_ready(
             self,

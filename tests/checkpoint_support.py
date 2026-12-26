@@ -656,6 +656,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         review_condition: Literal["ready", "missing", "malformed", "stale", "wrong-owner", "original"] = "ready",
         additional_scope: tuple[str, ...] = (),
         submitted: bool = True,
+        checkout_selection: work_models.CheckoutSelection = work_models.CheckoutSelection.MAIN,
     ) -> CheckpointFixture:
         state = complete_sqlite_state()
         now = datetime.now(UTC)
@@ -702,17 +703,24 @@ class CheckpointPackageSupport(unittest.TestCase):
         brief = self.local_brief(project) if local else work_a_brief(project)
         if checkpoint_id is not None:
             brief = replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, checkpoint_id=checkpoint_id))
-        tracked = project / "tracked.txt"
         for relative, contents in base_files:
             (project / relative).parent.mkdir(parents=True, exist_ok=True)
             (project / relative).write_text(contents, encoding="utf-8")
         if base_files:
             base_revision = self.commit_all(project, "base", "--amend")
+        roots = resolve_durable_roots(project)
+        if checkout_selection == work_models.CheckoutSelection.ISOLATED:
+            isolated = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "attempt"
+            subprocess.run(["git", "switch", "--detach"], cwd=project, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "worktree", "add", str(isolated), brief.branch], cwd=project, check=True, capture_output=True
+            )
+            project = isolated
         preimage_revision = base_revision
         if committed_context:
             (project / "context.txt").write_text("committed surrounding state\n", encoding="utf-8")
             preimage_revision = self.commit_all(project, "context")
-        tracked.write_text("candidate\n", encoding="utf-8")
+        (project / "tracked.txt").write_text("candidate\n", encoding="utf-8")
         if candidate_form == "current-head":
             candidate_revision = self.commit_all(project, "candidate")
             candidate_diff = subprocess.run(
@@ -746,9 +754,13 @@ class CheckpointPackageSupport(unittest.TestCase):
                 ),
             ),
         )
-        roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
-        brief = replace_struct(brief, base_revision=brief_base_revision, scope=(*brief.scope, *additional_scope))
+        brief = replace_struct(
+            brief,
+            base_revision=brief_base_revision,
+            checkout_selection=checkout_selection,
+            scope=(*brief.scope, *additional_scope),
+        )
         published_brief = write_revision(
             roots,
             NewArtifact(

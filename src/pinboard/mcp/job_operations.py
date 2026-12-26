@@ -19,6 +19,7 @@ from pinboard import diagnostic_codes
 from pinboard.adapters import (
     candidate_evidence,
     dispatch_operations,
+    lifecycle_artifacts,
     review_operations,
 )
 from pinboard.adapters.files import file_io
@@ -1364,6 +1365,9 @@ def _observe_candidate(
         return _observation_rejected(
             "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
         )
+    brief = lifecycle_artifacts.read_current_attempt_brief(ArtifactRepository(durable), context)
+    if isinstance(brief, DecisionFailure):
+        return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
     token.checkpoint()
     try:
         branch, _ = git_root.observe_checkout_identity(source_checkout)
@@ -1382,7 +1386,7 @@ def _observe_candidate(
         context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
     )
     match working_tree_submission(
-        context.base_revision, bound_base_commit, candidate.preimage_revision, candidate.diff
+        brief.checkout_selection, context.base_revision, bound_base_commit, candidate.preimage_revision, candidate.diff
     ):
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()

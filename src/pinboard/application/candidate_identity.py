@@ -8,6 +8,9 @@ from enum import Enum
 from itertools import zip_longest
 from typing import assert_never
 
+from pinboard.domain import work_models
+from pinboard.domain.errors import FailureMismatch
+
 _INDEX_HEADER = re.compile(rb"index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?\n")
 WORKING_TREE_CANDIDATE_PREFIX = "working-tree-state-sha256:"
 
@@ -18,7 +21,7 @@ def working_tree_identity(preimage_revision: str, diff: bytes) -> str:
 
 
 class CommitStep(Enum):
-    """The commit route that replaces a working-tree identity observed past the accepted base."""
+    """The commit route available for the observed working tree."""
 
     SUBMIT_HEAD_COMMIT = "submit-head-commit"
     COMMIT_TRACKED_CHANGES = "commit-tracked-changes"
@@ -31,33 +34,49 @@ class WorkingTreeSubmittable:
 
 @dataclass(frozen=True, slots=True)
 class WorkingTreeCommitRequired:
-    """The observed HEAD could not qualify this working-tree identity for submission."""
+    """The observed working-tree identity cannot be submitted."""
 
+    checkout_selection: work_models.CheckoutSelection
     head_revision: str
     accepted_base_revision: str
     bound_base_commit: str | None
     step: CommitStep
+
+    def base_mismatches(self) -> tuple[FailureMismatch, ...]:
+        if self.checkout_selection == work_models.CheckoutSelection.ISOLATED:
+            return ()
+        return (FailureMismatch("preimage_revision", self.bound_base_commit, self.head_revision),)
 
 
 type WorkingTreeSubmission = WorkingTreeSubmittable | WorkingTreeCommitRequired
 
 
 def working_tree_submission(
-    accepted_base_revision: str, bound_base_commit: str | None, preimage_revision: str, diff: bytes
+    checkout_selection: work_models.CheckoutSelection,
+    accepted_base_revision: str,
+    bound_base_commit: str | None,
+    preimage_revision: str,
+    diff: bytes,
 ) -> WorkingTreeSubmission:
-    """Accept a working-tree identity only at the proven accepted base."""
+    """Accept working-tree identities only in a main checkout at the proven accepted base."""
 
     # An unbound spelling proves equality only if it is itself the observed full Git ID.
-    if preimage_revision == (bound_base_commit or accepted_base_revision):
+    if checkout_selection == work_models.CheckoutSelection.MAIN and preimage_revision == (
+        bound_base_commit or accepted_base_revision
+    ):
         return WorkingTreeSubmittable()
     step = CommitStep.COMMIT_TRACKED_CHANGES if diff else CommitStep.SUBMIT_HEAD_COMMIT
-    return WorkingTreeCommitRequired(preimage_revision, accepted_base_revision, bound_base_commit, step)
+    return WorkingTreeCommitRequired(
+        checkout_selection, preimage_revision, accepted_base_revision, bound_base_commit, step
+    )
 
 
 def commit_required_message(required: WorkingTreeCommitRequired) -> str:
     """State why the working-tree identity is refused and the exact commit step that replaces it."""
 
-    if required.bound_base_commit is None:
+    if required.checkout_selection == work_models.CheckoutSelection.ISOLATED:
+        reason = f"An isolated attempt requires a clean HEAD commit for review. The current HEAD is {required.head_revision}."
+    elif required.bound_base_commit is None:
         reason = (
             f"This working-tree identity cannot be submitted for review: the commit bound to the accepted base "
             f"{required.accepted_base_revision} cannot be established for HEAD {required.head_revision}."
@@ -71,14 +90,13 @@ def commit_required_message(required: WorkingTreeCommitRequired) -> str:
     match required.step:
         case CommitStep.SUBMIT_HEAD_COMMIT:
             step = (
-                f"The tracked diff is empty: submit HEAD {required.head_revision} as a commit candidate, declaring "
-                "any Git-visible untracked paths it omits."
+                f"The tracked diff is empty. With a clean checkout, submit HEAD {required.head_revision} as a commit "
+                "candidate, declaring any Git-visible untracked paths it omits."
             )
         case CommitStep.COMMIT_TRACKED_CHANGES:
             step = (
                 "Commit the tracked changes on the attempt branch, committing or declaring any Git-visible "
-                "untracked paths so the new HEAD is clean, call pinboard_candidate_observe again and submit the "
-                "new clean HEAD commit."
+                "untracked paths so the new HEAD is clean. Submit the new clean HEAD commit."
             )
         case _ as unreachable:
             assert_never(unreachable)

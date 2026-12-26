@@ -38,6 +38,7 @@ from pinboard.application import (
     candidate_snapshots,
     checkpoint_packages,
     ports,
+    queries,
     query_models,
     service,
     stored_state,
@@ -57,6 +58,7 @@ from pinboard.application.artifacts import (
     VerifiedCompletionArtifact,
 )
 from pinboard.application.candidate_identity import (
+    WORKING_TREE_CANDIDATE_PREFIX,
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
     commit_required_message,
@@ -270,18 +272,43 @@ def _verify_review_exclusions(
 def _observe_working_tree_review_candidate(
     source_checkout: Path,
     context: query_models.NonterminalAttemptContextFacts,
+    checkout_selection: work_models.CheckoutSelection,
     bound_base_commit: work_models.GitCommitId | None,
     value: work_models.SubmitReviewInput | work_models.DeclaredSubmitReviewInput,
     branch: str,
     recorded_at: datetime,
 ) -> DecisionResult[candidate_snapshots.CandidateSnapshot, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    """Accept a current working-tree identity only on the accepted base, naming the commit to submit otherwise."""
+    """Check admission and exact identity before building a working-tree snapshot."""
 
     candidate = str(value.candidate)
     try:
         observed = read_working_tree_candidate(source_checkout)
     except RootError as error:
         return _unchanged(f"Cannot read the working-tree candidate: {error}", candidate=candidate)
+    submission = working_tree_submission(
+        checkout_selection, context.base_revision, bound_base_commit, observed.preimage_revision, observed.diff
+    )
+    match submission:
+        case WorkingTreeCommitRequired():
+            return DecisionFailure(
+                DecisionFailureCode.TRANSITION_INPUT_INVALID,
+                commit_required_message(submission),
+                FailureDetails(
+                    observed=(
+                        FailureFact("candidate_revision", candidate),
+                        FailureFact("current_head_revision", submission.head_revision),
+                    ),
+                    mismatches=submission.base_mismatches(),
+                    retry=RetryDisposition.CORRECT_INPUT,
+                    effect=EffectDisposition.UNCHANGED,
+                    changed_surfaces=(),
+                    alternatives=(),
+                ),
+            )
+        case WorkingTreeSubmittable():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
     if observed.identity != candidate:
         return DecisionFailure(
             DecisionFailureCode.TRANSITION_INPUT_INVALID,
@@ -300,44 +327,18 @@ def _observe_working_tree_review_candidate(
                 alternatives=(),
             ),
         )
-    submission = working_tree_submission(
-        context.base_revision, bound_base_commit, observed.preimage_revision, observed.diff
-    )
-    match submission:
-        case WorkingTreeSubmittable():
-            return candidate_evidence.snapshot_observed_candidate(context, value, branch, recorded_at, observed)
-        case WorkingTreeCommitRequired():
-            return DecisionFailure(
-                DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                commit_required_message(submission),
-                FailureDetails(
-                    observed=(
-                        FailureFact("candidate_revision", candidate),
-                        FailureFact("current_head_revision", submission.head_revision),
-                    ),
-                    mismatches=(
-                        FailureMismatch("preimage_revision", submission.bound_base_commit, submission.head_revision),
-                    ),
-                    retry=RetryDisposition.CORRECT_INPUT,
-                    effect=EffectDisposition.UNCHANGED,
-                    changed_surfaces=(),
-                    alternatives=(),
-                ),
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+    return candidate_evidence.snapshot_observed_candidate(context, value, branch, recorded_at, observed)
 
 
 def _observe_review_candidate(
     source_checkout: Path,
     store: ports.WorkStore,
+    context: query_models.NonterminalAttemptContextFacts,
+    checkout_selection: work_models.CheckoutSelection,
     command: decision_models.SubmitReviewCommand,
     recorded_at: datetime,
 ) -> DecisionResult[candidate_snapshots.CandidateSnapshot, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    context = store.read_attempt_context(command.action.capability.subject)
     candidate = str(command.value.candidate)
-    if not isinstance(context, query_models.NonterminalAttemptContextFacts):
-        return _unchanged("Review submission requires one current nonterminal attempt.", candidate=candidate)
     try:
         branch, _ = observe_checkout_identity(source_checkout)
     except RootError as error:
@@ -350,9 +351,9 @@ def _observe_review_candidate(
     bound_base_commit = store.read_bound_base_commit(
         context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
     )
-    if candidate.startswith("working-tree-state-sha256:"):
+    if candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         return _observe_working_tree_review_candidate(
-            source_checkout, context, bound_base_commit, command.value, branch, recorded_at
+            source_checkout, context, checkout_selection, bound_base_commit, command.value, branch, recorded_at
         )
     try:
         observed_commit = read_current_head_candidate(
@@ -386,10 +387,12 @@ def _submit_review(
     context = store.read_attempt_context(command.action.capability.subject)
     if not isinstance(context, query_models.NonterminalAttemptContextFacts):
         return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
-    brief = _read_current_attempt_brief(artifacts, context)
+    brief = read_current_attempt_brief(artifacts, context)
     if isinstance(brief, DecisionFailure):
         return brief
-    snapshot = _observe_review_candidate(source_checkout, store, command, operation_time)
+    snapshot = _observe_review_candidate(
+        source_checkout, store, context, brief.checkout_selection, command, operation_time
+    )
     if isinstance(snapshot, DecisionFailure):
         return snapshot
     artifact = NewArtifact(
@@ -463,7 +466,7 @@ class _CheckpointContext:
     identity: CurrentAttemptWorkBriefIdentity
 
 
-def _read_current_attempt_brief(
+def read_current_attempt_brief(
     artifacts: ArtifactRepository,
     context: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[work_brief_models.CurrentBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
@@ -474,21 +477,7 @@ def _read_current_attempt_brief(
         return _unchanged(f"The accepted brief is invalid: {brief.message}", candidate=None)
     if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
         return _unchanged(V4_RECOVERY, candidate=None)
-    if (
-        brief.attempt_id,
-        brief.item_id,
-        brief.branch,
-        brief.base_revision,
-        brief.accepted_scope.revision,
-        brief.accepted_scope.digest,
-    ) != (
-        str(context.attempt_id),
-        str(context.work_item_id),
-        context.branch,
-        context.base_revision,
-        context.accepted_scope_revision,
-        context.accepted_scope_digest,
-    ):
+    if queries.validate_attempt_brief_identity(context, brief) is not None:
         return _unchanged("The accepted brief identity does not match the current attempt.", candidate=None)
     return brief
 
@@ -499,7 +488,7 @@ def _read_checkpoint_brief(
 ) -> DecisionResult[work_brief_models.WorkBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read the current brief of a checkpoint acceptance, which a small brief never has."""
 
-    brief = _read_current_attempt_brief(artifacts, context)
+    brief = read_current_attempt_brief(artifacts, context)
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return _unchanged(
             "A small brief declares no checkpoint to accept: its one implicit terminal checkpoint completes "
@@ -932,7 +921,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
     if selected is None or not isinstance(selected.attempt, query_models.NonterminalAttemptContextFacts):
         return _unchanged("Covered completion requires one current nonterminal attempt.", candidate=None)
     attempt = selected.attempt
-    brief = _read_current_attempt_brief(artifacts, attempt)
+    brief = read_current_attempt_brief(artifacts, attempt)
     if isinstance(brief, DecisionFailure):
         return brief
     if (failure := _check_completion_accounting(command, attempt.brief_reference, brief)) is not None:
@@ -1561,7 +1550,7 @@ def _refresh_base(
         return _unchanged(
             "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
         )
-    brief = _read_current_attempt_brief(artifacts, context)
+    brief = read_current_attempt_brief(artifacts, context)
     if isinstance(brief, DecisionFailure):
         return brief
     previous_base_commit = _verify_refresh_prior_review(

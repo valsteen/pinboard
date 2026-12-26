@@ -60,6 +60,34 @@ class _CommandSubstitution:
 type _CommandToken = _CommandWord | _CommandSeparator | _CommandSubstitution
 
 
+@dataclass(frozen=True, slots=True)
+class _BraceGroup:
+    first_command: int
+    follows_pipe: bool
+
+
+@dataclass(slots=True)
+class _BraceScopes:
+    open_groups: list[_BraceGroup]
+    finished_group: _BraceGroup | None
+
+    def accept_prefix(self, prefix: str, first_command: int, follows_pipe: bool) -> bool:
+        if prefix == "{":
+            self.open_groups.append(_BraceGroup(first_command, follows_pipe))
+            return False
+        if prefix == "}" and self.open_groups:
+            self.finished_group = self.open_groups.pop()
+        return follows_pipe
+
+    def close_segment(self, commands: list[LiteralCommand], precedes_pipe: bool) -> None:
+        # A brace group uses the parent shell unless it is a pipeline stage.
+        group = self.finished_group
+        if group is not None and (group.follows_pipe or precedes_pipe):
+            commands.insert(group.first_command, SubshellBoundary.ENTER)
+            commands.append(SubshellBoundary.LEAVE)
+        self.finished_group = None
+
+
 def is_assignment_argument(word: LiteralWord) -> bool:
     """Match the dequoted argument consumed by env."""
     return bool(_ASSIGNMENT.match(word.value))
@@ -146,6 +174,7 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     """Split literal command positions and expose subshell boundaries for checkout discovery."""
     commands: list[LiteralCommand] = []
     words: list[LiteralWord] = []
+    brace_scopes = _BraceScopes([], None)
     subshell_depth = 0
     follows_pipe = False
     tokens = _lex_commands(command)
@@ -157,10 +186,13 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
         if isinstance(token, _CommandWord):
             if words or not token.prefix:
                 words.append(token.word)
+            else:
+                follows_pipe = brace_scopes.accept_prefix(token.word.value, len(commands), follows_pipe)
             continue
         if token.value == "(" and words:
             return ()
         precedes_pipe = token.value in _PIPE_OPERATORS
+        brace_scopes.close_segment(commands, precedes_pipe)
         if words:
             command_words = tuple(words)
             commands.extend(

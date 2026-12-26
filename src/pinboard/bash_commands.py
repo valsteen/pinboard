@@ -12,7 +12,7 @@ _SIMPLE_SUBSTITUTION = rf"""\$\((?:{_SINGLE_QUOTED}|"{_DOUBLE_QUOTED_LITERAL}*"|
 _DOUBLE_QUOTED = rf'"(?:{_SIMPLE_SUBSTITUTION}|{_DOUBLE_QUOTED_LITERAL})*"'
 _LEXEME = re.compile(
     r"""(?P<space>[ \t]+|\\\n)|(?P<comment>\#[^\n]*)|"""
-    r"""(?P<redirect><<<|<<-?|[<>](?:[<>&|])?)|(?P<boundary>[;&|\n()])|"""
+    r"""(?P<redirect><<<|<<-?|[<>](?:[<>&|])?)|(?P<boundary>\|\||\|&|[;&|\n()])|"""
     rf"""(?P<word>(?:{_SINGLE_QUOTED}|{_DOUBLE_QUOTED}|{_SIMPLE_SUBSTITUTION}|"""
     r"""\\[^\n]|[^\s'"\\$;&|()<>]|\$(?!\())+)""",
     re.DOTALL,
@@ -24,6 +24,7 @@ _WORD_SUBSTITUTIONS = re.compile(
 _QUOTED_SUBSTITUTIONS = re.compile(rf"(?P<substitution>{_SIMPLE_SUBSTITUTION})|{_ESCAPE}", re.DOTALL)
 _ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=")
 _COMMAND_PREFIXES = frozenset({"{", "}", "!", "if", "then", "elif", "else", "while", "until", "do"})
+_PIPE_OPERATORS = frozenset({"|", "|&"})
 
 
 class SubshellBoundary(Enum):
@@ -57,6 +58,34 @@ class _CommandSubstitution:
 
 
 type _CommandToken = _CommandWord | _CommandSeparator | _CommandSubstitution
+
+
+@dataclass(frozen=True, slots=True)
+class _BraceGroup:
+    first_command: int
+    follows_pipe: bool
+
+
+@dataclass(slots=True)
+class _BraceScopes:
+    open_groups: list[_BraceGroup]
+    finished_group: _BraceGroup | None
+
+    def accept_prefix(self, prefix: str, first_command: int, follows_pipe: bool) -> bool:
+        if prefix == "{":
+            self.open_groups.append(_BraceGroup(first_command, follows_pipe))
+            return False
+        if prefix == "}" and self.open_groups:
+            self.finished_group = self.open_groups.pop()
+        return follows_pipe
+
+    def close_segment(self, commands: list[LiteralCommand], precedes_pipe: bool) -> None:
+        # A brace group uses the parent shell unless it is a pipeline stage.
+        group = self.finished_group
+        if group is not None and (group.follows_pipe or precedes_pipe):
+            commands.insert(group.first_command, SubshellBoundary.ENTER)
+            commands.append(SubshellBoundary.LEAVE)
+        self.finished_group = None
 
 
 def is_assignment_argument(word: LiteralWord) -> bool:
@@ -145,20 +174,37 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
     """Split literal command positions and expose subshell boundaries for checkout discovery."""
     commands: list[LiteralCommand] = []
     words: list[LiteralWord] = []
+    brace_scopes = _BraceScopes([], None)
     subshell_depth = 0
-    for token in _lex_commands(command):
+    follows_pipe = False
+    tokens = _lex_commands(command)
+    tokens.append(_CommandSeparator("\n"))
+    for token in tokens:
         if isinstance(token, _CommandSubstitution):
             commands.extend((SubshellBoundary.ENTER, *token.commands, SubshellBoundary.LEAVE))
             continue
         if isinstance(token, _CommandWord):
             if words or not token.prefix:
                 words.append(token.word)
+            else:
+                follows_pipe = brace_scopes.accept_prefix(token.word.value, len(commands), follows_pipe)
             continue
         if token.value == "(" and words:
             return ()
+        precedes_pipe = token.value in _PIPE_OPERATORS
+        brace_scopes.close_segment(commands, precedes_pipe)
         if words:
-            commands.append(tuple(words))
+            command_words = tuple(words)
+            commands.extend(
+                (SubshellBoundary.ENTER, command_words, SubshellBoundary.LEAVE)
+                if follows_pipe or precedes_pipe
+                else (command_words,)
+            )
             words.clear()
+            follows_pipe = False
+        # A line break can follow a pipe before its next command begins.
+        if token.value != "\n":
+            follows_pipe = precedes_pipe
         if token.value == "(":
             commands.append(SubshellBoundary.ENTER)
             subshell_depth += 1
@@ -169,6 +215,4 @@ def literal_commands(command: str) -> tuple[LiteralCommand, ...]:
             subshell_depth -= 1
     if subshell_depth:
         return ()
-    if words:
-        commands.append(tuple(words))
     return tuple(commands)

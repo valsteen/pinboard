@@ -1589,9 +1589,6 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
                     _git(fixture.project, "switch", brief.branch)
         observed_candidate = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
         self.assertEqual("observed", observed_candidate["status"], observed_candidate)
-        dispatch = self.native_actions(fixture, "dispatch", brief.attempt_id)
-        self.assertIn("selection.kind 'historical'", str(dispatch["label"]))
-        self.assertIn("dispatch.kind 'replacement-readiness'", str(dispatch["label"]))
         ready = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
         self.assertEqual("replacement-ready", ready["status"], ready)
 

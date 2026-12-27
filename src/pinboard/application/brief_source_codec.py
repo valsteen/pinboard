@@ -1,5 +1,6 @@
 """Source-plan boundary conversion and canonical plan bytes."""
 
+from dataclasses import dataclass
 from typing import assert_never
 
 import msgspec
@@ -95,10 +96,17 @@ def plan_from_view(plan: models.BriefSourcePlanView) -> models.BriefSourcePlan:
     return models.BriefSourcePlan(revision, plan.manifest_sha256, plan.max_batch_bytes, sources, batches)
 
 
-def decode_brief_source_plan(raw: bytes) -> models.BriefSourcePlan:
-    """Decode selected plan bytes, raising msgspec.DecodeError or ValueError for invalid input."""
-    plan = msgspec.json.decode(raw, type=models.BriefSourcePlanView)
-    return plan_from_view(plan)
+@dataclass(frozen=True, slots=True)
+class BriefSourcePlanDecodeFailure:
+    error: msgspec.DecodeError | ValueError
+
+
+def decode_brief_source_plan(raw: bytes) -> models.BriefSourcePlan | BriefSourcePlanDecodeFailure:
+    """Decode a saved plan or return the original validation detail."""
+    try:
+        return plan_from_view(msgspec.json.decode(raw, type=models.BriefSourcePlanView))
+    except (msgspec.DecodeError, ValueError) as error:
+        return BriefSourcePlanDecodeFailure(error)
 
 
 def encode_brief_source_plan(plan: models.BriefSourcePlan) -> bytes:

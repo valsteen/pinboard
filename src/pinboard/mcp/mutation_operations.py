@@ -351,12 +351,11 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
         if isinstance(plan_bytes, file_io.SelectedInputFailure):
             return _brief_failure(plan_bytes.code, plan_bytes.message)
         plan_context = f"source_plan '{request.source_plan.path}' with verified SHA-256 {request.source_plan.sha256}"
-        try:
-            source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
-        except (msgspec.DecodeError, ValueError) as error:
+        source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+        if isinstance(source_plan, brief_source_codec.BriefSourcePlanDecodeFailure):
             return _brief_failure(
                 "BRIEF_SOURCE_PLAN_INVALID",
-                f"Cannot decode {plan_context}: {input_diagnostics.describe_input_error(error)}",
+                f"Cannot decode {plan_context}: {input_diagnostics.describe_input_error(source_plan.error)}",
             )
         bound = work_briefs.bind_source_plan_to_brief_bytes(content, source_plan)
         if isinstance(bound, work_brief_models.BriefSourceBindingDecodeFailure):

@@ -191,27 +191,66 @@ class McpFileInputsTest(CheckpointPackageSupport):
         brief.write_bytes(brief_bytes)
         brief_sha256 = hashlib.sha256(brief_bytes).hexdigest()
         arguments = roots | {"brief_path": str(brief), "brief_sha256": brief_sha256}
+        invalid_plan_input: JsonObject = {"path": str(invalid_plan), "sha256": invalid_plan_sha256}
+        brief_reference = fixture.store.read_artifact_reference(
+            work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id, fixture.brief.artifact_revision
+        )
+        assert brief_reference is not None
+        draft = fixture.work / "draft.json"
+        draft_request = roots | {
+            "brief_artifact_ref_id": int(brief_reference.artifact_ref_id),
+            "destination": str(draft),
+            "base_revision": None,
+            "source_plan": invalid_plan_input,
+        }
+        plan_constraint = "full Git commit ID of 40 or 64 lowercase hexadecimal characters"
+        plan_evidence = (str(invalid_plan), invalid_plan_sha256)
         before = fixture.store.validated_snapshot()
-        cases: tuple[tuple[JsonObject, str, str, str, tuple[str, ...]], ...] = (
-            ({}, "WORK_BRIEF_INVALID", "$.attempt_id", "lowercase ASCII letters or digits", (str(brief), brief_sha256)),
+        cases: tuple[tuple[str, JsonObject, str, str, str, tuple[str, ...]], ...] = (
             (
-                {"source_plan": valid_plan},
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments,
+                "WORK_BRIEF_INVALID",
+                "$.attempt_id",
+                "lowercase ASCII letters or digits",
+                (str(brief), brief_sha256),
+            ),
+            (
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments | {"source_plan": valid_plan},
                 "WORK_BRIEF_INVALID",
                 "$.attempt_id",
                 "lowercase ASCII letters or digits",
                 (str(brief), brief_sha256, str(plan), str(valid_plan["sha256"])),
             ),
             (
-                {"source_plan": {"path": str(invalid_plan), "sha256": invalid_plan_sha256}},
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments | {"source_plan": invalid_plan_input},
                 "BRIEF_SOURCE_PLAN_INVALID",
                 "$.revision",
-                "full Git commit ID of 40 or 64 lowercase hexadecimal characters",
-                (str(invalid_plan), invalid_plan_sha256),
+                plan_constraint,
+                plan_evidence,
+            ),
+            (
+                server.BRIEF_DRAFT_EXPORT_TOOL,
+                {"request": draft_request},
+                "BRIEF_SOURCE_PLAN_INVALID",
+                "$.revision",
+                plan_constraint,
+                plan_evidence,
+            ),
+            (
+                server.BRIEF_SOURCES_TOOL,
+                {"request": roots | {"operation": "emit-file", "plan_path": str(invalid_plan), "batch_index": 0}},
+                "BRIEF_SOURCE_PLAN_INVALID",
+                "$.revision",
+                plan_constraint,
+                (str(invalid_plan), "fresh explicit destination"),
             ),
         )
-        for extra, code, field, constraint, evidence in cases:
-            with self.subTest(field=field, source_plan=extra):
-                result = call_advertised_tool(server.BRIEF_PUBLISH_FILE_TOOL, arguments | extra)
+        for tool, request, code, field, constraint, evidence in cases:
+            with self.subTest(tool=tool, request=request):
+                result = call_advertised_tool(tool, request)
                 self.assertEqual("rejected", result["status"])
                 self.assertEqual(code, result["code"])
                 self.assertEqual("unchanged", result["effect"])
@@ -223,6 +262,8 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     self.assertIn(detail, message)
                 self.assertNotIn("matching regex", message)
                 self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertFalse(draft.exists())
+        self.assertEqual(invalid_plan_bytes, invalid_plan.read_bytes())
 
     def test_negative_review_file_preserves_identity_collision_and_independence(self) -> None:
         fixture = self.checkpoint_fixture()

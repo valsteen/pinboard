@@ -254,15 +254,22 @@ class GuidanceMetadataTest(unittest.TestCase):
         compiled = instruction_catalog.compile_documents(table)
         sizes = instruction_catalog.validate_startup_composition()
         owners = {"procedure.review-coordinator", "shared.consolidation-pause"}
+        sections = (b"\n**Architect**\n", b"\n**Process metadata**\n")
         for runtime in ALL_RUNTIMES:
             with self.subTest(runtime=runtime):
                 startup, startup_owners = compiled[f"coordinator-{runtime}"]
                 self.assertTrue(owners.isdisjoint(startup_owners))
                 self.assertLessEqual(len(startup), 17_600)
                 self.assertTrue(all(size <= 17_600 for name, size in sizes.items() if name.endswith(f":{runtime}")))
+                for section in sections:
+                    self.assertNotIn(section, startup)
                 for route in ACTION_ROUTES:
-                    _body, route_owners = compiled[f"return-for-correction-{runtime}-{route}"]
-                    self.assertTrue(owners.issubset(route_owners), route)
+                    with self.subTest(route=route):
+                        body, route_owners = compiled[f"return-for-correction-{runtime}-{route}"]
+                        self.assertTrue(owners.issubset(route_owners))
+                        self.assertEqual([1, 1], [body.count(section) for section in sections])
+                        self.assertLess(body.index(sections[0]), body.index(sections[1]))
+                        self.assertIn(b"**Pending decisions**", body[body.index(sections[1]) :])
 
     def test_preparation_and_completion_documents_have_their_own_size_limit(self) -> None:
         table = instruction_catalog.source()

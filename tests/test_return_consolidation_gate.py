@@ -739,6 +739,25 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         payload: JsonObject = {"reason": "Current finding.", "consolidation_decision": consolidation}
         refusal = self._assert_return_rejected(fixture, action, payload)
         self.assertEqual(preview["observed"], refusal["observed"])
+        message = str(refusal["message"])
+        self.assertTrue(message.startswith("**Architect**\n"))
+        architect, section, process = message.partition("\n**Process metadata**\n")
+        self.assertTrue(section)
+        self.assertNotIn(section, process)
+        for requirement in ("one line per round", "what already passed", "three neutral options"):
+            self.assertIn(requirement, architect)
+        for detail in (
+            "checkpoint ceiling starts at return #4",
+            "checkpoint return #4",
+            "tracked.txt",
+            "src/parser.py",
+            f"`{candidate}`",
+            f"`subject_revision` `{action['subject_revision']}`",
+            "**Pending decisions**",
+        ):
+            with self.subTest(process_detail=detail):
+                self.assertNotIn(detail, architect)
+                self.assertEqual(1, process.count(detail))
         self.assertEqual(
             ["checkpoint-ceiling", "repeated-paths", "same-consolidation-owner"],
             self._fact_values(preview, "escalation_trigger"),

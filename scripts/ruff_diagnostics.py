@@ -1,6 +1,4 @@
-"""Present the repository's Ruff JSON output with short cards for selected complexity rules."""
-
-from pathlib import Path
+"""Select short repair guidance from Ruff's structured lint codes."""
 
 import msgspec
 
@@ -21,50 +19,22 @@ REPAIR_CARDS = {
         "Keep the main sequence visible and group each related operation together.",
     ),
 }
-
-
-class RuffLocation(msgspec.Struct, frozen=True):
-    row: int
-    column: int
-
-
-class RuffFix(msgspec.Struct, frozen=True):
-    applicability: str
-    message: str
+REPAIR_WARNING = "Avoid # noqa, mechanical file splits, and collapsing exhaustive matches."
 
 
 class RuffDiagnostic(msgspec.Struct, frozen=True):
-    filename: str
-    location: RuffLocation
-    code: str
-    message: str
-    fix: RuffFix | None
+    code: str | None
 
 
-def _render_diagnostic(diagnostic: RuffDiagnostic, root: Path) -> str:
-    location = diagnostic.location
-    path = Path(diagnostic.filename)
-    filename = path.relative_to(root) if path.is_relative_to(root) else path
-    fix = diagnostic.fix
-    fixable = " [*]" if fix is not None and fix.applicability == "safe" else ""
-    lines = [f"{filename}:{location.row}:{location.column}: {diagnostic.code}{fixable} {diagnostic.message}"]
-    if fix is not None:
-        fix_label = "unsafe fix" if fix.applicability == "unsafe" else "fix"
-        lines.append(f"  {fix_label}: {fix.message}")
-    if (card := REPAIR_CARDS.get(diagnostic.code)) is not None:
-        lines.extend(("  Repair Card", *(f"  {line}" for line in card)))
-    return "\n".join(lines)
-
-
-def render_ruff_output(output: str, root: Path) -> str:
-    """Format Ruff diagnostics or pass through an unexpected output body verbatim."""
+def render_repair_cards(output: str) -> str:
+    """Render one card per selected code, in the order Ruff first reports it."""
     try:
         diagnostics = msgspec.json.decode(output, type=list[RuffDiagnostic])
     except msgspec.DecodeError:
-        return output
-    if not diagnostics:
-        return "All checks passed!\n"
-    errors = "error" if len(diagnostics) == 1 else "errors"
-    return "\n".join(
-        (*(_render_diagnostic(diagnostic, root) for diagnostic in diagnostics), f"Found {len(diagnostics)} {errors}.\n")
+        return ""
+    codes = dict.fromkeys(diagnostic.code for diagnostic in diagnostics)
+    return "".join(
+        f"\nRepair Card ({code})\n" + "".join(f"  {line}\n" for line in (*card, REPAIR_WARNING))
+        for code in codes
+        if code is not None and (card := REPAIR_CARDS.get(code)) is not None
     )

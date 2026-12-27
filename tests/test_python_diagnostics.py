@@ -1,6 +1,9 @@
 import contextlib
 import io
-import json
+import os
+import shlex
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -80,57 +83,100 @@ match value:
 
 
 class RuffDiagnosticsTest(unittest.TestCase):
-    def test_curated_diagnostics_get_cards_and_unlisted_diagnostic_keeps_its_plain_line(self) -> None:
-        root = Path.cwd()
-        output = json.dumps(
-            [
-                {
-                    "filename": str(root / "sample.py"),
-                    "location": {"row": row, "column": 5},
-                    "code": code,
-                    "message": message,
-                    "fix": None,
-                }
-                for row, code, message in (
-                    (1, "C901", "select is too complex (13 > 12)"),
-                    (2, "PLR0912", "Too many branches (13 > 12)"),
-                    (3, "PLR0915", "Too many statements (51 > 50)"),
-                    (4, "F821", "Undefined name `missing`"),
-                )
-            ]
+    def ruff_fixture(self, source: str) -> Path:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "ruff.toml").write_text(
+            """\
+lint.select = ["C901", "F401", "F821", "I001", "PLR0912", "PLR0915", "SIM105"]
+lint.mccabe.max-complexity = 1
+lint.pylint.max-branches = 1
+lint.pylint.max-statements = 1
+""",
+            encoding="utf-8",
         )
+        (root / "sample.py").write_text(source, encoding="utf-8")
+        project = Path(__file__).resolve().parents[1]
+        self.enterContext(patch.dict(os.environ, {"UV_PROJECT": str(project)}))
+        return root
 
-        rendered = ruff_diagnostics.render_ruff_output(output, root)
-        self.assertEqual(3, rendered.count("Repair Card"))
-        self.assertIn("sample.py:1:5: C901 select is too complex (13 > 12)", rendered)
-        self.assertIn("sample.py:2:5: PLR0912 Too many branches (13 > 12)", rendered)
-        self.assertIn("sample.py:3:5: PLR0915 Too many statements (51 > 50)", rendered)
-        self.assertIn("sample.py:4:5: F821 Undefined name `missing`\nFound 4 errors.\n", rendered)
+    def test_failed_check_preserves_full_native_output_and_appends_one_card_per_curated_code(self) -> None:
+        root = self.ruff_fixture(
+            """\
+import sys
+import os
 
-    def test_ruff_command_preserves_stderr_fix_message_and_exit_status(self) -> None:
-        diagnostic = """\
-[{"filename":"sample.py","location":{"row":2,"column":3},"code":"F401","message":"Unused import",
-  "fix":{"applicability":"safe","message":"Remove unused import"}}]
+
+def first(value):
+    if value == 1:
+        return 1
+    if value == 2:
+        return 2
+    return 0
+
+
+def second(value):
+    if value == 3:
+        return 3
+    if value == 4:
+        return 4
+    return 0
+
+
+def read():
+    try:
+        missing()
+    except OSError:
+        pass
 """
+        )
+        native = subprocess.run(
+            verify.RUFF_CHECK,
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(1, native.returncode, native.stdout)
+        self.assertIn("F401 [*]", native.stdout)
+        self.assertIn("I001 [*]", native.stdout)
+        self.assertIn("SIM105", native.stdout)
+        self.assertIn("F821", native.stdout)
+        self.assertIn("- import sys", native.stdout)
+        self.assertIn("This is an unsafe fix and may change runtime behavior", native.stdout)
+        for code in ("C901", "PLR0912", "PLR0915"):
+            self.assertGreaterEqual(native.stdout.count(f"{code} "), 2)
+
         log = io.StringIO()
         streamed = io.StringIO()
-        with patch.object(verify.subprocess, "Popen") as launch, contextlib.redirect_stdout(streamed):
-            process = launch.return_value.__enter__.return_value
-            process.communicate.return_value = (diagnostic, "warning: Ruff configuration moved\n")
-            process.returncode = 1
-            status = verify.run_command(verify.RUFF_CHECK, Path.cwd(), log, True)
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch, contextlib.redirect_stdout(streamed):
+            status = verify.run_command(verify.RUFF_CHECK, root, log, True)
 
-        self.assertEqual(1, status)
+        self.assertEqual(native.returncode, status)
+        self.assertEqual([verify.RUFF_CHECK, verify.RUFF_CHECK_JSON], [call.args[0] for call in launch.call_args_list])
         self.assertEqual(log.getvalue(), streamed.getvalue())
-        self.assertIn("warning: Ruff configuration moved\n", log.getvalue())
-        self.assertIn("sample.py:2:3: F401 [*] Unused import\n  fix: Remove unused import\n", log.getvalue())
-        self.assertNotIn("Repair Card", log.getvalue())
-        self.assertIn("--output-format=json", launch.call_args.args[0])
-        self.assertEqual(verify.subprocess.PIPE, launch.call_args.kwargs["stderr"])
-
-    def test_unexpected_output_is_preserved_and_success_has_ruff_summary(self) -> None:
-        root = Path.cwd()
-        self.assertEqual(
-            "Ruff output unavailable\n", ruff_diagnostics.render_ruff_output("Ruff output unavailable\n", root)
+        native_log = f"$ {shlex.join(verify.RUFF_CHECK)}\n{native.stdout}"
+        self.assertEqual(native_log, log.getvalue()[: len(native_log)])
+        cards = log.getvalue()[len(native_log) :].strip().split("\n\n")
+        self.assertCountEqual(
+            ["Repair Card (C901)", "Repair Card (PLR0912)", "Repair Card (PLR0915)"],
+            [card.splitlines()[0] for card in cards],
         )
-        self.assertEqual("All checks passed!\n", ruff_diagnostics.render_ruff_output("[]", root))
+        for card in cards:
+            self.assertIn(len(card.splitlines()), range(3, 6))
+            for warning in ("# noqa", "mechanical file splits", "collapsing exhaustive matches"):
+                self.assertIn(warning, card)
+
+    def test_passing_check_runs_only_native_ruff(self) -> None:
+        root = self.ruff_fixture("value = 1\n")
+        log = io.StringIO()
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch:
+            self.assertEqual(0, verify.run_command(verify.RUFF_CHECK, root, log, False))
+        launch.assert_called_once()
+        self.assertEqual(verify.RUFF_CHECK, launch.call_args.args[0])
+        self.assertEqual(f"$ {shlex.join(verify.RUFF_CHECK)}\nAll checks passed!\n", log.getvalue())
+
+    def test_unlisted_or_unavailable_json_adds_no_card(self) -> None:
+        for output in ('[{"code":"F401"},{"code":null}]', "", "[]"):
+            with self.subTest(output=output):
+                self.assertEqual("", ruff_diagnostics.render_repair_cards(output))

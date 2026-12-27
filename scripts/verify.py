@@ -35,7 +35,8 @@ GUIDE_PARAGRAPH_WORD_LIMIT = 300
 GUIDE_FILENAMES = ("ARCHITECTURE.md", "CONTRIBUTING.md", "DESIGN_PRINCIPLES.md", "GUIDE.md", "INSTALL.md", "README.md")
 AGENTS_MD_FILENAME = "AGENTS.md"
 AGENTS_MD_BYTE_LIMIT = 14_000
-RUFF_CHECK = ("uv", "run", "--locked", "ruff", "check", "--output-format=json", ".")
+RUFF_CHECK = ("uv", "run", "--locked", "ruff", "check", ".")
+RUFF_CHECK_JSON = (*RUFF_CHECK[:-1], "--output-format=json", RUFF_CHECK[-1])
 
 
 class Group(Enum):
@@ -117,31 +118,38 @@ def write_command_output(output: str, log: TextIO, stream: bool) -> None:
         print(output, end="", flush=True)
 
 
+def append_ruff_repair_cards(root: Path, log: TextIO, stream: bool) -> None:
+    """Use a failed Ruff check's codes for guidance, leaving native diagnostics in the log."""
+    try:
+        lint = subprocess.run(RUFF_CHECK_JSON, cwd=root, capture_output=True, text=True, errors="replace", check=False)
+    except OSError:
+        return
+    if cards := ruff_diagnostics.render_repair_cards(lint.stdout):
+        write_command_output(cards, log, stream)
+
+
 def run_command(command: Sequence[str], root: Path, log: TextIO, stream: bool) -> int:
     write_command_output(f"$ {shlex.join(command)}\n", log, stream)
-    is_ruff = command == RUFF_CHECK
     with subprocess.Popen(
         command,
         cwd=root,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE if is_ruff else subprocess.STDOUT,
+        stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
     ) as process:
         assert process.stdout is not None
         try:
-            if is_ruff:
-                output, error = process.communicate()
-                write_command_output(error, log, stream)
-                write_command_output(ruff_diagnostics.render_ruff_output(output, root), log, stream)
-                return process.returncode
             for line in process.stdout:
                 write_command_output(line, log, stream)
-            return process.wait()
+            status = process.wait()
         except BaseException:
             process.kill()
             process.wait()
             raise
+    if status and command == RUFF_CHECK:
+        append_ruff_repair_cards(root, log, stream)
+    return status
 
 
 def run_commands(commands: Sequence[Sequence[str]], root: Path, log: TextIO, stream: bool) -> int:

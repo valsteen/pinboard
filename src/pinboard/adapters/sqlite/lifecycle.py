@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
-from typing import Annotated, Literal, NoReturn, assert_never
+from typing import Annotated, Literal, NoReturn, assert_never, get_args
 
 import msgspec
 
@@ -343,19 +343,20 @@ def _read_review_event(
     activation receipt, which starts the current attempt.
     """
 
+    review_kinds: tuple[query_models.ReviewActionKind, ...] = get_args(query_models.ReviewActionKind.__value__)
+    attempt_actions = (*review_kinds, decision_models.ActionKind.REBIND_ATTEMPT)
+    placeholders = ", ".join("?" for _ in attempt_actions)
     rebound = False
     cursor = connection.execute(
         f"""
         SELECT {TRANSITION_RECEIPT_COLUMNS_SQL}
         FROM transition_history
         WHERE project_revision <= ?
-          AND ((subject_id = ? AND action_kind IN (
-                  'submit-review', 'refresh-base', 'return-for-correction', 'accept-review-and-continue',
-                  'accept-checkpoint', 'rebind-attempt'))
+          AND ((subject_id = ? AND action_kind IN ({placeholders}))
                OR (subject_id = ? AND action_kind = 'activate'))
         ORDER BY project_revision DESC
         """,
-        (subject_revision, attempt_id, item_id),
+        (subject_revision, attempt_id, *(kind.value for kind in attempt_actions), item_id),
     )
     for row in cursor:
         receipt = _consumed_receipt(row)
@@ -365,13 +366,7 @@ def _read_review_event(
             continue
         if kind is decision_models.ActionKind.ACTIVATE:
             return None
-        if (
-            kind is decision_models.ActionKind.SUBMIT_REVIEW
-            or kind is decision_models.ActionKind.REFRESH_BASE
-            or kind is decision_models.ActionKind.RETURN_FOR_CORRECTION
-            or kind is decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
-            or kind is decision_models.ActionKind.ACCEPT_CHECKPOINT
-        ):
+        if kind in review_kinds:
             return query_models.ReviewEventFacts(kind, receipt, rebound)
         raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "The review walk selected another receipt.")
     return None

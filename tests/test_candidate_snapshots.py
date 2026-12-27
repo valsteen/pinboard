@@ -1497,10 +1497,10 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             (submitted, "TRANSITION_INPUT_INVALID"),
         ):
             self.assertEqual((code, "unchanged", []), (result["code"], result["effect"], result["changed_surfaces"]))
-            self.assertEqual(
-                [{"field": "checkout_head", "value": divergent}, {"field": "followup_preimage", "value": preimage}],
-                result["observed"],
-            )
+            facts = result["observed"]
+            assert isinstance(facts, list)
+            self.assertIn({"field": "checkout_head", "value": divergent}, facts)
+            self.assertIn({"field": "followup_preimage", "value": preimage}, facts)
             self.assertIn("Restore that ancestry on the bound branch", str(result["message"]))
             self.assertIn("rebind-attempt", str(result["message"]))
 

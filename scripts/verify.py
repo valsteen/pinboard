@@ -22,13 +22,21 @@ from pathlib import Path, PurePosixPath
 from typing import TextIO, assert_never
 
 from markdown_it import MarkdownIt
-from scripts import check_contract_post_init, check_file_size_budget, check_persisted_schemas
+from scripts import (
+    check_bare_wildcards,
+    check_contract_post_init,
+    check_file_size_budget,
+    check_persisted_schemas,
+    ruff_diagnostics,
+)
 from scripts.check_raising_arms import check_production_tree
 
 GUIDE_PARAGRAPH_WORD_LIMIT = 300
 GUIDE_FILENAMES = ("ARCHITECTURE.md", "CONTRIBUTING.md", "DESIGN_PRINCIPLES.md", "GUIDE.md", "INSTALL.md", "README.md")
 AGENTS_MD_FILENAME = "AGENTS.md"
 AGENTS_MD_BYTE_LIMIT = 14_000
+RUFF_CHECK = ("uv", "run", "--locked", "ruff", "check", ".")
+RUFF_CHECK_JSON = (*RUFF_CHECK[:-1], "--output-format=json", RUFF_CHECK[-1])
 
 
 class Group(Enum):
@@ -103,27 +111,45 @@ class GroupResult:
     diagnostic: str
 
 
-def run_command(command: Sequence[str], root: Path, log: TextIO, stream: bool) -> int:
-    heading = f"$ {shlex.join(command)}\n"
-    log.write(heading)
+def write_command_output(output: str, log: TextIO, stream: bool) -> None:
+    log.write(output)
     log.flush()
     if stream:
-        print(heading, end="", flush=True)
+        print(output, end="", flush=True)
+
+
+def append_ruff_repair_cards(root: Path, log: TextIO, stream: bool) -> None:
+    """Use a failed Ruff check's codes for guidance, leaving native diagnostics in the log."""
+    try:
+        lint = subprocess.run(RUFF_CHECK_JSON, cwd=root, capture_output=True, text=True, errors="replace", check=False)
+    except OSError:
+        return
+    if cards := ruff_diagnostics.render_repair_cards(lint.stdout):
+        write_command_output(cards, log, stream)
+
+
+def run_command(command: Sequence[str], root: Path, log: TextIO, stream: bool) -> int:
+    write_command_output(f"$ {shlex.join(command)}\n", log, stream)
     with subprocess.Popen(
-        command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        command,
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     ) as process:
         assert process.stdout is not None
         try:
             for line in process.stdout:
-                log.write(line)
-                log.flush()
-                if stream:
-                    print(line, end="", flush=True)
-            return process.wait()
+                write_command_output(line, log, stream)
+            status = process.wait()
         except BaseException:
             process.kill()
             process.wait()
             raise
+    if status and command == RUFF_CHECK:
+        append_ruff_repair_cards(root, log, stream)
+    return status
 
 
 def run_commands(commands: Sequence[Sequence[str]], root: Path, log: TextIO, stream: bool) -> int:
@@ -194,6 +220,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
             paragraph_status = check_guide_paragraphs(root, log, stream)
             agents_size_status = check_agents_md_size(root, log, stream)
             arm_status = report_static_check(check_production_tree(root), log, stream)
+            wildcard_status = report_static_check(check_bare_wildcards.check_production_tree(root), log, stream)
             post_init_status = report_static_check(check_contract_post_init.check_production_tree(root), log, stream)
             persisted_schema_status = report_static_check(
                 check_persisted_schemas.check_production_tree(root), log, stream
@@ -203,7 +230,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 (
                     ("uv", "run", "--locked", "python", "-m", "docs.how_it_works.render", "--check"),
                     ("uv", "run", "--locked", "ruff", "format", "--check", "."),
-                    ("uv", "run", "--locked", "ruff", "check", "."),
+                    RUFF_CHECK,
                     ("uv", "run", "--locked", "python", "scripts/validate-metadata.py"),
                     (
                         "npx",
@@ -226,6 +253,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 or paragraph_status
                 or agents_size_status
                 or arm_status
+                or wildcard_status
                 or post_init_status
                 or persisted_schema_status
                 or file_size_status

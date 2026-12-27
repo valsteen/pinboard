@@ -68,30 +68,6 @@ EXEMPTIONS = (
         "Git effect boundary: any exit status other than applied or absent means Git could not check the diff.",
     ),
     Exemption(
-        "adapters/sqlite/amendments.py",
-        "_stored",
-        "_",
-        "Stored-row decoding: a partial review base in a stored amendment row is invalid stored state.",
-    ),
-    Exemption(
-        "adapters/sqlite/lifecycle.py",
-        "_read_review_event",
-        "_",
-        "Stored-row decoding: the review walk's query selects only its listed receipt kinds.",
-    ),
-    Exemption(
-        "adapters/sqlite/lifecycle.py",
-        "read_parallel_preview_lifecycle",
-        "_",
-        "Stored-row decoding: an open attempt row must hold a nonterminal attempt state.",
-    ),
-    Exemption(
-        "adapters/sqlite/lifecycle.py",
-        "read_attempt_context",
-        "_",
-        "Stored-row decoding: a nonterminal attempt's stored item state must be live and equal to the attempt state.",
-    ),
-    Exemption(
         "adapters/sqlite/migration/schema_unblockers_v12.py",
         "classify_holds",
         "_",

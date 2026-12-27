@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
-from typing import Annotated, Literal, NoReturn, assert_never
+from typing import Annotated, Literal, NoReturn, assert_never, get_args
 
 import msgspec
 
@@ -343,37 +343,32 @@ def _read_review_event(
     activation receipt, which starts the current attempt.
     """
 
+    review_kinds: tuple[query_models.ReviewActionKind, ...] = get_args(query_models.ReviewActionKind.__value__)
+    attempt_actions = (*review_kinds, decision_models.ActionKind.REBIND_ATTEMPT)
+    placeholders = ", ".join("?" for _ in attempt_actions)
     rebound = False
     cursor = connection.execute(
         f"""
         SELECT {TRANSITION_RECEIPT_COLUMNS_SQL}
         FROM transition_history
         WHERE project_revision <= ?
-          AND ((subject_id = ? AND action_kind IN (
-                  'submit-review', 'refresh-base', 'return-for-correction', 'accept-review-and-continue',
-                  'accept-checkpoint', 'rebind-attempt'))
+          AND ((subject_id = ? AND action_kind IN ({placeholders}))
                OR (subject_id = ? AND action_kind = 'activate'))
         ORDER BY project_revision DESC
         """,
-        (subject_revision, attempt_id, item_id),
+        (subject_revision, attempt_id, *(kind.value for kind in attempt_actions), item_id),
     )
     for row in cursor:
         receipt = _consumed_receipt(row)
-        match receipt.action_kind:
-            case decision_models.ActionKind.REBIND_ATTEMPT:
-                rebound = True
-            case (
-                decision_models.ActionKind.SUBMIT_REVIEW
-                | decision_models.ActionKind.REFRESH_BASE
-                | decision_models.ActionKind.RETURN_FOR_CORRECTION
-                | decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
-                | decision_models.ActionKind.ACCEPT_CHECKPOINT
-            ) as review_action:
-                return query_models.ReviewEventFacts(review_action, receipt, rebound)
-            case decision_models.ActionKind.ACTIVATE:
-                return None
-            case _:
-                raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "The review walk selected another receipt.")
+        kind = receipt.action_kind
+        if kind is decision_models.ActionKind.REBIND_ATTEMPT:
+            rebound = True
+            continue
+        if kind is decision_models.ActionKind.ACTIVATE:
+            return None
+        if kind in review_kinds:
+            return query_models.ReviewEventFacts(kind, receipt, rebound)
+        raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "The review walk selected another receipt.")
     return None
 
 
@@ -927,16 +922,10 @@ def read_parallel_preview_lifecycle(
         decoded_attempt = attempts.get(item_id)
         attempt = None
         if decoded_attempt is not None:
-            match decoded_attempt.state:
-                case (
-                    work_models.AttemptState.ACTIVE
-                    | work_models.AttemptState.PAUSED
-                    | work_models.AttemptState.BLOCKED
-                    | work_models.AttemptState.REVIEW
-                ) as attempt_state:
-                    attempt = ParallelPreviewLifecycleAttempt(decoded_attempt.attempt_id, attempt_state)
-                case _:
-                    raise StorageError(StorageErrorCode.INVALID_STATE, "The selected open attempt state is invalid.")
+            attempt_state = decoded_attempt.state
+            if attempt_state is work_models.AttemptState.DONE:
+                raise StorageError(StorageErrorCode.INVALID_STATE, "The selected open attempt state is invalid.")
+            attempt = ParallelPreviewLifecycleAttempt(decoded_attempt.attempt_id, attempt_state)
         validate_current_attempt_relation(
             "read_parallel_preview_lifecycle",
             item.item_id,
@@ -1024,22 +1013,12 @@ def read_attempt_context(
     validate_current_attempt_relation(
         "read_attempt_context", attempt.item_id, item.state, attempt_state, StorageErrorCode.INVALID_STATE
     )
-    match item.state:
-        case (
-            stored_state.StoredWorkItemState.ACTIVE
-            | stored_state.StoredWorkItemState.PAUSED
-            | stored_state.StoredWorkItemState.BLOCKED
-            | stored_state.StoredWorkItemState.REVIEW
-        ) as item_state:
-            if item_state.value != attempt_state.value:
-                raise StorageError(
-                    StorageErrorCode.INVALID_STATE,
-                    "The selected attempt and work item states do not match.",
-                )
-        case _:
-            raise StorageError(
-                StorageErrorCode.INVALID_STATE, "The selected attempt and work item states do not match."
-            )
+    item_state = item.state
+    nonterminal_item_states: tuple[query_models.NonterminalItemState, ...] = get_args(
+        query_models.NonterminalItemState.__value__
+    )
+    if item_state not in nonterminal_item_states:
+        raise StorageError(StorageErrorCode.INVALID_STATE, "The selected attempt and work item states do not match.")
 
     definition, dependencies = _current_definition_with_dependency_states(
         connection,

@@ -108,26 +108,25 @@ def decode_recorded_pause_reason(
 
     if attempt_state != work_models.AttemptState.PAUSED:
         return None
-    match action_kind:
-        case decision_models.ActionKind.PAUSE | decision_models.ActionKind.REBIND_ATTEMPT as pause_action:
-            if outcome_schema != "transition-receipt/v1":
-                defect = f"The pause outcome uses {outcome_schema!r} instead of transition-receipt/v1."
-            else:
-                try:
-                    reason = (
-                        msgspec.json.Decoder(history.TransitionReceiptOutcome, strict=True)
-                        .decode(outcome_payload)
-                        .evidence
-                    )
-                except msgspec.DecodeError as error:
-                    defect = f"The pause outcome does not decode as transition-receipt/v1: {error}"
-                else:
-                    if reason != "":
-                        return reason
-                    defect = "The pause outcome records an empty reason."
-            return query_models.DamagedTransitionReceipt(attempt_id, history_id, committed_at, pause_action, defect)
-        case _:
-            return None
+    if (
+        action_kind is not decision_models.ActionKind.PAUSE
+        and action_kind is not decision_models.ActionKind.REBIND_ATTEMPT
+    ):
+        return None
+    if outcome_schema != "transition-receipt/v1":
+        defect = f"The pause outcome uses {outcome_schema!r} instead of transition-receipt/v1."
+    else:
+        try:
+            reason = (
+                msgspec.json.Decoder(history.TransitionReceiptOutcome, strict=True).decode(outcome_payload).evidence
+            )
+        except msgspec.DecodeError as error:
+            defect = f"The pause outcome does not decode as transition-receipt/v1: {error}"
+        else:
+            if reason != "":
+                return reason
+            defect = "The pause outcome records an empty reason."
+    return query_models.DamagedTransitionReceipt(attempt_id, history_id, committed_at, action_kind, defect)
 
 
 def damaged_receipt_message(damaged: query_models.DamagedTransitionReceipt) -> str:

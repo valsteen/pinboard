@@ -1,5 +1,7 @@
 """Compare the agreed work of two briefs while their base-dependent text is free to change."""
 
+from typing import assert_never
+
 from pinboard.application import work_brief_models
 
 
@@ -37,8 +39,15 @@ def changed_agreed_work(
                     ),
                 ),
             )
-        case _:
+        case (
+            (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
+            | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
+            | (work_brief_models.CompatibilityWorkBriefV4(), _)
+            | (_, work_brief_models.CompatibilityWorkBriefV4())
+        ):
             return ("brief kind",)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _changed_identity(

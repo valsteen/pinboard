@@ -1,10 +1,10 @@
 """Canonical records and decisions for human-owned pull request reviews."""
 
-from typing import Annotated, Literal, assert_never
+from typing import Annotated, Literal, assert_never, get_args
 
 import msgspec
 
-from pinboard.application import released_receipt_compatibility, stored_state
+from pinboard.application import stored_state
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import WorkItemId
 
@@ -131,30 +131,14 @@ type ReviewHistoryKind = Literal[
 ]
 
 
-def _review_history_kind(
-    kind: decision_models.ActionKind | released_receipt_compatibility.HistoricalActionKind,
-) -> ReviewHistoryKind | None:
-    """Return the kind of a receipt the PR review history renders, or None for every other recorded action."""
-    match kind:
-        case (
-            decision_models.ActionKind.START_PR_REVIEW
-            | decision_models.ActionKind.REVIEW_PR_BRIEF
-            | decision_models.ActionKind.OBSERVE_PR_HEAD
-            | decision_models.ActionKind.RECORD_PR_ROUND
-            | decision_models.ActionKind.CLOSE_PR_REVIEW
-        ):
-            return kind
-        case _:
-            return None
-
-
 def render_review_history(item_id: WorkItemId, receipts: tuple[stored_state.StoredTransitionReceipt, ...]) -> str:
     """Render recorded review facts without turning observation into remote certification."""
 
+    review_kinds: tuple[ReviewHistoryKind, ...] = get_args(ReviewHistoryKind.__value__)
     selected = tuple(
         (kind, value)
         for value in receipts
-        if value.subject_id == item_id and (kind := _review_history_kind(value.action_kind)) is not None
+        if value.subject_id == item_id and (kind := value.action_kind) in review_kinds
     )
     if not selected:
         return ""

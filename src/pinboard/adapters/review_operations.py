@@ -1589,10 +1589,22 @@ def _briefs_substantively_equivalent(
                         current_cp.verification,
                         current_cp.lifecycle_partition,
                     )
-                case _:
+                case (work_brief_models.LocalCheckpoint(), work_brief_models.CrossBoundaryCheckpoint()) | (
+                    work_brief_models.CrossBoundaryCheckpoint(),
+                    work_brief_models.LocalCheckpoint(),
+                ):
                     return False
-        case _:
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case (
+            (work_brief_models.CompatibilityWorkBriefV4(), _)
+            | (_, work_brief_models.CompatibilityWorkBriefV4())
+            | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
+            | (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
+        ):
             return False
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _merge_delta_unavailable(

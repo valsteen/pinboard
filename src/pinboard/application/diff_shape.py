@@ -136,6 +136,7 @@ class _FilePatch:
 @dataclass(frozen=True, slots=True)
 class _PatchShape:
     signatures: dict[bytes, bytes]
+    paths_without_file_records: frozenset[bytes]
     hunks: Counter[bytes]
     added_lines: int
     deleted_lines: int
@@ -176,10 +177,6 @@ def _file_patches(diff: bytes, *, compare_file_records: bool) -> Iterator[_FileP
                 current.previous_path = _unquote_path(line.partition(b" from ")[2].removesuffix(b"\n"))
             elif line.startswith((b"rename to ", b"copy to ")):
                 current.path = _unquote_path(line.partition(b" to ")[2].removesuffix(b"\n"))
-                if compare_file_records:
-                    # A pure rename can have no index or hunk records. Its destination still has a source.
-                    current.body = bodies.setdefault(current.path, blake2b())
-                    current.body.update(line.partition(b" ")[0] + b"\0" + current.previous_path + b"\0")
             elif line.startswith(b"@@ "):
                 current.hunk_count += 1
             elif (current.hunk_count and line.startswith((b"+", b"-"))) or (
@@ -220,18 +217,27 @@ def _read_patch_shape(diff: bytes, *, compare_file_records: bool) -> _PatchShape
         total_deleted += file.deleted_lines
     empty_signature = blake2b().digest()
     signatures = {path: empty_signature if body is None else body.digest() for path, body in bodies.items()}
-    return _PatchShape(signatures, hunks, total_added, total_deleted)
+    paths_without_file_records = (
+        frozenset(path for path, body in bodies.items() if body is None) if compare_file_records else frozenset()
+    )
+    return _PatchShape(signatures, paths_without_file_records, hunks, total_added, total_deleted)
 
 
 def repeated_correction_paths(earlier_diff: bytes, returned_diff: bytes, current_diff: bytes) -> tuple[str, ...]:
-    """Find paths that changed across both comparisons of three comparable review patches."""
-    earlier = _read_patch_shape(earlier_diff, compare_file_records=True).signatures
-    returned = _read_patch_shape(returned_diff, compare_file_records=True).signatures
-    current = _read_patch_shape(current_diff, compare_file_records=True).signatures
+    """Find path changes supported by file records in both comparisons of three review patches."""
+    earlier = _read_patch_shape(earlier_diff, compare_file_records=True)
+    returned = _read_patch_shape(returned_diff, compare_file_records=True)
+    current = _read_patch_shape(current_diff, compare_file_records=True)
+    # A path seen only in a Git rename or copy pairing supplies inconclusive evidence.
+    inconclusive = (
+        earlier.paths_without_file_records | returned.paths_without_file_records | current.paths_without_file_records
+    )
+    paths = earlier.signatures.keys() | returned.signatures.keys() | current.signatures.keys()
     repeated = (
         path
-        for path in earlier.keys() | returned.keys() | current.keys()
-        if earlier.get(path) != returned.get(path) and returned.get(path) != current.get(path)
+        for path in paths - inconclusive
+        if earlier.signatures.get(path) != returned.signatures.get(path)
+        and returned.signatures.get(path) != current.signatures.get(path)
     )
     return tuple(path.decode(errors="replace") for path in sorted(repeated)[:_RANKED_LIST_LIMIT])
 

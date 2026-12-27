@@ -588,7 +588,30 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             ("binary.dat", "script"), diff_shape.repeated_correction_paths(first_blob, second_blob + changed_mode, b"")
         )
 
-    def test_hotspot_requires_approval_when_git_rename_destinations_change_twice(self) -> None:
+    def test_disjoint_deletions_with_git_rename_pairing_changes_allow_third_return(self) -> None:
+        contents = "identical file\n"
+        fixture = self.checkpoint_fixture(base_files=(("a/source", contents), ("b/dest", contents)), submitted=False)
+        project = fixture.project
+        with (project / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write("\n[diff]\n\trenames = true\n")
+        destination = project / "new/dest"
+        destination.parent.mkdir()
+        destination.write_text(contents, encoding="utf-8")
+        payload: JsonObject = {
+            "reason": "Repair a separate issue.",
+            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
+        }
+        for round_number, removed_path in enumerate((None, "a/source", "b/dest"), start=1):
+            if removed_path is not None:
+                (project / removed_path).unlink()
+            commit = self.commit_all(project, f"Disjoint round {round_number}")
+            candidate = self.submit_review(fixture, "candidate", f"disjoint-round-{round_number}")
+            self.assertEqual(commit, candidate)
+            action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+            result = self.transition_result(fixture, action, payload)
+            self.assertEqual("committed", result["status"], result)
+
+    def test_pure_git_rename_destination_swaps_can_first_require_approval_on_fourth_return(self) -> None:
         fixture = self.checkpoint_fixture(
             base_files=(("src-one", "first file\n"), ("src-two", "second file\n")), submitted=False
         )
@@ -600,7 +623,11 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         temp = project / "rename-tmp"
         (project / "src-one").rename(first_destination)
         (project / "src-two").rename(second_destination)
-        for round_number in range(1, 4):
+        payload: JsonObject = {
+            "reason": "Repair the rename again.",
+            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
+        }
+        for round_number in range(1, 5):
             if round_number > 1:
                 first_destination.rename(temp)
                 second_destination.rename(first_destination)
@@ -608,16 +635,17 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             commit = self.commit_all(project, f"Rename round {round_number}")
             candidate = self.submit_review(fixture, "candidate", f"rename-round-{round_number}")
             self.assertEqual(commit, candidate)
-            if round_number < 3:
-                self.return_for_correction(fixture, "Repair the rename.", f"rename-{round_number}", pf=True)
-
-        action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
-        payload: JsonObject = {
-            "reason": "Repair the rename again.",
-            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
-        }
-        rejected = self._assert_return_rejected(fixture, action, payload)
-        self.assertIn("both correction comparisons changed 'dst-one', 'dst-two'", str(rejected["message"]))
+            action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+            if round_number < 4:
+                result = self.transition_result(fixture, action, payload)
+                self.assertEqual("committed", result["status"], result)
+                continue
+            rejected = self._assert_return_rejected(fixture, action, payload)
+            self.assertIn("attempt-wide ceiling starts at return #4", str(rejected["message"]))
+            self.assertNotIn("both correction comparisons", str(rejected["message"]))
+            approval = self.correction_approval(fixture, action, candidate, "Continue this exact return.")
+            accepted = self.transition_result(fixture, action, {**payload, "human_continue": approval})
+            self.assertEqual("committed", accepted["status"], accepted)
 
     def test_same_consolidation_owner_requires_approval_with_a_rewritten_seam(self) -> None:
         for approve_repeat in (False, True):

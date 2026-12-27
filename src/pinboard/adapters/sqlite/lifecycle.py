@@ -1014,15 +1014,10 @@ def read_attempt_context(
         "read_attempt_context", attempt.item_id, item.state, attempt_state, StorageErrorCode.INVALID_STATE
     )
     item_state = item.state
-    if (
-        not (
-            item_state is stored_state.StoredWorkItemState.ACTIVE
-            or item_state is stored_state.StoredWorkItemState.PAUSED
-            or item_state is stored_state.StoredWorkItemState.BLOCKED
-            or item_state is stored_state.StoredWorkItemState.REVIEW
-        )
-        or item_state.value != attempt_state.value
-    ):
+    nonterminal_item_states: tuple[query_models.NonterminalItemState, ...] = get_args(
+        query_models.NonterminalItemState.__value__
+    )
+    if item_state not in nonterminal_item_states:
         raise StorageError(StorageErrorCode.INVALID_STATE, "The selected attempt and work item states do not match.")
 
     definition, dependencies = _current_definition_with_dependency_states(

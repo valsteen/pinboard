@@ -22,6 +22,7 @@ from pinboard.adapters.transition_input import (
 from pinboard.application import (
     action_models,
     actions,
+    artifact_publication,
     checkpoint_packages,
     diff_shape,
     ports,
@@ -578,9 +579,7 @@ def transition_brief_identity(
     command: decision_models.TransitionCommand,
     artifacts: ArtifactRepository,
 ) -> DecisionResult[WorkBriefIdentity | None, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    if not isinstance(
-        command, (decision_models.ActivateCommand, decision_models.ResumeCommand, decision_models.RebindAttemptCommand)
-    ):
+    if not artifact_publication.binds_work_brief(command):
         return None
     reference = None
     if (reference_id := command.value.brief_artifact_ref_id) is not None:

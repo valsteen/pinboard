@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, assert_never, override
+from typing import Literal, Protocol, TypeIs, assert_never, override
 
 from pinboard.application import artifact_identity, query_models, stored_state
 from pinboard.application.artifacts import (
@@ -249,6 +249,17 @@ def _completion_disposition(
             assert_never(unreachable)
 
 
+type BriefBindingCommand = (
+    decision_models.ActivateCommand | decision_models.ResumeCommand | decision_models.RebindAttemptCommand
+)
+
+
+def binds_work_brief(command: decision_models.TransitionCommand) -> TypeIs[BriefBindingCommand]:
+    """Select transitions that load a brief identity and can bind a supplied brief."""
+
+    return isinstance(command, BriefBindingCommand.__value__)
+
+
 def validate_transition_work_brief(  # noqa: C901, PLR0912
     facts: query_models.DecisionFacts,
     command: decision_models.TransitionCommand,
@@ -316,9 +327,7 @@ def validate_transition_work_brief(  # noqa: C901, PLR0912
             )
         return None
 
-    if not isinstance(
-        command, (decision_models.ActivateCommand, decision_models.ResumeCommand, decision_models.RebindAttemptCommand)
-    ):
+    if not binds_work_brief(command):
         return None
     brief_artifact_ref_id = command.value.brief_artifact_ref_id
     if brief_artifact_ref_id is None:

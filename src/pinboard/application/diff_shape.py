@@ -176,6 +176,10 @@ def _file_patches(diff: bytes, *, compare_file_records: bool) -> Iterator[_FileP
                 current.previous_path = _unquote_path(line.partition(b" from ")[2].removesuffix(b"\n"))
             elif line.startswith((b"rename to ", b"copy to ")):
                 current.path = _unquote_path(line.partition(b" to ")[2].removesuffix(b"\n"))
+                if compare_file_records:
+                    # A pure rename can have no index or hunk records. Its destination still has a source.
+                    current.body = bodies.setdefault(current.path, blake2b())
+                    current.body.update(line.partition(b" ")[0] + b"\0" + current.previous_path + b"\0")
             elif line.startswith(b"@@ "):
                 current.hunk_count += 1
             elif (current.hunk_count and line.startswith((b"+", b"-"))) or (

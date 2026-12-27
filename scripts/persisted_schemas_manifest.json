@@ -31297,6 +31297,10 @@
             "human_continue": {
               "$ref": "#/$defs/HumanCorrectionContinuePayload"
             },
+            "protected_subject_revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
             "reason": {
               "minLength": 1,
               "type": "string"
@@ -31311,7 +31315,8 @@
             "schema",
             "reason",
             "consolidation_decision",
-            "human_continue"
+            "human_continue",
+            "protected_subject_revision"
           ],
           "title": "ReturnForCorrectionReceiptV3",
           "type": "object"

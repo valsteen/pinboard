@@ -479,6 +479,31 @@ def decode_correction_receipt(
     receipt: stored_state.StoredTransitionReceipt,
     attempt_id: str,
 ) -> DecisionResult[DecodedCorrectionReceipt, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    input_schema = decode_return_input_schema(receipt.input_schema)
+    if input_schema is None:
+        return _correction_failure("Selected correction history does not match this attempt's review return.")
+    return _decode_correction_receipt(receipt, attempt_id, input_schema)
+
+
+def validate_stored_return_approval(
+    receipt: stored_state.StoredTransitionReceipt,
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    """Validate approval-bearing history during complete validation and export."""
+    match decode_return_input_schema(receipt.input_schema):
+        case action_models.RETURN_FOR_CORRECTION_V3_SCHEMA as schema:
+            decoded = _decode_correction_receipt(receipt, str(receipt.subject_id), schema)
+            return decoded if isinstance(decoded, DecisionFailure) else None
+        case action_models.RETURN_FOR_CORRECTION_V1_SCHEMA | action_models.RETURN_FOR_CORRECTION_V2_SCHEMA | None:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _decode_correction_receipt(
+    receipt: stored_state.StoredTransitionReceipt,
+    attempt_id: str,
+    input_schema: action_models.ReturnReceiptInputSchema,
+) -> DecisionResult[DecodedCorrectionReceipt, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if (
         receipt.action_kind != decision_models.ActionKind.RETURN_FOR_CORRECTION
         or receipt.authorization != decision_models.AuthorizationKind.PROJECT
@@ -487,9 +512,6 @@ def decode_correction_receipt(
         or receipt.artifact_ref_id is not None
         or receipt.outcome_schema != "transition-receipt/v1"
     ):
-        return _correction_failure("Selected correction history does not match this attempt's review return.")
-    input_schema = decode_return_input_schema(receipt.input_schema)
-    if input_schema is None:
         return _correction_failure("Selected correction history does not match this attempt's review return.")
     input_bytes = bytes(receipt.input_payload)
     try:
@@ -516,16 +538,27 @@ def decode_correction_receipt(
         or payload.reason != outcome.evidence
     ):
         return _correction_failure("Selected correction history does not preserve its candidate and reason.")
-    approval = None
-    if isinstance(payload, action_models.ReturnForCorrectionReceiptV3):
-        approval = action_models.human_correction_continue_from_payload(payload.human_continue)
-        if (
-            approval.attempt_id != attempt_id
-            or approval.candidate != outcome.candidate
-            or int(approval.subject_revision) >= receipt.project_revision
+    match payload:
+        case action_models.ReasonInputPayload():
+            consolidation = None
+            approval = None
+        case action_models.ReturnForCorrectionReceiptV2(consolidation_decision=consolidation):
+            approval = None
+        case action_models.ReturnForCorrectionReceiptV3(
+            consolidation_decision=consolidation,
+            human_continue=human_continue,
+            protected_subject_revision=protected_revision,
         ):
-            return _correction_failure("Selected correction history has a stale human_continue binding.")
-    consolidation = None if isinstance(payload, action_models.ReasonInputPayload) else payload.consolidation_decision
+            if (
+                human_continue.attempt_id != attempt_id
+                or human_continue.candidate != outcome.candidate
+                or human_continue.subject_revision != str(protected_revision)
+                or protected_revision >= receipt.project_revision
+            ):
+                return _correction_failure("Selected correction history has a stale human_continue binding.")
+            approval = action_models.human_correction_continue_from_payload(human_continue)
+        case _ as unreachable:
+            assert_never(unreachable)
     return DecodedCorrectionReceipt(
         input_schema,
         outcome,

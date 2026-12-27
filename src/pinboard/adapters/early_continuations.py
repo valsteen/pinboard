@@ -4,7 +4,7 @@ import shlex
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Literal, assert_never
 
 from pinboard.adapters import candidate_evidence, dispatch_recovery
 from pinboard.adapters.files import root
@@ -261,21 +261,28 @@ def _landing_sources(
     if accepted is None:
         event = dispatch_recovery.latest_review_event(store, attempt)
         return_round = dispatch_recovery.classify_review_event(event)
-        if isinstance(return_round, (dispatch_recovery.CurrentReturn, dispatch_recovery.HistoricalReturn)):
-            returned = store.read_returned_candidate_context(attempt.attempt_id, return_round.history_id)
-            if returned is not None:
-                accepted = returned.returned_candidate_snapshot
-        elif (
-            event is not None
-            and not event.rebound_since
-            and (ref_id := event.receipt.artifact_ref_id) is not None
-            and any(
-                record.amendment.brief_artifact_ref_id == attempt.brief_artifact_ref_id
-                and record.amendment.cleared_snapshot_artifact_ref_id == ref_id
-                for record in attempt.amendments.current
-            )
-        ):
-            accepted = store.read_historical_candidate_submission(attempt.attempt_id, event.receipt.history_id)
+        match return_round:
+            case (
+                dispatch_recovery.CurrentReturn(history_id=history_id)
+                | dispatch_recovery.HistoricalReturn(history_id=history_id)
+            ):
+                returned = store.read_returned_candidate_context(attempt.attempt_id, history_id)
+                if returned is not None:
+                    accepted = returned.returned_candidate_snapshot
+            case dispatch_recovery.NoReturn():
+                if (
+                    event is not None
+                    and not event.rebound_since
+                    and (ref_id := event.receipt.artifact_ref_id) is not None
+                    and any(
+                        record.amendment.brief_artifact_ref_id == attempt.brief_artifact_ref_id
+                        and record.amendment.cleared_snapshot_artifact_ref_id == ref_id
+                        for record in attempt.amendments.current
+                    )
+                ):
+                    accepted = store.read_historical_candidate_submission(attempt.attempt_id, event.receipt.history_id)
+            case _ as unreachable:
+                assert_never(unreachable)
     if accepted is not None:
         evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, accepted, None)
         if not isinstance(evidence, DecisionFailure):

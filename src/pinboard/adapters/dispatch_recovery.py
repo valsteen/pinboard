@@ -1,7 +1,7 @@
 """Classify selected dispatch routes and project recovery from typed checkout observations."""
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Literal, assert_never
@@ -9,7 +9,14 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.adapters.files import root
-from pinboard.application import candidate_identity, candidate_snapshots, ports, query_models, work_brief_models
+from pinboard.application import (
+    action_models,
+    candidate_identity,
+    candidate_snapshots,
+    ports,
+    query_models,
+    work_brief_models,
+)
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import FailureFact, FailureFactValue, FailureMismatch
@@ -88,16 +95,25 @@ class ExactReturnedCheckout:
 
 
 @dataclass(frozen=True, slots=True)
+class UnbindableCorrectionPaths:
+    paths: tuple[str, ...]
+    error: str
+    offending_path: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class UnboundWorkingTreePaths:
     """Tracked bytes match; the snapshot cannot establish when these paths appeared."""
 
     paths: tuple[str, ...]
+    omission_problem: UnbindableCorrectionPaths | None
 
 
 @dataclass(frozen=True, slots=True)
 class ReturnedCheckoutDrift:
     kind: CorrectionDrift
     mismatches: tuple[FailureMismatch, ...]
+    omission_problem: UnbindableCorrectionPaths | None
 
 
 type TrackedReturnedCheckout = ExactReturnedCheckout | UnboundWorkingTreePaths
@@ -106,7 +122,9 @@ type ReturnedCheckout = TrackedReturnedCheckout | ReturnedCheckoutDrift
 
 @dataclass(frozen=True, slots=True)
 class DispatchAvailable:
-    kind: Literal["ordinary", "reviewed", "local-correction", "candidate-correction", "replacement-readiness"]
+    kind: Literal[
+        "ordinary", "reviewed", "correction", "local-correction", "candidate-correction", "replacement-readiness"
+    ]
     guidance: str
 
 
@@ -160,7 +178,7 @@ def select_dispatch_route(
                 case _ as unreachable:
                     assert_never(unreachable)
         case CorrectionDispatch(checkout=checkout):
-            return _correction_route(checkpoint, checkout)
+            return _correction_route(checkpoint, checkout, exact_refusal=False)
         case ReboundDispatch():
             match checkpoint:
                 case work_brief_models.LocalCheckpoint():
@@ -205,16 +223,34 @@ def _candidate_correction(prerequisite: str) -> DispatchAvailable:
     )
 
 
-def _correction_route(checkpoint: work_brief_models.WorkBriefCheckpoint, checkout: ReturnedCheckout) -> DispatchRoute:
+def exact_correction_refusal_route(
+    checkpoint: work_brief_models.WorkBriefCheckpoint, drift: ReturnedCheckoutDrift
+) -> DispatchRoute:
+    return _correction_route(checkpoint, drift, exact_refusal=True)
+
+
+def _correction_route(
+    checkpoint: work_brief_models.WorkBriefCheckpoint, checkout: ReturnedCheckout, *, exact_refusal: bool
+) -> DispatchRoute:
     match checkout:
         case ExactReturnedCheckout():
             return _exact_correction_route(checkpoint)
-        case UnboundWorkingTreePaths(paths=paths):
-            return _candidate_correction(
-                f"Git shows {len(paths)} untracked paths outside the returned snapshot's evidence. "
+        case UnboundWorkingTreePaths(paths=paths, omission_problem=omission_problem):
+            unknown_provenance = (
+                f"Git shows {len(paths)} untracked path(s) outside the returned snapshot's evidence. "
                 "The snapshot cannot establish when those paths appeared. "
             )
-        case ReturnedCheckoutDrift(kind=kind, mismatches=mismatches):
+            if omission_problem is None:
+                return _candidate_correction(unknown_provenance)
+            exact = _tracked_snapshot_route(checkpoint, restore=False)
+            return replace(
+                exact,
+                guidance=(
+                    f"{unknown_provenance}{exact.guidance} For a fresh current-candidate assessment, "
+                    f"{omission_binding_prerequisite(omission_problem).guidance}"
+                ),
+            )
+        case ReturnedCheckoutDrift(kind=kind, mismatches=mismatches, omission_problem=omission_problem):
             match kind:
                 case CorrectionDrift.SNAPSHOT_LINEAGE:
                     return DispatchPrerequisite(REBIND, (), mismatches)
@@ -227,13 +263,23 @@ def _correction_route(checkpoint: work_brief_models.WorkBriefCheckpoint, checkou
                         mismatches,
                     )
                 case CorrectionDrift.CANDIDATE:
-                    return _candidate_correction("The checkout differs from the returned snapshot. ")
+                    route = _assessment_route(
+                        omission_problem, "The checkout differs from the returned snapshot. ", mismatches
+                    )
+                    if exact_refusal:
+                        restoration = _tracked_snapshot_route(checkpoint, restore=True)
+                        return replace(route, guidance=f"{route.guidance} {restoration.guidance}")
+                    return route
                 case CorrectionDrift.UNPROVEN_COMPARISON:
-                    return _candidate_correction(
-                        "The returned snapshot has no immutable comparison commit for exact checkout verification. "
+                    return _assessment_route(
+                        omission_problem,
+                        "The returned snapshot has no immutable comparison commit for exact checkout verification. ",
+                        mismatches,
                     )
                 case CorrectionDrift.STALE_ASSESSMENT:
-                    return _candidate_correction("The current-candidate assessment is stale. ")
+                    return _assessment_route(
+                        omission_problem, "The current-candidate assessment is stale. ", mismatches
+                    )
                 case _ as unreachable:
                     assert_never(unreachable)
         case _ as unreachable:
@@ -254,20 +300,91 @@ def _exact_correction_route(checkpoint: work_brief_models.WorkBriefCheckpoint) -
             assert_never(unreachable)
 
 
-def exact_correction_restoration(checkpoint: work_brief_models.WorkBriefCheckpoint) -> str:
+def _tracked_snapshot_route(checkpoint: work_brief_models.WorkBriefCheckpoint, *, restore: bool) -> DispatchAvailable:
+    starting_evidence = (
+        f"To use the exact-snapshot route, {HISTORICAL_RETURN} Then restore the exact returned checkout using that evidence. "
+        if restore
+        else f"{HISTORICAL_RETURN} The exact tracked snapshot can still be assessed through pinboard_correction_context. "
+    )
     match checkpoint:
         case work_brief_models.LocalCheckpoint():
-            return (
-                f"To use the exact-snapshot route, {HISTORICAL_RETURN} Then restore the exact returned checkout "
-                "using that evidence, obtain an independent assessment of the snapshot, and use pinboard_dispatch "
-                "dispatch.kind 'local-correction'."
+            return DispatchAvailable(
+                "local-correction",
+                f"{starting_evidence}Obtain an independent assessment of the snapshot, "
+                "then use pinboard_dispatch dispatch.kind 'local-correction'.",
             )
         case work_brief_models.CrossBoundaryCheckpoint():
-            return (
-                f"To use the exact-snapshot route, {HISTORICAL_RETURN} Then restore the exact returned checkout "
-                "using that evidence, obtain a full independent source review, and use pinboard_dispatch "
-                "dispatch.kind 'correction'."
+            return DispatchAvailable(
+                "correction",
+                f"{starting_evidence}Obtain a full independent source review, "
+                "then use pinboard_dispatch dispatch.kind 'correction'.",
             )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _assessment_route(
+    omission_problem: UnbindableCorrectionPaths | None, reason: str, mismatches: tuple[FailureMismatch, ...]
+) -> DispatchRoute:
+    if omission_problem is None:
+        return _candidate_correction(reason)
+    prerequisite = omission_binding_prerequisite(omission_problem)
+    return DispatchPrerequisite(reason + prerequisite.guidance, prerequisite.observed, mismatches)
+
+
+def _omission_problem(paths: tuple[str, ...]) -> UnbindableCorrectionPaths | None:
+    for path in paths:
+        try:
+            msgspec.convert(path, type=action_models.CanonicalRepoRelativeFile, strict=True)
+        except msgspec.ValidationError as error:
+            return UnbindableCorrectionPaths(paths, str(error), path)
+    try:
+        action_models.require_canonical_excluded_paths(paths)
+    except ValueError as error:
+        return UnbindableCorrectionPaths(paths, str(error), None)
+    return None
+
+
+def correction_candidate_binding(
+    candidate: root.WorkingTreeCandidate, paths: tuple[str, ...]
+) -> work_brief_models.CorrectionCandidateBinding | UnbindableCorrectionPaths:
+    return _omission_problem(paths) or work_brief_models.CorrectionCandidateBinding(candidate.identity, paths)
+
+
+def omission_binding_prerequisite(problem: UnbindableCorrectionPaths) -> DispatchPrerequisite:
+    paths = msgspec.json.encode(problem.paths).decode()
+    incompatible = (
+        "Omitted checkout path names"
+        if problem.offending_path is None
+        else f"Untracked path {msgspec.json.encode(problem.offending_path).decode()}"
+    )
+    return DispatchPrerequisite(
+        f"{incompatible} cannot form a canonical correction binding ({problem.error}). "
+        "Move the offending untracked files outside the checkout or rename the offending path components "
+        "to unused names using letters, digits and hyphens. Preserve the file contents. "
+        f"{_CURRENT_CANDIDATE_CONTEXT} Then rediscover action_id.kind 'dispatch' for the updated checkout.",
+        (FailureFact("omitted_untracked_paths", paths),),
+        (),
+    )
+
+
+def correction_binding_sources(checkout: ReturnedCheckout) -> tuple[tuple[FailureFact, ...], str]:
+    exact_context = FailureFact("binding_source_tool", "pinboard_correction_context")
+    exact_hint = " The exact snapshot bindings are also available from pinboard_correction_context."
+    match checkout:
+        case ReturnedCheckoutDrift():
+            return (
+                FailureFact("binding_source_tool", "pinboard_return_context"),
+                FailureFact("binding_source_selection", "current-candidate"),
+            ), ""
+        case ExactReturnedCheckout() | UnboundWorkingTreePaths(omission_problem=None):
+            return (
+                exact_context,
+                FailureFact("alternate_binding_source_tool", "pinboard_return_context"),
+                FailureFact("alternate_binding_source_selection", "current-candidate"),
+            ), exact_hint
+        case UnboundWorkingTreePaths():
+            return (exact_context,), exact_hint
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -312,9 +429,9 @@ def returned_lineage_drift(
         ("checkout_branch", snapshot.branch, branch), (head_field, _expected_head(snapshot), head)
     )
     if snapshot_mismatches:
-        return ReturnedCheckoutDrift(CorrectionDrift.SNAPSHOT_LINEAGE, snapshot_mismatches + checkout_mismatches)
+        return ReturnedCheckoutDrift(CorrectionDrift.SNAPSHOT_LINEAGE, snapshot_mismatches + checkout_mismatches, None)
     if checkout_mismatches:
-        return ReturnedCheckoutDrift(CorrectionDrift.CHECKOUT_LINEAGE, checkout_mismatches)
+        return ReturnedCheckoutDrift(CorrectionDrift.CHECKOUT_LINEAGE, checkout_mismatches, None)
     return None
 
 
@@ -337,17 +454,19 @@ def observe_returned_checkout(
                 )
             ) is not None:
                 return lineage
+            paths = root.read_untracked_paths(checkout)
             if (drift := _diff_drift(snapshot.diff, observed.diff)) is not None:
-                return drift
+                return replace(drift, omission_problem=_omission_problem(paths))
             declared_paths = frozenset(excluded)
-            unbound = tuple(path for path in root.read_untracked_paths(checkout) if path not in declared_paths)
-            return UnboundWorkingTreePaths(unbound) if unbound else ExactReturnedCheckout()
+            unbound = tuple(path for path in paths if path not in declared_paths)
+            return UnboundWorkingTreePaths(unbound, _omission_problem(paths)) if unbound else ExactReturnedCheckout()
         case candidate_snapshots.CommitCandidateSnapshot() | candidate_snapshots.DeclaredCommitCandidateSnapshot():
             preimage = candidate_snapshots.live_comparison_preimage(snapshot)
             if preimage is None:
                 return ReturnedCheckoutDrift(
                     CorrectionDrift.UNPROVEN_COMPARISON,
                     (FailureMismatch("snapshot_preimage", "full Git commit ID", snapshot.preimage_revision),),
+                    _omission_problem(root.read_untracked_paths(checkout)),
                 )
             committed = root.read_current_head_candidate(
                 checkout, snapshot.candidate, preimage, excluded_untracked_paths=excluded
@@ -359,10 +478,13 @@ def observe_returned_checkout(
                     return ReturnedCheckoutDrift(
                         CorrectionDrift.CHECKOUT_LINEAGE,
                         (FailureMismatch("checkout_head", snapshot.candidate, committed.current_head),),
+                        None,
                     )
                 case root.DirtyHeadCandidate():
                     return ReturnedCheckoutDrift(
-                        CorrectionDrift.CANDIDATE, (FailureMismatch("checkout_state", "clean", "dirty"),)
+                        CorrectionDrift.CANDIDATE,
+                        (FailureMismatch("checkout_state", "clean", "dirty"),),
+                        _omission_problem(root.read_untracked_paths(checkout)),
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
@@ -376,6 +498,7 @@ def _diff_drift(expected: bytes, observed: bytes) -> ReturnedCheckoutDrift | Non
     return ReturnedCheckoutDrift(
         CorrectionDrift.CANDIDATE,
         (FailureMismatch("checkout_diff", hashlib.sha256(expected).hexdigest(), hashlib.sha256(observed).hexdigest()),),
+        None,
     )
 
 
@@ -397,9 +520,9 @@ def assessed_candidate_drift(
         ),
     )
     if lineage is not None:
-        return ReturnedCheckoutDrift(lineage.kind, lineage.mismatches + assessed_mismatches)
+        return replace(lineage, mismatches=lineage.mismatches + assessed_mismatches)
     if assessed_mismatches:
-        return ReturnedCheckoutDrift(CorrectionDrift.STALE_ASSESSMENT, assessed_mismatches)
+        return ReturnedCheckoutDrift(CorrectionDrift.STALE_ASSESSMENT, assessed_mismatches, None)
     return None
 
 

@@ -4,6 +4,7 @@ import hashlib
 import re
 import subprocess
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
 
@@ -163,34 +164,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         declared = fixture.project / "declared.txt"
         extra = fixture.project / "unbound.txt"
         tracked = fixture.project / "tracked.txt"
-        if case.declared:
-            declared.write_text("declared omission\n")
-        if case.extra_path == "before":
-            extra.touch()
-        observed = fixture.call_advertised_tool(
-            server.CANDIDATE_OBSERVE_TOOL, self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id}
-        )
-        self.assertEqual("observed", observed["status"], observed)
-        payload: JsonObject = {"candidate": observed["candidate"]}
-        if case.declared:
-            payload |= {
-                "schema": "pinboard-candidate-declaration/v1",
-                "excluded_untracked_paths": [declared.name],
-            }
-        lease = self.native_attempt_acquire(fixture, "matrix-worker")
-        submit = self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease)
-        submitted = self.transition_result(fixture, submit, payload)
-        self.assertEqual("committed", submitted["status"], submitted)
-        receipt = self.transition_result(
-            fixture,
-            self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}"),
-            {"reason": "Reassess the exact tracked candidate."},
-        )
-        self.assertEqual("committed", receipt["status"], receipt)
-        history_id = receipt["history_id"]
-        assert isinstance(history_id, int)
-        if case.extra_path == "after":
-            extra.write_text("outside snapshot coverage\n")
+        history_id = self.return_working_tree_case(fixture, declared if case.declared else None, extra, case.extra_path)
         if case.tracked_edit:
             tracked.write_text("changed candidate bytes\n")
         action, leaf = self.discovered(fixture)
@@ -232,6 +206,99 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                 self.assertEqual(leaf, self.discovered(fixture)[1])
             self.assertEqual("ready", self.dispatch(fixture, exact)["status"])
 
+    def return_working_tree_case(
+        self,
+        fixture: CheckpointFixture,
+        declared: Path | None,
+        extra: Path,
+        extra_path: Literal["before", "after", "none"],
+    ) -> int:
+        if declared is not None:
+            declared.write_text("declared omission\n")
+        if extra_path == "before":
+            extra.write_text("outside snapshot coverage\n")
+        observed = fixture.call_advertised_tool(
+            server.CANDIDATE_OBSERVE_TOOL, self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id}
+        )
+        self.assertEqual("observed", observed["status"], observed)
+        payload: JsonObject = {"candidate": observed["candidate"]}
+        if declared is not None:
+            payload |= {
+                "schema": "pinboard-candidate-declaration/v1",
+                "excluded_untracked_paths": [declared.name],
+            }
+        lease = self.native_attempt_acquire(fixture, "matrix-worker")
+        submit = self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease)
+        submitted = self.transition_result(fixture, submit, payload)
+        self.assertEqual("committed", submitted["status"], submitted)
+        history_id = self.returned_history(fixture)
+        if extra_path == "after":
+            extra.write_text("outside snapshot coverage\n")
+        return history_id
+
+    def test_unbindable_omissions_allow_exact_tracked_correction_and_require_rename_for_assessment(self) -> None:
+        for presence in ("before", "after"):
+            with self.subTest(presence=presence):
+                fixture = self.checkpoint_fixture(local=True, submitted=False)
+                extra = fixture.project / "arrangement [draft].txt"
+                valid_path = fixture.project / "valid-omission.txt"
+                valid_path.touch()
+                history_id = self.return_working_tree_case(fixture, None, extra, presence)
+                action, leaf = self.discovered(fixture)
+                self.assertEqual("local-correction", leaf, action)
+                assert leaf is not None
+                self.assertIn("cannot establish when", str(action["label"]))
+                self.assertIn(extra.name, str(action["label"]))
+                self.assertNotIn(valid_path.name, str(action["label"]))
+                review = self.local_review(fixture, history_id)
+                exact = self.dispatch_request(fixture, action, leaf) | {
+                    "brief_review": review,
+                    "review_id": "exact-with-unbindable-omission",
+                    "correction_history_id": history_id,
+                }
+                before = fixture.store.validated_snapshot()
+                refusal = self.return_context(fixture, history_id, "current-candidate")
+                self.assertEqual(
+                    ("rejected", "DISPATCH_CHECKOUT_MISMATCH", "unchanged"),
+                    (refusal["status"], refusal["code"], refusal["effect"]),
+                )
+                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertIn("rename the offending path components", str(refusal["message"]))
+                self.assertIn(extra.name, str(refusal["message"]))
+                self.assertIn(valid_path.name, str(refusal["observed"]))
+                stale_exact = self.assert_rejects_unchanged(
+                    fixture,
+                    exact | {"brief_review": review | {"accepted_brief_sha256": "f" * 64}},
+                    "DISPATCH_BRIEF_REVIEW_STALE",
+                )
+                facts = {
+                    value["field"]: value["value"]
+                    for value in (self.json_object(fact) for fact in self.json_array(stale_exact["observed"]))
+                }
+                self.assertEqual("pinboard_correction_context", facts["binding_source_tool"])
+                self.assertNotIn("alternate_binding_source_tool", facts)
+                self.assertEqual("ready", self.dispatch(fixture, exact)["status"])
+                self.assertEqual("outside snapshot coverage\n", extra.read_text())
+                (fixture.project / "tracked.txt").write_text("a tracked correction\n")
+                prerequisite, unavailable = self.discovered(fixture)
+                self.assertIsNone(unavailable, prerequisite)
+                self.assertIn("rename the offending path components", str(prerequisite["label"]))
+                drift = self.assert_rejects_unchanged(fixture, exact, "DISPATCH_BRIEF_REVIEW_STALE")
+                self.assertIn("restore the exact returned checkout", str(drift["message"]))
+                self.assertEqual("local-correction", self.advertised_leaf(drift["message"]))
+                renamed = extra.with_name("arrangement-draft.txt")
+                extra.rename(renamed)
+                next_action, next_leaf = self.discovered(fixture)
+                self.assertEqual("candidate-correction", next_leaf, next_action)
+                assert next_leaf is not None
+                choice = self.dispatch_request(fixture, next_action, next_leaf) | {"correction_history_id": history_id}
+                current = self.current_choice(fixture, choice, review, history_id, next_leaf)
+                renamed.rename(extra)
+                stale = self.assert_rejects_unchanged(fixture, current, "DISPATCH_CHECKOUT_MISMATCH")
+                self.assertIn("rename the offending path components", str(stale["message"]))
+                extra.rename(renamed)
+                self.assertEqual("ready", self.dispatch(fixture, current)["status"])
+
     def test_stale_review_on_edited_candidate_uses_the_current_binding_source(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
         history_id = self.returned_history(fixture)
@@ -266,6 +333,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         )
         history_id = returned["history_id"]
         assert isinstance(history_id, int)
+        review = self.local_review(fixture, history_id)
         for checkout, expected_fields in (
             (("switch", "--detach"), {"checkout_branch"}),
             (("switch", "-c", "different-branch", fixture.brief.base_revision), {"checkout_branch", "checkout_head"}),
@@ -281,6 +349,27 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                     expected_fields,
                     {self.json_object(value)["field"] for value in self.json_array(stale["mismatches"])},
                 )
+                exact_choice = self.dispatch_request(fixture, action, "local-correction") | {
+                    "brief_review": review,
+                    "review_id": "mismatched-checkout-review",
+                    "correction_history_id": history_id,
+                }
+                exact = self.assert_rejects_unchanged(fixture, exact_choice, "DISPATCH_BRIEF_REVIEW_STALE")
+                for rejected in (
+                    exact,
+                    fixture.call_advertised_tool(
+                        server.CORRECTION_CONTEXT_TOOL,
+                        self.roots(fixture)
+                        | {"attempt_id": fixture.brief.attempt_id, "correction_history_id": history_id},
+                    ),
+                ):
+                    self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]), rejected)
+                    self.assertEqual(
+                        expected_fields,
+                        {self.json_object(value)["field"] for value in self.json_array(rejected["mismatches"])},
+                    )
+                    self.assertIn("expected returned branch and HEAD", str(rejected["message"]))
+                    self.assertNotIn("restore the exact returned checkout", str(rejected["message"]))
                 self.assertEqual("ready", self.return_context(fixture, history_id, "historical")["status"])
                 subprocess.run(
                     ["git", "switch", fixture.brief.branch], cwd=fixture.project, check=True, capture_output=True
@@ -321,6 +410,28 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
             action_models.ReasonInputPayload(reason),
             "The reviewed source pins and concrete correction match the selected checkout.",
         )
+
+    def test_exact_cross_boundary_tracked_snapshot_advertises_full_correction_when_assessment_cannot_bind(self) -> None:
+        fixture = self.checkpoint_fixture(submitted=False)
+        extra = fixture.project / "arrangement [draft].txt"
+        history_id = self.return_working_tree_case(fixture, None, extra, "before")
+        action, leaf = self.discovered(fixture)
+        self.assertEqual("correction", leaf, action)
+        assert leaf is not None
+        response = fixture.call_advertised_tool(
+            server.CORRECTION_CONTEXT_TOOL,
+            self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "correction_history_id": history_id},
+        )
+        self.assertEqual("ready", response["status"], response)
+        review = self.cross_boundary_review(fixture.brief, response)
+        choice = self.dispatch_request(fixture, action, leaf) | {
+            "review_id": "unbound-full-source-review",
+            "correction_history_id": history_id,
+            "brief_review": correction_dispatch_review(review),
+        }
+        result = self.dispatch(fixture, choice)
+        self.assertEqual("ready", result["status"], result)
+        self.assertEqual("outside snapshot coverage\n", extra.read_text())
 
     def test_exact_cross_boundary_checkout_can_use_discovered_assessment_and_qualified_reuse(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")

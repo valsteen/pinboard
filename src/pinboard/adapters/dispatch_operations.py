@@ -530,21 +530,10 @@ def _stale_review_failure(
             source_facts = (FailureFact("effective_brief_digest_field", "effective_brief_sha256"),)
             source_hint = route.guidance
             if isinstance(route, dispatch_recovery.DispatchAvailable):
-                source_facts += (FailureFact("next_dispatch_kind", route.kind),)
-                if isinstance(checkout, dispatch_recovery.ReturnedCheckoutDrift):
-                    source_facts += (
-                        FailureFact("binding_source_tool", "pinboard_return_context"),
-                        FailureFact("binding_source_selection", "current-candidate"),
-                    )
-                else:
-                    source_facts += (
-                        FailureFact("binding_source_tool", "pinboard_correction_context"),
-                        FailureFact("alternate_binding_source_tool", "pinboard_return_context"),
-                        FailureFact("alternate_binding_source_selection", "current-candidate"),
-                    )
-                    source_hint += " The exact snapshot bindings are also available from pinboard_correction_context."
+                binding_facts, binding_hint = dispatch_recovery.correction_binding_sources(checkout)
+                source_facts += (FailureFact("next_dispatch_kind", route.kind), *binding_facts)
                 source_hint += (
-                    " Use effective_brief_sha256 as accepted_brief_sha256 and copy checkpoint_sha256 "
+                    f"{binding_hint} Use effective_brief_sha256 as accepted_brief_sha256 and copy checkpoint_sha256 "
                     "and reviewed_authority_set_sha256 when applicable."
                 )
         case _ as unreachable:
@@ -1414,13 +1403,13 @@ def _correction_route(
 def _exact_correction_failure(
     brief: work_brief_models.WorkBrief, drift: dispatch_recovery.ReturnedCheckoutDrift
 ) -> CorrectionReadFailure:
-    recovery = _correction_route(brief, drift).guidance
-    if drift.kind == dispatch_recovery.CorrectionDrift.CANDIDATE:
-        recovery += f" {dispatch_recovery.exact_correction_restoration(brief.checkpoint)}"
+    route = dispatch_recovery.exact_correction_refusal_route(brief.checkpoint, drift)
+    observed = route.observed if isinstance(route, dispatch_recovery.DispatchPrerequisite) else ()
     return CorrectionReadFailure(
         DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-        "Correction review does not identify the exact returned candidate, reason and starting checkout. " + recovery,
-        _correction_read_details((), drift.mismatches),
+        "Correction review does not identify the exact returned candidate, reason and starting checkout. "
+        + route.guidance,
+        _correction_read_details(observed, drift.mismatches),
     )
 
 
@@ -1541,21 +1530,15 @@ def observe_correction_candidate(
 def _canonical_correction_binding(
     current: root.WorkingTreeCandidate, omitted_paths: tuple[str, ...]
 ) -> work_brief_models.CorrectionCandidateBinding | CorrectionReadFailure:
-    try:
-        return msgspec.convert(
-            {"candidate": current.identity, "omitted_untracked_paths": omitted_paths},
-            type=work_brief_models.CorrectionCandidateBinding,
-            strict=True,
-        )
-    except (msgspec.ValidationError, ValueError) as error:
-        return CorrectionReadFailure(
-            DispatchErrorCode.DISPATCH_CHECKOUT_MISMATCH,
-            f"Omitted checkout path names cannot form a canonical correction binding: {error}. "
-            "Use pinboard_candidate_observe with this attempt and the same roots to inspect the exact omitted names before reassessment.",
-            _correction_read_details(
-                (FailureFact("omitted_untracked_paths", msgspec.json.encode(omitted_paths).decode()),), ()
-            ),
-        )
+    binding = dispatch_recovery.correction_candidate_binding(current, omitted_paths)
+    if not isinstance(binding, dispatch_recovery.UnbindableCorrectionPaths):
+        return binding
+    prerequisite = dispatch_recovery.omission_binding_prerequisite(binding)
+    return CorrectionReadFailure(
+        DispatchErrorCode.DISPATCH_CHECKOUT_MISMATCH,
+        prerequisite.guidance,
+        _correction_read_details(prerequisite.observed, prerequisite.mismatches),
+    )
 
 
 def _validate_current_correction_candidate(
@@ -1568,13 +1551,17 @@ def _validate_current_correction_candidate(
     branch, _ = root.observe_candidate_checkout_identity(source_checkout_root)
     current = root.read_working_tree_candidate(source_checkout_root)
     observed = _canonical_correction_binding(current, root.read_untracked_paths(source_checkout_root))
-    if isinstance(observed, CorrectionReadFailure):
-        return observed
-    drift = dispatch_recovery.assessed_candidate_drift(
-        brief, snapshot, branch, current.preimage_revision, observed, binding
+    drift = (
+        dispatch_recovery.returned_lineage_drift(
+            brief, snapshot, branch, current.preimage_revision, exact_checkout=False
+        )
+        if isinstance(observed, CorrectionReadFailure)
+        else dispatch_recovery.assessed_candidate_drift(
+            brief, snapshot, branch, current.preimage_revision, observed, binding
+        )
     )
     if drift is None:
-        return None
+        return observed if isinstance(observed, CorrectionReadFailure) else None
     return CorrectionReadFailure(
         DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
         "Current correction assessment no longer matches its candidate, omitted path names or returned Git lineage. "

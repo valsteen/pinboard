@@ -9,6 +9,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import ArtifactRefId, HistoryId
 
 REBIND_RECEIPT_SCHEMA = "pinboard-rebind-attempt/v1"
+EARLY_REBIND_RECEIPT_SCHEMA = "pinboard-rebind-attempt/v2"
 REFRESH_RECEIPT_SCHEMA = "pinboard-refresh-base/v1"
 type BaseRevision = Annotated[str, msgspec.Meta(min_length=1)]
 
@@ -41,6 +42,16 @@ class RebindReceipt(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     commit_ids: work_models.BaseCommitIds | None
 
 
+class EarlyRebindReceipt(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Continue an early landing while keeping the original review base and exact follow-up preimage."""
+
+    schema: Literal["pinboard-rebind-attempt/v2"]
+    brief_artifact_ref_id: Annotated[ArtifactRefId, msgspec.Meta(ge=1)]
+    branch: BaseRevision
+    accepted_base_revision: BaseRevision
+    early_continuation: work_models.ObservedEarlyContinuation
+
+
 @dataclass(frozen=True, slots=True)
 class SameRebindBase:
     commit_id: work_models.GitCommitId
@@ -64,6 +75,15 @@ class RefreshBaseReceipt(msgspec.Struct, frozen=True, forbid_unknown_fields=True
 
 
 def encode_rebind_receipt(change: decision_models.RebindAttemptChange) -> tuple[str, work_models.CanonicalJson]:
+    if change.early_continuation is not None:
+        early = EarlyRebindReceipt(
+            EARLY_REBIND_RECEIPT_SCHEMA,
+            change.brief_artifact_ref_id,
+            change.branch,
+            change.base_revision,
+            change.early_continuation,
+        )
+        return early.schema, work_models.CanonicalJson(msgspec.json.encode(early, order="sorted"))
     commits = change.base_commits
     receipt = RebindReceipt(
         REBIND_RECEIPT_SCHEMA,
@@ -83,6 +103,26 @@ def decode_rebind_receipt(payload: work_models.CanonicalJson) -> RebindReceipt:
     commits = receipt.commit_ids
     if commits is not None and commits.previous is not None and len(commits.previous) != len(commits.accepted):
         raise msgspec.ValidationError("The rebind receipt's full commit IDs have different widths.")
+    return receipt
+
+
+def early_commission_marker(binding: work_models.ObservedEarlyContinuation) -> bytes:
+    """Bind the reviewer prompt's scope to the verified early patch and follow-up comparison."""
+    landing = binding.landing
+    return (
+        f"Early landing {landing.pre_landing_revision}..{landing.landed_revision}, "
+        f"binary patch SHA-256 {binding.diff_sha256}, follow-up preimage {landing.followup_preimage}.\n"
+    ).encode()
+
+
+def decode_early_rebind_receipt(payload: work_models.CanonicalJson) -> EarlyRebindReceipt:
+    """Decode the versioned early landing proof and its unchanged trusted base."""
+    receipt = msgspec.json.decode(bytes(payload), type=EarlyRebindReceipt, strict=True)
+    full_base = full_base_commit(receipt.accepted_base_revision)
+    if full_base is not None and full_base != receipt.early_continuation.trusted_base_commit:
+        raise msgspec.ValidationError("The early continuation identifies a different trusted base commit.")
+    if msgspec.json.encode(receipt, order="sorted") != bytes(payload):
+        raise msgspec.ValidationError("The early continuation receipt is not canonical.")
     return receipt
 
 

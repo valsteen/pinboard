@@ -1030,7 +1030,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         ):
             refused = observe(past_base)
         assert isinstance(refused, DecisionFailure) and refused.details is not None
-        self.assertIn(f"HEAD head differs from the accepted base {bound_base}", refused.message)
+        self.assertIn(f"HEAD head differs from the bound comparison commit {bound_base}", refused.message)
         self.assertEqual(
             (RetryDisposition.CORRECT_INPUT, EffectDisposition.UNCHANGED),
             (refused.details.retry, refused.details.effect),
@@ -1446,6 +1446,78 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         submitted = _submit_candidate(fixture, head)
         self.assertEqual("committed", submitted["status"], submitted)
 
+    def test_isolated_early_replacement_requires_the_bound_followup_preimage(self) -> None:
+        fixture = self.checkpoint_fixture(
+            checkout_selection=work_models.CheckoutSelection.ISOLATED, candidate_form="current-head"
+        )
+        reason = "Finish the incomplete behavior after landing."
+        returned = _project_transition(fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": reason})
+        self.assertEqual("committed", returned["status"], returned)
+        history_id = _as_int(returned["history_id"])
+        _git(fixture.project, "switch", "-c", "main")
+        (fixture.project / "target-only.txt").write_text("unrelated target advance\n", encoding="utf-8")
+        preimage = self.commit_all(fixture.project, "Unrelated target advance")
+        _git(fixture.project, "switch", "-c", "follow-up")
+        brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, branch="follow-up")
+        rebound = _project_transition(
+            fixture,
+            "rebind-attempt",
+            brief.attempt_id,
+            {
+                "branch": brief.branch,
+                "base_revision": brief.base_revision,
+                "brief_artifact_ref_id": _publish_brief(fixture, brief),
+                "early_landing": {
+                    "target": "main",
+                    "pre_landing_revision": brief.base_revision,
+                    "landed_revision": fixture.candidate_revision,
+                    "pre_landing_depth": 2,
+                    "landed_depth": 1,
+                    "followup_preimage": preimage,
+                    "operator_observation": None,
+                },
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        fixture = replace(fixture, brief=brief)
+
+        observation_input: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": brief.attempt_id,
+        }
+        _git(fixture.project, "reset", "--hard", brief.base_revision)
+        divergent = self.commit_all(fixture.project, "Commit outside the bound follow-up preimage", "--allow-empty")
+        observed = fixture.call_advertised_tool("pinboard_candidate_observe", observation_input)
+        stale = self.observe_replacement_readiness(fixture, history_id, reason, divergent)
+        submitted = _submit_candidate(fixture, divergent)
+        for result, code in (
+            (observed, "CANDIDATE_CONTEXT_UNAVAILABLE"),
+            (stale, "DISPATCH_BRIEF_REVIEW_STALE"),
+            (submitted, "TRANSITION_INPUT_INVALID"),
+        ):
+            self.assertEqual((code, "unchanged", []), (result["code"], result["effect"], result["changed_surfaces"]))
+            facts = result["observed"]
+            assert isinstance(facts, list)
+            self.assertIn({"field": "checkout_head", "value": divergent}, facts)
+            self.assertIn({"field": "followup_preimage", "value": preimage}, facts)
+            self.assertIn("Restore that ancestry on the bound branch", str(result["message"]))
+            self.assertIn("rebind-attempt", str(result["message"]))
+
+        _git(fixture.project, "reset", "--hard", preimage)
+        (fixture.project / "tracked.txt").write_text("corrected candidate\n", encoding="utf-8")
+        head = self.commit_all(fixture.project, "Commit the correction")
+        ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
+        self.assertEqual(("replacement-ready", head), (ready["status"], ready["candidate_revision"]), ready)
+        submitted = _submit_candidate(fixture, head)
+        self.assertEqual("committed", submitted["status"], submitted)
+        current = fixture.store.read_candidate_snapshot_context(AttemptId(brief.attempt_id))
+        assert current is not None
+        snapshot = verify_candidate_snapshot_context(
+            current, head, (fixture.work / current.reference.selector).read_bytes()
+        ).snapshot
+        self.assertEqual((brief.base_revision, preimage), (snapshot.accepted_base_revision, snapshot.preimage_revision))
+
     def observe_replacement_readiness(
         self, fixture: CheckpointFixture, history_id: int, reason: str, candidate: str
     ) -> JsonObject:
@@ -1479,6 +1551,149 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
                 }
             },
         )
+
+    def rebound_historical_replacement(self) -> tuple[CheckpointFixture, int, str]:
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        reason = "Reassess the candidate under the replacement brief."
+        returned = _project_transition(fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": reason})
+        self.assertEqual("committed", returned["status"], returned)
+        history_id = _as_int(returned["history_id"])
+        brief = msgspec.structs.replace(fixture.brief, artifact_revision=2)
+        rebound = _rebind_brief(fixture, brief)
+        self.assertEqual("committed", rebound["status"], rebound)
+        return replace(fixture, brief=brief), history_id, reason
+
+    def test_historical_replacement_routes_wrong_checkout_before_candidate_observation(self) -> None:
+        fixture, history_id, reason = self.rebound_historical_replacement()
+        brief = fixture.brief
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        observe_candidate = roots | {"attempt_id": brief.attempt_id}
+        historical_args: JsonObject = {
+            **observe_candidate,
+            "selection": {"kind": "historical", "return_history_id": history_id},
+        }
+        historical = fixture.call_advertised_tool("pinboard_return_context", historical_args)
+        self.assertEqual("ready", historical["status"], historical)
+        for observed in ("wrong-branch", None):
+            with self.subTest(observed=observed):
+                if observed is None:
+                    _git(fixture.project, "switch", "--detach")
+                else:
+                    _git(fixture.project, "switch", "-c", observed)
+                try:
+                    self.assertEqual(
+                        historical, fixture.call_advertised_tool("pinboard_return_context", historical_args)
+                    )
+                    self.check_historical_checkout_mismatch(fixture, history_id, reason, observe_candidate, observed)
+                finally:
+                    _git(fixture.project, "switch", brief.branch)
+        observed_candidate = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
+        self.assertEqual("observed", observed_candidate["status"], observed_candidate)
+        ready = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
+        self.assertEqual("replacement-ready", ready["status"], ready)
+
+    def check_historical_checkout_mismatch(
+        self,
+        fixture: CheckpointFixture,
+        history_id: int,
+        reason: str,
+        observe_candidate: JsonObject,
+        branch: str | None,
+    ) -> None:
+        expected = fixture.brief.branch
+        correction_reads: tuple[tuple[str, JsonObject], ...] = (
+            ("pinboard_correction_context", {**observe_candidate, "correction_history_id": history_id}),
+            (
+                "pinboard_return_context",
+                {
+                    **observe_candidate,
+                    "selection": {"kind": "current-candidate", "return_history_id": history_id},
+                },
+            ),
+        )
+        mismatch = {"field": "checkout_branch", "expected": expected, "observed": branch}
+        guidance_messages = []
+        for tool, arguments in correction_reads:
+            correction = fixture.call_advertised_tool(tool, arguments)
+            self.assertEqual(
+                ("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", "unchanged"),
+                (correction["code"], correction["effect"]),
+                correction,
+            )
+            mismatches = correction["mismatches"]
+            assert isinstance(mismatches, list)
+            self.assertIn(mismatch, mismatches)
+            guidance_messages.append(str(correction["message"]))
+        action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
+        if branch is not None:
+            rejected = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
+            self.assertEqual("CANDIDATE_BRANCH_MISMATCH", rejected["code"], rejected)
+        wrong_branch = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
+        self.assertEqual(
+            ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (wrong_branch["code"], wrong_branch["effect"]), wrong_branch
+        )
+        self.assertEqual(
+            [mismatch],
+            wrong_branch["mismatches"],
+        )
+        for guidance in (*guidance_messages, str(action["label"]), str(wrong_branch["message"])):
+            observed = "detached HEAD" if branch is None else f"'{branch}'"
+            self.assertIn(f"expected '{expected}', observed {observed}", guidance)
+            self.assertIn("action_id.kind 'rebind-attempt' in pinboard_actions", guidance)
+            self.assertLess(
+                guidance.index("before candidate observation"), guidance.index("pinboard_candidate_observe")
+            )
+            self.assertIn("selection.kind 'historical'", guidance)
+            self.assertIn("dispatch.kind 'replacement-readiness'", guidance)
+
+    def test_superseded_return_routes_to_ordinary_dispatch_after_resubmission_and_amendment(self) -> None:
+        fixture, history_id, reason = self.rebound_historical_replacement()
+        candidate = fixture.candidate_revision
+        ready = self.observe_replacement_readiness(fixture, history_id, reason, candidate)
+        self.assertEqual("replacement-ready", ready["status"], ready)
+        submission = _submit_candidate(fixture, candidate)
+        self.assertEqual("committed", submission["status"], submission)
+        amendment = _project_transition(
+            fixture,
+            "record-amendment",
+            fixture.brief.attempt_id,
+            {
+                "schema": "pinboard-attempt-amendment/v1",
+                "amendment_class": "in-scope-behavioral",
+                "change": "Finish the promised behavior.",
+                "reason": "The replacement needs an additional correction.",
+                "human_decision": "Approve the correction within the current scope.",
+            },
+        )
+        self.assertEqual("committed", amendment["status"], amendment)
+
+        rejected = self.observe_replacement_readiness(fixture, history_id, reason, candidate)
+        self.assertEqual(
+            ("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", "unchanged"), (rejected["code"], rejected["effect"]), rejected
+        )
+        observations = rejected["observed"]
+        assert isinstance(observations, list)
+        facts = {str(fact["field"]): fact["value"] for fact in map(_as_dict, observations)}
+        self.assertEqual(submission["history_id"], facts["current_review_history_id"])
+        action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
+        roots: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": fixture.brief.attempt_id,
+        }
+        correction = fixture.call_advertised_tool(
+            "pinboard_correction_context", roots | {"correction_history_id": history_id}
+        )
+        current_return = fixture.call_advertised_tool(
+            "pinboard_return_context",
+            roots | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+        )
+        for stale_read in (correction, current_return):
+            self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", stale_read["code"], stale_read)
+        for guidance in (rejected["message"], action["label"], correction["message"], current_return["message"]):
+            assert isinstance(guidance, str)
+            self.assertIn("pinboard_dispatch dispatch.kind 'ordinary'", guidance)
+            self.assertNotIn("'current-candidate'", guidance)
 
     def test_moved_alias_rebind_uses_the_canonical_base_at_each_snapshot(self) -> None:
         alias = "previous-base"

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard import codex_hook
+from pinboard import codex_hook, hook_reminders
 from pinboard.application import decision_batches, query_models
 from pinboard.domain import work_models
 from pinboard.mcp import server as mcp_server
@@ -128,7 +128,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
     def test_every_attempt_state_branch_is_exhaustively_handled(self) -> None:
         head = "a" * 40
         checkout = Path("/nonexistent/checkout")
-        no_verdict = query_models.NoReviewVerdict()
+        review_pending = hook_reminders.ReviewPhase.PENDING
 
         for state in work_models.AttemptState:
             with self.subTest(state=state):
@@ -138,7 +138,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     head,
                     checkout,
                     _sample_attempt(state, candidate_revision=head),
-                    no_verdict,
+                    review_pending,
                     None,
                     True,
                     False,
@@ -162,7 +162,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     candidate_revision=None,
                     decision_batch=_sample_decision_batch(),
                 ),
-                no_verdict,
+                review_pending,
                 None,
                 True,
                 False,
@@ -183,8 +183,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         )
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
+                review = hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint)
                 reason = codex_hook._attempt_stop_reason(
-                    "work-a", "feature/work-a", head, checkout, attempt, verdict, None, True, False
+                    "work-a", "feature/work-a", head, checkout, attempt, review, None, True, False
                 )
                 self.assertIsNotNone(reason)
                 assert reason is not None
@@ -238,7 +239,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                     "a" * 40,
                     Path("/nonexistent/checkout"),
                     attempt,
-                    verdict,
+                    hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint),
                     None,
                     True,
                     False,
@@ -294,7 +295,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                         "a" * 40,
                         Path("/nonexistent/checkout"),
                         status,
-                        verdict,
+                        hook_reminders.review_for_hooks(verdict, status.current_checkpoint),
                         None,
                         True,
                         reply_requests_input,

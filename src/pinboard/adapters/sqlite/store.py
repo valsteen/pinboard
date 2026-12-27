@@ -15,7 +15,7 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite import cancellation, design_notes, overview, pr_review, review_base
+from pinboard.adapters.sqlite import cancellation, continued_completion, design_notes, overview, pr_review, review_base
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import diff_shape as diff_shape_storage
 from pinboard.adapters.sqlite import hotspot_map as hotspot_map_storage
@@ -24,7 +24,6 @@ from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import planning as planning_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
-    REVIEW_BASIS_PREDICATE_SQL,
     read_amendment_facts,
     read_amendments_by_history,
     read_attempt_amendments,
@@ -764,63 +763,6 @@ def _read_candidate_snapshot_context_facts(
     )
 
 
-def _read_continued_completion_submission(
-    connection: sqlite3.Connection, attempt: query_models.NonterminalAttemptContextFacts
-) -> query_models.ContinuedCompletionSubmission | None:
-    if attempt.state not in {work_models.AttemptState.ACTIVE, work_models.AttemptState.PAUSED}:
-        return None
-    receipts = tuple(
-        decode_row(row, HistoryIdRow).history_id
-        for row in connection.execute(
-            f"""
-            SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
-            WHERE subject_id = ? AND (action_kind = 'resume') = 0
-              AND {REVIEW_BASIS_PREDICATE_SQL}
-            ORDER BY history_id DESC LIMIT 2
-            """,
-            (attempt.attempt_id,),
-        )
-    )
-    if len(receipts) != 2:
-        return None
-    acceptance_id, submission_id = receipts
-    if any(amendment.history_id > submission_id for amendment in attempt.amendments.current):
-        return None
-    changed_brief = connection.execute(
-        f"""
-        SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
-        WHERE subject_id = ? AND (action_kind = 'resume') = 1 AND action_kind = 'resume'
-          AND history_id > ?
-          AND {REVIEW_BASIS_PREDICATE_SQL}
-        LIMIT 1
-        """,
-        (attempt.work_item_id, submission_id),
-    ).fetchone()
-    if changed_brief is not None:
-        return None
-    acceptance = sqlite_state.read_history_receipt(connection, acceptance_id)
-    if acceptance is None or acceptance.action_kind not in {
-        decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE,
-        decision_models.ActionKind.ACCEPT_CHECKPOINT,
-    }:
-        return None
-    submission = sqlite_state.read_history_receipt(connection, submission_id)
-    if (
-        submission is None
-        or submission.action_kind not in candidate_snapshots.SNAPSHOT_SUBMISSION_KINDS
-        or submission.artifact_ref_id is None
-    ):
-        return None
-    reference = read_artifact_reference_by_id(connection, submission.artifact_ref_id)
-    if reference is None:
-        return None
-    return query_models.ContinuedCompletionSubmission(
-        acceptance,
-        query_models.HistoricalCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
-        diff_shape_storage.read_recorded_ready_review(connection, attempt.attempt_id, submission, acceptance),
-    )
-
-
 def _read_integration_facts(
     connection: sqlite3.Connection,
     item_id: WorkItemId,
@@ -1031,6 +973,17 @@ class SQLiteReviewJobSnapshot:
             else review_base.read_review_base_context(
                 connection, attempt_id, candidate_snapshot.receipt.history_id, candidate_snapshot.base_revision
             ),
+            review_base.read_early_continuation(
+                connection,
+                attempt_id,
+                attempt.brief_artifact_ref_id,
+                attempt.base_revision,
+                candidate_snapshot.reference.artifact_ref_id,
+            )
+            if isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+            and attempt.state == work_models.AttemptState.REVIEW
+            and candidate_snapshot is not None
+            else None,
         )
 
     def select_for_review(
@@ -1531,6 +1484,15 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
+    def read_active_routing(
+        self, attempt: query_models.NonterminalAttemptContextFacts
+    ) -> tuple[query_models.AttemptAuthorityStatus | None, query_models.ContinuedCompletionSubmission | None]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return (
+                read_attempt_authority_status(connection, attempt.attempt_id),
+                continued_completion.read_continued_completion_submission(connection, attempt),
+            )
+
     def read_candidate_snapshot_context(
         self, attempt_id: AttemptId
     ) -> query_models.CandidateSnapshotContextFacts | None:
@@ -1540,6 +1502,18 @@ class SQLiteWorkStore:
                 return _read_candidate_snapshot_context_facts(connection, attempt_id, None)
         finally:
             connection.close()
+
+    def read_historical_candidate_submission(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.HistoricalCandidateSnapshotFacts | None:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
+            if item_id is None:
+                return None
+            submission = diff_shape_storage.read_historical_submission(connection, attempt_id, item_id, history_id)
+            if submission is None or str(submission.receipt.subject_id) != str(attempt_id):
+                return None
+            return submission
 
     def read_bound_base_commit(
         self,
@@ -1551,6 +1525,19 @@ class SQLiteWorkStore:
     ) -> work_models.GitCommitId | None:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             return review_base.read_bound_base_commit(
+                connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id
+            )
+
+    def read_early_continuation(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.ObservedEarlyContinuation | None:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return review_base.read_early_continuation(
                 connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id
             )
 
@@ -1645,7 +1632,7 @@ class SQLiteWorkStore:
                         )
                         for receipt in receipts
                     ),
-                    _read_continued_completion_submission(connection, attempt)
+                    continued_completion.read_continued_completion_submission(connection, attempt)
                     if isinstance(attempt, query_models.NonterminalAttemptContextFacts)
                     else None,
                 )

@@ -81,8 +81,17 @@ def observe_base_sync(
             "Restore those fields, or use return-for-correction to change the agreed work.",
             tuple(FailureFact("changed_agreed_work", field) for field in changed),
         )
+    early = store.read_early_continuation(
+        attempt.attempt_id,
+        attempt.brief_artifact_ref_id,
+        attempt.base_revision,
+        snapshot_ref_id=ready.snapshot_reference.artifact_ref_id,
+    )
     return work_models.BaseSyncProof(
-        CandidateId(ready.review.candidate), ready.brief_reference.artifact_ref_id, replacement_ref_id
+        CandidateId(ready.review.candidate),
+        ready.brief_reference.artifact_ref_id,
+        replacement_ref_id,
+        None if early is None else early.landing.followup_preimage,
     )
 
 

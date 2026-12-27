@@ -315,7 +315,9 @@ class ServiceTest(unittest.TestCase):
                             "corrected-base",
                             replacement.artifact_ref_id,
                             (),
+                            None,
                         ),
+                        None,
                         None,
                         None,
                     )

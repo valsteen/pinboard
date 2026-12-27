@@ -121,6 +121,8 @@ def active_next_action(action: query_models.ActiveNextAction) -> contracts.Activ
     match action:
         case decision_models.ContinueAction():
             return contracts.ActiveNextAction("continue")
+        case decision_models.DispatchAction():
+            return contracts.ActiveNextAction("dispatch")
         case decision_models.RebindAttemptAction():
             return contracts.ActiveNextAction("rebind-attempt")
         case decision_models.PauseAction():

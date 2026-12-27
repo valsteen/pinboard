@@ -30379,6 +30379,206 @@
         }
       ]
     },
+    "pinboard-rebind-attempt/v2": {
+      "$defs": {
+        "EarlyBranchAttribution": {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "branch-patch"
+              ]
+            },
+            "tip": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "branch",
+            "tip"
+          ],
+          "title": "EarlyBranchAttribution",
+          "type": "object"
+        },
+        "EarlyLandingRange": {
+          "additionalProperties": false,
+          "properties": {
+            "followup_preimage": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "landed_depth": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "landed_revision": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "pre_landing_depth": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "pre_landing_revision": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "target": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "pre_landing_revision",
+            "landed_revision",
+            "followup_preimage",
+            "pre_landing_depth",
+            "landed_depth"
+          ],
+          "title": "EarlyLandingRange",
+          "type": "object"
+        },
+        "EarlyOperatorAttribution": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "operator-observation"
+              ]
+            },
+            "observation": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "observation"
+          ],
+          "title": "EarlyOperatorAttribution",
+          "type": "object"
+        },
+        "EarlyRebindReceipt": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_base_revision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "branch": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "brief_artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "early_continuation": {
+              "$ref": "#/$defs/ObservedEarlyContinuation"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-rebind-attempt/v2"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "brief_artifact_ref_id",
+            "branch",
+            "accepted_base_revision",
+            "early_continuation"
+          ],
+          "title": "EarlyRebindReceipt",
+          "type": "object"
+        },
+        "EarlySnapshotAttribution": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "enum": [
+                "submission-patch"
+              ]
+            },
+            "sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact_ref_id",
+            "sha256"
+          ],
+          "title": "EarlySnapshotAttribution",
+          "type": "object"
+        },
+        "ObservedEarlyContinuation": {
+          "additionalProperties": false,
+          "properties": {
+            "attribution": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EarlyBranchAttribution"
+                },
+                {
+                  "$ref": "#/$defs/EarlySnapshotAttribution"
+                },
+                {
+                  "$ref": "#/$defs/EarlyOperatorAttribution"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "branch-patch": "#/$defs/EarlyBranchAttribution",
+                  "operator-observation": "#/$defs/EarlyOperatorAttribution",
+                  "submission-patch": "#/$defs/EarlySnapshotAttribution"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "diff_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "landing": {
+              "$ref": "#/$defs/EarlyLandingRange"
+            },
+            "trusted_base_commit": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "landing",
+            "trusted_base_commit",
+            "diff_sha256",
+            "attribution"
+          ],
+          "title": "ObservedEarlyContinuation",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.base_advances.EarlyRebindReceipt"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/EarlyRebindReceipt"
+        }
+      ]
+    },
     "pinboard-refresh-base/v1": {
       "$defs": {
         "RefreshBaseReceipt": {

@@ -882,6 +882,7 @@
       "source": "skills/pinboard/sources/tool-contract.DISPATCH_TOOL.md",
       "implementing_tests": [
         "tests/test_dispatch.py::DispatchTest.test_small_cross_boundary_dispatch_publishes_only_the_worker_prompt",
+        "tests/test_early_continuation.py::EarlyContinuationTest.test_early_local_return_dispatches_discovered_leaf_after_reattaching_checkout",
         "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe",
         "tests/test_return_consolidation_gate.py::ConsolidationDispatchEndToEndTest.test_approved_return_reopens_for_status_context_export_and_correction_dispatch"
       ]
@@ -894,6 +895,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.CANDIDATE_OBSERVE_TOOL.md",
       "implementing_tests": [
+        "tests/test_candidate_snapshots.py::BoundBaseSnapshotTest.test_isolated_early_replacement_requires_the_bound_followup_preimage",
         "tests/test_item_integration.py::ItemIntegrationLeafTest.test_working_tree_identity_past_the_accepted_base_is_flagged_and_refused",
         "tests/test_mcp_jobs.py::McpJobsTest.test_native_candidate_observation_reports_omissions_without_effects_and_submits_exact_state"
       ]

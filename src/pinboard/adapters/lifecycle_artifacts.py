@@ -16,7 +16,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters import base_sync, candidate_evidence, review_operations
+from pinboard.adapters import base_sync, candidate_evidence, early_continuations, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
@@ -80,7 +80,7 @@ from pinboard.application.work_briefs import (
     validate_current_brief_definition,
     validate_reviewed_authority_digests,
 )
-from pinboard.domain import decision_models, history, work_models
+from pinboard.domain import decision_models, history, rebind_decisions, work_models
 from pinboard.domain.errors import (
     ChangedSurface,
     DecisionFailure,
@@ -347,21 +347,27 @@ def _observe_review_candidate(
     excluded = _verify_review_exclusions(source_checkout, command.value)
     if isinstance(excluded, DecisionFailure):
         return excluded
-    bound_base_commit = store.read_bound_base_commit(
-        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
-    )
+    comparison, early = early_continuations.candidate_comparison(store, context)
     if candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         return _observe_working_tree_review_candidate(
-            source_checkout, context, checkout_selection, bound_base_commit, command.value, branch, recorded_at
+            source_checkout, context, checkout_selection, comparison, command.value, branch, recorded_at
         )
     try:
         observed_commit = read_current_head_candidate(
-            source_checkout, candidate, bound_base_commit or context.base_revision, excluded_untracked_paths=excluded
+            source_checkout, candidate, comparison or context.base_revision, excluded_untracked_paths=excluded
         )
     except RootError as error:
         return _unchanged(f"Cannot read the commit candidate: {error}", candidate=candidate)
     match observed_commit:
         case CurrentHeadCandidate():
+            if (
+                failure := early_continuations.followup_ancestry_failure(
+                    source_checkout,
+                    None if early is None else early.landing.followup_preimage,
+                    observed_commit.identity,
+                )
+            ) is not None:
+                return failure
             return candidate_evidence.snapshot_observed_candidate(
                 context, command.value, branch, recorded_at, observed_commit
             )
@@ -1336,6 +1342,11 @@ def _complete(
         return failure
     local_cleanup = None
     landing = None
+    if context.review.early_continuation is not None and command.value.landed is None:
+        return _unchanged(
+            "Early-merged continuation requires landed completion with the exact follow-up first-parent range.",
+            candidate=None,
+        )
     if command.value.landed is not None:
         landing = _verify_landing_completion(
             source_checkout, store, artifacts, context, command.value.landed, str(selected.actor_task_id)
@@ -1506,6 +1517,19 @@ def _verify_refresh_prior_review(
         return _unchanged(
             f"Prior candidate review {prior_candidate_review_ref_id} does not cover the current protected "
             f"candidate '{context.candidate_revision}' and accepted brief.",
+            candidate=candidate,
+        )
+    if (
+        store.read_early_continuation(
+            context.attempt_id,
+            context.brief_artifact_ref_id,
+            context.base_revision,
+            snapshot_ref_id=current_snapshot.reference.artifact_ref_id,
+        )
+        is not None
+    ):
+        return _unchanged(
+            rebind_decisions.EARLY_BASE_SYNC_GUIDANCE,
             candidate=candidate,
         )
     previous = store.read_bound_base_commit(

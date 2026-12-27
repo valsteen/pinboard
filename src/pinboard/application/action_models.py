@@ -45,11 +45,22 @@ class ResumeInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True
     supersessions: tuple[AmendmentSupersessionPayload, ...] = ()
 
 
+class EarlyLandingSelectionPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    target: IntegrationTarget
+    pre_landing_revision: FullGitCommit
+    landed_revision: FullGitCommit
+    followup_preimage: FullGitCommit
+    pre_landing_depth: PositiveInt
+    landed_depth: Annotated[int, msgspec.Meta(ge=0)]
+    operator_observation: RecordText | None
+
+
 class RebindAttemptInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     branch: NonEmptyLine
     base_revision: NonEmptyLine
     brief_artifact_ref_id: Annotated[int, msgspec.Meta(ge=1)]
     supersessions: tuple[AmendmentSupersessionPayload, ...] = ()
+    early_landing: EarlyLandingSelectionPayload | msgspec.UnsetType = msgspec.UNSET
 
 
 class RefreshBaseInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

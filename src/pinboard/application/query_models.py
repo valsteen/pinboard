@@ -267,6 +267,7 @@ type AttemptReconciliation = StaleTarget | ResidualCandidate | DivergedTarget | 
 # The live-attempt actions each continuation state may select as its next operation.
 type ActiveNextAction = (
     decision_models.ContinueAction
+    | decision_models.DispatchAction
     | decision_models.RebindAttemptAction
     | decision_models.PauseAction
     | decision_models.CompleteAction
@@ -561,6 +562,7 @@ class ReviewJobContextFacts:
     prior_submission_snapshots: tuple[HistoricalCandidateSnapshotFacts, ...] | None
     correction_return_count: int
     base_context: base_advances.ReviewBaseContext | None
+    early_continuation: work_models.ObservedEarlyContinuation | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -776,6 +778,7 @@ class ItemStatusFacts:
 class ReadyCandidateReview:
     candidate_revision: str
     reference: stored_state.ArtifactReference
+    followup_preimage: str | None
 
 
 class ContinuingCurrentCheckpoint(

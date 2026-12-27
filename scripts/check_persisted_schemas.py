@@ -112,6 +112,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-covered-completion/v1": (work_brief_compatibility_models.HistoricalCoveredCompletionInput,),
     "pinboard-hold/v1": (unblockers.HoldReceiptInput,),
     "pinboard-rebind-attempt/v1": (base_advances.RebindReceipt,),
+    "pinboard-rebind-attempt/v2": (base_advances.EarlyRebindReceipt,),
     "pinboard-refresh-base/v1": (base_advances.RefreshBaseReceipt,),
     "pinboard-item-revision/v1": (action_models.ReviseItemInputPayload,),
     "pinboard-live-order/v1": (ordering.OrderRequest,),

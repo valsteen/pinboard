@@ -20,6 +20,10 @@ BASE_SYNC_ROUTE = (
     "publish a new-base brief that keeps the agreed work, obtain any required independent brief review, "
     "use rebind-attempt from review, then submit-review and obtain fresh full candidate review"
 )
+EARLY_BASE_SYNC_GUIDANCE = (
+    "For a combined early continuation, keep the trusted brief base and the same early landing endpoints. "
+    "Rebind from review with early_landing and the refreshed followup_preimage, then resubmit for full review."
+)
 type RebindDecisionCode = Literal[
     DecisionFailureCode.ACTION_NOT_AVAILABLE,
     DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
@@ -135,6 +139,20 @@ def _validate_base_sync(
         return _base_sync_refusal(
             "The observed ready review does not cover the current protected candidate and brief.",
             (FailureMismatch("candidate", attempt.protected_candidate_revision, proof.candidate),),
+        )
+    early = command.early_continuation
+    if proof.previous_followup_preimage is not None:
+        if early is None or early.landing.followup_preimage == proof.previous_followup_preimage:
+            return _base_sync_refusal(
+                f"The reviewed follow-up preimage '{proof.previous_followup_preimage}' must move to sync this base. "
+                f"{EARLY_BASE_SYNC_GUIDANCE} Use return-for-correction when the candidate content needs correction.",
+                (),
+            )
+        return None
+    if early is not None:
+        return _base_sync_refusal(
+            "Binding a new early continuation from review requires return-for-correction before rebind.",
+            (),
         )
     commits = command.base_commits
     if commits is None:
@@ -270,6 +288,12 @@ def prepare_rebind(
         value.base_revision,
     ):
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Rebind bases changed.", None)
+    early = command.early_continuation
+    selected = None if value.early_landing is None else value.early_landing.landing
+    if (None if early is None else early.landing) != selected or (
+        early is not None and value.base_revision != attempt.base_revision
+    ):
+        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Early continuation binding changed.", None)
     return PreparedRebind(
         decision_models.RebindAttemptChange(
             item.work_item_id,
@@ -281,6 +305,7 @@ def prepare_rebind(
             attempt.base_revision,
             value.base_revision,
             commits,
+            early,
             value.brief_artifact_ref_id,
             definition.revision,
             definition.digest,

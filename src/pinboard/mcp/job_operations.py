@@ -19,6 +19,7 @@ from pinboard import diagnostic_codes
 from pinboard.adapters import (
     candidate_evidence,
     dispatch_operations,
+    early_continuations,
     lifecycle_artifacts,
     review_operations,
 )
@@ -1379,14 +1380,18 @@ def _observe_candidate(
                 (contracts.FailureMismatch("branch", context.branch, branch),),
             )
         candidate = git_root.read_working_tree_candidate(source_checkout)
+        comparison, early = early_continuations.candidate_comparison(store, context)
+        failure = early_continuations.followup_ancestry_failure(
+            source_checkout, None if early is None else early.landing.followup_preimage, candidate.preimage_revision
+        )
+        if failure is not None:
+            observed, mismatches = common._failure_evidence(failure.details)
+            return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", failure.message, observed, mismatches)
         omitted = git_root.read_untracked_paths(source_checkout)
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot read candidate checkout: {error}", (), ())
-    bound_base_commit = store.read_bound_base_commit(
-        context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
-    )
     match working_tree_submission(
-        brief.checkout_selection, context.base_revision, bound_base_commit, candidate.preimage_revision, candidate.diff
+        brief.checkout_selection, context.base_revision, comparison, candidate.preimage_revision, candidate.diff
     ):
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()

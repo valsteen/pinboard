@@ -869,6 +869,7 @@ class RebindAttemptCommand:
     action: RebindAttemptAction
     value: work_models.RebindAttemptInput
     base_commits: work_models.ObservedBaseCommits | None
+    early_continuation: work_models.ObservedEarlyContinuation | None
     base_sync: work_models.BaseSyncProof | None
     """The adapter's proof for a rebind that leaves review; None for an active or paused attempt."""
 
@@ -1077,6 +1078,7 @@ class RebindAttemptChange:
     prior_base_revision: str
     base_revision: str
     base_commits: work_models.ObservedBaseCommits | None
+    early_continuation: work_models.ObservedEarlyContinuation | None
     brief_artifact_ref_id: ArtifactRefId
     accepted_scope_revision: int
     accepted_scope_digest: str

@@ -162,10 +162,14 @@ def _rebind_receipt_failure(
     prefix = f"Rebind history {int(receipt.history_id)}"
     if receipt.input_schema == "decision/v1" and bytes(receipt.input_payload) == b"{}":
         return None
-    if receipt.input_schema != base_advances.REBIND_RECEIPT_SCHEMA:
-        return f"{prefix} has unsupported input schema {receipt.input_schema!r}."
     try:
-        binding = base_advances.decode_rebind_receipt(receipt.input_payload)
+        match receipt.input_schema:
+            case base_advances.REBIND_RECEIPT_SCHEMA:
+                binding = base_advances.decode_rebind_receipt(receipt.input_payload)
+            case base_advances.EARLY_REBIND_RECEIPT_SCHEMA:
+                binding = base_advances.decode_early_rebind_receipt(receipt.input_payload)
+            case _:
+                return f"{prefix} has unsupported input schema {receipt.input_schema!r}."
     except msgspec.DecodeError as error:
         return f"{prefix} has invalid typed evidence: {error}"
     content = brief_bytes.get(binding.brief_artifact_ref_id)
@@ -176,8 +180,9 @@ def _rebind_receipt_failure(
         isinstance(brief, work_brief_models.WorkBriefFailure)
         or brief.attempt_id != receipt.subject_id
         or brief.base_revision != binding.accepted_base_revision
+        or (isinstance(binding, base_advances.EarlyRebindReceipt) and brief.branch != binding.branch)
     ):
-        return f"{prefix} does not match the replacement brief's attempt and base."
+        return f"{prefix} does not match the replacement brief's attempt, branch and base."
     return None
 
 

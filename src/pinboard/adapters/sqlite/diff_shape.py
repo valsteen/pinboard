@@ -7,9 +7,10 @@ from typing import Final
 
 import msgspec
 
+from pinboard.adapters.sqlite import continued_completion
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL
-from pinboard.adapters.sqlite.artifacts import decode_reference_rows, read_artifact_reference_by_id
+from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import decode_row
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
@@ -99,31 +100,8 @@ def _continuation_had_ready_review(
     return (
         submission is not None
         and submission.action_kind in candidate_snapshots.SNAPSHOT_SUBMISSION_KINDS
-        and read_recorded_ready_review(connection, attempt_id, submission, acceptance) is not None
+        and continued_completion.read_recorded_ready_review(connection, attempt_id, submission, acceptance) is not None
     )
-
-
-def read_recorded_ready_review(
-    connection: sqlite3.Connection,
-    attempt_id: AttemptId,
-    submission: stored_state.StoredTransitionReceipt,
-    acceptance: stored_state.StoredTransitionReceipt,
-) -> stored_state.ArtifactReference | None:
-    """Read the ready candidate review recorded while the accepted submission was protected."""
-
-    row = connection.execute(
-        """
-        SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-               relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-        FROM artifact_ownership INDEXED BY artifact_ownership_by_attempt
-        JOIN artifact_refs USING (artifact_ref_id)
-        WHERE attempt_id = ? AND artifact_refs.kind = 'evidence'
-          AND artifact_key GLOB 'candidate-review-*' AND accepted_revision > ? AND accepted_revision < ?
-        ORDER BY artifact_ref_id DESC LIMIT 1
-        """,
-        (attempt_id, submission.project_revision, acceptance.project_revision),
-    ).fetchone()
-    return None if row is None else decode_reference_rows(connection, [row])[0]
 
 
 def count_correction_returns(connection: sqlite3.Connection, attempt_id: AttemptId) -> int:

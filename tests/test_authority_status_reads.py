@@ -1145,8 +1145,10 @@ class AuthorityStatusReadTest(unittest.TestCase):
             ),
         )
         read_tables, statements = attempt_reads
+        authority_tables = {"attempt_lease_counters", "attempt_lease_generations", "attempt_leases"}
         self.assertEqual(
-            {
+            authority_tables
+            | {
                 "artifact_refs",
                 "artifact_ownership",
                 "attempts",
@@ -1168,7 +1170,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assertEqual(1, contexts.call_count)
         self.assertEqual(1, references.call_count)
         self.assertEqual(1, snapshots.call_count)
-        self.assert_keyed_status_queries(database, statements, expected_operations=3)
+        self.assert_keyed_status_queries(database, statements, expected_operations=4)
 
         raw = sqlite3.connect(database)
         try:
@@ -1216,7 +1218,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assertEqual(before_review, after_review)
         self.assertEqual(unrelated_before, (unrelated_view.read_bytes(), unrelated_view.stat().st_mtime_ns))
         review_tables, review_statements = review_reads
-        self.assertEqual(read_tables - {"artifact_ownership"}, review_tables)
+        self.assertEqual(read_tables - authority_tables - {"artifact_ownership"}, review_tables)
         self.assert_keyed_status_queries(database, review_statements)
 
     def test_attempt_inspection_rejects_live_review_without_snapshot(self) -> None:

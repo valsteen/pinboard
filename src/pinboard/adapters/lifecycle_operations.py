@@ -7,10 +7,10 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
-from pinboard.adapters import base_sync, review_diff_shape, review_operations
+from pinboard.adapters import base_sync, early_continuations, review_diff_shape, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
-from pinboard.adapters.files.root import classify_checkout, classify_rebind_checkout, observe_checkout_identity
+from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (
     ParsedTransitionInput,
     PendingActivation,
@@ -383,6 +383,19 @@ def _validate_bound_schema(
     return None
 
 
+def _reviewed_rebind_candidate(
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    value: work_models.RebindAttemptInput,
+) -> str | None:
+    if value.early_landing is not None or value.base_revision == attempt.base_revision:
+        return None
+    _, continued = store.read_active_routing(attempt)
+    ready = review_operations.applicable_continued_review(store, artifacts, attempt, continued)
+    return None if ready is None else ready.review.candidate
+
+
 def _observe_brief_checkout(
     source_checkout: Path,
     store: ports.WorkStore,
@@ -393,7 +406,7 @@ def _observe_brief_checkout(
     tuple[work_models.CheckoutSelection, decision_models.TransitionCommand],
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
-    """Classify the checkout; a rebind also gains its base commits and, from review, the base-sync proof."""
+    """Classify the checkout and observe the Git and review evidence needed to rebind."""
 
     if not isinstance(command, decision_models.RebindAttemptCommand) or not isinstance(
         attempt := store.read_attempt_context(command.action.capability.subject),
@@ -403,15 +416,12 @@ def _observe_brief_checkout(
     proof = base_sync.observe_base_sync(store, artifacts, attempt, command.value.brief_artifact_ref_id, brief)
     if isinstance(proof, DecisionFailure):
         return proof
-    checkout, base_commits = classify_rebind_checkout(
-        source_checkout,
-        attempt.base_revision,
-        command.value.base_revision,
-        previous_commit_id=store.read_bound_base_commit(
-            attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
-        ),
+    reviewed = (
+        proof.candidate if proof is not None else _reviewed_rebind_candidate(store, artifacts, attempt, command.value)
     )
-    return checkout, replace(command, base_commits=base_commits, base_sync=proof)
+    return early_continuations.prepare_rebind(
+        source_checkout, store, artifacts, attempt, replace(command, base_sync=proof), reviewed
+    )
 
 
 def _bind_transition_brief(

@@ -2079,7 +2079,7 @@ type BlockedLegalAction = HeldItemAction
 
 
 class ActiveNextAction(msgspec.Struct, tag="attempt", tag_field="target", frozen=True, forbid_unknown_fields=True):
-    action_kind: Literal["continue", "rebind-attempt", "pause", "complete"]
+    action_kind: Literal["continue", "dispatch", "rebind-attempt", "pause", "complete"]
 
 
 class ReviewNextAction(msgspec.Struct, tag="attempt", tag_field="target", frozen=True, forbid_unknown_fields=True):

@@ -3,6 +3,7 @@
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Literal, assert_never
 
@@ -11,11 +12,12 @@ import msgspec
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files import views
+from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import merge_readiness, queries, query_models, stored_state
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import WorkItemId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
 from pinboard.mcp import common as mcp_common
 
@@ -42,6 +44,11 @@ _SYNC_REMINDER = (
     "Pinboard Product-Gap and No-Op Exclusion check: compare target and branch behavior even after a clean sync "
     "or on disjoint paths. Check the owning contract and consumers before excluding behavior, and surface "
     "collisions between positive product principles for a human decision."
+)
+NEXT_CHECKPOINT_GUIDANCE = (
+    "Item authority covers binding the next declared brief, obtaining required review and launching its worker in "
+    "this turn. An explicit hold, unresolved product or contract decision, or missing resource permission stops "
+    "that step. Finish read-only inspection and surface the specific blocker."
 )
 
 
@@ -83,18 +90,6 @@ class CheckoutStore:
     head_revision: str
 
 
-@dataclass(frozen=True, slots=True)
-class CheckoutBranchOwners:
-    """Read-only local checkout identity, store handle, and Pinboard owners for its current branch."""
-
-    source_checkout: Path
-    durable: mcp_common.DurableRoots
-    store: mcp_common.SQLiteWorkStore
-    branch: str
-    head_revision: str
-    owners: query_models.BranchOwners
-
-
 def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
     """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
     source_checkout, shared_root = git_root.resolve_checkout_roots(checkout_dir)
@@ -110,24 +105,7 @@ def _open_resolved_checkout_store(source_checkout: Path, durable: mcp_common.Dur
     return CheckoutStore(source_checkout, durable, store, branch, head_revision)
 
 
-def _read_checkout_branch_owners(
-    source_checkout: Path, durable: mcp_common.DurableRoots
-) -> CheckoutBranchOwners | None:
-    opened = _open_resolved_checkout_store(source_checkout, durable)
-    owners = queries.project_branch_owners(opened.store, opened.branch)
-    if owners is None:
-        return None
-    return CheckoutBranchOwners(
-        opened.source_checkout,
-        opened.durable,
-        opened.store,
-        opened.branch,
-        opened.head_revision,
-        owners,
-    )
-
-
-def project_item_status(opened: CheckoutStore | CheckoutBranchOwners, item_id: str) -> query_models.ItemStatus | None:
+def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
     """Project one item's current status read-only, returning None on expected lookup or receipt failures."""
     status = queries.project_item_status(
         opened.store,
@@ -139,6 +117,48 @@ def project_item_status(opened: CheckoutStore | CheckoutBranchOwners, item_id: s
     if isinstance(status, (DecisionFailure, query_models.DamagedTransitionReceipt)):
         return None
     return status
+
+
+class ReviewPhase(Enum):
+    PENDING = "pending"
+    CONTINUED = "continued"
+    NEXT_CHECKPOINT = "next-checkpoint"
+    CHECKPOINT_UNREADABLE = "checkpoint-unreadable"
+
+
+type HookReview = ReviewPhase | query_models.ReadyReviewVerdict
+
+
+def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_models.CurrentCheckpoint) -> HookReview:
+    """Classify review progress independently of PR publication readiness."""
+
+    match verdict:
+        case query_models.NoReviewVerdict() | query_models.ReturnedForCorrectionVerdict():
+            return ReviewPhase.PENDING
+        case query_models.AcceptedAndContinuedVerdict():
+            return ReviewPhase.CONTINUED
+        case query_models.CheckpointAcceptedVerdict(checkpoint=accepted):
+            if isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint):
+                return ReviewPhase.CHECKPOINT_UNREADABLE
+            if accepted == checkpoint.checkpoint_id:
+                return ReviewPhase.NEXT_CHECKPOINT
+            return ReviewPhase.PENDING
+        case query_models.ReadyReviewVerdict():
+            return verdict
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def continued_review_covers_branch_tip(opened: CheckoutStore, attempt_id: AttemptId, branch_tip: str | None) -> bool:
+    """Keep applicable coverage when the branch is gone or its observed tip is still the reviewed candidate."""
+    attempt = opened.store.read_attempt_context(attempt_id)
+    if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+        return False
+    _, continued = opened.store.read_active_routing(attempt)
+    ready = review_operations.applicable_continued_review(
+        opened.store, ArtifactRepository(opened.durable), attempt, continued
+    )
+    return ready is not None and (branch_tip is None or branch_tip == ready.review.candidate)
 
 
 def _checkout_assignments(
@@ -178,7 +198,7 @@ def _checkout_command(words: tuple[LiteralWord, ...]) -> tuple[str, tuple[str, .
         return None
     executable = Path(tokens[cursor]).name
     if executable == "gh" and tokens[cursor + 1 : cursor + 2] == ("pr",):
-        return "pr", (), checkout_environment
+        return ("pr-create" if tokens[cursor + 2 : cursor + 3] == ("create",) else "pr"), (), checkout_environment
     if executable != "git":
         return None
     cursor += 1
@@ -232,7 +252,7 @@ def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEve
             if is_sync:
                 operations.append(operation)
                 continue
-            reminder = _merge_readiness_reminder(source_checkout, durable)
+            reminder = _merge_readiness_reminder(source_checkout, durable, operation in {"push", "pr-create"})
         except Exception:
             # One unavailable checkout or board should not suppress cues for the other visible commands.
             continue
@@ -257,7 +277,7 @@ def _unreviewed_closing_line_cue(head_revision: str) -> str:
 
 
 def _ready_reviewed_head_reminder(
-    opened: CheckoutBranchOwners,
+    opened: CheckoutStore,
     label: str,
     base_revision: str,
     checkpoint: query_models.CurrentCheckpoint,
@@ -312,17 +332,46 @@ def _ready_reviewed_head_reminder(
             assert_never(unreachable)
 
 
-def _merge_readiness_reminder(source_checkout: Path, durable: mcp_common.DurableRoots) -> str | None:
-    """Return the review coverage and matching PR closing line for a live attempt's HEAD, using local reads only."""
-    opened = _read_checkout_branch_owners(source_checkout, durable)
-    if opened is None:
-        return None
-    live_owner = next(
-        (owner for owner in opened.owners.owners if stored_state.live_work_state(owner.item_state) is not None),
-        None,
+def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
+    for record in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
+        status = project_item_status(opened, str(record.work_item_id))
+        if status is None or not isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
+            continue
+        attempt = next((entry for entry in status.attempts if entry.attempt_id == record.attempt), None)
+        if attempt is None:
+            continue
+        review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+        if review in (ReviewPhase.NEXT_CHECKPOINT, ReviewPhase.CHECKPOINT_UNREADABLE):
+            continue
+        if review is ReviewPhase.CONTINUED:
+            branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+            if continued_review_covers_branch_tip(opened, record.attempt, branch_tip):
+                continue
+        return (
+            f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
+            f"and {record.work_item_id} / {record.attempt} still needs a commissioned review. "
+            "If this branch continues that work, inspect the open attempt and use its rebind and "
+            "commissioned review route before inviting merge."
+        )
+    return None
+
+
+def _merge_readiness_reminder(
+    source_checkout: Path, durable: mcp_common.DurableRoots, warn_unbound: bool
+) -> str | None:
+    """Return PR guidance for a live attempt or a relevant command from an unbound branch."""
+    opened = _open_resolved_checkout_store(source_checkout, durable)
+    owners = queries.project_branch_owners(opened.store, opened.branch)
+    live_owner = (
+        None
+        if owners is None
+        else next(
+            (owner for owner in owners.owners if stored_state.live_work_state(owner.item_state) is not None),
+            None,
+        )
     )
     if live_owner is None:
-        return None
+        return _unbound_branch_reminder(opened) if warn_unbound else None
     status = project_item_status(opened, live_owner.item_id)
     if status is None or status.merge_readiness is None:
         return None
@@ -331,8 +380,15 @@ def _merge_readiness_reminder(source_checkout: Path, durable: mcp_common.Durable
         # Without a readable brief, status reports unreviewed whatever review was recorded.
         return None
     label = f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch})"
+    review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+    if review is ReviewPhase.NEXT_CHECKPOINT:
+        return f"{label}: checkpoint accepted. {NEXT_CHECKPOINT_GUIDANCE}"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
+            if review is ReviewPhase.CONTINUED and continued_review_covers_branch_tip(
+                opened, AttemptId(attempt.attempt_id), opened.head_revision
+            ):
+                return None
             return (
                 f"{label}: no current ready candidate review covers HEAD {opened.head_revision}. Keep any PR draft; "
                 "do not mark it ready or invite merge until an independent ready review covers this exact head on "

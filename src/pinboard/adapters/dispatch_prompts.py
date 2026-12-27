@@ -91,6 +91,7 @@ def canonical_prompt(
     environment: DispatchEnvironment,
     current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
     correction: CorrectionPromptContext | None,
+    early: work_models.ObservedEarlyContinuation | None,
 ) -> str:
     attempt_id = brief.attempt_id
     permissions = ", ".join(sorted(permission.value for permission in environment.permissions)) or "none"
@@ -117,6 +118,13 @@ def canonical_prompt(
                 "Begin from this assessed current checkout. The original returned snapshot remains historical "
                 "evidence; omitted untracked content remains outside tracked candidate identity.\n\n"
             )
+    continuation = (
+        ""
+        if early is None
+        else f"Early landing: {early.landing.pre_landing_revision}..{early.landing.landed_revision}. "
+        f"Keep the accepted review base and work from follow-up preimage {early.landing.followup_preimage}. "
+        "Submit the follow-up candidate for a single commissioned review covering both item patches.\n\n"
+    )
     return (
         "Use the verified launch envelope's one worker startup document for this repository attempt.\n\n"
         f"Attempt: {attempt_id}\n"
@@ -133,7 +141,7 @@ def canonical_prompt(
         "----- END CANONICAL PINBOARD BRIEF -----\n\n"
         f"{brief_limits(brief)}\n"
         f"{amendments_context(current_amendments)}"
-        f"{correction_context}"
+        f"{correction_context}{continuation}"
         "Execution environment declaration:\n"
         f"- Checkout: {environment.checkout}\n"
         f"- Branch: {environment.branch}\n"

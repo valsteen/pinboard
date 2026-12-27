@@ -7,7 +7,7 @@ from pinboard.domain import rebind_decisions
 
 BASE_SYNC_CONDITION: Final = (
     "The reviewed target diverged and ready review covers this candidate. Sync the attempt branch, then "
-    f"{rebind_decisions.BASE_SYNC_ROUTE}. This records no correction return."
+    f"{rebind_decisions.BASE_SYNC_ROUTE}. {rebind_decisions.EARLY_BASE_SYNC_GUIDANCE} This records no correction return."
 )
 
 

@@ -222,6 +222,19 @@ class WorkStore(GeneratedViewReader, Protocol):
 
     def read_attempt_context(self, attempt_id: AttemptId) -> query_models.AttemptContextFacts | None: ...
 
+    def read_active_routing(
+        self, attempt: query_models.NonterminalAttemptContextFacts
+    ) -> tuple[query_models.AttemptAuthorityStatus | None, query_models.ContinuedCompletionSubmission | None]: ...
+
+    def read_early_continuation(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.ObservedEarlyContinuation | None: ...
+
     def read_bound_base_commit(
         self,
         attempt_id: AttemptId,
@@ -234,6 +247,10 @@ class WorkStore(GeneratedViewReader, Protocol):
     def read_candidate_snapshot_context(
         self, attempt_id: AttemptId
     ) -> query_models.CandidateSnapshotContextFacts | None: ...
+
+    def read_historical_candidate_submission(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.HistoricalCandidateSnapshotFacts | None: ...
 
     def read_review_job_context(
         self,

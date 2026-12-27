@@ -200,7 +200,9 @@ class OperationFailureTest(unittest.TestCase):
                 "base-revision",
                 ArtifactRefId(1),
                 (),
+                None,
             ),
+            None,
             None,
             None,
         )

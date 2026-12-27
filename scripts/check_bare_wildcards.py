@@ -9,6 +9,7 @@ from pathlib import Path
 PRODUCTION_ROOT = Path("src/pinboard")
 REPAIR_CARD = (
     "  A. Closed family: name the remaining variants and finish with `case _ as unreachable: assert_never(unreachable)`."
+    "\n     Keep the full family in the match. Avoid catch-all `if not isinstance(...)` prefilters."
     "\n  B. Mixed inputs: narrow the value at its producer or decoding boundary before matching."
     "\n  C. Open values: add an exact site exemption recording what the fallback handles."
 )

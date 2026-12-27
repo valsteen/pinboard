@@ -1299,15 +1299,37 @@ def _transition_action_continuation(kind: decision_models.ActionKind) -> str:
 
 
 def _brief_replacement_notice(command: decision_models.TransitionCommand) -> str:
-    if not isinstance(command, (decision_models.RebindAttemptCommand, decision_models.ResumeCommand)):
-        return ""
-    value = command.value
-    if value.brief_artifact_ref_id is None:
-        return ""
-    if value.supersessions:
-        histories = ", ".join(str(supersession.history_id) for supersession in value.supersessions)
-        return f"Superseded amendment history IDs {histories}. All other current approvals still apply. "
-    return "Current amendment approvals still apply under the accepted brief. "
+    match command:
+        case decision_models.RebindAttemptCommand(value=value) | decision_models.ResumeCommand(value=value):
+            if value.brief_artifact_ref_id is None:
+                return ""
+            if value.supersessions:
+                histories = ", ".join(str(supersession.history_id) for supersession in value.supersessions)
+                return f"Superseded amendment history IDs {histories}. All other current approvals still apply. "
+            return "Current amendment approvals still apply under the accepted brief. "
+        case (
+            decision_models.AcceptReviewAndContinueCommand()
+            | decision_models.ActivateCommand()
+            | decision_models.PauseCommand()
+            | decision_models.BlockCommand()
+            | decision_models.CompleteCommand()
+            | decision_models.CloseCommand()
+            | decision_models.ReturnForCorrectionCommand()
+            | decision_models.RecordAmendmentCommand()
+            | decision_models.RecordReplacementCommand()
+            | decision_models.BlockWorkItemCommand()
+            | decision_models.MergeProposalCommand()
+            | decision_models.RetainTemporarilyCommand()
+            | decision_models.ReviseWorkItemCommand()
+            | decision_models.RejectProposalCommand()
+            | decision_models.AcceptCheckpointCommand()
+            | decision_models.CoveredCompleteCommand()
+            | decision_models.RefreshBaseCommand()
+            | decision_models.SubmitReviewCommand()
+        ):
+            return ""
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _artifact_transition_failure(

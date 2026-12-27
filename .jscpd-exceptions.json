@@ -169,6 +169,62 @@
         "reviewed_pair_sha256": "76b6b819180d04f3337da758ff6cd6fd936b11f0f75fb9315e7c728b4c97e721",
         "evidence_sha256": "ffcfb37171408a86a87fe870702b247aa0e5c47723927a539b73b8b66bcd6e95"
       }
+    },
+    {
+      "identity": {
+        "id": "independent-brief-preflight-and-replacement-notice",
+        "format": "python",
+        "tokens": 83,
+        "lines": 16,
+        "occurrences": [
+          {
+            "endpoint": {
+              "name": "adapters/lifecycle_operations.py",
+              "start": 458,
+              "end": 473,
+              "startLoc": {
+                "line": 458,
+                "column": 42,
+                "position": 19128
+              },
+              "endLoc": {
+                "line": 473,
+                "column": 18,
+                "position": 19861
+              }
+            },
+            "sha256": "912dfa3d13949e0079643341de2dc6b8aca0abe31e5ecbaf00bacba8af64fde0"
+          },
+          {
+            "endpoint": {
+              "name": "mcp/mutation_operations.py",
+              "start": 1315,
+              "end": 1330,
+              "startLoc": {
+                "line": 1315,
+                "column": 45,
+                "position": 55773
+              },
+              "endLoc": {
+                "line": 1330,
+                "column": 18,
+                "position": 56506
+              }
+            },
+            "sha256": "912dfa3d13949e0079643341de2dc6b8aca0abe31e5ecbaf00bacba8af64fde0"
+          }
+        ],
+        "owners": [
+          "src/pinboard/adapters/lifecycle_operations.py:_bind_transition_brief selects pre-commit accepted-brief validation and pass-through",
+          "src/pinboard/mcp/mutation_operations.py:_brief_replacement_notice projects post-commit amendment notices into the MCP response"
+        ],
+        "rationale": "The adapter owns accepted-brief preflight before transition selection. The MCP operation owns amendment notice text after a commit. Complete and AcceptReviewAndContinue can validate the existing brief and emit no replacement notice. Resume without a replacement can also validate an existing brief and emits no notice. Both exhaustive matches must classify new TransitionCommand variants for their distinct consumers, and the shared pass-through tokens carry no shared decision. Reopen if one supported typed decision actually controls both preflight and notice, if either consumer leaves, or if the reviewed occurrence bytes change."
+      },
+      "certification": {
+        "reviewer_task_id": "01a2b951-8599-78e3-b990-445146ac650f",
+        "reviewed_pair_sha256": "74341385c42a86286ecbf22c435200cfcd6c4928927f24346ecb4a23b7fbb02a",
+        "evidence_sha256": "6dd823f70b4a8a7cb03689899301b0c82b1ba638d1da7b4b04cc1cd60a6a926d"
+      }
     }
   ]
 }

@@ -434,16 +434,6 @@ def _bind_transition_brief(
     decision_models.TransitionCommand,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
-    if not isinstance(
-        command,
-        (
-            decision_models.ResumeCommand,
-            decision_models.AcceptReviewAndContinueCommand,
-            decision_models.CompleteCommand,
-            decision_models.RebindAttemptCommand,
-        ),
-    ):
-        return command
     match command:
         case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
             reference_id = value.brief_artifact_ref_id
@@ -462,6 +452,25 @@ def _bind_transition_brief(
         case decision_models.RebindAttemptCommand(value=value):
             reference_id = value.brief_artifact_ref_id
             operation = "rebind"
+        case (
+            decision_models.ActivateCommand()
+            | decision_models.PauseCommand()
+            | decision_models.BlockCommand()
+            | decision_models.CloseCommand()
+            | decision_models.ReturnForCorrectionCommand()
+            | decision_models.RecordAmendmentCommand()
+            | decision_models.RecordReplacementCommand()
+            | decision_models.BlockWorkItemCommand()
+            | decision_models.MergeProposalCommand()
+            | decision_models.RetainTemporarilyCommand()
+            | decision_models.ReviseWorkItemCommand()
+            | decision_models.RejectProposalCommand()
+            | decision_models.AcceptCheckpointCommand()
+            | decision_models.CoveredCompleteCommand()
+            | decision_models.RefreshBaseCommand()
+            | decision_models.SubmitReviewCommand()
+        ):
+            return command
         case _ as unreachable:
             assert_never(unreachable)
     reference = store.read_artifact_reference_by_id(reference_id)

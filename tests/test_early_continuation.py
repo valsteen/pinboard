@@ -20,10 +20,10 @@ from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
 from tests.test_codex_hook import _codex_stop_payload, _link_default_board, _run_codex_stop
 from tests.test_hook_reminders import _post_tool_use_payload, _run_post_tool_use
-from tests.test_item_integration import git
+from tests.test_item_integration import FixedGitIdentity, git
 
 
-class EarlyContinuationTest(CheckpointPackageSupport):
+class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
     def roots(self, fixture: CheckpointFixture) -> JsonObject:
         return {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 

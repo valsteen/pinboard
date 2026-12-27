@@ -537,7 +537,8 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self, fixture: CheckpointFixture, return_id: int, exact_request: JsonObject
     ) -> None:
         roots = self.roots(fixture)
-        selection_request = roots | {
+        selection_request: JsonObject = {
+            **roots,
             "attempt_id": fixture.brief.attempt_id,
             "selection": {"kind": "current-candidate", "return_history_id": return_id},
         }
@@ -591,7 +592,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     self.assertEqual(("current-candidate", "candidate-correction"), (selection, leaf), rejected)
                     refreshed = fixture.call_advertised_tool(
                         server.RETURN_CONTEXT_TOOL,
-                        selection_request | {"selection": {"kind": selection, "return_history_id": return_id}},
+                        {**selection_request, "selection": {"kind": selection, "return_history_id": return_id}},
                     )
                     self.assertEqual("ready", refreshed["status"], refreshed)
                     refreshed_binding = self.json_object(refreshed["context"])["current_candidate"]

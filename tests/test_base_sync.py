@@ -10,7 +10,6 @@ from msgspec.structs import replace as struct_replace
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity, stored_state, work_brief_models
-from pinboard.application.agreed_work import changed_agreed_work
 from pinboard.application.artifacts import NewArtifact
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import decision_models, work_models
@@ -264,6 +263,9 @@ class BaseSyncTest(CheckpointPackageSupport):
         def local(revision: int) -> work_brief_models.WorkBrief:
             return struct_replace(self.local_brief(fixture.project), artifact_revision=revision, base_revision=new_base)
 
+        disposition = fixture.brief.checkpoint.disposition
+        assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
+        remaining = disposition.remaining_work
         criterion = work_brief_models.AcceptanceCriterion(2, "A new requirement.")
         cases: tuple[tuple[str, Callable[[int], work_brief_models.CurrentBrief]], ...] = (
             (
@@ -300,13 +302,50 @@ class BaseSyncTest(CheckpointPackageSupport):
                 ),
             ),
             ("outcome", lambda revision: struct_replace(changed(revision), outcome="A different outcome.")),
+            (
+                "checkpoint.outcome_description",
+                lambda revision: struct_replace(
+                    changed(revision),
+                    checkpoint=struct_replace(changed(revision).checkpoint, outcome_description="A different result."),
+                ),
+            ),
+            (
+                "checkpoint.deferrals",
+                lambda revision: struct_replace(
+                    changed(revision), checkpoint=struct_replace(changed(revision).checkpoint, deferrals=())
+                ),
+            ),
+            (
+                "exclusions",
+                lambda revision: struct_replace(
+                    changed(revision),
+                    exclusions=(work_brief_models.CheckpointPhasing(work_brief_models.RemainingWork(remaining)),),
+                ),
+            ),
+            (
+                "accepted_scope",
+                lambda revision: struct_replace(
+                    changed(revision), accepted_scope=work_brief_models.AcceptedScope(1, "b" * 64)
+                ),
+            ),
+            (
+                "obligation_correspondence",
+                lambda revision: struct_replace(
+                    changed(revision),
+                    obligation_correspondence=(
+                        struct_replace(fixture.brief.obligation_correspondence[0], obligation_id="other-obligation"),
+                        *fixture.brief.obligation_correspondence[1:],
+                    ),
+                ),
+            ),
             ("checkpoint.boundary", local),
         )
         for revision, (field, build) in enumerate(cases, start=3):
             with self.subTest(field=field):
                 refused = self._assert_refused(fixture, build(revision))
                 self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
-                self.assertIn(field, str(refused["message"]))
+                changes = {fact["value"] for fact in map(self.json_object, self.json_array(refused["observed"]))}
+                self.assertIn(field, changes)
         unmoved = struct_replace(fixture.brief, artifact_revision=20)
         self.assertIn("no base move to sync", str(self._assert_refused(fixture, unmoved)["message"]))
         # The ready record binds review.md as it was reviewed; later findings withdraw the proof.
@@ -315,30 +354,6 @@ class BaseSyncTest(CheckpointPackageSupport):
         )
         stale = self._assert_refused(fixture, changed(21))
         self.assertIn("No current ready candidate review", str(stale["message"]))
-
-    def test_agreed_work_names_changes_that_brief_acceptance_already_binds_to_the_definition(self) -> None:
-        project = self.checkpoint_fixture(local=True).project
-        brief = self.local_brief(project)
-        small = small_work_a_brief("a" * 64)
-        self.assertEqual(
-            ("exclusions",),
-            changed_agreed_work(
-                brief, struct_replace(brief, exclusions=(work_brief_models.ItemNonScope(1, "A new exclusion."),))
-            ),
-        )
-        self.assertEqual(
-            ("accepted_scope",),
-            changed_agreed_work(
-                small, struct_replace(small, accepted_scope=work_brief_models.AcceptedScope(2, "b" * 64))
-            ),
-        )
-        self.assertEqual(
-            ("scope.obligations",),
-            changed_agreed_work(
-                small,
-                struct_replace(small, scope=(work_brief_models.SmallScopeEntry("Other work.", ("other-obligation",)),)),
-            ),
-        )
 
     def test_ledger_facts_that_block_a_base_sync_are_named(self) -> None:
         blocked: tuple[tuple[str, Callable[[CheckpointFixture], JsonObject]], ...] = (
@@ -454,10 +469,19 @@ class BaseSyncTest(CheckpointPackageSupport):
             scope=(struct_replace(entry, statement=f"Discharge it at {new_base}."), *rest),
             check="Run the new-base check.",
         )
-        refused = self._assert_refused(
-            fixture, struct_replace(reworded, artifact_revision=4, exclusions=("A new exclusion.",))
-        )
-        self.assertIn("exclusions", str(refused["message"]))
+        other_scope = (work_brief_models.SmallScopeEntry("Other work.", ("other-obligation",)),)
+        for field, changed in (
+            ("exclusions", struct_replace(reworded, artifact_revision=4, exclusions=("A new exclusion.",))),
+            (
+                "accepted_scope",
+                struct_replace(
+                    reworded, artifact_revision=5, accepted_scope=work_brief_models.AcceptedScope(9, "b" * 64)
+                ),
+            ),
+            ("scope.obligations", struct_replace(reworded, artifact_revision=6, scope=other_scope)),
+        ):
+            with self.subTest(field=field):
+                self.assertIn(f"changes {field}.", str(self._assert_refused(fixture, changed)["message"]))
         self.assertEqual("committed", _rebind_brief(fixture, reworded)["status"])
         self.assertEqual(work_models.AttemptState.ACTIVE, _attempt(fixture).state)
 

@@ -60,15 +60,21 @@ def prepare_rebind(
         and not attempt.checkpoint_requires_rebind
         and root.resolve_local_ref_revision(checkout, trusted_base) is not None
     ):
-        sources = _landing_sources(checkout, store, artifacts, attempt, command.value.branch, trusted_base)
-        if (
-            proven := _first_parent_source(checkout, sources, trusted_base, commits.accepted_commit_id)
-        ) is not None and _unreviewed_on_target(checkout, attempt, proven, reviewed_candidate):
-            return _rejected(
-                f"The proposed base includes the unreviewed attempt commit {proven.tip} already on the default "
-                "target's first-parent chain. "
-                "Use rebind-attempt with early_landing and the unchanged trusted base_revision."
-            )
+        sources = tuple(
+            source
+            for source in _landing_sources(checkout, store, artifacts, attempt, command.value.branch, trusted_base)
+            if source.tip is not None
+            and source.tip != reviewed_candidate
+            and root.is_ancestor(checkout, source.tip, commits.accepted_commit_id)
+        )
+        if sources:
+            for target in root.default_target_revisions(checkout, attempt.branch):
+                if (proven := _prove_landing(checkout, sources, trusted_base, target)) is not None:
+                    return _rejected(
+                        f"The proposed base includes unreviewed attempt work from first-parent landing "
+                        f"{proven.landed_revision} on the default target. "
+                        "Use rebind-attempt with early_landing and the unchanged trusted base_revision."
+                    )
     return selection, replace(command, base_commits=commits)
 
 
@@ -118,30 +124,10 @@ def _observe_rebind(
             attribution = current.attribution
         else:
             sources = _landing_sources(checkout, store, artifacts, attempt, branch, trusted_base)
-            proven = _first_parent_source(checkout, sources, trusted_base, observed.target_revision)
-            if proven is not None and (
-                proven.tip != landing.landed_revision or not candidate_diffs_match(proven.diff, observed.diff)
-            ):
-                return _rejected(
-                    f"The selected early_landing contradicts first-parent attempt evidence at {proven.tip}. "
-                    "Select that landing and its exact item patch before binding the follow-up."
-                )
-            attribution: work_models.EarlyLandingAttribution | None
-            attribution = (
-                proven.attribution
-                if proven is not None
-                else next(
-                    (source.attribution for source in sources if candidate_diffs_match(source.diff, observed.diff)),
-                    None,
-                )
-            )
-            if attribution is None and selected.operator_observation is not None:
-                attribution = work_models.EarlyOperatorAttribution(selected.operator_observation)
-            if attribution is None:
-                return _rejected(
-                    "The early patch does not match available attempt branch or submission evidence. "
-                    "Verify the exact PR landing locally and give its attribution in early_landing.operator_observation."
-                )
+            proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision)
+            attribution = _select_attribution(sources, proven, selected, observed.diff)
+            if isinstance(attribution, DecisionFailure):
+                return attribution
         return work_models.ObservedEarlyContinuation(landing, trusted_base, digest, attribution)
     except (OSError, RootError, ValueError) as error:
         return _rejected(f"Cannot verify the exact early landing and follow-up checkout: {error}")
@@ -176,6 +162,44 @@ class _LandingSource:
     tip: str | None
     diff: bytes
     attribution: work_models.EarlyBranchAttribution | work_models.EarlySnapshotAttribution
+
+
+@dataclass(frozen=True, slots=True)
+class _ProvenLanding:
+    source: _LandingSource
+    landed_revision: str
+    merge_pre_landing_revision: str | None
+
+    def matches(self, selected: work_models.EarlyLandingRange, diff: bytes) -> bool:
+        if selected.landed_revision != self.landed_revision:
+            return False
+        if self.merge_pre_landing_revision is not None:
+            return selected.pre_landing_revision == self.merge_pre_landing_revision
+        return candidate_diffs_match(self.source.diff, diff)
+
+
+def _select_attribution(
+    sources: tuple[_LandingSource, ...],
+    proven: _ProvenLanding | None,
+    selected: work_models.EarlyLandingSelection,
+    diff: bytes,
+) -> DecisionResult[work_models.EarlyLandingAttribution, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+    if proven is not None:
+        if not proven.matches(selected.landing, diff):
+            return _rejected(
+                f"The selected early_landing contradicts first-parent attempt evidence at {proven.landed_revision}. "
+                "Select that landing and its exact item patch before binding the follow-up."
+            )
+        return proven.source.attribution
+    for source in sources:
+        if candidate_diffs_match(source.diff, diff):
+            return source.attribution
+    if selected.operator_observation is not None:
+        return work_models.EarlyOperatorAttribution(selected.operator_observation)
+    return _rejected(
+        "The early patch does not match available attempt branch or submission evidence. "
+        "Verify the exact PR landing locally and give its attribution in early_landing.operator_observation."
+    )
 
 
 def _landing_sources(
@@ -224,34 +248,25 @@ def _landing_sources(
     return tuple(sources)
 
 
-def _first_parent_source(
+def _prove_landing(
     checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str
-) -> _LandingSource | None:
-    return next(
-        (
-            source
-            for source in sources
-            if source.diff
-            and source.tip is not None
-            and root.is_ancestor(checkout, trusted_base, source.tip)
-            and root.on_first_parent_chain(checkout, source.tip, target)
-        ),
-        None,
-    )
-
-
-def _unreviewed_on_target(
-    checkout: Path, attempt: query_models.NonterminalAttemptContextFacts, source: _LandingSource, reviewed: str | None
-) -> bool:
-    tip = source.tip
-    return (
-        tip is not None
-        and tip != reviewed
-        and any(
-            root.on_first_parent_chain(checkout, tip, target)
-            for target in root.default_target_revisions(checkout, attempt.branch)
-        )
-    )
+) -> _ProvenLanding | None:
+    for source in sources:
+        tip = source.tip
+        if not (
+            source.diff
+            and tip is not None
+            and root.is_ancestor(checkout, trusted_base, tip)
+            and root.is_ancestor(checkout, tip, target)
+        ):
+            continue
+        if root.first_parent_distance(checkout, tip, target) is not None:
+            return _ProvenLanding(source, tip, None)
+        merge = root.first_parent_merge_landing(checkout, trusted_base, tip, target)
+        if merge is not None:
+            pre_landing, landed = merge
+            return _ProvenLanding(source, landed, pre_landing)
+    return None
 
 
 def verify_review_scope(

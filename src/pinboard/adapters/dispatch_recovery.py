@@ -3,7 +3,6 @@
 from typing import Literal, assert_never
 
 from pinboard.application import candidate_snapshots, ports, query_models, work_brief_models
-from pinboard.domain import decision_models
 from pinboard.domain.errors import FailureMismatch
 
 CURRENT = (
@@ -77,30 +76,14 @@ def correction_guidance(mismatches: tuple[FailureMismatch, ...]) -> str:
     return CURRENT
 
 
-def discovery_guidance(
-    event: query_models.ReviewEventFacts | None,
-    attempt: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.AcceptedBrief,
-    current_guidance: str,
-) -> str:
-    if isinstance(brief, work_brief_models.SmallWorkBrief):
-        return "The small brief is delivered inline under attempt authority."
-    route = attempt.work_item.route_facts
-    cross_boundary = isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-    if event is not None and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION:
-        return_id = event.receipt.history_id
-        if not event.rebound_since:
-            return f"Return {return_id} is current. {current_guidance}"
-        if cross_boundary:
-            return f"Return {return_id} is historical after rebind. {REPLACEMENT}"
-        return (
-            f"Return {return_id} is historical after rebind. Read pinboard_return_context selection.kind "
-            "'historical' for provenance, then use pinboard_dispatch dispatch.kind 'ordinary'."
-        )
-    if (
-        cross_boundary
-        and (route is None or route.size_class.requires_cross_boundary_brief_review)
-        and attempt.brief_review_binding is None
-    ):
-        return "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'."
-    return "Use pinboard_dispatch dispatch.kind 'ordinary'."
+def replacement_checkout_mismatch(expected: str, observed: str) -> FailureMismatch | None:
+    return None if expected == observed else FailureMismatch("checkout_branch", expected, observed)
+
+
+def replacement_checkout_guidance(mismatch: FailureMismatch) -> str:
+    return (
+        f"Checkout branch expected '{mismatch.expected}', observed '{mismatch.observed}'. "
+        f"Select the checkout on the bound branch '{mismatch.expected}' or intentionally rebind the attempt "
+        "before candidate observation. To rebind, discover action_id.kind 'rebind-attempt' in pinboard_actions "
+        "and apply it through pinboard_transition. " + REPLACEMENT
+    )

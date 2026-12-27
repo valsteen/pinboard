@@ -905,6 +905,13 @@ def _replacement_readiness_context(
             "Replacement readiness requires the exact current cross-boundary checkpoint.",
             None,
         )
+    branch, _ = root.observe_checkout_identity(source_checkout_root)
+    if (mismatch := dispatch_recovery.replacement_checkout_mismatch(brief.branch, branch)) is not None:
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+            dispatch_recovery.replacement_checkout_guidance(mismatch),
+            _fresh_review_details((), (mismatch,)),
+        )
     if (
         failure := validate_executable_work_brief(store, brief, root.classify_checkout(source_checkout_root))
     ) is not None:
@@ -1271,9 +1278,8 @@ def _validate_replacement_candidate(
     historical_snapshot: candidate_snapshots.CandidateSnapshot,
     current_candidate: str,
 ) -> DispatchFailure | None:
-    """Recheck the assessed current candidate on the replacement binding without restoring historical code."""
-    branch, _ = root.observe_checkout_identity(source_checkout_root)
-    mismatches = [FailureMismatch("checkout_branch", brief.branch, branch)]
+    """Recheck current candidate lineage on the verified replacement checkout."""
+    mismatches: list[FailureMismatch] = []
     if current_candidate.startswith("working-tree-state-sha256:"):
         current = root.read_working_tree_candidate(source_checkout_root)
         mismatches.append(FailureMismatch("current_candidate", current_candidate, current.identity))

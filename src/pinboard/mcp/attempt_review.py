@@ -82,18 +82,41 @@ def dispatch_guidance(
         return brief.message
     if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
         return "Rebind a current brief before dispatch."
+    if isinstance(brief, work_brief_models.SmallWorkBrief):
+        return "The small brief is delivered inline under attempt authority."
     event = dispatch_recovery.latest_review_event(store, attempt)
-    current = dispatch_recovery.CURRENT
-    if (
-        isinstance(brief, work_brief_models.WorkBrief)
-        and event is not None
-        and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
-        and not event.rebound_since
-    ):
-        current = _current_correction_guidance(
-            store, artifacts, attempt_id, event.receipt.history_id, brief, project_root
+    cross_boundary = isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+    if event is not None and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION:
+        return_id = event.receipt.history_id
+        if not event.rebound_since:
+            guidance = _current_correction_guidance(store, artifacts, attempt_id, return_id, brief, project_root)
+            return f"Return {return_id} is current. {guidance}"
+        if cross_boundary:
+            guidance = _replacement_guidance(project_root, brief.branch)
+            return f"Return {return_id} is historical after rebind. {guidance}"
+        return (
+            f"Return {return_id} is historical after rebind. Read pinboard_return_context selection.kind "
+            "'historical' for provenance, then use pinboard_dispatch dispatch.kind 'ordinary'."
         )
-    return dispatch_recovery.discovery_guidance(event, attempt, brief, current)
+    route = attempt.work_item.route_facts
+    if (
+        cross_boundary
+        and (route is None or route.size_class.requires_cross_boundary_brief_review)
+        and attempt.brief_review_binding is None
+    ):
+        return "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'."
+    return "Use pinboard_dispatch dispatch.kind 'ordinary'."
+
+
+def _replacement_guidance(project_root: Path, expected_branch: str) -> str:
+    try:
+        branch, _ = observe_checkout_identity(resolve_source_checkout_root(project_root))
+    except (OSError, ValueError, RootError) as error:
+        return f"Select a readable Git checkout on the bound branch '{expected_branch}'. {error}"
+    mismatch = dispatch_recovery.replacement_checkout_mismatch(expected_branch, branch)
+    if mismatch is not None:
+        return dispatch_recovery.replacement_checkout_guidance(mismatch)
+    return dispatch_recovery.REPLACEMENT
 
 
 def _current_correction_guidance(

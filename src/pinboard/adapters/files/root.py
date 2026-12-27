@@ -836,9 +836,23 @@ def first_parent_distance(cwd: Path, ancestor: str, descendant: str) -> int | No
     return depth if resolve_target_commit(cwd, f"{descendant}~{depth}") == ancestor else None
 
 
-def on_first_parent_chain(cwd: Path, ancestor: str, descendant: str) -> bool:
-    """Check first-parent lineage, including cases where either named commit is absent locally."""
-    return is_ancestor(cwd, ancestor, descendant) and first_parent_distance(cwd, ancestor, descendant) is not None
+def first_parent_merge_landing(cwd: Path, base: str, tip: str, target: str) -> tuple[str, str] | None:
+    """Find the exact first-parent range of a two-parent merge whose second parent is tip."""
+    commits = _git_bytes(
+        cwd,
+        "rev-list",
+        "--first-parent",
+        "--merges",
+        "--parents",
+        f"{base}..{target}",
+        unavailable_message=f"Cannot read first-parent merges from '{base}' to '{target}'.",
+    )
+    for line in commits.decode().splitlines():
+        revisions = line.split()
+        if len(revisions) == 3 and revisions[2] == tip:
+            landed, pre_landing, _ = revisions
+            return pre_landing, landed
+    return None
 
 
 def read_landing_range(

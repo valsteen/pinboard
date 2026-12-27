@@ -1487,8 +1487,7 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             "attempt_id": brief.attempt_id,
         }
         _git(fixture.project, "reset", "--hard", brief.base_revision)
-        (fixture.project / "divergent.txt").write_text("An unbound candidate change.\n", encoding="utf-8")
-        divergent = self.commit_all(fixture.project, "Commit outside the bound follow-up preimage")
+        divergent = self.commit_all(fixture.project, "Commit outside the bound follow-up preimage", "--allow-empty")
         observed = fixture.call_advertised_tool("pinboard_candidate_observe", observation_input)
         stale = self.observe_replacement_readiness(fixture, history_id, reason, divergent)
         submitted = _submit_candidate(fixture, divergent)
@@ -1498,21 +1497,16 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             (submitted, "TRANSITION_INPUT_INVALID"),
         ):
             self.assertEqual((code, "unchanged", []), (result["code"], result["effect"], result["changed_surfaces"]))
-            facts = result["observed"]
-            assert isinstance(facts, list)
-            self.assertIn({"field": "checkout_head", "value": divergent}, facts)
-            self.assertIn({"field": "followup_preimage", "value": preimage}, facts)
+            self.assertEqual(
+                [{"field": "checkout_head", "value": divergent}, {"field": "followup_preimage", "value": preimage}],
+                result["observed"],
+            )
             self.assertIn("Restore that ancestry on the bound branch", str(result["message"]))
             self.assertIn("rebind-attempt", str(result["message"]))
 
         _git(fixture.project, "reset", "--hard", preimage)
         (fixture.project / "tracked.txt").write_text("corrected candidate\n", encoding="utf-8")
         head = self.commit_all(fixture.project, "Commit the correction")
-        observed = fixture.call_advertised_tool("pinboard_candidate_observe", observation_input)
-        self.assertEqual(("observed", brief.base_revision), (observed["status"], observed["accepted_base_revision"]))
-        submission = _as_dict(observed["submission"])
-        self.assertEqual(("submit-head-commit", head), (submission["next_step"], submission["head_revision"]))
-        self.assertIn(f"comparison preimage {preimage}", str(submission["message"]))
         ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
         self.assertEqual(("replacement-ready", head), (ready["status"], ready["candidate_revision"]), ready)
         submitted = _submit_candidate(fixture, head)

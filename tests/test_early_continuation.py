@@ -404,6 +404,8 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         )
         message = "isolated attempt requires a clean HEAD commit"
         self.assertIn(message, str(submission["message"]))
+        self.assertIn(f"comparison preimage {preimage}", str(submission["message"]))
+        self.assertEqual("submit-head-commit", submission["next_step"])
         cannot_submit = self.transition_result(
             fixture,
             self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease),

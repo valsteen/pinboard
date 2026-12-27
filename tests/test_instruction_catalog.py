@@ -443,15 +443,16 @@ class GuidanceMetadataTest(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 body, _owners = compiled[f"reviewer-{runtime}"]
                 text = body.decode()
+                self.assertIn("Apply accepted `non_scope` when choosing the sibling.", text)
                 self.assertIn(
-                    "inspect at least one sibling lacking a new test rather than an already-tested sibling", text
+                    "For a best-effort heuristic, select a case governed by the declared supported behavior", text
                 )
+                self.assertIn("inspect at least one sibling lacking a new test", text)
                 self.assertIn("scan the touched subsystem for parallel hand-synced inventories or formatters", text)
-                self.assertIn("or a new single-variant policy predicate, return needs-correction", text)
-                self.assertIn(
-                    "On an already-closed enum or sealed type, 1 or more avoidable memory-enforced sites block", text
-                )
-                self.assertIn("A subset predicate that stays correct for any new variant is not such a site", text)
+                self.assertIn("or a new single-variant policy predicate", text)
+                self.assertIn("On an already-closed enum or sealed type, return needs-correction", text)
+                self.assertIn("would replace even 1 avoidable memory-enforced site", text)
+                self.assertIn("A subset predicate that stays correct for any new variant satisfies this check", text)
                 self.assertIn(
                     "At genuinely open or cross-layer boundaries, 0 to 2 memory-enforced sites satisfy this check", text
                 )

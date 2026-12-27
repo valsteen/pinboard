@@ -832,6 +832,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         )
         self.assertIn("Run the full suite when that breadth is needed", prompt_text)
         self.assertIn("Report fresh checks, reused evidence and unknowns distinctly", prompt_text)
+        self.assertIn("Apply accepted non_scope and each declared best-effort heuristic's boundary.", prompt_text)
         self.assertNotIn("Next-Sibling Memory-Site Check", prompt_text)
 
     def test_first_working_tree_review_has_unavailable_history(self) -> None:
@@ -1034,6 +1035,8 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             "on an already-closed enum or sealed type",
             sibling_check,
         )
+        self.assertIn("Apply accepted non_scope before selecting a sibling.", sibling_check)
+        self.assertIn("Check declared best-effort heuristics against their supported behavior.", sibling_check)
         self.assertNotIn("'pkg/binary.dat' was touched", prompt)
 
     def test_missing_historical_snapshot_is_advisory_but_missing_current_snapshot_refuses(self) -> None:
@@ -1072,11 +1075,16 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
                 context = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
                 assert context is not None
                 _seed_other_attempt_history(fixture, int(context.receipt.history_id), "submit-review")
+            approval = None
+            if number >= 3:
+                action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+                approval = self.correction_approval(fixture, action, candidate, f"Continue correction {number}.")
             self.return_for_correction(
                 fixture,
                 f"Finding {number}.",
                 f"window-{number}",
                 consolidation_decision={"kind": "patch-forward", "reason": f"Window round {number}."},
+                human_continue=approval,
             )
             candidate = self.submit_review(fixture, f"version {number}", f"worker-version-{number}")
 
@@ -1241,6 +1249,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             delta_job["base_context"],
         )
         self.assertIn("Product-Gap and No-Op Exclusion Audit", delta_prompt)
+        self.assertIn("Apply accepted non_scope to both sides of the comparison.", delta_prompt)
         self.assertEqual(
             {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )

@@ -13,7 +13,10 @@ CANDIDATE_REVIEW_RETURN = (
     "Return a complete verdict for this exact candidate, acceptance-criterion evidence, required verification, "
     "and actionable findings with file locations. Classify every prior evidence family as reused, revalidated, "
     "or stale; justify reuse from unchanged relationships, reread changed owners and neighboring contracts or "
-    "consumers, and never treat an unchanged hash alone as sufficient. Report the candidate, brief digest and "
+    "consumers, and never treat an unchanged hash alone as sufficient. Apply accepted non_scope and each declared "
+    "best-effort heuristic's boundary. A blocking finding must cite an in-scope contract or supported-path "
+    "counterexample. Report out-of-boundary cases as observations or human scope questions. "
+    "Report the candidate, brief digest and "
     "result digest actually reviewed. Do not accept, complete, change lifecycle, or write candidate files; the "
     "invoking outcome task owns acceptance and preserves your review."
 )
@@ -38,7 +41,9 @@ def diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> s
         "For a sibling, identify file, symbol, and enforcement sites under the current design. "
         "Inspect the touched subsystem for parallel hand-synced inventories or formatters. "
         "Flag even 1 avoidable memory-enforced subset check or new single-variant policy predicate on an "
-        "already-closed enum or sealed type."
+        "already-closed enum or sealed type within the accepted contract. Apply accepted non_scope before selecting "
+        "a sibling. Check declared best-effort heuristics against their supported behavior. Cases beyond that "
+        "boundary are observations or human scope questions."
     )
 
 
@@ -63,5 +68,5 @@ def base_advance_prompt(context: base_advances.ReviewBaseContext | None) -> str:
         "no-op or fallback for an independent domain reason or exact human decision, with observable contract "
         "tests that exercise the reason. Missing capability and a circular catch-all reason leave the obligation "
         "unresolved. Surface any positive product principles that cannot both hold, and proceed with obvious "
-        "structural matches within the accepted contract."
+        "structural matches within the accepted contract. Apply accepted non_scope to both sides of the comparison."
     )

@@ -16,7 +16,7 @@ from pinboard.application import decision_batches, pr_reviews, unblockers
 from pinboard.application.amendment_supersessions import AmendmentSupersessionPayload
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.history import DefinitionPayload, RecordText
-from pinboard.domain.identifiers import WorkItemId
+from pinboard.domain.identifiers import AttemptId, CandidateId, WorkItemId
 
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\n]+\z")]
 type Identity = Annotated[str, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
@@ -101,16 +101,29 @@ class PatchForwardJustified(
 type ReturnConsolidationDecision = ConsolidateSeam | PatchForwardJustified
 
 
+class HumanCorrectionContinuePayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Project attestation of the human's exact words for one protected review revision."""
+
+    attempt_id: Identity
+    subject_revision: Annotated[str, msgspec.Meta(pattern=r"\A[1-9][0-9]{0,18}\z")]
+    candidate: NonEmptyLine
+    human_decision: RecordText
+
+
 class ReturnForCorrectionInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Return-for-correction input; repeated returns require an explicit consolidation decision."""
+    """Return a review with the consolidation decision and human continue approval required by its history."""
 
     reason: RecordText
     consolidation_decision: ReturnConsolidationDecision | None = None
+    human_continue: HumanCorrectionContinuePayload | None = None
 
 
 RETURN_FOR_CORRECTION_V1_SCHEMA: Final = "return-for-correction/v1"
 RETURN_FOR_CORRECTION_V2_SCHEMA: Final = "pinboard-return-for-correction/v2"
-type ReturnReceiptInputSchema = Literal["return-for-correction/v1", "pinboard-return-for-correction/v2"]
+RETURN_FOR_CORRECTION_V3_SCHEMA: Final = "pinboard-return-for-correction/v3"
+type ReturnReceiptInputSchema = Literal[
+    "return-for-correction/v1", "pinboard-return-for-correction/v2", "pinboard-return-for-correction/v3"
+]
 
 
 class ReturnForCorrectionReceiptV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -119,6 +132,30 @@ class ReturnForCorrectionReceiptV2(msgspec.Struct, frozen=True, forbid_unknown_f
     schema: Literal["pinboard-return-for-correction/v2"]
     reason: RecordText
     consolidation_decision: ReturnConsolidationDecision
+
+
+class ReturnForCorrectionReceiptV3(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Versioned return receipt carrying exact human continue evidence."""
+
+    schema: Literal["pinboard-return-for-correction/v3"]
+    reason: RecordText
+    consolidation_decision: ReturnConsolidationDecision | None
+    human_continue: HumanCorrectionContinuePayload
+    protected_subject_revision: Annotated[int, msgspec.Meta(ge=1)]
+
+
+def human_correction_continue_from_payload(
+    value: HumanCorrectionContinuePayload,
+) -> work_models.HumanCorrectionContinue:
+    return work_models.HumanCorrectionContinue(
+        AttemptId(value.attempt_id), value.subject_revision, CandidateId(value.candidate), value.human_decision
+    )
+
+
+def human_correction_continue_payload(value: work_models.HumanCorrectionContinue) -> HumanCorrectionContinuePayload:
+    return HumanCorrectionContinuePayload(
+        value.attempt_id, value.subject_revision, value.candidate, value.human_decision
+    )
 
 
 def consolidation_decision_from_payload(value: ReturnConsolidationDecision) -> work_models.ReturnConsolidationDecision:
@@ -139,6 +176,33 @@ def consolidation_decision_payload(value: work_models.ReturnConsolidationDecisio
             return PatchForwardJustified(reason)
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def encode_correction_return(
+    reason: str,
+    decision: work_models.ReturnConsolidationDecision | None,
+    human_continue: work_models.HumanCorrectionContinue | None,
+    protected_subject_revision: str,
+) -> tuple[ReturnReceiptInputSchema, work_models.CanonicalJson]:
+    consolidation = None if decision is None else consolidation_decision_payload(decision)
+    if human_continue is not None:
+        schema = RETURN_FOR_CORRECTION_V3_SCHEMA
+        payload = ReturnForCorrectionReceiptV3(
+            schema,
+            reason,
+            consolidation,
+            human_correction_continue_payload(human_continue),
+            int(protected_subject_revision),
+        )
+        return schema, work_models.CanonicalJson(msgspec.json.encode(payload, order="sorted"))
+    if consolidation is not None:
+        schema = RETURN_FOR_CORRECTION_V2_SCHEMA
+        return schema, work_models.CanonicalJson(
+            msgspec.json.encode(ReturnForCorrectionReceiptV2(schema, reason, consolidation), order="sorted")
+        )
+    return RETURN_FOR_CORRECTION_V1_SCHEMA, work_models.CanonicalJson(
+        msgspec.json.encode(ReasonInputPayload(reason), order="sorted")
+    )
 
 
 class PlainPauseInputPayload(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

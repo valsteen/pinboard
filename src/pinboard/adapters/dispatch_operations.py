@@ -19,7 +19,7 @@ from typing import Literal, assert_never, override
 
 import msgspec
 
-from pinboard.adapters import dispatch_prompts, review_operations
+from pinboard.adapters import dispatch_prompts, review_diff_shape
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
@@ -2553,7 +2553,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 selected_dispatch.attempt.attempt_id, choice.correction_history_id
             )
             if diff_shape_context is not None:
-                correction_diff_shape = review_operations.analyze_diff_shape_context(
+                correction_diff_shape = review_diff_shape.analyze_diff_shape_context(
                     source_checkout_root,
                     artifacts.work_root,
                     diff_shape_context,

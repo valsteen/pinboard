@@ -35,6 +35,7 @@ from pinboard.adapters.sqlite.lifecycle import (
 from pinboard.adapters.sqlite.pr_review import validate_review_history
 from pinboard.adapters.sqlite.proposals import read_pending_proposals, read_proposals
 from pinboard.application import (
+    checkpoint_packages,
     consolidation,
     consolidation_models,
     decision_batches,
@@ -576,6 +577,7 @@ def _validate_released_holds_and_unstarted_holds(  # noqa: C901, PLR0912
 
 def _validate_current_state(state: stored_state.StoredWorkState, error_code: StorageErrorCode) -> None:
     _validate_consolidation_history(state.transition_receipts, error_code)
+    _validate_approved_returns(state.transition_receipts, error_code)
     _validate_held_unblockers(state.lifecycle, error_code)
     _validate_hold_receipts(state.transition_receipts, error_code)
     _validate_amendments(state.lifecycle, state.transition_receipts, error_code)
@@ -784,6 +786,14 @@ def _validate_consolidation_history(
             raise StorageError(error_code, f"Consolidation receipt {receipt.history_id} is invalid: {message}")
 
 
+def _validate_approved_returns(
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...], error_code: StorageErrorCode
+) -> None:
+    for receipt in receipts:
+        if (failure := checkpoint_packages.validate_stored_return_approval(receipt)) is not None:
+            raise StorageError(error_code, f"Correction return receipt {receipt.history_id}: {failure.message}")
+
+
 def read_project_export_state(connection: sqlite3.Connection) -> project_export.ProjectExportState:
     """Read every exported relation while excluding local-only authority history."""
 
@@ -803,6 +813,7 @@ def read_project_export_state(connection: sqlite3.Connection) -> project_export.
     initiatives.validate_off_roadmap(initiative_values, off_roadmap, project.revision)
     receipts = _read_history(connection)
     _validate_consolidation_history(receipts, StorageErrorCode.INVALID_STATE)
+    _validate_approved_returns(receipts, StorageErrorCode.INVALID_STATE)
     _validate_held_unblockers(lifecycle, StorageErrorCode.INVALID_STATE)
     _validate_hold_receipts(receipts, StorageErrorCode.INVALID_STATE)
     _validate_amendments(lifecycle, receipts, StorageErrorCode.INVALID_STATE)

@@ -5,11 +5,215 @@ import sys
 import tempfile
 import threading
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TextIO, override
 from unittest.mock import patch
 
 from scripts import verify
+
+
+class ChangedVerificationTest(unittest.TestCase):
+    def test_receipt_executes_proportional_checks_and_reports_widening(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        files = {
+            # from-style, relative and ordinary imports all take part in the reverse closure.
+            "src/pinboard/example/leaf.py": "VALUE = 1\n",
+            "src/pinboard/example/consumer.py": "from . import leaf\n",
+            "tests/test_consumer.py": "from pinboard.example import consumer\n",
+            "tests/test_indirect.py": "import tests.test_consumer\n",
+            "tests/test_unrelated.py": "import decimal\n",
+        }
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        for paths, groups, modules, reason in (
+            (("CONTRIBUTING.md",), ("verify-repo",), None, "no test consumers"),
+            (
+                ("CONTRIBUTING.md", "skills/example/SKILL.md"),
+                ("verify-repo",),
+                ("test_instruction_catalog",),
+                "affected test modules",
+            ),
+            (
+                ("docs/pinboard-guidance-classification.json",),
+                ("verify-repo",),
+                ("test_instruction_catalog",),
+                "affected test modules",
+            ),
+            (
+                ("src/pinboard/example/leaf.py",),
+                ("verify-repo", "verify-types"),
+                ("test_architecture_dependencies", "test_consumer", "test_indirect"),
+                "affected test modules",
+            ),
+            (
+                ("tests/test_consumer.py",),
+                ("verify-repo", "verify-types"),
+                ("test_consumer", "test_indirect"),
+                "affected test modules",
+            ),
+            (
+                (".codex-plugin/plugin.json",),
+                ("verify-repo", "verify-package"),
+                ("test_plugin_packaging",),
+                "packaging inputs changed",
+            ),
+            (
+                ("pyproject.toml",),
+                ("verify-repo", "verify-types", "verify-package"),
+                ("test_launcher", "test_plugin_packaging", "test_worktree_preparation"),
+                "packaging inputs changed",
+            ),
+            (
+                ("src/pinboard/instructions/catalog.json",),
+                ("verify-repo", "verify-package"),
+                ("test_instruction_catalog", "test_plugin_packaging"),
+                "packaging inputs changed",
+            ),
+            (
+                ("src/pinboard/adapters/sqlite/schema.sql",),
+                ("verify-repo", "verify-package"),
+                ("test_plugin_packaging", "test_predecessor_corpus", "test_sqlite_store", "test_storage_migration"),
+                "packaging inputs changed",
+            ),
+            *(
+                (
+                    (f"src/pinboard/adapters/sqlite/migration/schema_compatibility_v{version}.sql",),
+                    ("verify-repo", "verify-package"),
+                    ("test_plugin_packaging", "test_predecessor_corpus", "test_storage_migration"),
+                    "packaging inputs changed",
+                )
+                for version in (18, 19, 20)
+            ),
+            (("tests/support.py",), ("verify-repo", "verify-types"), (), "shared test input"),
+            (("src/pinboard/example/removed.py",), ("verify-repo", "verify-types"), (), "removed Python input"),
+            (("new-surface.data",), ("verify-repo", "verify-types"), (), "unmapped input"),
+            (("docs/new-surface.json",), ("verify-repo", "verify-types"), (), "unmapped input"),
+            ((), (), None, "no changed paths"),
+        ):
+            output = io.StringIO()
+            with (
+                self.subTest(paths=paths),
+                patch.object(verify, "__file__", str(root / "scripts/verify.py")),
+                patch.object(verify, "changed_paths", return_value=frozenset(map(PurePosixPath, paths))),
+                patch.object(verify.tempfile, "mkdtemp", return_value=str(root)),
+                patch.object(verify, "verify_group", return_value=0) as group,
+                patch.object(verify, "run_command", return_value=0) as command,
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(0, verify.main(["verify-changed", "--jobs", "2", "--sequential"]))
+                self.assertEqual(groups, tuple(call.args[0].value for call in group.call_args_list))
+                receipt = output.getvalue()
+                if paths == ("CONTRIBUTING.md",):
+                    self.assertEqual(
+                        [
+                            "[SELECT] verify-repo — repository checks apply to changed paths",
+                            "[SKIP] verify-types — no Python or type-check environment changes",
+                            "[SKIP] verify-package — no packaging inputs changed",
+                            "[SKIP] verify-tests — full coverage is run in CI or on request",
+                            "[SKIP] verify-platform — CI platform subset is selected separately",
+                            "[SKIP] local-tests — no test consumers for the changed paths",
+                        ],
+                        [line for line in receipt.splitlines() if line.startswith(("[SELECT]", "[SKIP]"))],
+                    )
+                for selected in groups:
+                    self.assertIn(f"[PASS] {selected}", receipt)
+                self.assertIn("[SKIP] verify-tests", receipt)
+                self.assertIn("[SKIP] verify-platform", receipt)
+                if "verify-package" not in groups:
+                    self.assertIn("[SKIP] verify-package", receipt)
+                self.assertIn(reason, receipt)
+                if modules is None:
+                    command.assert_not_called()
+                    self.assertIn("[SKIP] local-tests", receipt)
+                else:
+                    self.assertIn("[PASS] local-tests", receipt)
+                    command.assert_called_once()
+                    self.assertEqual(
+                        ["uv", "run", "--locked", "python", "-m", "tests.runner", *modules, "--jobs", "2"],
+                        command.call_args.args[0],
+                    )
+
+    def test_git_comparison_unions_committed_index_and_working_paths_and_rejects_bad_base(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*args: str) -> None:
+            log = io.StringIO()
+            command = (
+                "git",
+                "-c",
+                "user.name=Pinboard Tests",
+                "-c",
+                "user.email=pinboard@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            )
+            status = verify.run_command(command, root, log, False)
+            self.assertEqual(0, status, log.getvalue())
+
+        def write(name: str, text: str) -> None:
+            (root / name).write_text(text, encoding="utf-8")
+
+        git("init", "-b", "work")
+        write(".gitignore", "ignored.txt\n")
+        for name in ("restored.txt", "unstaged.txt", "old name.txt"):
+            write(name, "initial\n")
+        git("add", "--all")
+        git("commit", "-m", "initial")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        write("prior.txt", "default comparison includes this\n")
+        git("add", "prior.txt")
+        git("commit", "-m", "prior")
+
+        git("switch", "-c", "comparison")
+        write("base-side.txt", "only on comparison branch\n")
+        git("add", "base-side.txt")
+        git("commit", "-m", "comparison side")
+        git("switch", "work")
+        write("committed.txt", "on both comparisons\n")
+        git("add", "committed.txt")
+        git("commit", "-m", "committed")
+
+        write("restored.txt", "staged edit\n")
+        git("add", "restored.txt")
+        write("restored.txt", "initial\n")
+        write("unstaged.txt", "working edit\n")
+        git("mv", "old name.txt", "new name.txt")
+        write("untracked\nname.txt", "non-ignored file\n")
+        write("ignored.txt", "ignored file\n")
+
+        expected = {
+            "committed.txt",
+            "old name.txt",
+            "new name.txt",
+            "restored.txt",
+            "unstaged.txt",
+            "untracked\nname.txt",
+        }
+        self.assertEqual(
+            frozenset(map(PurePosixPath, expected | {"prior.txt"})), verify.changed_paths(root, "origin/main")
+        )
+        output = io.StringIO()
+        errors = io.StringIO()
+        with (
+            patch.object(verify, "__file__", str(root / "scripts/verify.py")),
+            patch.object(verify, "run", return_value=0) as run,
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(0, verify.main(["verify-changed", "comparison"]))
+            receipt = output.getvalue()
+            for name in expected:
+                self.assertIn(repr(name), receipt)
+            for name in ("base-side.txt", "prior.txt", "ignored.txt"):
+                self.assertNotIn(name, receipt)
+            self.assertEqual(1, verify.main(["verify-changed", "missing-ref"]))
+            self.assertIn("Cannot determine changed paths for 'missing-ref'", errors.getvalue())
+            self.assertEqual(1, verify.main(["verify-changed", ""]))
+            self.assertIn("comparison ref is empty", errors.getvalue())
+            run.assert_called_once()
 
 
 class VerificationTest(unittest.TestCase):
@@ -177,6 +381,15 @@ class VerificationTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as invalid_jobs:
             verify.main(["verify-tests", "--jobs", "0"])
         self.assertEqual(2, invalid_jobs.exception.code)
+
+    def test_explicit_tests_and_platform_groups_keep_their_runner_flags(self) -> None:
+        with patch.object(verify, "run_command", return_value=0) as run:
+            for group, flag in ((verify.Group.TESTS, "--coverage"), (verify.Group.PLATFORM, "--platform-contract")):
+                self.assertEqual(0, verify.verify_group(group, Path.cwd(), io.StringIO(), False, 2))
+                self.assertEqual(
+                    ["uv", "run", "--locked", "python", "-m", "tests.runner", flag, "--jobs", "2"],
+                    run.call_args.args[0],
+                )
 
     def test_parallel_groups_finish_independently_with_complete_separate_logs(self) -> None:
         barrier = threading.Barrier(len(verify.Group))

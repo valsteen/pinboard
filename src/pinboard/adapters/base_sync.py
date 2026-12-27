@@ -1,9 +1,10 @@
 """Observe the proof that a ready-reviewed attempt can leave review only to sync its base."""
 
-from typing import Literal
+from typing import Final, Literal, assert_never
 
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.files.root import BaseAdvanceProblem
 from pinboard.application import agreed_work, ports, query_models, work_brief_models
 from pinboard.domain import work_models
 from pinboard.domain.errors import (
@@ -16,6 +17,32 @@ from pinboard.domain.errors import (
     RetryDisposition,
 )
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId
+
+REFRESH_RECOVERY: Final = (
+    "The ready-reviewed candidate can sync its base without a correction return. Use pinboard_brief_draft_export "
+    "with the updated base_revision, an unused artifact_revision and any refreshed reviewed_authorities, and keep the "
+    "agreed work. Use pinboard_brief_publish_file, obtain any required independent brief review, then use "
+    "rebind-attempt from review, submit-review, and obtain fresh full candidate review."
+)
+
+
+def describe_base_advance_problem(problem: BaseAdvanceProblem, previous: str, accepted: str) -> str:
+    """Name why refresh-base cannot move this ready-reviewed candidate, and the step that can."""
+
+    match problem:
+        case BaseAdvanceProblem.NEW_BASE_UNRESOLVED:
+            return (
+                f"new_base_revision '{accepted}' is not the full ID of a local commit. Fetch the target if the commit "
+                "is missing, and supply its full commit ID."
+            )
+        case BaseAdvanceProblem.CURRENT_BASE_MISSING:
+            return f"The current base commit '{previous}' is missing from this repository. {REFRESH_RECOVERY}"
+        case BaseAdvanceProblem.UNMOVED:
+            return "Base refresh requires a new_base_revision distinct from the current base commit."
+        case BaseAdvanceProblem.NOT_DESCENDANT:
+            return f"new_base_revision '{accepted}' does not descend from current base '{previous}'. {REFRESH_RECOVERY}"
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def has_ready_review(store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId) -> bool:

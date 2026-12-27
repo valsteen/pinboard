@@ -12,7 +12,7 @@ from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL
 from pinboard.adapters.sqlite.artifacts import decode_reference_rows, read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import decode_row
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.models import HistoryIdRow, ItemIdRow
+from pinboard.adapters.sqlite.models import HistoryActionRow, HistoryIdRow, ItemIdRow
 from pinboard.application import ports, query_models, stored_state
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
@@ -52,7 +52,7 @@ def _read_return_window(
 
     acceptances = connection.execute(
         f"""
-        SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+        SELECT history_id, action_kind FROM transition_history INDEXED BY review_basis_history_by_subject
         WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id < ?
           AND action_kind IN ('accept-checkpoint', 'accept-review-and-continue')
           AND {REVIEW_BASIS_PREDICATE_SQL}
@@ -61,22 +61,23 @@ def _read_return_window(
         (attempt_id, _ReturnWindow(None, before).sql_bounds()[1]),
     )
     for row in acceptances:
-        acceptance_id = decode_row(row, HistoryIdRow).history_id
-        if _acceptance_opens_checkpoint(connection, attempt_id, acceptance_id):
-            return _ReturnWindow(acceptance_id, before)
+        acceptance = decode_row(row, HistoryActionRow)
+        # Checkpoint acceptance verifies ready review itself; a plain continuation needs the recorded review.
+        if acceptance.action_kind == decision_models.ActionKind.ACCEPT_CHECKPOINT or _continuation_had_ready_review(
+            connection, attempt_id, acceptance.history_id
+        ):
+            return _ReturnWindow(acceptance.history_id, before)
     return _ReturnWindow(None, before)
 
 
-def _acceptance_opens_checkpoint(
+def _continuation_had_ready_review(
     connection: sqlite3.Connection, attempt_id: AttemptId, acceptance_id: HistoryId
 ) -> bool:
-    """Checkpoint acceptance verifies ready review itself; a plain continuation needs the recorded review."""
+    """Find the ready review recorded for the exact submission that a plain continuation accepted."""
 
     acceptance = sqlite_state.read_history_receipt(connection, acceptance_id)
     if acceptance is None:
         return False
-    if acceptance.action_kind == decision_models.ActionKind.ACCEPT_CHECKPOINT:
-        return True
     submission_row = connection.execute(
         f"""
         SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject

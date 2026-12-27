@@ -137,7 +137,14 @@ def _validate_base_sync(
             (FailureMismatch("candidate", attempt.protected_candidate_revision, proof.candidate),),
         )
     commits = command.base_commits
-    if commits is None or commits.previous_commit_id is None:
+    if commits is None:
+        return _base_sync_refusal(
+            f"The replacement base '{command.value.base_revision}' does not name a local commit. Fetch the target if "
+            "the commit is missing, or publish a brief that names the exact target commit, then select this rebind "
+            "again.",
+            (),
+        )
+    if commits.previous_commit_id is None:
         return _base_sync_refusal(
             "A base sync requires the exact commit bound to the reviewed base, and accepted history does not establish "
             "it. Use return-for-correction, then rebind to the exact target commit.",

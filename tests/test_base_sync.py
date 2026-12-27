@@ -22,8 +22,10 @@ from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
 from tests.test_merge_delta_and_refresh_base import (
     _advance_target_and_merge,
+    _create_orphan_commit,
     _git,
     _project_transition,
+    _publish_brief,
     _rebind_brief,
     _record_commissioned_ready,
     _run_refresh_base,
@@ -354,6 +356,85 @@ class BaseSyncTest(CheckpointPackageSupport):
         )
         stale = self._assert_refused(fixture, changed(21))
         self.assertIn("No current ready candidate review", str(stale["message"]))
+
+    def _assert_refresh_refused(
+        self, fixture: CheckpointFixture, new_base: str, candidate: str, cause: str, *, names_base_sync: bool
+    ) -> None:
+        prior_review = self._record_ready(fixture, fixture.candidate_revision)
+        before = _reopened(fixture).validated_snapshot()
+        refused = _run_refresh_base(
+            fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
+        )
+        self.assertEqual("rejected", refused["status"], refused)
+        message = str(refused["message"])
+        self.assertIn(cause, message)
+        self.assertNotIn("return-for-correction", message)
+        self.assertEqual(names_base_sync, "rebind-attempt from review" in message, message)
+        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+
+    def test_refresh_refusals_name_base_sync_only_when_it_is_the_recovery(self) -> None:
+        with self.subTest("divergent target"):
+            fixture = self.checkpoint_fixture(candidate_form="current-head")
+            divergent = _create_orphan_commit(fixture.project, "rewritten-target", "target.txt")
+            self._assert_refresh_refused(
+                fixture, divergent, fixture.candidate_revision, "does not descend from", names_base_sync=True
+            )
+        with self.subTest("unfetched target"):
+            fixture = self.checkpoint_fixture(candidate_form="current-head")
+            self._assert_refresh_refused(
+                fixture, "1" * 40, fixture.candidate_revision, "Fetch the target", names_base_sync=False
+            )
+        with self.subTest("missing current base object"):
+            fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", accepted_base="1" * 40)
+            self._assert_refresh_refused(
+                fixture,
+                fixture.candidate_revision,
+                fixture.candidate_revision,
+                f"current base commit '{'1' * 40}' is missing",
+                names_base_sync=True,
+            )
+        for form, names_base_sync in (("working-tree", True), ("current-head", False)):
+            with self.subTest("uncommitted changes", form=form):
+                fixture = self.checkpoint_fixture(local=True, candidate_form=form)
+                head = _git(fixture.project, "rev-parse", "HEAD")
+                new_base = _git(
+                    fixture.project, "commit-tree", "HEAD^{tree}", "-p", fixture.brief.base_revision, "-m", "Target"
+                )
+                (fixture.project / "tracked.txt").write_text("uncommitted\n", encoding="utf-8")
+                self._assert_refresh_refused(
+                    fixture, new_base, head, "requires a clean working tree", names_base_sync=names_base_sync
+                )
+        with self.subTest("invalid brief review"):
+            fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="malformed")
+            new_base, merged = _advance_target_and_merge(
+                fixture, base_revision=fixture.brief.base_revision, target_file="target.txt", target_content="target\n"
+            )
+            self._assert_refresh_refused(
+                fixture, new_base, merged, "The prior ready brief review is invalid", names_base_sync=True
+            )
+        with self.subTest("next brief revision taken"):
+            fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
+            new_base, merged = _advance_target_and_merge(
+                fixture, base_revision=fixture.brief.base_revision, target_file="target.txt", target_content="target\n"
+            )
+            _publish_brief(fixture, _new_base_brief(fixture.brief, new_base, 2))
+            self._assert_refresh_refused(
+                fixture, new_base, merged, "already exists with different bytes", names_base_sync=True
+            )
+
+    def test_unresolved_new_base_and_unknown_reviewed_base_have_separate_recoveries(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
+        self._record_ready(fixture, fixture.candidate_revision)
+        unfetched = str(self._assert_refused(fixture, _new_base_brief(fixture.brief, "1" * 40, 2))["message"])
+        self.assertIn(f"replacement base '{'1' * 40}' does not name a local commit", unfetched)
+        self.assertNotIn("return-for-correction", unfetched)
+
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", accepted_base="unbound-base")
+        self._record_ready(fixture, fixture.candidate_revision)
+        unknown = str(
+            self._assert_refused(fixture, _new_base_brief(fixture.brief, fixture.candidate_revision, 2))["message"]
+        )
+        self.assertIn("accepted history does not establish it. Use return-for-correction", unknown)
 
     def test_ledger_facts_that_block_a_base_sync_are_named(self) -> None:
         blocked: tuple[tuple[str, Callable[[CheckpointFixture], JsonObject]], ...] = (

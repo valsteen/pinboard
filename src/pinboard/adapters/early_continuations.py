@@ -201,17 +201,7 @@ def _landing_sources(
         if not isinstance(evidence, DecisionFailure):
             snapshot = evidence.snapshot
             if snapshot.branch == attempt.branch and snapshot.accepted_base_revision == attempt.base_revision:
-                tip = (
-                    snapshot.candidate
-                    if isinstance(
-                        snapshot,
-                        (
-                            candidate_snapshots.CommitCandidateSnapshot,
-                            candidate_snapshots.DeclaredCommitCandidateSnapshot,
-                        ),
-                    )
-                    else None
-                )
+                tip = snapshot.candidate if candidate_snapshots.candidate_kind(snapshot) == "commit" else None
                 sources.append(
                     _LandingSource(
                         tip,

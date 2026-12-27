@@ -51,30 +51,19 @@ def _ends_with_question_or_waiting(message: str) -> bool:
 
 
 def _review_covers_current_candidate_and_head(
-    verdict: query_models.ReviewVerdict,
+    reviewed_candidate: str,
     candidate_revision: str | None,
     head_revision: str | None,
     source_checkout: Path,
     is_attempt_checkout: bool,
 ) -> bool:
-    match verdict:
-        case query_models.ReadyReviewVerdict(candidate_revision=reviewed_candidate):
-            if candidate_revision != reviewed_candidate:
-                return False
-            if reviewed_candidate.startswith("working-tree-state-sha256:"):
-                if not is_attempt_checkout:
-                    return True
-                return git_root.read_working_tree_candidate(source_checkout).identity == reviewed_candidate
-            return head_revision is not None and reviewed_candidate == head_revision
-        case (
-            query_models.NoReviewVerdict()
-            | query_models.ReturnedForCorrectionVerdict()
-            | query_models.AcceptedAndContinuedVerdict()
-            | query_models.CheckpointAcceptedVerdict()
-        ):
-            return False
-        case _ as unreachable:
-            assert_never(unreachable)
+    if candidate_revision != reviewed_candidate:
+        return False
+    if reviewed_candidate.startswith("working-tree-state-sha256:"):
+        if not is_attempt_checkout:
+            return True
+        return git_root.read_working_tree_candidate(source_checkout).identity == reviewed_candidate
+    return head_revision is not None and reviewed_candidate == head_revision
 
 
 def _attempt_stop_reason(
@@ -83,27 +72,24 @@ def _attempt_stop_reason(
     head_revision: str | None,
     source_checkout: Path,
     attempt: query_models.ItemStatusAttempt,
-    verdict: query_models.ReviewVerdict,
+    review: hook_reminders.HookReview,
     merge_readiness: query_models.MergeReadiness | None,
     is_attempt_checkout: bool,
     reply_requests_input: bool,
 ) -> str | None:
     match attempt.state:
         case work_models.AttemptState.ACTIVE:
-            if attempt.decision_batch is not None or attempt.pause_reason is not None:
+            if (
+                attempt.decision_batch is not None
+                or attempt.pause_reason is not None
+                or review is hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE
+            ):
                 return None
-            if isinstance(verdict, query_models.CheckpointAcceptedVerdict):
-                checkpoint = attempt.current_checkpoint
-                if isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint):
-                    return None
-                if verdict.checkpoint == checkpoint.checkpoint_id:
-                    return (
-                        f"Pinboard checkpoint accepted ({item_id} / {attempt.attempt_id} on {branch}). "
-                        "Item authority covers binding the next declared brief, obtaining required review and "
-                        "launching its worker in this turn. An explicit hold, unresolved product or contract "
-                        "decision, or missing resource permission stops that step. Finish read-only inspection "
-                        "and surface the specific blocker."
-                    )
+            if review is hook_reminders.ReviewPhase.NEXT_CHECKPOINT:
+                return (
+                    f"Pinboard checkpoint accepted ({item_id} / {attempt.attempt_id} on {branch}). "
+                    f"{hook_reminders.NEXT_CHECKPOINT_GUIDANCE}"
+                )
             if reply_requests_input:
                 return None
             return (
@@ -113,8 +99,8 @@ def _attempt_stop_reason(
                 "explicit question or state what you are waiting for."
             )
         case work_models.AttemptState.REVIEW:
-            if _review_covers_current_candidate_and_head(
-                verdict,
+            if isinstance(review, query_models.ReadyReviewVerdict) and _review_covers_current_candidate_and_head(
+                review.candidate_revision,
                 attempt.candidate_revision,
                 head_revision,
                 source_checkout,
@@ -211,12 +197,14 @@ def _split_branch_stop_reason(
     item_id: str,
     attempt: query_models.ItemStatusAttempt,
     tip: str | None,
+    review: hook_reminders.HookReview,
     readiness: query_models.MergeReadiness | None,
     reply_requests_input: bool,
 ) -> str | None:
     if (
         reply_requests_input
         or attempt.state not in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
+        or review not in (hook_reminders.ReviewPhase.PENDING, hook_reminders.ReviewPhase.CONTINUED)
         or not isinstance(readiness, query_models.UnreviewedMergeReadiness)
     ):
         return None
@@ -237,19 +225,20 @@ def _reviewed_split_branch(
     opened: hook_reminders.CheckoutStore,
     attempt: query_models.ItemStatusAttempt,
     tip: str | None,
-    status: query_models.ItemStatus,
+    review: hook_reminders.HookReview,
+    readiness: query_models.MergeReadiness | None,
 ) -> bool:
-    candidate = hook_reminders.applicable_continued_candidate(
-        opened, AttemptId(attempt.attempt_id), status.review_verdict
-    )
+    if review is not hook_reminders.ReviewPhase.CONTINUED:
+        return False
+    candidate = hook_reminders.applicable_continued_candidate(opened, AttemptId(attempt.attempt_id))
     if candidate is None:
         return False
     if tip is None:
         return True
     return (
         tip == candidate
-        and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness)
-        and _branch_tip_landed(opened, attempt, tip, status.merge_readiness.base_revision)
+        and isinstance(readiness, query_models.UnreviewedMergeReadiness)
+        and _branch_tip_landed(opened, attempt, tip, readiness.base_revision)
     )
 
 
@@ -278,10 +267,17 @@ def _session_attempt_stop_reason(
         if attempt is None:
             continue
         branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
-        if _reviewed_split_branch(opened, attempt, branch_tip, status):
+        review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+        if _reviewed_split_branch(opened, attempt, branch_tip, review, status.merge_readiness):
             continue
         split = _split_branch_stop_reason(
-            opened, str(attempt_record.work_item_id), attempt, branch_tip, status.merge_readiness, reply_requests_input
+            opened,
+            str(attempt_record.work_item_id),
+            attempt,
+            branch_tip,
+            review,
+            status.merge_readiness,
+            reply_requests_input,
         )
         if split is not None:
             return split
@@ -291,7 +287,7 @@ def _session_attempt_stop_reason(
             branch_tip,
             opened.source_checkout,
             attempt,
-            status.review_verdict,
+            review,
             status.merge_readiness,
             False,
             reply_requests_input,
@@ -331,7 +327,8 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
             attempt = next((entry for entry in status.attempts if entry.attempt_id == owner.attempt_id), None)
             if attempt is None:
                 continue
-            if _reviewed_split_branch(opened, attempt, opened.head_revision, status):
+            review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+            if _reviewed_split_branch(opened, attempt, opened.head_revision, review, status.merge_readiness):
                 continue
             if (
                 session_id is not None
@@ -341,6 +338,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                         owner.item_id,
                         attempt,
                         opened.head_revision,
+                        review,
                         status.merge_readiness,
                         reply_requests_input,
                     )
@@ -355,7 +353,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 opened.head_revision,
                 opened.source_checkout,
                 attempt,
-                status.review_verdict,
+                review,
                 status.merge_readiness,
                 True,
                 reply_requests_input,

@@ -62,14 +62,16 @@ def prepare_rebind(
     ):
         sources = tuple(
             source
-            for source in _landing_sources(checkout, store, artifacts, attempt, command.value.branch, trusted_base)
+            for source in _landing_sources(checkout, store, artifacts, attempt, trusted_base)
             if source.tip is not None
             and source.tip != reviewed_candidate
             and root.is_ancestor(checkout, source.tip, commits.accepted_commit_id)
         )
         if sources:
             for target in root.default_target_revisions(checkout, attempt.branch):
-                if (proven := _prove_landing(checkout, sources, trusted_base, target)) is not None:
+                if (
+                    proven := _prove_landing(checkout, sources, trusted_base, target, command.value.branch)
+                ) is not None:
                     return _rejected(
                         f"The proposed base includes unreviewed attempt work from first-parent landing "
                         f"{proven.landed_revision} on the default target. "
@@ -123,9 +125,9 @@ def _observe_rebind(
                 return _rejected("Rebinding a continuation must preserve its verified early endpoints and patch.")
             attribution = current.attribution
         else:
-            sources = _landing_sources(checkout, store, artifacts, attempt, branch, trusted_base)
-            proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision)
-            attribution = _select_attribution(sources, proven, selected, observed.diff)
+            sources = _landing_sources(checkout, store, artifacts, attempt, trusted_base)
+            proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision, branch)
+            attribution = _select_attribution(checkout, sources, proven, selected, observed.diff, branch)
             if isinstance(attribution, DecisionFailure):
                 return attribution
         return work_models.ObservedEarlyContinuation(landing, trusted_base, digest, attribution)
@@ -172,10 +174,12 @@ class _ProvenLanding:
 
 
 def _select_attribution(
+    checkout: Path,
     sources: tuple[_LandingSource, ...],
     proven: _ProvenLanding | None,
     selected: work_models.EarlyLandingSelection,
     diff: bytes,
+    followup_branch: str,
 ) -> DecisionResult[work_models.EarlyLandingAttribution, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if proven is not None:
         start = proven.pre_landing_revision
@@ -196,8 +200,15 @@ def _select_attribution(
             )
         return work_models.EarlyOperatorAttribution(selected.operator_observation)
     for source in sources:
-        if candidate_diffs_match(source.diff, diff):
-            return source.attribution
+        if not candidate_diffs_match(source.diff, diff):
+            continue
+        attribution = source.attribution
+        if isinstance(attribution, work_models.EarlyBranchAttribution) and (
+            attribution.branch == followup_branch
+            or root.first_parent_distance(checkout, attribution.tip, selected.landing.followup_preimage) is not None
+        ):
+            continue
+        return attribution
     if selected.operator_observation is not None:
         return work_models.EarlyOperatorAttribution(selected.operator_observation)
     return _rejected(
@@ -211,7 +222,6 @@ def _landing_sources(
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     attempt: query_models.NonterminalAttemptContextFacts,
-    branch: str,
     trusted_base: str,
 ) -> tuple[_LandingSource, ...]:
     sources: list[_LandingSource] = []
@@ -219,11 +229,23 @@ def _landing_sources(
         store.read_candidate_snapshot_context(attempt.attempt_id)
     )
     if accepted is None:
-        return_round = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(store, attempt))
+        event = dispatch_recovery.latest_review_event(store, attempt)
+        return_round = dispatch_recovery.classify_review_event(event)
         if return_round is not None:
             returned = store.read_returned_candidate_context(attempt.attempt_id, return_round.history_id)
             if returned is not None:
                 accepted = returned.returned_candidate_snapshot
+        elif (
+            event is not None
+            and not event.rebound_since
+            and (ref_id := event.receipt.artifact_ref_id) is not None
+            and any(
+                record.amendment.brief_artifact_ref_id == attempt.brief_artifact_ref_id
+                and record.amendment.cleared_snapshot_artifact_ref_id == ref_id
+                for record in attempt.amendments.current
+            )
+        ):
+            accepted = store.read_historical_candidate_submission(attempt.attempt_id, event.receipt.history_id)
     if accepted is not None:
         evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, accepted, None)
         if not isinstance(evidence, DecisionFailure):
@@ -239,21 +261,20 @@ def _landing_sources(
                         ),
                     )
                 )
-    if attempt.branch != branch:
-        tip = root.resolve_local_ref_revision(checkout, f"refs/heads/{attempt.branch}")
-        if tip is not None and tip != trusted_base:
-            sources.append(
-                _LandingSource(
-                    tip,
-                    root.read_commit_patch(checkout, trusted_base, tip),
-                    work_models.EarlyBranchAttribution(attempt.branch, tip),
-                )
+    tip = root.resolve_local_ref_revision(checkout, f"refs/heads/{attempt.branch}")
+    if tip is not None and tip != trusted_base:
+        sources.append(
+            _LandingSource(
+                tip,
+                root.read_commit_patch(checkout, trusted_base, tip),
+                work_models.EarlyBranchAttribution(attempt.branch, tip),
             )
+        )
     return tuple(sources)
 
 
 def _prove_landing(
-    checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str
+    checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str, followup_branch: str
 ) -> _ProvenLanding | None:
     proven = None
     for source in sources:
@@ -266,6 +287,11 @@ def _prove_landing(
         ):
             continue
         if root.first_parent_distance(checkout, tip, target) is not None:
+            if isinstance(source.attribution, work_models.EarlyBranchAttribution) and (
+                proven is None or source.attribution.branch == followup_branch
+            ):
+                # This ref supplies neither a proven prefix nor an independent branch tip extending it.
+                continue
             # The trusted review base proves the start only when no other first-parent start fits.
             start = trusted_base if root.resolve_target_commit(checkout, f"{tip}^") == trusted_base else None
             landing = _ProvenLanding(source, tip, start)

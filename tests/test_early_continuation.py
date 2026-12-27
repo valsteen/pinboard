@@ -53,10 +53,10 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         return reference
 
     def bind_followup(
-        self, fixture: CheckpointFixture, landing: JsonObject, *, proven: bool, returned_prefix: str | None
+        self, fixture: CheckpointFixture, branch: str, landing: JsonObject, *, proven: bool, returned_prefix: str | None
     ) -> CheckpointFixture:
         brief = msgspec.structs.replace(
-            fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, branch="follow-up"
+            fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, branch=branch
         )
         reference_id = self.publish_rebind_brief(fixture, brief.base_revision, branch=brief.branch)
         action = self.project_action(fixture, "rebind-attempt:work-a-1")
@@ -97,7 +97,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                 }
                 unproven = self.transition_result(fixture, action, payload | {"early_landing": broader})
                 self.assertEqual(("rejected", "unchanged"), (unproven["status"], unproven["effect"]), unproven)
-                self.assertIn("actual pre-landing target commit", str(unproven["message"]))
+                self.assertIn("early_landing.operator_observation", str(unproven["message"]))
         elif proven:
             unrelated_segment = landing | {
                 "pre_landing_revision": landing["landed_revision"],
@@ -237,15 +237,21 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             git(fixture.project, "switch", "-c", "main")
         (fixture.project / "target-only.txt").write_text("unrelated target change\n")
         preimage = self.commit_all(fixture.project, "Unrelated target work")
-        git(fixture.project, "switch", "-c", "follow-up")
-        if return_history_id is not None and returned_prefix is None:
+        branch = "follow-up"
+        if initial in {"same-branch-fast-forward", "returned-same-branch"}:
+            branch = fixture.brief.branch
+            git(fixture.project, "switch", branch)
+            git(fixture.project, "merge", "--ff-only", "main")
+        else:
+            git(fixture.project, "switch", "-c", branch)
+        if return_history_id is not None and returned_prefix is None and branch != fixture.brief.branch:
             self.verify_return_checkout_recovery(fixture, return_history_id, preimage)
             git(fixture.project, "branch", "-D", fixture.brief.branch)
         observation = None
         if initial == "operator-observed":
             git(fixture.project, "branch", "-D", fixture.brief.branch)
             observation = "The operator matched the original PR to the selected local landing commit."
-        elif initial == "rebased-fast-forward":
+        elif initial in {"unprotected", "same-branch-fast-forward", "rebased-fast-forward"}:
             observation = "The operator verified the original PR fast-forwarded from the preceding target commit."
         landing: JsonObject = {
             "target": "main",
@@ -256,7 +262,9 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             "landed_depth": 1,
             "operator_observation": observation,
         }
-        fixture = self.bind_followup(fixture, landing, proven=initial != "squash", returned_prefix=returned_prefix)
+        fixture = self.bind_followup(
+            fixture, branch, landing, proven=initial != "squash", returned_prefix=returned_prefix
+        )
         return fixture, early_parent, early_revision, preimage
 
     def verify_return_checkout_recovery(
@@ -291,7 +299,14 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual("ready", historical["status"], historical)
 
     def test_ordinary_rebind_distinguishes_early_landing_from_unrelated_target_advance(self) -> None:
-        for landing in ("absent", "same-branch-target-sync", "fast-forward", "two-parent", "returned-descendant"):
+        for landing in (
+            "absent",
+            "same-branch-target-sync",
+            "cross-branch-target-sync",
+            "fast-forward",
+            "two-parent",
+            "returned-descendant",
+        ):
             with self.subTest(landing=landing):
                 fixture = self.terminalize_brief(
                     self.checkpoint_fixture(
@@ -317,11 +332,12 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                 (fixture.project / "target-only.txt").write_text("unrelated target change\n")
                 preimage = self.commit_all(fixture.project, "Unrelated target work")
                 branch = "follow-up"
-                if landing == "same-branch-target-sync":
-                    branch = fixture.brief.branch
-                    git(fixture.project, "switch", branch)
+                if landing in {"same-branch-target-sync", "cross-branch-target-sync"}:
+                    git(fixture.project, "switch", fixture.brief.branch)
                     git(fixture.project, "reset", "--hard", preimage)
-                else:
+                    if landing == "same-branch-target-sync":
+                        branch = fixture.brief.branch
+                if branch != fixture.brief.branch:
                     git(fixture.project, "switch", "-c", branch)
                 reference_id = self.publish_rebind_brief(fixture, preimage, branch=branch)
                 rebound = self.transition_result(
@@ -331,7 +347,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                 )
                 attempt = fixture.store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
                 assert isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                if landing not in {"absent", "same-branch-target-sync"}:
+                if landing in {"two-parent", "returned-descendant"}:
                     self.assertEqual(("rejected", "unchanged"), (rebound["status"], rebound["effect"]), rebound)
                     self.assertIn("with early_landing and the unchanged trusted base_revision", str(rebound["message"]))
                     if descendant is not None:
@@ -347,7 +363,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         fresh: SQLiteWorkStore,
         expected: tuple[str, str, str],
         *,
-        rebased_fast_forward: bool,
+        operator_attributed: bool,
     ) -> None:
         attempt_id = AttemptId(fixture.brief.attempt_id)
         attempt = fresh.read_attempt_context(attempt_id)
@@ -359,7 +375,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         assert stored is not None
         landing = stored.landing
         self.assertEqual(expected, (landing.pre_landing_revision, landing.landed_revision, landing.followup_preimage))
-        if rebased_fast_forward:
+        if operator_attributed:
             self.assertIsInstance(stored.attribution, work_models.EarlyOperatorAttribution)
             early_patch = read_commit_patch(fixture.project, landing.pre_landing_revision, landing.landed_revision)
             self.assertEqual(sha256(early_patch).hexdigest(), stored.diff_sha256)
@@ -367,12 +383,37 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             self.assertNotIn(b"target-before.txt", early_patch)
             self.assertNotIn(b"target-only.txt", early_patch)
 
+    def verify_isolated_followup_admission(
+        self, fixture: CheckpointFixture, observed: JsonObject, preimage: str, lease: JsonObject
+    ) -> None:
+        submission = self.json_object(observed["submission"])
+        self.assertEqual(
+            (fixture.brief.base_revision, preimage, "commit-required", preimage),
+            (
+                observed["accepted_base_revision"],
+                observed["preimage_revision"],
+                submission["kind"],
+                submission["head_revision"],
+            ),
+        )
+        message = "isolated attempt requires a clean HEAD commit"
+        self.assertIn(message, str(submission["message"]))
+        cannot_submit = self.transition_result(
+            fixture,
+            self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease),
+            {"candidate": observed["candidate"]},
+        )
+        self.assertEqual(("rejected", "unchanged"), (cannot_submit["status"], cannot_submit["effect"]))
+        self.assertIn(message, str(cannot_submit["message"]))
+
     def test_combined_review_covers_early_and_multi_commit_followup_landings(self) -> None:
         for initial in (
             "unprotected",
+            "same-branch-fast-forward",
             "operator-observed",
             "rebased-fast-forward",
             "returned",
+            "returned-same-branch",
             "returned-descendant",
             "amended-ready",
             "two-parent",
@@ -383,11 +424,17 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     self.checkpoint_fixture(
                         local=True,
                         candidate_form="current-head",
-                        submitted=initial in {"returned", "returned-descendant", "amended-ready"},
+                        submitted=initial
+                        in {"returned", "returned-same-branch", "returned-descendant", "amended-ready"},
+                        checkout_selection=(
+                            work_models.CheckoutSelection.ISOLATED
+                            if initial == "returned"
+                            else work_models.CheckoutSelection.MAIN
+                        ),
                     )
                 )
                 return_history_id = None
-                if initial in {"returned", "returned-descendant"}:
+                if initial in {"returned", "returned-same-branch", "returned-descendant"}:
                     result = self.transition_result(
                         fixture,
                         self.project_action(fixture, "return-for-correction:work-a-1"),
@@ -426,7 +473,8 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     fixture,
                     fresh,
                     (early_parent, early_revision, preimage),
-                    rebased_fast_forward=initial == "rebased-fast-forward",
+                    operator_attributed=initial
+                    in {"unprotected", "same-branch-fast-forward", "operator-observed", "rebased-fast-forward"},
                 )
                 self.verify_dispatch(fixture, preimage)
                 observed = fixture.call_advertised_tool(
@@ -437,11 +485,13 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     },
                 )
                 self.assertEqual("observed", observed["status"], observed)
+                lease = self.native_attempt_acquire(fixture, "follow-up-worker")
+                if initial == "returned":
+                    self.verify_isolated_followup_admission(fixture, observed, preimage, lease)
                 for name in ("fix.txt", "test.txt"):
                     (fixture.project / name).write_text(f"follow-up {name}\n")
                     head = self.commit_all(fixture.project, f"Follow-up {name}")
                 fixture = replace(fixture, candidate_revision=head)
-                lease = self.native_attempt_acquire(fixture, "follow-up-worker")
                 submitted = self.transition_result(
                     fixture,
                     self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease),
@@ -465,7 +515,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self, fixture: CheckpointFixture, early_revision: str, preimage: str, head: str, ready: JsonObject
     ) -> None:
         git(fixture.project, "switch", "main")
-        git(fixture.project, "merge", "--ff-only", "follow-up")
+        git(fixture.project, "merge", "--ff-only", fixture.brief.branch)
         (fixture.project / "later-target.txt").write_text("another unrelated target change\n")
         self.commit_all(fixture.project, "Target moves after follow-up landing")
         landed: JsonObject = {
@@ -574,3 +624,28 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual("committed", amended["status"], amended)
         self.assertIn("cannot close without commissioned review", _run_codex_stop(stop)[1])
         self.assertIn("still needs a commissioned review", _run_post_tool_use(push)[1])
+
+    def test_hooks_advance_an_accepted_checkpoint_after_its_branch_is_deleted(self) -> None:
+        fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1", candidate_form="current-head")
+        _link_default_board(fixture)
+        self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")
+        accepted = self.transition_result(
+            fixture,
+            self.project_action(fixture, "accept-checkpoint:work-a-1"),
+            {
+                "checkpoint": "checkpoint-1",
+                "candidate": fixture.candidate_revision,
+                "evidence": "Checkpoint 1 verified.",
+            },
+        )
+        self.assertEqual("committed", accepted["status"], accepted)
+        push = _post_tool_use_payload(fixture.project, "git push origin HEAD")
+        self.assertIn("next declared brief", _run_post_tool_use(push)[1])
+        git(fixture.project, "switch", "-c", "main", fixture.brief.base_revision)
+        git(fixture.project, "branch", "-D", fixture.brief.branch)
+        stop = _codex_stop_payload(fixture.project, "Checkpoint 1 is accepted.", session_id=fixture.brief.owner_task_id)
+        code, stdout, stderr = _run_codex_stop(stop)
+        self.assertEqual((0, ""), (code, stderr))
+        self.assertIn("next declared brief", stdout)
+        self.assertNotIn("cannot close without commissioned review", stdout)
+        self.assertEqual((0, "", ""), _run_post_tool_use(push))

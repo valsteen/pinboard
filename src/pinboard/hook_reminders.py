@@ -3,6 +3,7 @@
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Literal, assert_never
 
@@ -43,6 +44,11 @@ _SYNC_REMINDER = (
     "Pinboard Product-Gap and No-Op Exclusion check: compare target and branch behavior even after a clean sync "
     "or on disjoint paths. Check the owning contract and consumers before excluding behavior, and surface "
     "collisions between positive product principles for a human decision."
+)
+NEXT_CHECKPOINT_GUIDANCE = (
+    "Item authority covers binding the next declared brief, obtaining required review and launching its worker in "
+    "this turn. An explicit hold, unresolved product or contract decision, or missing resource permission stops "
+    "that step. Finish read-only inspection and surface the specific blocker."
 )
 
 
@@ -113,11 +119,37 @@ def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.Ite
     return status
 
 
-def applicable_continued_candidate(
-    opened: CheckoutStore, attempt_id: AttemptId, verdict: query_models.ReviewVerdict
-) -> str | None:
-    if not isinstance(verdict, query_models.AcceptedAndContinuedVerdict):
-        return None
+class ReviewPhase(Enum):
+    PENDING = "pending"
+    CONTINUED = "continued"
+    NEXT_CHECKPOINT = "next-checkpoint"
+    CHECKPOINT_UNREADABLE = "checkpoint-unreadable"
+
+
+type HookReview = ReviewPhase | query_models.ReadyReviewVerdict
+
+
+def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_models.CurrentCheckpoint) -> HookReview:
+    """Classify review progress independently of PR publication readiness."""
+
+    match verdict:
+        case query_models.NoReviewVerdict() | query_models.ReturnedForCorrectionVerdict():
+            return ReviewPhase.PENDING
+        case query_models.AcceptedAndContinuedVerdict():
+            return ReviewPhase.CONTINUED
+        case query_models.CheckpointAcceptedVerdict(checkpoint=accepted):
+            if isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint):
+                return ReviewPhase.CHECKPOINT_UNREADABLE
+            if accepted == checkpoint.checkpoint_id:
+                return ReviewPhase.NEXT_CHECKPOINT
+            return ReviewPhase.PENDING
+        case query_models.ReadyReviewVerdict():
+            return verdict
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def applicable_continued_candidate(opened: CheckoutStore, attempt_id: AttemptId) -> str | None:
     attempt = opened.store.read_attempt_context(attempt_id)
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
         return None
@@ -300,19 +332,24 @@ def _ready_reviewed_head_reminder(
 
 
 def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
-    for attempt in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
-        status = project_item_status(opened, str(attempt.work_item_id))
-        if (
-            status is not None
-            and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness)
-            and applicable_continued_candidate(opened, attempt.attempt, status.review_verdict) is None
-        ):
-            return (
-                f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
-                f"and {attempt.work_item_id} / {attempt.attempt} still needs a commissioned review. "
-                "If this branch continues that work, inspect the open attempt and use its rebind and "
-                "commissioned review route before inviting merge."
-            )
+    for record in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
+        status = project_item_status(opened, str(record.work_item_id))
+        if status is None or not isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
+            continue
+        attempt = next((entry for entry in status.attempts if entry.attempt_id == record.attempt), None)
+        if attempt is None:
+            continue
+        review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+        if review in (ReviewPhase.NEXT_CHECKPOINT, ReviewPhase.CHECKPOINT_UNREADABLE):
+            continue
+        if review is ReviewPhase.CONTINUED and applicable_continued_candidate(opened, record.attempt) is not None:
+            continue
+        return (
+            f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
+            f"and {record.work_item_id} / {record.attempt} still needs a commissioned review. "
+            "If this branch continues that work, inspect the open attempt and use its rebind and "
+            "commissioned review route before inviting merge."
+        )
     return None
 
 
@@ -340,11 +377,14 @@ def _merge_readiness_reminder(
         # Without a readable brief, status reports unreviewed whatever review was recorded.
         return None
     label = f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch})"
+    review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
+    if review is ReviewPhase.NEXT_CHECKPOINT:
+        return f"{label}: checkpoint accepted. {NEXT_CHECKPOINT_GUIDANCE}"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
             if (
-                applicable_continued_candidate(opened, AttemptId(attempt.attempt_id), status.review_verdict)
-                == opened.head_revision
+                review is ReviewPhase.CONTINUED
+                and applicable_continued_candidate(opened, AttemptId(attempt.attempt_id)) == opened.head_revision
             ):
                 return None
             return (

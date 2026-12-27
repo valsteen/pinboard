@@ -248,6 +248,10 @@ class WorkStore(GeneratedViewReader, Protocol):
         self, attempt_id: AttemptId
     ) -> query_models.CandidateSnapshotContextFacts | None: ...
 
+    def read_historical_candidate_submission(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.HistoricalCandidateSnapshotFacts | None: ...
+
     def read_review_job_context(
         self,
         attempt_id: AttemptId,

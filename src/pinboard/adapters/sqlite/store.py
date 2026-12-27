@@ -1503,6 +1503,18 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
+    def read_historical_candidate_submission(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.HistoricalCandidateSnapshotFacts | None:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
+            if item_id is None:
+                return None
+            submission = diff_shape_storage.read_historical_submission(connection, attempt_id, item_id, history_id)
+            if submission is None or str(submission.receipt.subject_id) != str(attempt_id):
+                return None
+            return submission
+
     def read_bound_base_commit(
         self,
         attempt_id: AttemptId,

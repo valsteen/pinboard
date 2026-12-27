@@ -10,6 +10,66 @@ from tests import runner
 
 
 class RunnerTest(unittest.TestCase):
+    def test_selectors_run_only_named_modules_through_the_worker_pool(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tests"
+        root.mkdir()
+        (root / "__init__.py").touch()
+        for name in ("test_by_name", "test_by_path"):
+            (root / f"{name}.py").write_text(
+                "import unittest\n\nclass PassingTest(unittest.TestCase):\n    def test_passes(self):\n        pass\n",
+                encoding="utf-8",
+            )
+        (root / "test_unselected.py").write_text("raise AssertionError('unselected module ran')\n", encoding="utf-8")
+        output = io.StringIO()
+        with unittest.mock.patch.object(runner, "TEST_ROOT", root), contextlib.redirect_stdout(output):
+            self.assertEqual(
+                0,
+                runner.main(["tests.test_by_name", "--jobs", "2", str(root / "test_by_path.py"), "test_by_path.py"]),
+            )
+        self.assertIn("[PASS] test_by_name.py", output.getvalue())
+        self.assertEqual(1, output.getvalue().count("[PASS] test_by_path.py"))
+        self.assertNotIn("test_unselected", output.getvalue())
+
+    def test_invalid_module_selectors_never_start_tests_or_coverage(self) -> None:
+        for arguments, diagnostic in (
+            (["tests.test_unknown"], "tests.test_unknown"),
+            (["elsewhere/test_runner.py"], "elsewhere/test_runner.py"),
+            (["tests.test_runner", "--coverage"], "--coverage"),
+            (["tests.test_runner", "--platform-contract"], "--platform-contract"),
+        ):
+            error = io.StringIO()
+            with (
+                self.subTest(arguments=arguments),
+                unittest.mock.patch.object(runner, "run") as run,
+                unittest.mock.patch.object(runner.subprocess, "run") as coverage,
+                contextlib.redirect_stderr(error),
+                self.assertRaises(SystemExit) as invalid,
+            ):
+                runner.main(arguments)
+            self.assertEqual(2, invalid.exception.code)
+            self.assertIn(diagnostic, error.getvalue())
+            run.assert_not_called()
+            coverage.assert_not_called()
+
+    def test_full_and_platform_entry_modes_keep_their_coverage_behavior(self) -> None:
+        with (
+            unittest.mock.patch.object(runner, "run", return_value=0) as run,
+            unittest.mock.patch.object(runner.subprocess, "run") as coverage,
+        ):
+            self.assertEqual(0, runner.main([]))
+            self.assertIsNone(run.call_args.kwargs["modules"])
+            self.assertFalse(run.call_args.kwargs["coverage"])
+            self.assertEqual(0, runner.main(["--platform-contract"]))
+            self.assertEqual(runner.PLATFORM_CONTRACT_MODULES, run.call_args.kwargs["modules"])
+            self.assertFalse(run.call_args.kwargs["coverage"])
+            coverage.assert_not_called()
+
+            coverage.return_value.returncode = 0
+            self.assertEqual(0, runner.main(["--coverage"]))
+            self.assertIsNone(run.call_args.kwargs["modules"])
+            self.assertTrue(run.call_args.kwargs["coverage"])
+            self.assertEqual(["erase", "combine", "report"], [call.args[0][-1] for call in coverage.call_args_list])
+
     def test_success_failure_and_invalid_worker_count(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             test_root = Path(temporary_directory) / "tests"

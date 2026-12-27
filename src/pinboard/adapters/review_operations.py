@@ -22,7 +22,13 @@ from typing import Literal, Protocol, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence, early_continuations, review_design_notes, review_prompts
+from pinboard.adapters import (
+    candidate_evidence,
+    early_continuations,
+    review_design_notes,
+    review_diff_shape,
+    review_prompts,
+)
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
@@ -31,7 +37,6 @@ from pinboard.adapters.files.root import (
     MergeDeltaSummary,
     MergeDeltaUnavailable,
     observe_checkout_candidate_match,
-    observe_commit_file_touches,
     observe_merge_delta,
     read_landing_range,
 )
@@ -84,7 +89,7 @@ from pinboard.application.artifact_publication import (
 )
 from pinboard.application.artifacts import BriefArtifactRef, NewArtifact
 from pinboard.application.candidate_identity import candidate_diffs_match
-from pinboard.application.diff_shape import DiffAnalysis, DiffShapeSummary, analyze_diff
+from pinboard.application.diff_shape import DiffShapeSummary
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import (
@@ -1823,86 +1828,6 @@ def _returned_snapshot_prompt(evidence: candidate_snapshots.CandidateSnapshotEvi
     )
 
 
-def _prior_submission_diffs(
-    work_root: Path,
-    prior: tuple[query_models.HistoricalCandidateSnapshotFacts, ...] | None,
-    returned: candidate_snapshots.CandidateSnapshotEvidence | None,
-) -> tuple[bytes, ...] | None:
-    if prior is None:
-        return None
-    diffs: list[bytes] = []
-    for submission in prior:
-        evidence = (
-            returned
-            if returned is not None and returned.receipt == submission.receipt
-            else candidate_evidence.read_candidate_evidence_from_context(work_root, submission, None)
-        )
-        if isinstance(evidence, DecisionFailure):
-            return None
-        diffs.append(evidence.snapshot.diff)
-    return tuple(diffs)
-
-
-def _candidate_commit_touches(
-    source_checkout: Path, snapshot: candidate_snapshots.CandidateSnapshot
-) -> tuple[bytes, ...] | None:
-    preimage = candidate_snapshots.live_comparison_preimage(snapshot)
-    return None if preimage is None else observe_commit_file_touches(source_checkout, preimage, snapshot.candidate)
-
-
-def _analyze_candidate_diff(
-    source_checkout: Path,
-    work_root: Path,
-    snapshot: candidate_snapshots.CandidateSnapshot,
-    facts: query_models.ReviewJobContextFacts,
-    returned: candidate_snapshots.CandidateSnapshotEvidence | None,
-) -> DiffAnalysis:
-    committed = candidate_snapshots.candidate_kind(snapshot) == "commit"
-    commit_paths = _candidate_commit_touches(source_checkout, snapshot) if committed else None
-    return analyze_diff(
-        snapshot.diff,
-        commit_paths,
-        facts.correction_return_count,
-        prior_submission_diffs=None
-        if committed
-        else _prior_submission_diffs(work_root, facts.prior_submission_snapshots, returned),
-        returned_diff=None if returned is None else returned.snapshot.diff,
-    )
-
-
-def analyze_diff_shape_context(
-    source_checkout: Path,
-    work_root: Path,
-    context: ports.DiffShapeContextFacts,
-    *,
-    projected_return_increment: int,
-) -> DiffShapeSummary:
-    """Analyze a REVIEW or ACTIVE candidate snapshot window, degrading cleanly when snapshots are absent."""
-    correction_returns = context.correction_return_count + projected_return_increment
-    if context.candidate_snapshot is None:
-        return analyze_diff(b"", None, correction_returns, prior_submission_diffs=None, returned_diff=None).summary
-    candidate = candidate_evidence.read_candidate_evidence_from_context(work_root, context.candidate_snapshot, None)
-    if isinstance(candidate, DecisionFailure):
-        return analyze_diff(b"", None, correction_returns, prior_submission_diffs=None, returned_diff=None).summary
-    returned = None
-    if context.returned_candidate_snapshot is not None:
-        observed_returned = candidate_evidence.read_candidate_evidence_from_context(
-            work_root, context.returned_candidate_snapshot, None
-        )
-        returned = None if isinstance(observed_returned, DecisionFailure) else observed_returned
-    committed = candidate_snapshots.candidate_kind(candidate.snapshot) == "commit"
-    commit_paths = _candidate_commit_touches(source_checkout, candidate.snapshot) if committed else None
-    return analyze_diff(
-        candidate.snapshot.diff,
-        commit_paths,
-        correction_returns,
-        prior_submission_diffs=None
-        if committed
-        else _prior_submission_diffs(work_root, context.prior_submission_snapshots, returned),
-        returned_diff=None if returned is None else returned.snapshot.diff,
-    ).summary
-
-
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
     source_checkout: Path,
     work_root: Path,
@@ -2035,7 +1960,9 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         diff=candidate.snapshot.diff,
         excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(candidate.snapshot),
     )
-    analysis = _analyze_candidate_diff(source_checkout, work_root, candidate.snapshot, facts, returned)
+    analysis = review_diff_shape.analyze_review_candidate(
+        source_checkout, work_root, candidate.snapshot, facts, returned
+    )
     verification_packet = ReviewVerificationPacket(
         reference.content_sha256,
         len(brief_bytes),

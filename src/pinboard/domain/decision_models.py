@@ -1110,6 +1110,7 @@ class ReviewReturnChange:
     authority_change: AttemptAuthorityChange
     reason: str
     consolidation_decision: work_models.ReturnConsolidationDecision | None
+    human_continue: work_models.HumanCorrectionContinue | None
 
 
 @dataclass(frozen=True, slots=True)

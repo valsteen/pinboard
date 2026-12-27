@@ -23,6 +23,7 @@ from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     candidate_snapshots,
+    checkpoint_packages,
     close_compatibility,
     definition_compatibility,
     history_archives,
@@ -32,7 +33,7 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.cli.entrypoint import main as cli_main
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
 from pinboard.mcp import tool_names
 from pinboard.mcp.contracts import StorageRecoveryUnchanged
 from tests.native_support import call_advertised_tool
@@ -435,6 +436,16 @@ class PredecessorSqliteBoardTest(TestCase):
         db.write_bytes(source)
 
         self.assertEqual(preview.plan_id, self.apply_design_note_migration(db))
+        migrated = SQLiteWorkStore(db).validated_snapshot()
+        returned = next(
+            receipt
+            for receipt in migrated.transition_receipts
+            if receipt.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
+        )
+        decoded = checkpoint_packages.decode_correction_receipt(returned, str(returned.subject_id))
+        assert isinstance(decoded, checkpoint_packages.DecodedCorrectionReceipt), decoded
+        self.assertEqual("Need human decision before refresh.", decoded.outcome.evidence)
+        self.assertIsNone(decoded.human_continue)
         replay = schema_procedure.apply_schema(db, preview.plan_id)
         assert isinstance(replay, schema_procedure.AppliedSchema), replay
         self.assertEqual((21, ()), (replay.resulting_version, replay.changed_surfaces))

@@ -1948,36 +1948,21 @@ def _return_for_correction(
     ],
 ]:
     action = command.action
-    value = command.value
     attempt_id = action.capability.subject
     item = _require_review_item(snapshot, attempt_id, "Only an attempt in review can be returned for correction.")
     if isinstance(item, DecisionFailure):
         return item
-    authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
-    attempt = snapshot.attempt(attempt_id)
-    if (failure := return_decisions.validate_return_preconditions(authorities, attempt, value)) is not None:
-        return failure
-    authority = authorities[0]
-    assert attempt is not None and attempt.protected_candidate_revision is not None
-    authority_change = decision_models.AttemptAuthorityChange(
-        authority,
-        replace(authority, lease_id=None, generation=authority.generation + 1),
-    )
+    change = return_decisions.prepare_review_return(snapshot, item.work_item_id, command)
+    if isinstance(change, DecisionFailure):
+        return change
     return _accepted_transition_decision(
         snapshot,
         action,
         now,
-        decision_models.ReviewReturnChange(
-            item.work_item_id,
-            attempt_id,
-            attempt.protected_candidate_revision,
-            authority_change,
-            value.reason,
-            value.consolidation_decision,
-        ),
+        change,
         work_item_id=item.work_item_id,
         outcome=None,
-        evidence=value.reason,
+        evidence=change.reason,
     )
 
 

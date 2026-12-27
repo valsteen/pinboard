@@ -124,6 +124,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-resolve-pause-decisions/v1": (decision_batches.ResolveDecisionsInput,),
     "pinboard-resolved-pause-decisions/v1": (decision_batches.ResolvedDecisionsReceipt,),
     "pinboard-return-for-correction/v2": (action_models.ReturnForCorrectionReceiptV2,),
+    "pinboard-return-for-correction/v3": (action_models.ReturnForCorrectionReceiptV3,),
     "pinboard-reviewed-completion/v2": (work_brief_compatibility_models.HistoricalReviewedCompletionInputV2,),
     "pinboard-reviewed-completion/v3": (action_models.ReviewedCompletionReceiptPayload,),
     "pinboard-revised-resume/v1": (decision_batches.AttemptResumeReceipt,),

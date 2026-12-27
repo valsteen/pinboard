@@ -12,6 +12,8 @@ from typing import Annotated, assert_never
 
 import msgspec
 
+from pinboard.domain.return_decisions import CONSOLIDATION_RETURN_NUMBER
+
 _RANKED_LIST_LIMIT = 5
 _PROMPT_SHAPE_LIMIT = 3
 
@@ -26,7 +28,11 @@ class _TriggerThresholds:
 
 
 _THRESHOLDS = _TriggerThresholds(
-    fanout_files=5, scatter_hunks=8, retouches=3, correction_returns=2, delta_cluster_files=2
+    fanout_files=5,
+    scatter_hunks=8,
+    retouches=3,
+    correction_returns=CONSOLIDATION_RETURN_NUMBER,
+    delta_cluster_files=2,
 )
 
 type NonNegativeCount = Annotated[int, msgspec.Meta(ge=0)]
@@ -130,6 +136,7 @@ class _FilePatch:
 @dataclass(frozen=True, slots=True)
 class _PatchShape:
     signatures: dict[bytes, bytes]
+    paths_without_file_records: frozenset[bytes]
     hunks: Counter[bytes]
     added_lines: int
     deleted_lines: int
@@ -155,30 +162,46 @@ def _same_path_header(header: bytes) -> bytes:
     return b""
 
 
-def _file_patches(diff: bytes) -> Iterator[_FilePatch]:
+def _hash_file_records(file: _FilePatch, records: bytes | bytearray, bodies: dict[bytes, blake2b]) -> None:
+    if file.body is None:
+        # A type change can emit two patches for the same path.
+        file.body = bodies.setdefault(file.path, blake2b())
+    file.body.update(records)
+
+
+def _file_patches(diff: bytes, *, compare_file_records: bool) -> Iterator[_FilePatch]:
     # Only LF ends records in the Git patch, including when a file contains CR or vertical tab.
     current = None
     bodies: dict[bytes, blake2b] = {}
+    unresolved_body = bytearray()
     for line in BytesIO(diff):
         if line.startswith(b"diff --git "):
             if current is not None:
                 yield current
             path = _same_path_header(line.removeprefix(b"diff --git ").removesuffix(b"\n"))
             current = _FilePatch(path, b"", 0, 0, 0, None)
+            unresolved_body.clear()
         elif current is not None:
             if line.startswith((b"rename from ", b"copy from ")):
                 current.previous_path = _unquote_path(line.partition(b" from ")[2].removesuffix(b"\n"))
             elif line.startswith((b"rename to ", b"copy to ")):
                 current.path = _unquote_path(line.partition(b" to ")[2].removesuffix(b"\n"))
+                if current.path and unresolved_body:
+                    _hash_file_records(current, unresolved_body, bodies)
+                    unresolved_body.clear()
             elif line.startswith(b"@@ "):
                 current.hunk_count += 1
-            elif current.hunk_count and line.startswith((b"+", b"-")):
-                current.added_lines += line.startswith(b"+")
-                current.deleted_lines += line.startswith(b"-")
-                if current.body is None:
-                    # A type change can emit two patches for the same path.
-                    current.body = bodies.setdefault(current.path, blake2b())
-                current.body.update(line)
+            elif (current.hunk_count and line.startswith((b"+", b"-"))) or (
+                compare_file_records
+                and line.startswith((b"index ", b"old mode ", b"new mode ", b"new file mode ", b"deleted file mode "))
+            ):
+                current.added_lines += bool(current.hunk_count and line.startswith(b"+"))
+                current.deleted_lines += bool(current.hunk_count and line.startswith(b"-"))
+                if not current.path:
+                    # Mode records can precede the destination name.
+                    unresolved_body.extend(line)
+                    continue
+                _hash_file_records(current, line, bodies)
     if current is not None:
         yield current
 
@@ -191,11 +214,11 @@ def _ranked_repetitions(counts: Counter[bytes]) -> list[tuple[str, int]]:
     ][:_RANKED_LIST_LIMIT]
 
 
-def _read_patch_shape(diff: bytes) -> _PatchShape:
+def _read_patch_shape(diff: bytes, *, compare_file_records: bool) -> _PatchShape:
     bodies: dict[bytes, blake2b | None] = {}
     hunks: Counter[bytes] = Counter()
     total_added = total_deleted = 0
-    for file in _file_patches(diff):
+    for file in _file_patches(diff, compare_file_records=compare_file_records):
         if file.previous_path:
             bodies.setdefault(file.previous_path, None)
         if file.path:
@@ -207,7 +230,29 @@ def _read_patch_shape(diff: bytes) -> _PatchShape:
         total_deleted += file.deleted_lines
     empty_signature = blake2b().digest()
     signatures = {path: empty_signature if body is None else body.digest() for path, body in bodies.items()}
-    return _PatchShape(signatures, hunks, total_added, total_deleted)
+    paths_without_file_records = (
+        frozenset(path for path, body in bodies.items() if body is None) if compare_file_records else frozenset()
+    )
+    return _PatchShape(signatures, paths_without_file_records, hunks, total_added, total_deleted)
+
+
+def repeated_correction_paths(earlier_diff: bytes, returned_diff: bytes, current_diff: bytes) -> tuple[str, ...]:
+    """Find path changes supported by file records in both comparisons of three review patches."""
+    earlier = _read_patch_shape(earlier_diff, compare_file_records=True)
+    returned = _read_patch_shape(returned_diff, compare_file_records=True)
+    current = _read_patch_shape(current_diff, compare_file_records=True)
+    # A path seen only in a Git rename or copy pairing supplies inconclusive evidence.
+    inconclusive = (
+        earlier.paths_without_file_records | returned.paths_without_file_records | current.paths_without_file_records
+    )
+    paths = earlier.signatures.keys() | returned.signatures.keys() | current.signatures.keys()
+    repeated = (
+        path
+        for path in paths - inconclusive
+        if earlier.signatures.get(path) != returned.signatures.get(path)
+        and returned.signatures.get(path) != current.signatures.get(path)
+    )
+    return tuple(path.decode(errors="replace") for path in sorted(repeated)[:_RANKED_LIST_LIMIT])
 
 
 def _directory(path: bytes) -> bytes:
@@ -223,7 +268,11 @@ def _submission_touches(
     touches: Counter[bytes] = Counter()
     previous: dict[bytes, bytes] = {}
     for diff in prior_diffs:
-        signatures = returned if returned is not None and diff is returned_diff else _read_patch_shape(diff).signatures
+        signatures = (
+            returned
+            if returned is not None and diff is returned_diff
+            else _read_patch_shape(diff, compare_file_records=False).signatures
+        )
         touches.update(path for path, signature in signatures.items() if previous.get(path) != signature)
         previous = signatures
     touches.update(path for path, signature in current.items() if previous.get(path) != signature)
@@ -295,9 +344,11 @@ def analyze_diff(
     returned_diff: bytes | None,
 ) -> DiffAnalysis:
     """Count each patch once, assigning rename and copy hunks to the destination path."""
-    patch = _read_patch_shape(diff)
+    patch = _read_patch_shape(diff, compare_file_records=False)
     paths = patch.signatures
-    returned = None if returned_diff is None else _read_patch_shape(returned_diff).signatures
+    returned = (
+        None if returned_diff is None else _read_patch_shape(returned_diff, compare_file_records=False).signatures
+    )
     delta, expanded = (None, False) if returned is None else _round_delta(paths, returned)
     directories = Counter(_directory(path) for path in paths)
     clusters = tuple(DirectoryCluster(path, count) for path, count in _ranked_repetitions(directories))

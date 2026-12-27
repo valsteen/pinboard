@@ -1558,10 +1558,9 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                row = connection.execute("SELECT item_id FROM attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
-                if row is None:
+                item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
+                if item_id is None:
                     return None
-                item_id = decode_row(row, ItemIdRow).item_id
                 receipt = sqlite_state.read_history_receipt(connection, history_id)
                 if receipt is None:
                     return None
@@ -1579,15 +1578,22 @@ class SQLiteWorkStore:
             connection.close()
 
     def read_diff_shape_context(
-        self, attempt_id: AttemptId, correction_history_id: HistoryId | None
+        self, attempt_id: AttemptId, correction_history_id: HistoryId
     ) -> ports.DiffShapeContextFacts | None:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return diff_shape_storage.read_diff_shape_context_facts(
+                return diff_shape_storage.read_diff_shape_context_facts(connection, attempt_id, correction_history_id)
+        finally:
+            connection.close()
+
+    def read_proposed_correction_return(self, attempt_id: AttemptId) -> ports.ProposedCorrectionReturnFacts | None:
+        connection = open_database(self._path, OpenMode.READ_ONLY)
+        try:
+            with read_operation(connection):
+                return diff_shape_storage.read_proposed_correction_return(
                     connection,
                     attempt_id,
-                    correction_history_id,
                     lambda conn, aid: _read_candidate_snapshot_context_facts(conn, aid, None),
                 )
         finally:

@@ -23,6 +23,11 @@ class _CorrectionReturnCountRow(msgspec.Struct, frozen=True, forbid_unknown_fiel
     correction_return_count: int
 
 
+def read_attempt_item_id(connection: sqlite3.Connection, attempt_id: AttemptId) -> WorkItemId | None:
+    row = connection.execute("SELECT item_id FROM attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
+    return None if row is None else decode_row(row, ItemIdRow).item_id
+
+
 def count_correction_returns(connection: sqlite3.Connection, attempt_id: AttemptId) -> int:
     row = connection.execute(
         f"""
@@ -68,24 +73,30 @@ def read_returned_candidate_snapshot(
     )
 
 
-def read_latest_correction_receipt(
+def _read_correction_receipts(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
-    before_history_id: HistoryId,
-) -> stored_state.StoredTransitionReceipt | None:
-    row = connection.execute(
+    before_history_id: HistoryId | None,
+    limit: int,
+) -> tuple[stored_state.StoredTransitionReceipt, ...]:
+    cutoff = "" if before_history_id is None else "AND history_id < ?"
+    parameters = (attempt_id, limit) if before_history_id is None else (attempt_id, before_history_id, limit)
+    rows = connection.execute(
         f"""
         SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
-        WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id < ?
+        WHERE subject_id = ? AND (action_kind = 'resume') = 0 {cutoff}
           AND action_kind = 'return-for-correction'
           AND {REVIEW_BASIS_PREDICATE_SQL}
-        ORDER BY history_id DESC LIMIT 1
+        ORDER BY history_id DESC LIMIT ?
         """,
-        (attempt_id, before_history_id),
-    ).fetchone()
-    if row is None:
-        return None
-    return sqlite_state.read_history_receipt(connection, decode_row(row, HistoryIdRow).history_id)
+        parameters,
+    ).fetchall()
+    return tuple(
+        receipt
+        for row in rows
+        if (receipt := sqlite_state.read_history_receipt(connection, decode_row(row, HistoryIdRow).history_id))
+        is not None
+    )
 
 
 def read_review_submission_window(
@@ -124,67 +135,68 @@ def read_review_submission_window(
 def read_diff_shape_context_facts(
     connection: sqlite3.Connection,
     attempt_id: AttemptId,
-    correction_history_id: HistoryId | None,
+    correction_history_id: HistoryId,
+) -> ports.DiffShapeContextFacts | None:
+    item_id = read_attempt_item_id(connection, attempt_id)
+    if item_id is None:
+        return None
+    correction_return_count = count_correction_returns(connection, attempt_id)
+    correction_receipt = sqlite_state.read_history_receipt(connection, correction_history_id)
+    if (
+        correction_receipt is None
+        or str(correction_receipt.subject_id) != str(attempt_id)
+        or correction_receipt.action_kind != decision_models.ActionKind.RETURN_FOR_CORRECTION
+    ):
+        return ports.DiffShapeContextFacts(None, None, None, correction_return_count)
+    candidate = read_returned_candidate_snapshot(connection, attempt_id, item_id, correction_receipt)
+    if candidate is None:
+        return ports.DiffShapeContextFacts(None, None, None, correction_return_count)
+    prior_submissions = read_review_submission_window(
+        connection, attempt_id, item_id, candidate.receipt, PRIOR_SUBMISSION_LIMIT
+    )
+    prior_returns = _read_correction_receipts(connection, attempt_id, correction_receipt.history_id, 1)
+    prior_return = prior_returns[0] if prior_returns else None
+    returned = (
+        read_returned_candidate_snapshot(connection, attempt_id, item_id, prior_return)
+        if prior_return is not None and prior_return.project_revision < candidate.receipt.project_revision
+        else None
+    )
+    return ports.DiffShapeContextFacts(candidate, prior_submissions, returned, correction_return_count)
+
+
+def read_proposed_correction_return(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
     read_candidate_snapshot: Callable[
         [sqlite3.Connection, AttemptId], query_models.CandidateSnapshotContextFacts | None
     ],
-) -> ports.DiffShapeContextFacts | None:
-    row = connection.execute("SELECT item_id FROM attempts WHERE attempt_id = ?", (attempt_id,)).fetchone()
-    if row is None:
+) -> ports.ProposedCorrectionReturnFacts | None:
+    item_id = read_attempt_item_id(connection, attempt_id)
+    if item_id is None:
         return None
-    item_id = decode_row(row, ItemIdRow).item_id
     correction_return_count = count_correction_returns(connection, attempt_id)
-    candidate_snapshot: (
-        query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts | None
+    try:
+        candidate = read_candidate_snapshot(connection, attempt_id)
+    except StorageError as error:
+        if error.code != StorageErrorCode.INVALID_STATE:
+            raise
+        candidate = None
+    recent = _read_correction_receipts(connection, attempt_id, None, 2)
+    returned_rounds = tuple(
+        ports.ReturnedRoundFacts(
+            receipt,
+            read_returned_candidate_snapshot(connection, attempt_id, item_id, receipt)
+            if candidate is not None and receipt.project_revision < candidate.receipt.project_revision
+            else None,
+        )
+        for receipt in recent
     )
-    prior_submission_snapshots: tuple[query_models.HistoricalCandidateSnapshotFacts, ...] | None = None
-    returned_candidate_snapshot: query_models.HistoricalCandidateSnapshotFacts | None = None
-    if correction_history_id is not None:
-        correction_receipt = sqlite_state.read_history_receipt(connection, correction_history_id)
-        if (
-            correction_receipt is not None
-            and str(correction_receipt.subject_id) == str(attempt_id)
-            and correction_receipt.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
-        ):
-            candidate_snapshot = read_returned_candidate_snapshot(connection, attempt_id, item_id, correction_receipt)
-            if candidate_snapshot is not None:
-                prior_submission_snapshots = read_review_submission_window(
-                    connection, attempt_id, item_id, candidate_snapshot.receipt, PRIOR_SUBMISSION_LIMIT
-                )
-                prior_return = read_latest_correction_receipt(connection, attempt_id, correction_receipt.history_id)
-                if (
-                    prior_return is not None
-                    and prior_return.project_revision < candidate_snapshot.receipt.project_revision
-                ):
-                    returned_candidate_snapshot = read_returned_candidate_snapshot(
-                        connection, attempt_id, item_id, prior_return
-                    )
-        else:
-            candidate_snapshot = None
-    else:
-        try:
-            candidate_snapshot = read_candidate_snapshot(connection, attempt_id)
-        except StorageError as error:
-            if error.code != StorageErrorCode.INVALID_STATE:
-                raise
-            candidate_snapshot = None
-        if candidate_snapshot is not None:
-            prior_submission_snapshots = read_review_submission_window(
-                connection, attempt_id, item_id, candidate_snapshot.receipt, PRIOR_SUBMISSION_LIMIT
-            )
-            latest_return = read_latest_correction_receipt(
-                connection, attempt_id, candidate_snapshot.receipt.history_id
-            )
-            if (
-                latest_return is not None
-                and latest_return.project_revision < candidate_snapshot.receipt.project_revision
-            ):
-                returned_candidate_snapshot = read_returned_candidate_snapshot(
-                    connection, attempt_id, item_id, latest_return
-                )
-    return ports.DiffShapeContextFacts(
-        candidate_snapshot,
-        prior_submission_snapshots,
-        returned_candidate_snapshot,
-        correction_return_count,
+    prior_submissions = (
+        None
+        if candidate is None
+        else read_review_submission_window(connection, attempt_id, item_id, candidate.receipt, PRIOR_SUBMISSION_LIMIT)
+    )
+    returned = returned_rounds[0].snapshot if returned_rounds else None
+    return ports.ProposedCorrectionReturnFacts(
+        ports.DiffShapeContextFacts(candidate, prior_submissions, returned, correction_return_count), returned_rounds
     )

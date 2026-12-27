@@ -552,11 +552,27 @@ type ReturnConsolidationDecision = ConsolidateSeam | PatchForwardJustified
 
 
 @dataclass(frozen=True, slots=True)
+class HumanCorrectionContinue:
+    attempt_id: AttemptId
+    subject_revision: str
+    candidate: CandidateId
+    human_decision: str
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionReturnHistory:
+    committed_returns: int
+    previous_decision: ReturnConsolidationDecision | None
+    repeated_paths: tuple[str, ...]
+    diagnostic_summary: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReturnForCorrectionInput:
     reason: str
     consolidation_decision: ReturnConsolidationDecision | None
-    consolidation_required: bool
-    diagnostic_summary: str
+    human_continue: HumanCorrectionContinue | None
+    return_history: CorrectionReturnHistory
 
 
 @dataclass(frozen=True, slots=True)

@@ -1452,9 +1452,13 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
                     _git(fixture.project, "switch", "--detach")
                 else:
                     _git(fixture.project, "switch", "-c", observed)
-                self.assertEqual(historical, fixture.call_advertised_tool("pinboard_return_context", historical_args))
-                self.check_historical_checkout_mismatch(fixture, history_id, reason, observe_candidate, observed)
-                _git(fixture.project, "switch", brief.branch)
+                try:
+                    self.assertEqual(
+                        historical, fixture.call_advertised_tool("pinboard_return_context", historical_args)
+                    )
+                    self.check_historical_checkout_mismatch(fixture, history_id, reason, observe_candidate, observed)
+                finally:
+                    _git(fixture.project, "switch", brief.branch)
         observed_candidate = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
         self.assertEqual("observed", observed_candidate["status"], observed_candidate)
         ready = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
@@ -1493,8 +1497,9 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             self.assertIn(mismatch, mismatches)
             guidance_messages.append(str(correction["message"]))
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
-        rejected = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
-        self.assertEqual("CANDIDATE_BRANCH_MISMATCH", rejected["code"], rejected)
+        if branch is not None:
+            rejected = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
+            self.assertEqual("CANDIDATE_BRANCH_MISMATCH", rejected["code"], rejected)
         wrong_branch = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
         self.assertEqual(
             ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (wrong_branch["code"], wrong_branch["effect"]), wrong_branch

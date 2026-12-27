@@ -54,10 +54,10 @@ from pinboard.application.brief_source_models import (
 )
 from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.candidate_identity import (
+    WORKING_TREE_CANDIDATE_PREFIX,
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
     candidate_diffs_match,
-    commit_required_message,
     working_tree_identity,
     working_tree_submission,
 )
@@ -1357,23 +1357,25 @@ def _validate_replacement_candidate(
     """Recheck the assessed current candidate on the replacement binding without restoring historical code."""
     branch, _ = root.observe_checkout_identity(source_checkout_root)
     mismatches = [FailureMismatch("checkout_branch", brief.branch, branch)]
-    if current_candidate.startswith("working-tree-state-sha256:"):
+    if current_candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         current = root.read_working_tree_candidate(source_checkout_root)
         mismatches.append(FailureMismatch("current_candidate", current_candidate, current.identity))
-        if (stale := _stale_replacement_candidate(mismatches)) is not None:
+        if (stale := _stale_replacement_candidate(mismatches, brief.checkout_selection)) is not None:
             return stale
-        match working_tree_submission(brief.base_revision, bound_base_commit, current.preimage_revision, current.diff):
+        match working_tree_submission(
+            brief.checkout_selection, brief.base_revision, bound_base_commit, current.preimage_revision, current.diff
+        ):
             case WorkingTreeSubmittable():
                 return None
             case WorkingTreeCommitRequired() as required:
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
                     f"Replacement readiness cannot certify working-tree candidate {current_candidate}. "
-                    f"{commit_required_message(required)} Obtain a fresh independent assessment of the clean HEAD "
+                    f"{required.message} Obtain a fresh independent assessment of the clean HEAD "
                     "commit identity before a new readiness request.",
                     _fresh_review_details(
                         (FailureFact("current_head_revision", required.head_revision),),
-                        (FailureMismatch("preimage_revision", required.bound_base_commit, required.head_revision),),
+                        required.mismatches,
                     ),
                 )
             case _ as unreachable:
@@ -1393,18 +1395,32 @@ def _validate_replacement_candidate(
             mismatches.append(FailureMismatch("checkout_state", "clean", "dirty"))
         case _ as unreachable:
             assert_never(unreachable)
-    return _stale_replacement_candidate(mismatches)
+    return _stale_replacement_candidate(mismatches, brief.checkout_selection)
 
 
-def _stale_replacement_candidate(mismatches: list[FailureMismatch]) -> DispatchFailure | None:
+def _stale_replacement_candidate(
+    mismatches: list[FailureMismatch], checkout_selection: work_models.CheckoutSelection
+) -> DispatchFailure | None:
     """Name every observed binding that differs from the assessed replacement candidate; no effects."""
     changed = tuple(value for value in mismatches if value.expected != value.observed)
     if not changed:
         return None
+    match checkout_selection:
+        case work_models.CheckoutSelection.ISOLATED:
+            recovery = (
+                "On the attempt's recorded branch, prepare and independently assess its full clean HEAD commit "
+                "before a fresh readiness request."
+            )
+        case work_models.CheckoutSelection.MAIN:
+            recovery = (
+                "Use pinboard_candidate_observe for this attempt and independently assess the eligible candidate "
+                "before a fresh readiness request."
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
     return DispatchFailure(
         DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-        "Replacement review does not identify the exact current candidate on its accepted branch and base. "
-        "Use pinboard_candidate_observe for this attempt and independently assess that identity before a fresh readiness request.",
+        f"Replacement review does not identify the exact current candidate on its accepted branch and base. {recovery}",
         _fresh_review_details((), changed),
     )
 

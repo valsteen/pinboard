@@ -30,6 +30,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import action_models, candidate_snapshots, work_brief_models
+from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common as mcp_common
@@ -824,6 +825,50 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                     ("working-tree", observed["candidate"], fixture.brief.base_revision),
                     (candidate_snapshots.candidate_kind(snapshot), snapshot.candidate, snapshot.preimage_revision),
                 )
+
+    def test_isolated_review_requires_clean_head_even_on_the_accepted_base(self) -> None:
+        fixture = self.native_fixture(
+            self.checkpoint_fixture(submitted=False, checkout_selection=work_models.CheckoutSelection.ISOLATED)
+        )
+        base = fixture.brief.base_revision
+        lease = self.native_attempt_acquire(fixture, "worker-isolated-at-base")
+        for contents, step in (("candidate\n", "commit-tracked-changes"), ("base\n", "submit-head-commit")):
+            with self.subTest(step=step):
+                (fixture.project / "tracked.txt").write_text(contents, encoding="utf-8")
+                before = fixture.store.validated_snapshot()
+                artifacts = sorted((fixture.work / "artifacts").rglob("*"))
+                observed = self.observe(fixture)
+                self.assertEqual((base, base), (observed["preimage_revision"], observed["accepted_base_revision"]))
+                submission = self.json_object(observed["submission"])
+                self.assertEqual(
+                    ("commit-required", base, step),
+                    (submission["kind"], submission["head_revision"], submission["next_step"]),
+                )
+                self.assertIn("An isolated attempt requires a clean HEAD commit", str(submission["message"]))
+                rejected = self.submit(fixture, lease, str(observed["candidate"]))
+                self.assertEqual(
+                    ("rejected", "unchanged", [], []),
+                    (rejected["status"], rejected["effect"], rejected["changed_surfaces"], rejected["mismatches"]),
+                )
+                self.assertEqual(submission["message"], rejected["message"])
+                if step == "commit-tracked-changes":
+                    dirty = self.submit(fixture, lease, base)
+                    self.assertEqual(("rejected", "unchanged"), (dirty["status"], dirty["effect"]))
+                    self.assertIn("clean working tree", str(dirty["message"]))
+                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(artifacts, sorted((fixture.work / "artifacts").rglob("*")))
+        submitted = self.submit(fixture, lease, base)
+        self.assertEqual("committed", submitted["status"], submitted)
+        snapshot = self.protected_snapshot(fixture)
+        self.assertEqual(
+            ("commit", base, base, b""),
+            (
+                candidate_snapshots.candidate_kind(snapshot),
+                snapshot.candidate,
+                snapshot.accepted_base_revision,
+                snapshot.diff,
+            ),
+        )
 
     def test_no_change_checkpoint_after_an_accepted_commit_submits_that_head_commit(self) -> None:
         fixture = self.native_fixture(self.accepted_package_fixture(candidate_form="current-head"))

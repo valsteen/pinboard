@@ -4168,13 +4168,13 @@ type CandidateRestoreResult = (
 class CandidateSubmittable(
     msgspec.Struct, tag="submittable", tag_field="kind", frozen=True, forbid_unknown_fields=True
 ):
-    """The observed working-tree identity sits on the accepted base and can be submitted for review."""
+    """The main checkout's working-tree identity sits on the proven accepted base."""
 
 
 class CandidateCommitRequired(
     msgspec.Struct, tag="commit-required", tag_field="kind", frozen=True, forbid_unknown_fields=True
 ):
-    """HEAD differs from the accepted base: submit a clean HEAD commit instead of this identity."""
+    """Submit a clean HEAD commit for the isolated checkout or unproven main-checkout base."""
 
     head_revision: Annotated[str, msgspec.Meta(pattern=r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z")]
     next_step: CommitStep

@@ -873,14 +873,14 @@ def _source_plan_base_error(plan: BriefSourcePlan, base_revision: str) -> work_b
 def bind_source_plan_to_brief_bytes(
     data: bytes,
     plan: BriefSourcePlan,
-) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBrief]:
+) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBrief] | work_brief_models.BriefSourceBindingDecodeFailure:
     """Replace checkpoint.reviewed_authorities from a verified source plan, then strictly decode WorkBrief."""
     try:
         raw_brief = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
         schema_raw = raw_brief.get("schema")
         schema = None if schema_raw is None else msgspec.json.decode(schema_raw, type=str)
     except msgspec.DecodeError as error:
-        return _invalid(f"Cannot decode work brief JSON: {error}")
+        return work_brief_models.BriefSourceBindingDecodeFailure("Cannot decode work brief JSON", error)
     if schema != "pinboard-work-brief/v5":
         return _invalid(
             "source_plan binding applies only to pinboard-work-brief/v5 briefs with a cross-boundary checkpoint; "
@@ -894,7 +894,7 @@ def bind_source_plan_to_brief_bytes(
         boundary_raw = raw_checkpoint.get("boundary")
         boundary = None if boundary_raw is None else msgspec.json.decode(boundary_raw, type=str)
     except msgspec.DecodeError as error:
-        return _invalid(f"Cannot decode work brief checkpoint: {error}")
+        return work_brief_models.BriefSourceBindingDecodeFailure("Cannot decode work brief checkpoint", error)
     if boundary != "cross-boundary":
         return _invalid(
             "source_plan binding applies only to cross-boundary checkpoints; omit source_plan for local checkpoints."
@@ -906,7 +906,7 @@ def bind_source_plan_to_brief_bytes(
     try:
         brief = msgspec.json.decode(bound_bytes, type=work_brief_models.WorkBrief)
     except (msgspec.DecodeError, ValueError) as error:
-        return _invalid(f"Cannot decode work brief after binding source_plan: {error}")
+        return work_brief_models.BriefSourceBindingDecodeFailure("Cannot decode bound work brief", error)
     return _source_plan_base_error(plan, brief.base_revision) or brief
 
 

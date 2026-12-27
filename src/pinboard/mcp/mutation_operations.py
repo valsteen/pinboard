@@ -29,7 +29,6 @@ from pinboard.application import (
     authority_operations,
     base_advances,
     brief_source_codec,
-    brief_source_models,
     ports,
     proposals,
     queries,
@@ -346,18 +345,29 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
     content = file_io.read_verified_input(Path(request.brief_path), request.brief_sha256)
     if isinstance(content, file_io.SelectedInputFailure):
         return _brief_failure(content.code, content.message)
+    brief_context = f"selected brief '{request.brief_path}' with verified SHA-256 {request.brief_sha256}"
     if request.source_plan is not None:
         plan_bytes = file_io.read_verified_input(Path(request.source_plan.path), request.source_plan.sha256)
         if isinstance(plan_bytes, file_io.SelectedInputFailure):
             return _brief_failure(plan_bytes.code, plan_bytes.message)
-        source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
-        if isinstance(source_plan, brief_source_models.BriefSourceFailure):
-            return _brief_failure("BRIEF_SOURCE_PLAN_INVALID", source_plan.message)
+        plan_context = f"source_plan '{request.source_plan.path}' with verified SHA-256 {request.source_plan.sha256}"
+        try:
+            source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+        except (msgspec.DecodeError, ValueError) as error:
+            return _brief_failure(
+                "BRIEF_SOURCE_PLAN_INVALID",
+                f"Cannot decode {plan_context}: {input_diagnostics.describe_input_error(error)}",
+            )
         bound = work_briefs.bind_source_plan_to_brief_bytes(content, source_plan)
-        if isinstance(bound, work_brief_models.WorkBriefFailure):
+        if isinstance(bound, work_brief_models.BriefSourceBindingDecodeFailure):
             return _brief_failure(
                 "WORK_BRIEF_INVALID",
-                f"Cannot bind source_plan '{request.source_plan.path}' to selected brief '{request.brief_path}' with verified SHA-256 {request.brief_sha256}: {bound.message}",
+                f"Cannot bind {plan_context} to {brief_context}: {bound.context}: "
+                f"{input_diagnostics.describe_input_error(bound.error)}",
+            )
+        if isinstance(bound, work_brief_models.WorkBriefFailure):
+            return _brief_failure(
+                "WORK_BRIEF_INVALID", f"Cannot bind {plan_context} to {brief_context}: {bound.message}"
             )
         return bound
     try:
@@ -365,7 +375,8 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
     except msgspec.DecodeError as error:
         return _brief_failure(
             "WORK_BRIEF_INVALID",
-            f"Cannot decode selected brief '{request.brief_path}' with verified SHA-256 {request.brief_sha256}: {error}. Correct that file to the current work-brief schema before retrying.",
+            f"Cannot decode {brief_context}: {input_diagnostics.describe_input_error(error)}. "
+            "Correct that file to the current work-brief schema before retrying.",
         )
 
 
@@ -1475,9 +1486,12 @@ def _rejection_retry(failure: DecisionFailure[TransitionRejectionCode]) -> Retry
 
 
 def _fallback_subject(subject: JsonValue) -> str:
-    if not isinstance(subject, str) or not subject:
+    if not isinstance(subject, str):
         return "invalid"
-    msgspec.convert(subject, type=contracts.PathComponent, strict=True)
+    try:
+        msgspec.convert(subject, type=contracts.PathComponent, strict=True)
+    except msgspec.ValidationError:
+        return "invalid"
     return subject
 
 

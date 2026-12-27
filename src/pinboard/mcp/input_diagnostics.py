@@ -1,7 +1,7 @@
 """Render caller repair details at MCP input boundaries."""
 
 from collections.abc import Mapping
-from typing import Any, TypeForm, override  # noqa: TID251 - SDK supplies the raw arguments and request context
+from typing import Any, TypeForm, assert_never, override  # noqa: TID251 - SDK supplies the raw arguments and request context
 
 import msgspec
 from mcp.server.mcpserver import Context, MCPServer
@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, InputRequiredResult
 
 from pinboard.application import action_models, work_brief_models
+from pinboard.domain import decision_models
 from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN
 from pinboard.mcp import contracts, tool_names
 from pinboard.mcp.contracts import JsonValue
@@ -91,16 +92,24 @@ def _brief_review_example(operation: JsonValue, project: str, work: str) -> cont
     return contracts.BriefReviewEnvelope(request)
 
 
-def _actions_example(role: JsonValue, project: str, work: str) -> dict[str, JsonValue]:
-    request: dict[str, JsonValue] = {"project_root": project, "work_root": work}
-    match role:
-        case "worker" | "preparer":
-            request.update(role=role, lease_id="lease-id", generation=1)
-        case "project":
-            request["role"] = "project"
-        case _:
-            request["role"] = "observer"
-    return {"request": request}
+def _actions_example(role: JsonValue, project: str, work: str) -> contracts.ActionsEnvelope:
+    try:
+        selected_role = msgspec.convert(role, type=decision_models.Role, strict=True)
+    except msgspec.ValidationError:
+        selected_role = decision_models.Role.OBSERVER
+    request: contracts.ActionsRequest
+    match selected_role:
+        case decision_models.Role.OBSERVER:
+            request = contracts.ObserverActionsRequest(project, work)
+        case decision_models.Role.PROJECT:
+            request = contracts.ProjectActionsRequest(project, work)
+        case decision_models.Role.WORKER:
+            request = contracts.WorkerActionsRequest(project, work, "lease-id", 1)
+        case decision_models.Role.PREPARER:
+            request = contracts.PreparerActionsRequest(project, work, "lease-id", 1)
+        case _ as unreachable:
+            assert_never(unreachable)
+    return contracts.ActionsEnvelope(request)
 
 
 def minimal_argument_shape(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:

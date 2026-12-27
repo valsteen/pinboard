@@ -5,6 +5,7 @@ from typing import override
 import msgspec
 from mcp_types import TextContent
 
+from pinboard.domain import decision_models
 from pinboard.mcp import contracts
 from pinboard.mcp import server as mcp_server
 from tests import test_mcp
@@ -24,7 +25,7 @@ class McpInputDiagnosticsTest(unittest.TestCase):
 
     def test_advertised_argument_failures_name_the_correct_envelope_and_selected_leaf(self) -> None:
         paths = self.paths
-        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str | None, type[msgspec.Struct]], ...] = (
+        cases: list[tuple[str, dict[str, contracts.JsonValue], str | None, type[msgspec.Struct]]] = [
             (mcp_server.ITEM_DEFINITION_TOOL, paths | {"item_id": "work-a"}, None, contracts.ItemDefinitionEnvelope),
             (
                 mcp_server.ITEM_DEFINITION_TOOL,
@@ -37,12 +38,6 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                 {"request": paths | {"operation": "branch"}},
                 "ITEM_STATUS_INVALID",
                 contracts.ItemStatusEnvelope,
-            ),
-            (
-                mcp_server.ACTIONS_TOOL,
-                {"request": paths | {"role": "worker", "generation": 1}},
-                "ACTIONS_INVALID",
-                contracts.ActionsEnvelope,
             ),
             (
                 mcp_server.BRIEF_REVIEW_TOOL,
@@ -62,6 +57,15 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                 "OVERVIEW_INVALID",
                 contracts.OverviewRequest,
             ),
+        ]
+        cases.extend(
+            (
+                mcp_server.ACTIONS_TOOL,
+                dict[str, contracts.JsonValue](request=paths | {"role": role.value, "unexpected": True}),
+                "ACTIONS_INVALID",
+                contracts.ActionsEnvelope,
+            )
+            for role in decision_models.Role
         )
         with native_tools() as native:
             for name, arguments, code, wire_type in cases:
@@ -88,9 +92,14 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                     shape = msgspec.json.decode(example, type=wire_type)
                     inner = arguments.get("request", arguments)
                     assert isinstance(inner, dict)
-                    if "role" in inner:
-                        self.assertIn('"role":"worker"', example)
-                        self.assertIn('"lease_id":', example)
+                    if isinstance(shape, contracts.ActionsEnvelope):
+                        self.assertIn(f'"role":"{inner["role"]}"', example)
+                        self.assertNotIn('"action_id":', example)
+                        if isinstance(
+                            shape.request, (contracts.WorkerActionsRequest, contracts.PreparerActionsRequest)
+                        ):
+                            self.assertEqual("lease-id", shape.request.lease_id)
+                            self.assertEqual(1, shape.request.generation)
                     if "operation" in inner:
                         self.assertIn(f'"operation":"{inner["operation"]}"', example)
                     if isinstance(shape, contracts.ItemDefinitionEnvelope):
@@ -172,6 +181,29 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                     self.assertIn(constraint, message)
                     self.assertNotIn("matching regex", message)
                     self.assertNotIn("Minimal argument shape", message)
+
+    def test_authority_status_with_invalid_subject_returns_typed_rejection(self) -> None:
+        cases = (
+            (mcp_server.PREPARATION_AUTHORITY_TOOL, "item_id"),
+            (mcp_server.ATTEMPT_AUTHORITY_TOOL, "attempt_id"),
+        )
+        with native_tools() as native:
+            for name, field in cases:
+                with self.subTest(tool=name):
+                    result = native.call_advertised_tool(
+                        name, {"request": self.paths | {"operation": "status", field: "a/b"}}
+                    )
+                    self.assertEqual("rejected", result["status"])
+                    self.assertEqual("TRANSITION_INPUT_INVALID", result["code"])
+                    self.assertEqual("invalid", result[field])
+                    self.assertEqual("correct-input", result["retry"])
+                    self.assertEqual("unchanged", result["effect"])
+                    self.assertIs(False, result["state_changed"])
+                    self.assertEqual([], result["changed_surfaces"])
+                    message = str(result["message"])
+                    self.assertIn(f"$.request.{field}", message)
+                    self.assertIn("one path component without slashes", message)
+                    self.assertNotIn("matching regex", message)
 
     def test_argument_shapes_stay_off_root_and_selected_file_failures(self) -> None:
         paths = self.paths

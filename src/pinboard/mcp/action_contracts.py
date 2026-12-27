@@ -13,7 +13,7 @@ class ActionIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     subject: PathComponent
 
 
-class _ActionRoots(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _ActionRoots(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     project_root: RootPath
     work_root: RootPath
 

@@ -730,7 +730,8 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
         except (msgspec.DecodeError, ValueError) as error:
             return _dispatch_invalid(
                 "DISPATCH_INVALID",
-                f"Cannot decode selected review '{choice.brief_review_path}' with verified SHA-256 {choice.brief_review_sha256}: {error}. Correct that file to this exact dispatch leaf's review schema before retrying.",
+                f"Cannot decode selected review '{choice.brief_review_path}' with verified SHA-256 {choice.brief_review_sha256}: "
+                f"{input_diagnostics.describe_input_error(error)}. Correct that file to this exact dispatch leaf's review schema before retrying.",
             )
     else:
         match choice:

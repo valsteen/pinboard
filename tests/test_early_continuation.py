@@ -465,7 +465,12 @@ class EarlyContinuationTest(CheckpointPackageSupport):
 
     def test_early_local_return_dispatches_discovered_leaf_after_reattaching_checkout(self) -> None:
         fixture = self.terminalize_brief(
-            self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+            self.checkpoint_fixture(
+                local=True,
+                candidate_form="current-head",
+                submitted=False,
+                checkout_selection=work_models.CheckoutSelection.ISOLATED,
+            )
         )
         fixture, _, _, preimage = self.land_early(fixture, "two-parent", None)
         (fixture.project / "follow-up.txt").write_text("Finish the item.\n")
@@ -483,6 +488,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", returned["status"], returned)
         return_id = returned["history_id"]
+        assert isinstance(return_id, int)
         context = fixture.call_advertised_tool(
             server.CORRECTION_CONTEXT_TOOL,
             {**self.roots(fixture), "attempt_id": attempt_id, "correction_history_id": return_id},
@@ -522,9 +528,91 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual(before, fixture.store.validated_snapshot())
 
         git(fixture.project, "switch", fixture.brief.branch)
+        self.assert_local_dispatch_recovers_after_assessed_drift(fixture, return_id, request)
         ready = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
         self.assertEqual("ready", ready["status"], ready)
         self.assertEqual("local-correction", kind)
+
+    def assert_local_dispatch_recovers_after_assessed_drift(
+        self, fixture: CheckpointFixture, return_id: int, exact_request: JsonObject
+    ) -> None:
+        roots = self.roots(fixture)
+        selection_request = roots | {
+            "attempt_id": fixture.brief.attempt_id,
+            "selection": {"kind": "current-candidate", "return_history_id": return_id},
+        }
+        returned = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, selection_request)
+        self.assertEqual("ready", returned["status"], returned)
+        local_dispatch = self.json_object(exact_request["dispatch"])
+        local_review = self.json_object(local_dispatch["brief_review"])
+        assessed_review: JsonObject = {
+            "schema": "pinboard-current-correction-source-review/v1",
+            "boundary": "local",
+            "source_review": local_review,
+            "current_candidate": self.json_object(returned["context"])["current_candidate"],
+        }
+        tracked = fixture.project / "follow-up.txt"
+        original = tracked.read_bytes()
+        omitted = fixture.project / "notes.txt"
+        for path, field in ((tracked, "current_candidate"), (omitted, "omitted_untracked_paths")):
+            with self.subTest(drift=field):
+                assessment = local_dispatch | {
+                    "kind": "candidate-correction",
+                    "review_id": f"{field}-assessment",
+                    "brief_review": assessed_review,
+                }
+                changed_bytes = b"An edit after independent assessment.\n"
+                path.write_bytes(changed_bytes)
+                try:
+                    before = fixture.store.validated_snapshot()
+                    rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": assessment})
+                    self.assertEqual(
+                        ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (rejected["code"], rejected["effect"]), rejected
+                    )
+                    mismatches = rejected["mismatches"]
+                    assert isinstance(mismatches, list)
+                    self.assertEqual([field], [self.json_object(value)["field"] for value in mismatches], rejected)
+                    exact_rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, exact_request)
+                    self.assertEqual(
+                        ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"),
+                        (exact_rejected["code"], exact_rejected["effect"]),
+                        exact_rejected,
+                    )
+                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(changed_bytes, path.read_bytes())
+                    self.assertIn("restore the exact returned checkout", str(exact_rejected["message"]))
+                    self.assertIn("dispatch.kind 'local-correction'", str(exact_rejected["message"]))
+
+                    message = str(rejected["message"])
+                    self.assertIn("pinboard_return_context", message)
+                    self.assertIn("fresh independent assessment", message)
+                    selection = message.partition("selection.kind '")[2].partition("'")[0]
+                    leaf = message.partition("dispatch.kind '")[2].partition("'")[0]
+                    self.assertEqual(("current-candidate", "candidate-correction"), (selection, leaf), rejected)
+                    refreshed = fixture.call_advertised_tool(
+                        server.RETURN_CONTEXT_TOOL,
+                        selection_request | {"selection": {"kind": selection, "return_history_id": return_id}},
+                    )
+                    self.assertEqual("ready", refreshed["status"], refreshed)
+                    refreshed_binding = self.json_object(refreshed["context"])["current_candidate"]
+                    self.assertNotEqual(assessed_review["current_candidate"], refreshed_binding)
+                    retry = assessment | {
+                        "kind": leaf,
+                        "brief_review": assessed_review
+                        | {
+                            "current_candidate": refreshed_binding,
+                            "source_review": local_review
+                            | {"assessment": f"The current checkout and its changed {field} were reassessed."},
+                        },
+                    }
+                    ready = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": retry})
+                    self.assertEqual("ready", ready["status"], ready)
+                    self.assertEqual(changed_bytes, path.read_bytes())
+                finally:
+                    if path == tracked:
+                        tracked.write_bytes(original)
+                    else:
+                        omitted.unlink()
 
     def test_combined_review_covers_early_and_multi_commit_followup_landings(self) -> None:
         for initial in (

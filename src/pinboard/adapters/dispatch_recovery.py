@@ -24,6 +24,7 @@ REBIND = (
     "through pinboard_transition, supplying early_landing when this attempt's unreviewed work landed on target. "
     "Then rediscover action_id.kind 'dispatch' for the rebound attempt."
 )
+_CURRENT_CANDIDATE_CONTEXT = "Call pinboard_return_context with selection.kind 'current-candidate'."
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,20 +112,27 @@ def lineage_mismatches(
 def current_correction_dispatch(
     checkpoint: work_brief_models.WorkBriefCheckpoint,
 ) -> tuple[Literal["candidate-correction", "local-correction"], str]:
-    kind: Literal["candidate-correction", "local-correction"]
     match checkpoint:
         case work_brief_models.CrossBoundaryCheckpoint():
-            kind, checkout = "candidate-correction", "the current checkout"
+            return (
+                "candidate-correction",
+                "Obtain an independent assessment of the current checkout, "
+                "then use pinboard_dispatch dispatch.kind 'candidate-correction'.",
+            )
         case work_brief_models.LocalCheckpoint():
-            kind, checkout = "local-correction", "the exact returned snapshot"
+            return (
+                "local-correction",
+                "If the checkout has drifted, restore the exact returned checkout first. "
+                "Obtain an independent assessment of the exact returned snapshot, "
+                "then use pinboard_dispatch dispatch.kind 'local-correction'.",
+            )
         case _ as unreachable:
             assert_never(unreachable)
-    return kind, f"Obtain an independent assessment of {checkout}, then use pinboard_dispatch dispatch.kind '{kind}'."
 
 
 def current_correction_guidance(brief: work_brief_models.WorkBrief) -> str:
     _, dispatch_hint = current_correction_dispatch(brief.checkpoint)
-    return "Call pinboard_return_context with selection.kind 'current-candidate'. " + dispatch_hint
+    return f"{_CURRENT_CANDIDATE_CONTEXT} {dispatch_hint}"
 
 
 def correction_guidance(brief: work_brief_models.WorkBrief, mismatches: tuple[FailureMismatch, ...]) -> str:
@@ -135,6 +143,11 @@ def correction_guidance(brief: work_brief_models.WorkBrief, mismatches: tuple[Fa
             f"If this checkout is the follow-up, use the rebind route. {REBIND} "
             "To correct the original submission, select the checkout at the expected returned branch and HEAD, "
             "then call pinboard_return_context with selection.kind 'current-candidate'."
+        )
+    if mismatches and all(value.field in {"current_candidate", "omitted_untracked_paths"} for value in mismatches):
+        return (
+            f"{_CURRENT_CANDIDATE_CONTEXT} Obtain a fresh independent assessment, then use pinboard_dispatch "
+            "dispatch.kind 'candidate-correction' with the refreshed current_candidate binding."
         )
     return current_correction_guidance(brief)
 

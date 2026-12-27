@@ -175,6 +175,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                     "return-for-correction:target-1",
                     "review-candidate:target-1",
                     "refresh-base:target-1",
+                    "rebind-attempt:target-1",
                     "accept-checkpoint:target-1",
                     "accept-review-and-continue:target-1",
                     "record-amendment:target-1",

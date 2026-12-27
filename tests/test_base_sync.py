@@ -177,6 +177,34 @@ class BaseSyncTest(CheckpointPackageSupport):
         self.assertEqual("ready-reviewed", self.json_object(recorded["merge_readiness"])["kind"])
         self.assertEqual(1, _reopened(fixture).read_correction_return_count(attempt_id))
 
+    def test_refused_return_of_a_ready_candidate_names_the_base_sync_alternative(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
+        owner: JsonObject = {"kind": "consolidate", "target_owner": "src/parser.py", "seam": "Parse input."}
+        self.return_for_correction(fixture, "First finding.", "first", consolidation_decision=owner)
+        candidate = self.submit_review(fixture, "Corrected", "first-correction")
+        self._record_ready(fixture, candidate)
+        before = _reopened(fixture).validated_snapshot()
+        refused = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}"),
+            {"reason": "The target moved.", "consolidation_decision": owner},
+        )
+        self.assertEqual("rejected", refused["status"], refused)
+        self.assertIn("rebind-attempt from review", str(refused["message"]))
+        observed = [
+            (fact["field"], fact["value"]) for fact in map(self.json_object, self.json_array(refused["observed"]))
+        ]
+        self.assertEqual(
+            [
+                ("return_kind", "defect-return"),
+                ("checkpoint_return_number", 2),
+                ("repeated_consolidation_owner", "src/parser.py"),
+                ("candidate_ready_reviewed", True),
+            ],
+            observed,
+        )
+        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+
     def _dispatch_reviewed(
         self, fixture: CheckpointFixture, replacement: work_brief_models.WorkBrief
     ) -> CheckpointFixture:

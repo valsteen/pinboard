@@ -1,9 +1,14 @@
 """Identify the recovery tools and dispatch leaves for the selected return state."""
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, assert_never
 
+from pinboard.adapters.files.root import observe_candidate_checkout_identity
 from pinboard.application import candidate_snapshots, ports, query_models, work_brief_models
+from pinboard.domain import decision_models
 from pinboard.domain.errors import FailureMismatch
+from pinboard.domain.identifiers import HistoryId
 
 CURRENT = (
     "Call pinboard_return_context with selection.kind 'current-candidate', assess the current checkout, "
@@ -17,15 +22,22 @@ _REPLACEMENT_ASSESSMENT = (
     "then use pinboard_dispatch dispatch.kind 'replacement-readiness'."
 )
 REPLACEMENT = f"{_HISTORICAL_RETURN} Next, {_REPLACEMENT_ASSESSMENT}"
-HISTORICAL = (
-    f"{_HISTORICAL_RETURN} For a cross-boundary replacement, {_REPLACEMENT_ASSESSMENT} "
-    "For a local replacement, use pinboard_dispatch dispatch.kind 'ordinary'."
-)
+_ORDINARY = "Use pinboard_dispatch dispatch.kind 'ordinary'."
 REBIND = (
     "Discover action_id.kind 'rebind-attempt' for this attempt in pinboard_actions. Bind the follow-up checkout "
     "through pinboard_transition, supplying early_landing when this attempt's unreviewed work landed on target. "
     "Then rediscover action_id.kind 'dispatch' for the rebound attempt."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentReturn:
+    history_id: HistoryId
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalReturn:
+    history_id: HistoryId
 
 
 def latest_review_event(
@@ -37,10 +49,44 @@ def latest_review_event(
     return next((value.review_event for value in status.attempts if value.attempt_id == attempt.attempt_id), None)
 
 
+def classify_review_event(event: query_models.ReviewEventFacts | None) -> CurrentReturn | HistoricalReturn | None:
+    if event is None:
+        return None
+    match event.action_kind:
+        case decision_models.ActionKind.RETURN_FOR_CORRECTION:
+            return (
+                HistoricalReturn(event.receipt.history_id)
+                if event.rebound_since
+                else CurrentReturn(event.receipt.history_id)
+            )
+        case (
+            decision_models.ActionKind.SUBMIT_REVIEW
+            | decision_models.ActionKind.REFRESH_BASE
+            | decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE
+            | decision_models.ActionKind.ACCEPT_CHECKPOINT
+        ):
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def dispatch_without_return(
+    attempt: query_models.NonterminalAttemptContextFacts, brief: work_brief_models.WorkBrief
+) -> str:
+    route = attempt.work_item.route_facts
+    if (
+        isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        and (route is None or route.size_class.requires_cross_boundary_brief_review)
+        and attempt.brief_review_binding is None
+    ):
+        return "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'."
+    return _ORDINARY
+
+
 def lineage_mismatches(
     brief: work_brief_models.WorkBrief,
     snapshot: candidate_snapshots.CandidateSnapshot,
-    branch: str,
+    branch: str | None,
     head: str,
     working_tree_head_field: Literal["checkout_head", "checkout_preimage"],
 ) -> tuple[FailureMismatch, ...]:
@@ -78,11 +124,37 @@ def correction_guidance(mismatches: tuple[FailureMismatch, ...]) -> str:
     return CURRENT
 
 
-def replacement_checkout_mismatch(expected: str, observed: str | None) -> FailureMismatch | None:
-    return None if expected == observed else FailureMismatch("checkout_branch", expected, observed)
+def historical_guidance(checkout: Path, brief: work_brief_models.WorkBrief) -> tuple[str, FailureMismatch | None]:
+    route = (
+        REPLACEMENT
+        if isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        else f"{_HISTORICAL_RETURN} {_ORDINARY}"
+    )
+    branch, _ = observe_candidate_checkout_identity(checkout)
+    if branch != brief.branch:
+        mismatch = FailureMismatch("checkout_branch", brief.branch, branch)
+        return _replacement_checkout_guidance(mismatch, route), mismatch
+    return route, None
 
 
-def replacement_checkout_guidance(mismatch: FailureMismatch, route: str) -> str:
+def stale_dispatch_guidance(
+    checkout: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    return_round: CurrentReturn | HistoricalReturn | None,
+) -> tuple[str, FailureMismatch | None]:
+    match return_round:
+        case CurrentReturn():
+            return CURRENT, None
+        case HistoricalReturn():
+            return historical_guidance(checkout, brief)
+        case None:
+            return dispatch_without_return(attempt, brief), None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _replacement_checkout_guidance(mismatch: FailureMismatch, route: str) -> str:
     observed = "detached HEAD" if mismatch.observed is None else f"'{mismatch.observed}'"
     return (
         f"Checkout branch expected '{mismatch.expected}', observed {observed}. "

@@ -2,14 +2,17 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 
 import msgspec
 
 from pinboard.adapters.candidate_evidence import read_candidate_evidence
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
+from pinboard.adapters.files.root import read_commit_patch
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import dispatch_models, query_models
+from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server
@@ -30,11 +33,11 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             {**self.roots(fixture), "attempt_id": fixture.brief.attempt_id, "reconciliation": None},
         )
 
-    def publish_rebind_brief(self, fixture: CheckpointFixture, base_revision: str) -> int:
+    def publish_rebind_brief(self, fixture: CheckpointFixture, base_revision: str, *, branch: str) -> int:
         brief = msgspec.structs.replace(
             fixture.brief,
             artifact_revision=fixture.brief.artifact_revision + 1,
-            branch="follow-up",
+            branch=branch,
             base_revision=base_revision,
         )
         published = fixture.call_advertised_tool(
@@ -55,7 +58,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         brief = msgspec.structs.replace(
             fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, branch="follow-up"
         )
-        reference_id = self.publish_rebind_brief(fixture, brief.base_revision)
+        reference_id = self.publish_rebind_brief(fixture, brief.base_revision, branch=brief.branch)
         action = self.project_action(fixture, "rebind-attempt:work-a-1")
         payload: JsonObject = {
             "branch": brief.branch,
@@ -72,12 +75,29 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             self.assertIn(
                 f"first-parent attempt evidence at {landing['landed_revision']}", str(contradicted["message"])
             )
+            truncated = landing | {
+                "pre_landing_revision": returned_prefix,
+                "pre_landing_depth": 2,
+                "operator_observation": "The operator attributes only the original branch's final commit.",
+            }
+            contradicted = self.transition_result(fixture, action, payload | {"early_landing": truncated})
+            self.assertEqual(("rejected", "unchanged"), (contradicted["status"], contradicted["effect"]), contradicted)
+            self.assertIn("contradicts first-parent attempt evidence", str(contradicted["message"]))
         if landing["operator_observation"] is not None:
             unproven = self.transition_result(
                 fixture, action, payload | {"early_landing": landing | {"operator_observation": None}}
             )
             self.assertEqual(("rejected", "unchanged"), (unproven["status"], unproven["effect"]), unproven)
             self.assertIn("early_landing.operator_observation", str(unproven["message"]))
+            if landing["pre_landing_revision"] != brief.base_revision:
+                broader = landing | {
+                    "pre_landing_revision": brief.base_revision,
+                    "pre_landing_depth": 3,
+                    "operator_observation": None,
+                }
+                unproven = self.transition_result(fixture, action, payload | {"early_landing": broader})
+                self.assertEqual(("rejected", "unchanged"), (unproven["status"], unproven["effect"]), unproven)
+                self.assertIn("actual pre-landing target commit", str(unproven["message"]))
         elif proven:
             unrelated_segment = landing | {
                 "pre_landing_revision": landing["landed_revision"],
@@ -191,16 +211,24 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         early_parent = fixture.brief.base_revision
         early_revision = fixture.candidate_revision
         returned_prefix = None
-        if initial in {"two-parent", "squash"}:
+        if initial in {"two-parent", "squash", "rebased-fast-forward"}:
             git(fixture.project, "switch", "-c", "main", early_parent)
-            if initial == "two-parent":
+            if initial in {"two-parent", "rebased-fast-forward"}:
                 (fixture.project / "target-before.txt").write_text("earlier unrelated target change\n")
                 early_parent = self.commit_all(fixture.project, "Earlier unrelated target work")
+            if initial == "two-parent":
                 git(fixture.project, "merge", "--no-ff", "--no-commit", fixture.brief.branch)
                 (fixture.project / "merge-resolution.txt").write_text("change made during the item merge\n")
+                early_revision = self.commit_all(fixture.project, "Early item landing")
+            elif initial == "rebased-fast-forward":
+                git(fixture.project, "switch", fixture.brief.branch)
+                git(fixture.project, "rebase", "main")
+                git(fixture.project, "switch", "main")
+                git(fixture.project, "merge", "--ff-only", fixture.brief.branch)
+                early_revision = git(fixture.project, "rev-parse", "HEAD")
             else:
                 git(fixture.project, "merge", "--squash", fixture.brief.branch)
-            early_revision = self.commit_all(fixture.project, "Early item landing")
+                early_revision = self.commit_all(fixture.project, "Early item landing")
         else:
             if initial == "returned-descendant":
                 returned_prefix = early_revision
@@ -217,6 +245,8 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         if initial == "operator-observed":
             git(fixture.project, "branch", "-D", fixture.brief.branch)
             observation = "The operator matched the original PR to the selected local landing commit."
+        elif initial == "rebased-fast-forward":
+            observation = "The operator verified the original PR fast-forwarded from the preceding target commit."
         landing: JsonObject = {
             "target": "main",
             "pre_landing_revision": early_parent,
@@ -261,7 +291,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual("ready", historical["status"], historical)
 
     def test_ordinary_rebind_distinguishes_early_landing_from_unrelated_target_advance(self) -> None:
-        for landing in ("absent", "fast-forward", "two-parent", "returned-descendant"):
+        for landing in ("absent", "same-branch-target-sync", "fast-forward", "two-parent", "returned-descendant"):
             with self.subTest(landing=landing):
                 fixture = self.terminalize_brief(
                     self.checkpoint_fixture(
@@ -286,16 +316,22 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     self.commit_all(fixture.project, "Two-parent item landing")
                 (fixture.project / "target-only.txt").write_text("unrelated target change\n")
                 preimage = self.commit_all(fixture.project, "Unrelated target work")
-                git(fixture.project, "switch", "-c", "follow-up")
-                reference_id = self.publish_rebind_brief(fixture, preimage)
+                branch = "follow-up"
+                if landing == "same-branch-target-sync":
+                    branch = fixture.brief.branch
+                    git(fixture.project, "switch", branch)
+                    git(fixture.project, "reset", "--hard", preimage)
+                else:
+                    git(fixture.project, "switch", "-c", branch)
+                reference_id = self.publish_rebind_brief(fixture, preimage, branch=branch)
                 rebound = self.transition_result(
                     fixture,
                     self.project_action(fixture, "rebind-attempt:work-a-1"),
-                    {"branch": "follow-up", "base_revision": preimage, "brief_artifact_ref_id": reference_id},
+                    {"branch": branch, "base_revision": preimage, "brief_artifact_ref_id": reference_id},
                 )
                 attempt = fixture.store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
                 assert isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                if landing != "absent":
+                if landing not in {"absent", "same-branch-target-sync"}:
                     self.assertEqual(("rejected", "unchanged"), (rebound["status"], rebound["effect"]), rebound)
                     self.assertIn("with early_landing and the unchanged trusted base_revision", str(rebound["message"]))
                     if descendant is not None:
@@ -309,6 +345,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         for initial in (
             "unprotected",
             "operator-observed",
+            "rebased-fast-forward",
             "returned",
             "returned-descendant",
             "amended-ready",
@@ -374,6 +411,13 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                         stored.landing.followup_preimage,
                     ),
                 )
+                if initial == "rebased-fast-forward":
+                    self.assertIsInstance(stored.attribution, work_models.EarlyOperatorAttribution)
+                    early_patch = read_commit_patch(fixture.project, early_parent, early_revision)
+                    self.assertEqual(sha256(early_patch).hexdigest(), stored.diff_sha256)
+                    self.assertIn(b"tracked.txt", early_patch)
+                    self.assertNotIn(b"target-before.txt", early_patch)
+                    self.assertNotIn(b"target-only.txt", early_patch)
                 self.verify_dispatch(fixture, preimage)
                 observed = fixture.call_advertised_tool(
                     server.CANDIDATE_OBSERVE_TOOL,

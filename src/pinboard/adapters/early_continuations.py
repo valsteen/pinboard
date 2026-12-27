@@ -168,14 +168,7 @@ class _LandingSource:
 class _ProvenLanding:
     source: _LandingSource
     landed_revision: str
-    merge_pre_landing_revision: str | None
-
-    def matches(self, selected: work_models.EarlyLandingRange, diff: bytes) -> bool:
-        if selected.landed_revision != self.landed_revision:
-            return False
-        if self.merge_pre_landing_revision is not None:
-            return selected.pre_landing_revision == self.merge_pre_landing_revision
-        return candidate_diffs_match(self.source.diff, diff)
+    pre_landing_revision: str | None
 
 
 def _select_attribution(
@@ -185,12 +178,23 @@ def _select_attribution(
     diff: bytes,
 ) -> DecisionResult[work_models.EarlyLandingAttribution, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if proven is not None:
-        if not proven.matches(selected.landing, diff):
+        start = proven.pre_landing_revision
+        if selected.landing.landed_revision != proven.landed_revision or (
+            start is not None and selected.landing.pre_landing_revision != start
+        ):
             return _rejected(
                 f"The selected early_landing contradicts first-parent attempt evidence at {proven.landed_revision}. "
                 "Select that landing and its exact item patch before binding the follow-up."
             )
-        return proven.source.attribution
+        if start is not None:
+            return proven.source.attribution
+        if selected.operator_observation is None:
+            return _rejected(
+                f"Git proves the fast-forward landed at {proven.landed_revision}. "
+                "Identify the actual pre-landing target commit and attribute that exact range in "
+                "early_landing.operator_observation."
+            )
+        return work_models.EarlyOperatorAttribution(selected.operator_observation)
     for source in sources:
         if candidate_diffs_match(source.diff, diff):
             return source.attribution
@@ -215,9 +219,9 @@ def _landing_sources(
         store.read_candidate_snapshot_context(attempt.attempt_id)
     )
     if accepted is None:
-        event = dispatch_recovery.latest_review_event(store, attempt)
-        if event is not None and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION:
-            returned = store.read_returned_candidate_context(attempt.attempt_id, event.receipt.history_id)
+        return_round = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(store, attempt))
+        if return_round is not None:
+            returned = store.read_returned_candidate_context(attempt.attempt_id, return_round.history_id)
             if returned is not None:
                 accepted = returned.returned_candidate_snapshot
     if accepted is not None:
@@ -262,18 +266,27 @@ def _prove_landing(
         ):
             continue
         if root.first_parent_distance(checkout, tip, target) is not None:
-            landing = _ProvenLanding(source, tip, None)
+            # The trusted review base proves the start only when no other first-parent start fits.
+            start = trusted_base if root.first_parent_distance(checkout, trusted_base, tip) == 1 else None
+            landing = _ProvenLanding(source, tip, start)
+            fast_forward = True
         elif (merge := root.first_parent_merge_landing(checkout, trusted_base, tip, target)) is not None:
             pre_landing, landed = merge
             landing = _ProvenLanding(source, landed, pre_landing)
+            fast_forward = False
         else:
             continue
-        if proven is None or (
+        if proven is None:
+            proven = landing
+        elif (
             (previous_tip := proven.source.tip) is not None
             and proven.landed_revision != landing.landed_revision
             and root.is_ancestor(checkout, previous_tip, tip)
             and root.is_ancestor(checkout, proven.landed_revision, landing.landed_revision)
         ):
+            if fast_forward and proven.pre_landing_revision is not None:
+                # The descendant extends an independently verified item prefix on this target chain.
+                landing = replace(landing, pre_landing_revision=proven.pre_landing_revision)
             proven = landing
     return proven
 

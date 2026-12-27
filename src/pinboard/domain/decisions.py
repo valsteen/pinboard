@@ -1711,10 +1711,20 @@ def _rebind_attempt(
     attempt = snapshot.attempt(attempt_id)
     if item is None or attempt is None:
         return DecisionFailure(DecisionFailureCode.ATTEMPT_NOT_FOUND, f"Attempt '{attempt_id}' does not exist.", None)
-    if (item.state, attempt.state) not in {
-        (work_models.WorkState.ACTIVE, work_models.AttemptState.ACTIVE),
-        (work_models.WorkState.PAUSED, work_models.AttemptState.PAUSED),
-    }:
+    match item.state:
+        case work_models.WorkState.ACTIVE:
+            expected_attempt_state = work_models.AttemptState.ACTIVE
+        case work_models.WorkState.PAUSED:
+            expected_attempt_state = work_models.AttemptState.PAUSED
+        case work_models.WorkState.READY | work_models.WorkState.BLOCKED | work_models.WorkState.REVIEW:
+            return DecisionFailure(
+                DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                "Only an active or paused attempt can be rebound.",
+                None,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+    if attempt.state != expected_attempt_state:
         return DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE,
             "Only an active or paused attempt can be rebound.",
@@ -1756,7 +1766,7 @@ def _rebind_attempt(
             replace(authorities[0], lease_id=None, generation=authorities[0].generation + 1),
         )
     )
-    paused = attempt.state == work_models.AttemptState.PAUSED
+    paused = expected_attempt_state == work_models.AttemptState.PAUSED
     carried_pause_reason = attempt.pause_reason if paused else None
     carried_unblocker = item.unblocker if paused else None
     if paused and carried_unblocker is None:

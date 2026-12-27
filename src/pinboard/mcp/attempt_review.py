@@ -2,15 +2,16 @@
 
 from datetime import datetime
 from pathlib import Path
+from typing import assert_never
 
 from pinboard.adapters import dispatch_operations, dispatch_recovery, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.files.root import observe_checkout_identity, resolve_source_checkout_root
+from pinboard.adapters.files.root import observe_candidate_checkout_identity, resolve_source_checkout_root
 from pinboard.application import query_models, work_brief_models, work_briefs
 from pinboard.application.ports import WorkStore
-from pinboard.domain import authority_models, decision_models, work_models
+from pinboard.domain import authority_models, work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import contracts
 
@@ -84,39 +85,20 @@ def dispatch_guidance(
         return "Rebind a current brief before dispatch."
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return "The small brief is delivered inline under attempt authority."
-    event = dispatch_recovery.latest_review_event(store, attempt)
-    cross_boundary = isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-    if event is not None and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION:
-        return_id = event.receipt.history_id
-        if not event.rebound_since:
+    match dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(store, attempt)):
+        case dispatch_recovery.CurrentReturn(history_id=return_id):
             guidance = _current_correction_guidance(store, artifacts, attempt_id, return_id, brief, project_root)
             return f"Return {return_id} is current. {guidance}"
-        if cross_boundary:
-            guidance = _replacement_guidance(project_root, brief.branch)
+        case dispatch_recovery.HistoricalReturn(history_id=return_id):
+            try:
+                guidance, _ = dispatch_recovery.historical_guidance(resolve_source_checkout_root(project_root), brief)
+            except (OSError, ValueError, RootError) as error:
+                return f"Select a readable Git checkout on the bound branch '{brief.branch}'. {error}"
             return f"Return {return_id} is historical after rebind. {guidance}"
-        return (
-            f"Return {return_id} is historical after rebind. Read pinboard_return_context selection.kind "
-            "'historical' for provenance, then use pinboard_dispatch dispatch.kind 'ordinary'."
-        )
-    route = attempt.work_item.route_facts
-    if (
-        cross_boundary
-        and (route is None or route.size_class.requires_cross_boundary_brief_review)
-        and attempt.brief_review_binding is None
-    ):
-        return "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'."
-    return "Use pinboard_dispatch dispatch.kind 'ordinary'."
-
-
-def _replacement_guidance(project_root: Path, expected_branch: str) -> str:
-    try:
-        branch, _ = observe_checkout_identity(resolve_source_checkout_root(project_root))
-    except (OSError, ValueError, RootError) as error:
-        return f"Select a readable Git checkout on the bound branch '{expected_branch}'. {error}"
-    mismatch = dispatch_recovery.replacement_checkout_mismatch(expected_branch, branch)
-    if mismatch is not None:
-        return dispatch_recovery.replacement_checkout_guidance(mismatch, dispatch_recovery.REPLACEMENT)
-    return dispatch_recovery.REPLACEMENT
+        case None:
+            return dispatch_recovery.dispatch_without_return(attempt, brief)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _current_correction_guidance(
@@ -131,7 +113,7 @@ def _current_correction_guidance(
     if isinstance(returned, dispatch_operations.CorrectionReadFailure):
         return returned.message
     try:
-        branch, head = observe_checkout_identity(resolve_source_checkout_root(project_root))
+        branch, head = observe_candidate_checkout_identity(resolve_source_checkout_root(project_root))
     except (OSError, ValueError, RootError) as error:
         return f"Select a readable Git checkout for the attempted correction. {error}"
     mismatches = dispatch_recovery.lineage_mismatches(brief, returned.snapshot, branch, head, "checkout_head")

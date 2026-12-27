@@ -865,30 +865,6 @@ def _replacement_readiness_context(
     if isinstance(selected, ApplicationDispatchFailure):
         return _dispatch_failure(selected)
     attempt = selected.attempt
-    event = dispatch_recovery.latest_review_event(store, attempt)
-    if (
-        event is None
-        or event.action_kind != decision_models.ActionKind.RETURN_FOR_CORRECTION
-        or event.receipt.history_id != history_id
-        or not event.rebound_since
-    ):
-        return DispatchFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
-            "Replacement readiness requires the latest return made historical by rebind. "
-            + (
-                dispatch_recovery.CURRENT
-                if event is not None and not event.rebound_since
-                else dispatch_recovery.REPLACEMENT
-            ),
-            _fresh_review_details(
-                (
-                    FailureFact("selected_return_history_id", history_id),
-                    FailureFact("current_review_history_id", None if event is None else event.receipt.history_id),
-                    FailureFact("rebound_since_return", None if event is None else event.rebound_since),
-                ),
-                (),
-            ),
-        )
     brief = decode_canonical_work_brief(artifacts.read(selected.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return DispatchFailure(
@@ -896,6 +872,24 @@ def _replacement_readiness_context(
         )
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, failure.details)
+    event = dispatch_recovery.latest_review_event(store, attempt)
+    return_round = dispatch_recovery.classify_review_event(event)
+    if not isinstance(return_round, dispatch_recovery.HistoricalReturn) or return_round.history_id != history_id:
+        guidance, mismatch = dispatch_recovery.stale_dispatch_guidance(
+            source_checkout_root, attempt, brief, return_round
+        )
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
+            f"Replacement readiness requires the latest return made historical by rebind. {guidance}",
+            _fresh_review_details(
+                (
+                    FailureFact("selected_return_history_id", history_id),
+                    FailureFact("current_review_history_id", None if event is None else event.receipt.history_id),
+                    FailureFact("rebound_since_return", None if event is None else event.rebound_since),
+                ),
+                () if mismatch is None else (mismatch,),
+            ),
+        )
     checkpoint = brief.checkpoint
     if checkpoint.checkpoint_id != checkpoint_id or not isinstance(
         checkpoint, work_brief_models.CrossBoundaryCheckpoint
@@ -905,11 +899,11 @@ def _replacement_readiness_context(
             "Replacement readiness requires the exact current cross-boundary checkpoint.",
             None,
         )
-    branch, _ = root.observe_checkout_identity(source_checkout_root)
-    if (mismatch := dispatch_recovery.replacement_checkout_mismatch(brief.branch, branch)) is not None:
+    guidance, mismatch = dispatch_recovery.historical_guidance(source_checkout_root, brief)
+    if mismatch is not None:
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            dispatch_recovery.replacement_checkout_guidance(mismatch, dispatch_recovery.REPLACEMENT),
+            guidance,
             _fresh_review_details((), (mismatch,)),
         )
     if (
@@ -1084,11 +1078,11 @@ def prepare_replacement_readiness(
 def _validate_correction_history(
     store: WorkStore,
     source_checkout_root: Path,
-    attempt_id: AttemptId,
-    subject_revision: str,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
     correction_history_id: HistoryId,
 ) -> CorrectionReadFailure | None:
-    facts = store.read_review_job_context(attempt_id, None, correction_history_id, None, None)
+    facts = store.read_review_job_context(attempt.attempt_id, None, correction_history_id, None, None)
     receipt = None if facts is None else facts.correction_receipt
     if receipt is None or facts is None or not isinstance(facts.attempt, query_models.NonterminalAttemptContextFacts):
         return CorrectionReadFailure(
@@ -1096,31 +1090,21 @@ def _validate_correction_history(
             "Selected correction history does not match this attempt's review return.",
             None,
         )
-    if str(receipt.project_revision) != subject_revision:
-        current_event = dispatch_recovery.latest_review_event(store, facts.attempt)
-        if (
-            current_event is None
-            or current_event.action_kind != decision_models.ActionKind.RETURN_FOR_CORRECTION
-            or current_event.receipt.history_id != correction_history_id
-            or current_event.rebound_since
+    if str(receipt.project_revision) != attempt.subject_revision:
+        current_event = dispatch_recovery.latest_review_event(store, attempt)
+        return_round = dispatch_recovery.classify_review_event(current_event)
+        if not (
+            isinstance(return_round, dispatch_recovery.CurrentReturn)
+            and return_round.history_id == correction_history_id
         ):
-            guidance = (
-                "Read pinboard_item_status operation 'item' for the current review event and "
-                "pinboard_actions for the exact dispatch action and leaf."
+            guidance, mismatch = dispatch_recovery.stale_dispatch_guidance(
+                source_checkout_root, attempt, brief, return_round
             )
-            mismatches = (FailureMismatch("correction_project_revision", subject_revision, receipt.project_revision),)
-            if (
-                current_event is not None
-                and current_event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
-                and current_event.rebound_since
-            ):
-                guidance = dispatch_recovery.HISTORICAL
-                branch, _ = root.observe_candidate_checkout_identity(source_checkout_root)
-                if (
-                    mismatch := dispatch_recovery.replacement_checkout_mismatch(facts.attempt.branch, branch)
-                ) is not None:
-                    mismatches += (mismatch,)
-                    guidance = dispatch_recovery.replacement_checkout_guidance(mismatch, guidance)
+            mismatches = (
+                FailureMismatch("correction_project_revision", attempt.subject_revision, receipt.project_revision),
+            )
+            if mismatch is not None:
+                mismatches += (mismatch,)
             return CorrectionReadFailure(
                 DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
                 f"Selected correction history is not the attempt's current correction round. {guidance}",
@@ -1128,7 +1112,7 @@ def _validate_correction_history(
                     (
                         FailureFact("selected_correction_history_id", correction_history_id),
                         FailureFact("selected_correction_project_revision", receipt.project_revision),
-                        FailureFact("current_attempt_subject_revision", subject_revision),
+                        FailureFact("current_attempt_subject_revision", attempt.subject_revision),
                         FailureFact(
                             "current_review_history_id",
                             None if current_event is None else current_event.receipt.history_id,
@@ -1140,7 +1124,7 @@ def _validate_correction_history(
                     mismatches,
                 ),
             )
-    outcome = checkpoint_packages.decode_correction_outcome(receipt, attempt_id)
+    outcome = checkpoint_packages.decode_correction_outcome(receipt, attempt.attempt_id)
     if isinstance(outcome, DecisionFailure):
         # The correction outcome decoder records no failure details.
         return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, outcome.message, None)
@@ -1370,7 +1354,7 @@ def _verify_returned_checkout(
     consolidation_decision: work_models.ReturnConsolidationDecision | None,
 ) -> CorrectionCheckoutWitness:
     """Name every way the snapshot or current checkout differs from the exact returned candidate; no effects."""
-    branch, head = root.observe_checkout_identity(source_checkout_root)
+    branch, head = root.observe_candidate_checkout_identity(source_checkout_root)
     mismatches = dispatch_recovery.lineage_mismatches(brief, snapshot, branch, head, "checkout_preimage")
     checkout_mismatches: list[FailureMismatch] = []
     match snapshot:
@@ -1537,7 +1521,7 @@ def _validate_current_correction_candidate(
     binding: work_brief_models.CorrectionCandidateBinding,
 ) -> CorrectionReadFailure | None:
     """Allow reviewed diff/path drift while retaining the returned branch, HEAD and accepted base."""
-    branch, head = root.observe_checkout_identity(source_checkout_root)
+    branch, head = root.observe_candidate_checkout_identity(source_checkout_root)
     current = observe_correction_candidate(source_checkout_root)
     if isinstance(current, CorrectionReadFailure):
         return current
@@ -1603,27 +1587,6 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_ATTEMPT_NOT_ACTIVE, "Attempt is not active for correction.", None
         )
-    if (
-        failure := _validate_correction_history(
-            store, source_checkout_root, attempt_id, attempt.subject_revision, correction_history_id
-        )
-    ) is not None:
-        return failure
-    if facts.returned_candidate_snapshot is None or facts.correction_receipt is None:
-        return CorrectionReadFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            "Accepted correction snapshot is unavailable. Use pinboard_return_context selection.kind "
-            "'current-candidate' to verify the selected return and report missing accepted evidence.",
-            _correction_read_details((FailureFact("selected_return_history_id", correction_history_id),), ()),
-        )
-    outcome = checkpoint_packages.decode_correction_outcome(facts.correction_receipt, attempt_id)
-    if isinstance(outcome, DecisionFailure):
-        # The correction outcome decoder records no failure details.
-        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, outcome.message, None)
-    if outcome.evidence is None:
-        return CorrectionReadFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, "Correction reason is unavailable.", None
-        )
     try:
         brief = decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
     except ArtifactError as error:
@@ -1645,6 +1608,25 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         # The identity check records no failure details.
         return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, None)
+    if (
+        failure := _validate_correction_history(store, source_checkout_root, attempt, brief, correction_history_id)
+    ) is not None:
+        return failure
+    if facts.returned_candidate_snapshot is None or facts.correction_receipt is None:
+        return CorrectionReadFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+            "Accepted correction snapshot is unavailable. Use pinboard_return_context selection.kind "
+            "'current-candidate' to verify the selected return and report missing accepted evidence.",
+            _correction_read_details((FailureFact("selected_return_history_id", correction_history_id),), ()),
+        )
+    outcome = checkpoint_packages.decode_correction_outcome(facts.correction_receipt, attempt_id)
+    if isinstance(outcome, DecisionFailure):
+        # The correction outcome decoder records no failure details.
+        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, outcome.message, None)
+    if outcome.evidence is None:
+        return CorrectionReadFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID, "Correction reason is unavailable.", None
+        )
     if (
         failure := validate_executable_work_brief(store, brief, root.classify_checkout(source_checkout_root))
     ) is not None:
@@ -2231,11 +2213,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
         if (
             failure := _validate_correction_history(
-                store,
-                source_checkout_root,
-                selected_dispatch.attempt.attempt_id,
-                selected_dispatch.attempt.subject_revision,
-                choice.correction_history_id,
+                store, source_checkout_root, attempt, accepted_source_brief, choice.correction_history_id
             )
         ) is not None:
             return failure.dispatch_failure()

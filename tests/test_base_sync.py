@@ -123,7 +123,9 @@ class BaseSyncTest(CheckpointPackageSupport):
         return reference
 
     def test_ready_candidate_syncs_past_authority_drift_without_a_correction_return(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        fixture = self.checkpoint_fixture(
+            candidate_form="current-head", checkout_selection=work_models.CheckoutSelection.ISOLATED
+        )
         attempt_id = AttemptId(fixture.brief.attempt_id)
         self.return_for_correction(fixture, "One real finding.", "defect")
         candidate = self.submit_review(fixture, "Corrected", "correction-worker")

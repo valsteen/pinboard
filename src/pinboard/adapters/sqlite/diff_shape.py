@@ -19,7 +19,10 @@ from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
 PRIOR_SUBMISSION_LIMIT = 5
 SQLITE_MAX_ROWID: Final = 2**63 - 1
-SNAPSHOT_SUBMISSION_PREDICATE_SQL = "action_kind IN ('submit-review', 'refresh-base')"
+SNAPSHOT_SUBMISSION_KINDS: Final = (decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE)
+SNAPSHOT_SUBMISSION_PREDICATE_SQL: Final = (
+    f"action_kind IN ({', '.join(f"'{kind.value}'" for kind in SNAPSHOT_SUBMISSION_KINDS)})"
+)
 
 
 class _CorrectionReturnCountRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -91,8 +94,7 @@ def _continuation_had_ready_review(
     submission = sqlite_state.read_history_receipt(connection, decode_row(submission_row, HistoryIdRow).history_id)
     return (
         submission is not None
-        and submission.action_kind
-        in {decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE}
+        and submission.action_kind in SNAPSHOT_SUBMISSION_KINDS
         and read_recorded_ready_review(connection, attempt_id, submission, acceptance) is not None
     )
 

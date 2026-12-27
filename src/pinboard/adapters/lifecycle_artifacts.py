@@ -61,7 +61,6 @@ from pinboard.application.candidate_identity import (
     WORKING_TREE_CANDIDATE_PREFIX,
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
-    commit_required_message,
     working_tree_submission,
 )
 from pinboard.application.mutation_models import CommittedEffect
@@ -292,13 +291,13 @@ def _observe_working_tree_review_candidate(
         case WorkingTreeCommitRequired():
             return DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                commit_required_message(submission),
+                submission.message,
                 FailureDetails(
                     observed=(
                         FailureFact("candidate_revision", candidate),
                         FailureFact("current_head_revision", submission.head_revision),
                     ),
-                    mismatches=submission.base_mismatches(),
+                    mismatches=submission.mismatches,
                     retry=RetryDisposition.CORRECT_INPUT,
                     effect=EffectDisposition.UNCHANGED,
                     changed_surfaces=(),

@@ -58,7 +58,6 @@ from pinboard.application.candidate_identity import (
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
     candidate_diffs_match,
-    commit_required_message,
     working_tree_identity,
     working_tree_submission,
 )
@@ -1372,11 +1371,11 @@ def _validate_replacement_candidate(
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
                     f"Replacement readiness cannot certify working-tree candidate {current_candidate}. "
-                    f"{commit_required_message(required)} Obtain a fresh independent assessment of the clean HEAD "
+                    f"{required.message} Obtain a fresh independent assessment of the clean HEAD "
                     "commit identity before a new readiness request.",
                     _fresh_review_details(
                         (FailureFact("current_head_revision", required.head_revision),),
-                        required.base_mismatches(),
+                        required.mismatches,
                     ),
                 )
             case _ as unreachable:

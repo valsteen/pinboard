@@ -54,7 +54,6 @@ from pinboard.application.artifacts import NewArtifact
 from pinboard.application.candidate_identity import (
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
-    commit_required_message,
     working_tree_submission,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
@@ -1391,9 +1390,7 @@ def _observe_candidate(
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()
         case WorkingTreeCommitRequired() as required:
-            submission = contracts.CandidateCommitRequired(
-                required.head_revision, required.step, commit_required_message(required)
-            )
+            submission = contracts.CandidateCommitRequired(required.head_revision, required.step, required.message)
         case _ as unreachable:
             assert_never(unreachable)
     result = contracts.CandidateObserved(

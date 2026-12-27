@@ -6,11 +6,14 @@ import sqlite3
 import subprocess
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
+from typing import Literal
+from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters import review_diff_shape, review_prompts
+from pinboard.adapters import lifecycle_operations, review_diff_shape, review_prompts
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
     CurrentCandidateCorrectionDispatch,
@@ -19,7 +22,10 @@ from pinboard.adapters.dispatch_operations import (
     OrdinaryDispatch,
     _render_dispatch_prompt,
 )
+from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError
+from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
@@ -38,13 +44,13 @@ from pinboard.application.dispatch_models import (
 )
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import decision_models, history, work_models
-from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
+from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ActionId, AttemptId, HistoryId, HistorySubjectId, HostId, ReviewId, TaskId
-from pinboard.mcp import contracts, read_operations, server
+from pinboard.mcp import contracts, host_profiles, read_operations, server
 from pinboard.mcp import execution as mcp_execution
 from tests import test_correction_source_review
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.support import SQLITE_NOW, JsonObject
+from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
 
 
@@ -495,6 +501,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         rejected_4 = self._assert_return_rejected(fixture, action_4, payload)
         self.assertIn("checkpoint ceiling starts at return #4", str(rejected_4["message"]))
         self.assertNotIn("both correction comparisons", str(rejected_4["message"]))
+        self.assertEqual(["checkpoint-ceiling"], self._fact_values(rejected_4, "escalation_trigger"))
         second_snapshot.unlink()
         self.assertIn("checkpoint ceiling", str(self._assert_return_rejected(fixture, action_4, payload)["message"]))
 
@@ -558,6 +565,11 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
 
         self.submit_review(fixture, "Checkpoint 2 first build", "cp2-build")
         self.assertEqual(0, SQLiteWorkStore(fixture.work / "state.sqlite3").read_correction_return_count(attempt_id))
+        first_action = self.project_action(fixture, f"return-for-correction:{attempt_id}")
+        preview = self._preview_return(fixture, first_action["subject_revision"], owner)
+        self.assertEqual(False, preview["requires_human_continue"])
+        self.assertEqual([1], self._fact_values(preview, "checkpoint_return_number"))
+        self.assertEqual([], self._fact_values(preview, "round_number"))
         # The same owner in the accepted checkpoint does not make this a consecutive consolidation.
         self.return_for_correction(fixture, "Second checkpoint finding.", "cp2", consolidation_decision=owner)
         self.submit_review(fixture, "Checkpoint 2 corrected", "cp2-correction")
@@ -570,17 +582,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             self.project_action(fixture, f"return-for-correction:{attempt_id}"),
             self._pf("Third.", "cp2-third"),
         )
-        observed = [
-            (fact["field"], fact["value"]) for fact in map(self.json_object, self.json_array(rejected["observed"]))
-        ]
+        self.assertEqual([3], self._fact_values(rejected, "checkpoint_return_number"))
+        self.assertEqual(["tracked.txt"], self._fact_values(rejected, "repeated_path"))
+        self.assertEqual(["repeated-paths"], self._fact_values(rejected, "escalation_trigger"))
         self.assertEqual(
-            [
-                ("return_kind", "defect-return"),
-                ("checkpoint_return_number", 3),
-                ("repeated_path", "tracked.txt"),
-                ("candidate_ready_reviewed", False),
-            ],
-            observed,
+            ["Second checkpoint finding.", "Another checkpoint 2 finding."],
+            self._fact_values(rejected, "round_reason_headline"),
         )
         self.assertNotIn("rebind-attempt", str(rejected["message"]))
 
@@ -646,6 +653,253 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID.value, rejected["code"])
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         return rejected
+
+    def _fact_values(self, result: JsonObject, field: str) -> list[contracts.JsonValue]:
+        observations = map(self.json_object, self.json_array(result["observed"]))
+        return [fact["value"] for fact in observations if fact["field"] == field]
+
+    def _preview_request(
+        self, fixture: CheckpointFixture, subject_revision: contracts.JsonValue, consolidation: JsonObject | None
+    ) -> JsonObject:
+        return {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": fixture.brief.attempt_id,
+            "selection": {
+                "kind": "proposed",
+                "subject_revision": subject_revision,
+                "consolidation_decision": consolidation,
+            },
+        }
+
+    def _preview_return(
+        self, fixture: CheckpointFixture, subject_revision: contracts.JsonValue, consolidation: JsonObject | None
+    ) -> JsonObject:
+        return fixture.call_advertised_tool(
+            server.RETURN_CONTEXT_TOOL, self._preview_request(fixture, subject_revision, consolidation)
+        )
+
+    def test_exact_return_action_delivers_preemptive_pause_procedure(self) -> None:
+        fixture = self.checkpoint_fixture()
+        proposed = read_operations._read_actions(
+            {
+                "request": {
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "role": "project",
+                    "action_id": {"kind": "return-for-correction", "subject": fixture.brief.attempt_id},
+                },
+            },
+            mcp_execution.CancellationToken(),
+            host_profiles.HostProfile.CODEX,
+        ).record
+        self.assertIsInstance(proposed, contracts.ActionsSuccess)
+        assert isinstance(proposed, contracts.ActionsSuccess)
+        procedure = proposed.actions[0].instructions.procedure
+        assert procedure is not None
+        body = Path(procedure.path).read_bytes()
+        self.assertEqual(procedure.sha256, hashlib.sha256(body).hexdigest())
+        self.assertEqual(procedure.size_bytes, len(body))
+        shared = Path("skills/pinboard/sources/shared.consolidation-pause.md").read_bytes()
+        self.assertIn(shared, body)
+
+    def test_proposed_return_and_refusal_share_all_triggers_and_checkpoint_rounds(self) -> None:
+        fixture = self.checkpoint_fixture()
+        attempt = fixture.brief.attempt_id
+        initial = self.project_action(fixture, f"return-for-correction:{attempt}")
+        first_preview = self._preview_return(fixture, initial["subject_revision"], None)
+        self.assertEqual("ready", first_preview["status"], first_preview)
+        self.assertEqual(False, first_preview["requires_human_continue"])
+        first = self.return_for_correction(fixture, "\n   Initial blocker.\n\nFull reproduction details.", "first")
+        self.submit_review(fixture, "Round two candidate", "worker-two")
+        consolidation: JsonObject = {"kind": "consolidate", "target_owner": "src/parser.py", "seam": "Shared parsing."}
+        second = self.return_for_correction(fixture, "Second blocker.", "second", consolidation_decision=consolidation)
+        candidate = self.submit_review(fixture, "Round three candidate", "worker-three")
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        third = self.return_for_correction(
+            fixture,
+            "Third blocker.",
+            "third",
+            consolidation_decision=consolidation,
+            human_continue=self.correction_approval(fixture, action, candidate, "Continue this exact third return."),
+        )
+        candidate = self.submit_review(fixture, "Round four candidate", "worker-four")
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        baseline = fixture.store.validated_snapshot()
+        stale = self._preview_return(fixture, initial["subject_revision"], consolidation)
+        self.assertEqual(
+            ("rejected", "refresh-action", "unchanged"), (stale["status"], stale["retry"], stale["effect"])
+        )
+        preview = self._preview_return(fixture, action["subject_revision"], consolidation)
+        self.assertEqual(
+            ("ready", True, candidate, "unchanged"),
+            (preview["status"], preview["requires_human_continue"], preview["candidate"], preview["effect"]),
+        )
+        self.assertEqual(baseline, fixture.store.validated_snapshot())
+        payload: JsonObject = {"reason": "Current finding.", "consolidation_decision": consolidation}
+        refusal = self._assert_return_rejected(fixture, action, payload)
+        self.assertEqual(preview["observed"], refusal["observed"])
+        self.assertEqual(
+            ["checkpoint-ceiling", "repeated-paths", "same-consolidation-owner"],
+            self._fact_values(preview, "escalation_trigger"),
+        )
+        self.assertEqual(["tracked.txt"], self._fact_values(preview, "repeated_path"))
+        self.assertEqual(["src/parser.py"], self._fact_values(preview, "repeated_consolidation_owner"))
+        self.assertEqual([1, 2, 3], self._fact_values(preview, "round_number"))
+        self.assertEqual([first, second, third], self._fact_values(preview, "round_history_id"))
+        self.assertEqual(
+            ["Initial blocker.", "Second blocker.", "Third blocker."],
+            self._fact_values(preview, "round_reason_headline"),
+        )
+        self.assertEqual([None, "consolidate", "consolidate"], self._fact_values(preview, "round_consolidation"))
+
+        payload["human_continue"] = self.correction_approval(fixture, action, candidate, "Continue this fourth return.")
+        self.assertEqual("committed", self.transition_result(fixture, action, payload)["status"])
+        after = fixture.store.validated_snapshot()
+        illegal = self._preview_return(fixture, action["subject_revision"], consolidation)
+        self.assertEqual(
+            ("rejected", "ACTION_NOT_AVAILABLE", []), (illegal["status"], illegal["code"], illegal["observed"])
+        )
+        self.assertEqual(after, fixture.store.validated_snapshot())
+
+    def test_proposed_return_revalidates_action_after_observing_evidence(self) -> None:
+        fixture = self.checkpoint_fixture()
+        action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+        continuation = self.project_action(fixture, f"accept-review-and-continue:{fixture.brief.attempt_id}")
+        observe = lifecycle_operations._observe_correction_return_history
+
+        def observe_then_continue(
+            source: Path, store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
+        ) -> DecisionResult[
+            work_models.CorrectionReturnHistory,
+            Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
+        ]:
+            facts = observe(source, store, artifacts, attempt_id)
+            committed = self.transition_result(
+                fixture, continuation, {"candidate": fixture.candidate_revision, "evidence": "Verified."}
+            )
+            self.assertEqual("committed", committed["status"], committed)
+            return facts
+
+        with patch.object(
+            lifecycle_operations, "_observe_correction_return_history", side_effect=observe_then_continue
+        ):
+            result = read_operations._read_return_context(
+                self._preview_request(fixture, action["subject_revision"], None), mcp_execution.CancellationToken()
+            ).record
+        self.assertIsInstance(result, contracts.ProposedReturnContextRejected)
+        assert isinstance(result, contracts.ProposedReturnContextRejected)
+        self.assertEqual("ACTION_NOT_AVAILABLE", result.code)
+        self.assertEqual((), result.observed)
+
+    def test_proposed_return_loads_checkpoint_receipts_in_one_statement(self) -> None:
+        fixture = self.checkpoint_fixture()
+        candidate = fixture.candidate_revision
+        consolidation: JsonObject = {"kind": "patch-forward", "reason": "Each finding has a distinct fix."}
+        returned: list[int] = []
+        select_counts: list[int] = []
+        statements: list[str] = []
+        open_database = sqlite_store.open_database
+
+        def traced_open(path: Path, mode: OpenMode) -> sqlite3.Connection:
+            connection = open_database(path, mode)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        for count in range(6):
+            action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+            statements.clear()
+            with patch.object(sqlite_store, "open_database", traced_open):
+                preview = self._preview_return(fixture, action["subject_revision"], consolidation)
+            self.assertEqual("ready", preview["status"], preview)
+            self.assertEqual(returned, self._fact_values(preview, "round_history_id"))
+            receipt_reads = [
+                statement
+                for statement in statements
+                if statement.lstrip().startswith("SELECT")
+                and "input_json" in statement
+                and (
+                    "action_kind = 'return-for-correction'" in statement
+                    or any(statement.rstrip().endswith(f"WHERE history_id = {history_id}") for history_id in returned)
+                )
+            ]
+            select_counts.append(len(receipt_reads))
+            if count == 5:
+                break
+            approval = self.correction_approval(fixture, action, candidate, "Continue this exact return.")
+            returned.append(
+                self.return_for_correction(
+                    fixture,
+                    f"Blocker {count + 1}.",
+                    f"traced-{count}",
+                    consolidation_decision=consolidation,
+                    human_continue=approval,
+                )
+            )
+            candidate = self.submit_review(fixture, f"Candidate after return {count + 1}", f"worker-{count}")
+
+        self.assertEqual([1] * 6, select_counts)
+
+    def test_proposed_return_requires_explicit_route_classification_for_older_definition(self) -> None:
+        state = complete_sqlite_state()
+        original = next(value for value in state.lifecycle.definition_revisions if value.item_id == "work-a")
+        assert isinstance(original.definition, work_models.WorkItemDefinition)
+        definition = replace(original.definition, route_facts=None)
+        digest = history.work_item_definition_digest(definition)
+        assert isinstance(digest, str)
+        unclassified = replace(original, definition=definition, digest=digest, after_digest=digest)
+        definitions = tuple(
+            unclassified if value == original else value for value in state.lifecycle.definition_revisions
+        )
+        state = replace(state, lifecycle=replace(state.lifecycle, definition_revisions=definitions))
+        with patch("tests.checkpoint_support.complete_sqlite_state", return_value=state):
+            fixture = self.checkpoint_fixture()
+        baseline = fixture.store.validated_snapshot()
+        attempt = next(value for value in baseline.lifecycle.attempts if value.attempt_id == fixture.brief.attempt_id)
+
+        rejected = self._preview_return(fixture, str(attempt.subject_revision), None)
+
+        self.assertEqual(
+            ("rejected", "ROUTE_CLASSIFICATION_REQUIRED", "correct-input", "unchanged"),
+            (rejected["status"], rejected["code"], rejected["retry"], rejected["effect"]),
+        )
+        self.assertEqual([digest], self._fact_values(rejected, "definition_digest"))
+        self.assertEqual(baseline, fixture.store.validated_snapshot())
+
+    def test_historical_rounds_keep_receipt_identity_and_report_available_reasons(self) -> None:
+        fixture = self.checkpoint_fixture()
+        attempt = fixture.brief.attempt_id
+        returned = self.return_for_correction(fixture, "Original reason.", "legacy")
+        self.submit_review(fixture, "Second candidate", "legacy-second")
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE transition_history SET input_schema = 'decision/v1', input_json = '{}' WHERE history_id = ?",
+                (returned,),
+            )
+        available = self._preview_return(fixture, action["subject_revision"], None)
+        self.assertEqual([returned], self._fact_values(available, "round_history_id"))
+        self.assertEqual(["Original reason."], self._fact_values(available, "round_reason_headline"))
+        self.assertEqual(["unavailable"], self._fact_values(available, "round_consolidation"))
+
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE transition_history SET outcome_schema = 'decision/v1', outcome_json = '{}' WHERE history_id = ?",
+                (returned,),
+            )
+        missing = self._preview_return(fixture, action["subject_revision"], None)
+        self.assertEqual([returned], self._fact_values(missing, "round_history_id"))
+        self.assertEqual([None], self._fact_values(missing, "round_reason_headline"))
+        self.assertEqual([], self._fact_values(missing, "escalation_trigger"))
+
+        with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE transition_history SET input_schema = 'return-for-correction/v1' WHERE history_id = ?",
+                (returned,),
+            )
+        damaged = self._preview_return(fixture, action["subject_revision"], None)
+        self.assertEqual(("rejected", "TRANSITION_INPUT_INVALID"), (damaged["status"], damaged["code"]))
+        self.assertEqual([], damaged["observed"])
 
     def test_hotspot_uses_actual_returned_rounds_for_working_tree_and_commit(self) -> None:
         for candidate_form in ("working-tree", "current-head"):
@@ -783,6 +1037,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                 }
                 rejected = self._assert_return_rejected(fixture, action, payload)
                 self.assertIn(f"consecutive consolidation decisions target {owner!r}", str(rejected["message"]))
+                self.assertEqual(["same-consolidation-owner"], self._fact_values(rejected, "escalation_trigger"))
                 if approve_repeat:
                     payload["human_continue"] = self.correction_approval(
                         fixture, action, candidate, "Continue this return on the parser owner."

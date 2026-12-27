@@ -118,7 +118,9 @@
         "shared.completion-accounting"
       ],
       "source": "skills/pinboard/sources/procedure.review-coordinator.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_return_consolidation_gate.py::ReturnConsolidationGateTest.test_exact_return_action_delivers_preemptive_pause_procedure"
+      ]
     },
     "procedure.reviewer": {
       "consumers": [
@@ -244,6 +246,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/shared.consolidation-pause.md",
       "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_escalation_briefing_is_delivered_on_demand_within_startup_budgets",
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
       ]
     },
@@ -785,7 +788,8 @@
       "includes": [],
       "source": "skills/pinboard/sources/tool-contract.RETURN_CONTEXT_TOOL.md",
       "implementing_tests": [
-        "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe"
+        "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe",
+        "tests/test_return_consolidation_gate.py::ReturnConsolidationGateTest.test_proposed_return_and_refusal_share_all_triggers_and_checkpoint_rounds"
       ]
     },
     "tool-contract.CORRECTION_CONTEXT_TOOL": {

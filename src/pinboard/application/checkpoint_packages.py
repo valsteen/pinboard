@@ -485,6 +485,19 @@ def decode_correction_receipt(
     return _decode_correction_receipt(receipt, attempt_id, input_schema)
 
 
+def read_historical_receipt_outcome(
+    outcome_schema: str, outcome_payload: bytes
+) -> history.TransitionReceiptOutcome | None:
+    """Read an older decision/v1 outcome when it decodes. Older receipts may lack this evidence."""
+
+    if outcome_schema != "transition-receipt/v1":
+        return None
+    try:
+        return msgspec.json.decode(outcome_payload, type=history.TransitionReceiptOutcome, strict=True)
+    except msgspec.DecodeError:
+        return None
+
+
 def validate_stored_return_approval(
     receipt: stored_state.StoredTransitionReceipt,
 ) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:

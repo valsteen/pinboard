@@ -147,7 +147,7 @@ def decode_decision_batch_reference(row: sqlite3.Row) -> stored_state.DecisionBa
     return stored_state.DecisionBatchReference(value.attempt_id, value.pause_history_id, value.resume_history_id)
 
 
-_CONSUMED_RECEIPT_COLUMNS = """history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
+TRANSITION_RECEIPT_COLUMNS_SQL = """history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
        authorization_kind AS authorization, actor_task_id, actor_host_id, input_schema,
        input_json, outcome_schema, outcome_json, committed_at"""
 
@@ -198,10 +198,7 @@ def read_history_receipts_by_ids(
             stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
             for row in select_by_ids(
                 connection,
-                """SELECT history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
-                          authorization_kind AS authorization, actor_task_id, actor_host_id, input_schema,
-                          input_json, outcome_schema, outcome_json, committed_at
-                   FROM transition_history WHERE history_id IN ({ids})""",
+                f"SELECT {TRANSITION_RECEIPT_COLUMNS_SQL} FROM transition_history WHERE history_id IN ({{ids}})",
                 history_ids,
             )
         )
@@ -274,7 +271,7 @@ def read_receipts_at_revisions(
             _consumed_receipt(row)
             for row in select_by_ids(
                 connection,
-                f"SELECT {_CONSUMED_RECEIPT_COLUMNS} FROM transition_history WHERE project_revision IN ({{ids}})",
+                f"SELECT {TRANSITION_RECEIPT_COLUMNS_SQL} FROM transition_history WHERE project_revision IN ({{ids}})",
                 project_revisions,
             )
         )
@@ -349,7 +346,7 @@ def _read_review_event(
     rebound = False
     cursor = connection.execute(
         f"""
-        SELECT {_CONSUMED_RECEIPT_COLUMNS}
+        SELECT {TRANSITION_RECEIPT_COLUMNS_SQL}
         FROM transition_history
         WHERE project_revision <= ?
           AND ((subject_id = ? AND action_kind IN (
@@ -412,7 +409,7 @@ def read_latest_checkpoint_acceptance(
 
     row = connection.execute(
         f"""
-        SELECT {_CONSUMED_RECEIPT_COLUMNS}
+        SELECT {TRANSITION_RECEIPT_COLUMNS_SQL}
         FROM transition_history INDEXED BY checkpoint_history_by_subject
         WHERE subject_id = ? AND outcome_schema = 'checkpoint-acceptance/v2'
         ORDER BY history_id DESC

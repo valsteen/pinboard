@@ -14,7 +14,13 @@ from typing import Literal, assert_never, overload
 import msgspec
 
 from pinboard import diagnostic_codes
-from pinboard.adapters import candidate_evidence, dispatch_operations, review_design_notes, review_operations
+from pinboard.adapters import (
+    candidate_evidence,
+    dispatch_operations,
+    lifecycle_operations,
+    review_design_notes,
+    review_operations,
+)
 from pinboard.adapters.files import file_io, root, views
 from pinboard.adapters.files import fixture_review as fixture_review_files
 from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
@@ -33,6 +39,7 @@ from pinboard.adapters.files.root import resolve_source_checkout_root
 from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.adapters.sqlite.design_notes import SQLiteDesignNotes
 from pinboard.application import (
+    action_models,
     actions,
     brief_source_codec,
     brief_source_models,
@@ -585,12 +592,15 @@ def _read_return_context(
     schema = "pinboard-return-context/v2"
     try:
         request = msgspec.convert(raw, type=contracts.ReturnContextRequest, strict=True)
-        durable = common._resolve_durable(request.project_root, request.work_root)
+        source_checkout, durable = common._resolve_source_and_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _return_rejected(ProducerOnlyCode.RETURN_CONTEXT_INVALID.value, str(error), None)
     store = common.compose_store(durable)
     artifacts = ArtifactRepository(durable)
-    history_id = HistoryId(request.selection.return_history_id)
+    selection = request.selection
+    if isinstance(selection, contracts.ProposedReturnSelection):
+        return _preview_proposed_return(request, selection, source_checkout, store, artifacts, token)
+    history_id = HistoryId(selection.return_history_id)
     evidence = dispatch_operations.read_returned_evidence(store, artifacts, AttemptId(request.attempt_id), history_id)
     if isinstance(evidence, dispatch_operations.CorrectionReadFailure):
         return _return_rejected(
@@ -617,7 +627,7 @@ def _read_return_context(
         receipt.committed_at.isoformat(),
     )
     selected: contracts.HistoricalReturnContext | contracts.CurrentCandidateReturnContext
-    match request.selection:
+    match selection:
         case contracts.HistoricalReturnSelection():
             selected = contracts.HistoricalReturnContext(
                 receipt_view,
@@ -628,7 +638,6 @@ def _read_return_context(
                 _correction_snapshot_metadata(evidence.snapshot),
             )
         case contracts.CurrentCandidateReturnSelection():
-            source_checkout = resolve_source_checkout_root(Path(request.project_root))
             binding = dispatch_operations.observe_correction_candidate(source_checkout)
             if isinstance(binding, dispatch_operations.CorrectionReadFailure):
                 return _return_rejected(binding.code.value, binding.message, binding.details)
@@ -680,6 +689,78 @@ def _return_rejected(
             mismatches,
         ),
         "rejected",
+        None,
+    )
+
+
+def _preview_proposed_return(
+    request: contracts.ReturnContextRequest,
+    selection: contracts.ProposedReturnSelection,
+    source_checkout: Path,
+    store: WorkStore,
+    artifacts: ArtifactRepository,
+    token: execution.CancellationToken,
+) -> execution.TypedOperationResult[contracts.ReturnContextResult]:
+    schema = "pinboard-proposed-return-context/v1"
+    proposed = selection.consolidation_decision
+    context = lifecycle_operations.preview_correction_return(
+        source_checkout,
+        store,
+        artifacts,
+        AttemptId(request.attempt_id),
+        selection.subject_revision,
+        None if proposed is None else action_models.consolidation_decision_from_payload(proposed),
+        datetime.now(UTC),
+    )
+    token.checkpoint()
+    if isinstance(context, DecisionFailure):
+        observed, mismatches = common._failure_evidence(context.details)
+        match context.code:
+            case DecisionFailureCode.ACTION_NOT_AVAILABLE:
+                retry = "refresh-action"
+            case (
+                DecisionFailureCode.ATTEMPT_LEASE_REQUIRED
+                | DecisionFailureCode.ROUTE_CLASSIFICATION_REQUIRED
+                | DecisionFailureCode.TRANSITION_INPUT_INVALID
+            ):
+                retry = "correct-input"
+            case _ as unreachable:
+                assert_never(unreachable)
+        return execution.TypedOperationResult(
+            contracts.ProposedReturnContextRejected(
+                schema,
+                "rejected",
+                context.code.value,
+                context.message,
+                False,
+                "unchanged",
+                retry,
+                (),
+                observed,
+                mismatches,
+            ),
+            "rejected",
+            None,
+        )
+    assessment = context.assessment
+    return execution.TypedOperationResult(
+        contracts.ProposedReturnContextReady(
+            schema,
+            "ready",
+            request.attempt_id,
+            selection.subject_revision,
+            context.candidate,
+            bool(assessment.trigger_explanations),
+            tuple(
+                contracts.FailureObservation(fact.field, fact.value)
+                for fact in assessment.return_facts + assessment.loop_facts
+            ),
+            False,
+            "unchanged",
+            "safe-to-repeat",
+            (),
+        ),
+        "read",
         None,
     )
 

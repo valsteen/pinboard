@@ -570,11 +570,17 @@ class HumanCorrectionContinue:
 
 
 @dataclass(frozen=True, slots=True)
+class CommittedCorrectionReturn:
+    history_id: HistoryId
+    reason_headline: str | None
+    consolidation: ReturnConsolidationDecision | Literal["unavailable"] | None
+
+
+@dataclass(frozen=True, slots=True)
 class CorrectionReturnHistory:
     """Observed facts about the current checkpoint's returns and the protected candidate being returned."""
 
-    committed_returns: int
-    previous_decision: ReturnConsolidationDecision | None
+    rounds: tuple[CommittedCorrectionReturn, ...]
     repeated_paths: tuple[str, ...]
     diagnostic_summary: str
     ready_reviewed: bool

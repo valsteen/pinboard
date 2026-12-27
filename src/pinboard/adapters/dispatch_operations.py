@@ -493,7 +493,7 @@ def _stale_review_failure(
             )
             source_hint = (
                 "Read pinboard_brief_review with operation 'status' for the current accepted brief and copy its "
-                "digest bindings into pinboard_dispatch choice.kind 'reviewed'."
+                "digest bindings into pinboard_dispatch dispatch.kind 'reviewed'."
             )
         case _ReviewBindingSource.REPLACEMENT_READINESS:
             source_facts = (
@@ -518,7 +518,7 @@ def _stale_review_failure(
                 "Read pinboard_correction_context or pinboard_return_context (selection kind 'current-candidate') "
                 "for this attempt and return round and copy its effective brief digest bindings "
                 "(effective_brief_sha256 as accepted_brief_sha256, plus checkpoint_sha256 and "
-                "reviewed_authority_set_sha256 when applicable). Use pinboard_dispatch choice.kind 'candidate-correction' "
+                "reviewed_authority_set_sha256 when applicable). Use pinboard_dispatch dispatch.kind 'candidate-correction' "
                 "for the current-candidate assessment or 'correction' for fresh full review of the unchanged return."
             )
         case _ as unreachable:
@@ -1347,7 +1347,8 @@ def _read_correction_snapshot(
     if isinstance(checkout, UnverifiedCheckoutDrift):
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-            f"Correction review does not identify the exact returned candidate, reason and starting checkout. {dispatch_recovery.CURRENT}",
+            "Correction review does not identify the exact returned candidate, reason and starting checkout. "
+            + dispatch_recovery.correction_guidance(checkout.mismatches),
             _fresh_review_details((), checkout.mismatches),
         )
     return checkout
@@ -1360,30 +1361,20 @@ def _verify_returned_checkout(
     consolidation_decision: work_models.ReturnConsolidationDecision | None,
 ) -> CorrectionCheckoutWitness:
     """Name every way the snapshot or current checkout differs from the exact returned candidate; no effects."""
-    mismatches = tuple(
-        value
-        for value in (
-            FailureMismatch("snapshot_branch", brief.branch, snapshot.branch),
-            FailureMismatch("snapshot_base", brief.base_revision, snapshot.accepted_base_revision),
-        )
-        if value.expected != value.observed
-    )
     branch, head = root.observe_checkout_identity(source_checkout_root)
-    checkout_mismatches = [FailureMismatch("checkout_branch", snapshot.branch, branch)]
+    mismatches = dispatch_recovery.lineage_mismatches(brief, snapshot, branch, head, "checkout_preimage")
+    checkout_mismatches: list[FailureMismatch] = []
     match snapshot:
         case (
             candidate_snapshots.WorkingTreeCandidateSnapshot()
             | candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot()
         ):
             current = root.read_working_tree_candidate(source_checkout_root)
-            checkout_mismatches.extend(
-                (
-                    FailureMismatch("checkout_preimage", snapshot.preimage_revision, head),
-                    FailureMismatch(
-                        "checkout_candidate",
-                        snapshot.candidate,
-                        working_tree_identity(current.preimage_revision, snapshot.diff),
-                    ),
+            checkout_mismatches.append(
+                FailureMismatch(
+                    "checkout_candidate",
+                    snapshot.candidate,
+                    working_tree_identity(current.preimage_revision, snapshot.diff),
                 )
             )
             if not candidate_diffs_match(snapshot.diff, current.diff):
@@ -1416,9 +1407,11 @@ def _verify_returned_checkout(
                             )
                         )
                 case root.DifferentHeadCandidate():
-                    checkout_mismatches.append(
-                        FailureMismatch("checkout_head", snapshot.candidate, committed.current_head)
-                    )
+                    # Preserve a HEAD change observed during the second Git read.
+                    if head != committed.current_head:
+                        checkout_mismatches.append(
+                            FailureMismatch("checkout_head", snapshot.candidate, committed.current_head)
+                        )
                 case root.DirtyHeadCandidate():
                     checkout_mismatches.append(FailureMismatch("checkout_state", "clean", "dirty"))
                 case _ as unreachable:
@@ -1539,23 +1532,9 @@ def _validate_current_correction_candidate(
     current = observe_correction_candidate(source_checkout_root)
     if isinstance(current, CorrectionReadFailure):
         return current
-    match snapshot:
-        case (
-            candidate_snapshots.WorkingTreeCandidateSnapshot()
-            | candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot()
-        ):
-            expected_head = snapshot.preimage_revision
-        case candidate_snapshots.CommitCandidateSnapshot() | candidate_snapshots.DeclaredCommitCandidateSnapshot():
-            expected_head = snapshot.candidate
-        case _ as unreachable:
-            assert_never(unreachable)
-    mismatches = tuple(
+    mismatches = dispatch_recovery.lineage_mismatches(brief, snapshot, branch, head, "checkout_head") + tuple(
         value
         for value in (
-            FailureMismatch("snapshot_branch", brief.branch, snapshot.branch),
-            FailureMismatch("snapshot_base", brief.base_revision, snapshot.accepted_base_revision),
-            FailureMismatch("checkout_branch", snapshot.branch, branch),
-            FailureMismatch("checkout_head", expected_head, head),
             FailureMismatch("current_candidate", binding.candidate, current.candidate),
             FailureMismatch(
                 "omitted_untracked_paths",
@@ -1569,7 +1548,7 @@ def _validate_current_correction_candidate(
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
             "Current correction assessment no longer matches its candidate, omitted path names or returned Git lineage. "
-            + dispatch_recovery.CURRENT,
+            + dispatch_recovery.correction_guidance(mismatches),
             _correction_read_details((), mismatches),
         )
     return None
@@ -1674,7 +1653,8 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
             if isinstance(checkout, UnverifiedCheckoutDrift):
                 return CorrectionReadFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-                    f"Correction review does not identify the exact returned candidate, reason and starting checkout. {dispatch_recovery.CURRENT}",
+                    "Correction review does not identify the exact returned candidate, reason and starting checkout. "
+                    + dispatch_recovery.correction_guidance(checkout.mismatches),
                     _correction_read_details((), checkout.mismatches),
                 )
         case ReviewedCurrentCorrectionStart(binding=binding):
@@ -1903,7 +1883,7 @@ def _read_reusable_ready_review(
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
             f"Candidate removed reviewed sources ({removed}). Their accepted-base bytes were verified. "
-            "Read pinboard_correction_context and use pinboard_dispatch choice.kind 'correction' "
+            "Read pinboard_correction_context and use pinboard_dispatch dispatch.kind 'correction' "
             "with a full cross-boundary review of the removals.",
             _fresh_review_details(
                 (FailureFact("removed_authority_selectors", removed), *sources.base_failures), sources.mismatches
@@ -1914,7 +1894,7 @@ def _read_reusable_ready_review(
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
             "Cannot confirm reviewed source pins. Read pinboard_correction_context and use pinboard_dispatch "
-            "choice.kind 'correction' with a full cross-boundary review.",
+            "dispatch.kind 'correction' with a full cross-boundary review.",
             _fresh_review_details(sources.base_failures, sources.mismatches),
         )
     try:

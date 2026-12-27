@@ -928,6 +928,28 @@ def verify_review_prompt(
     return current
 
 
+def applicable_continued_review(
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    continued: query_models.ContinuedCompletionSubmission | None,
+) -> VerifiedCommissionedReadyReview | None:
+    """Verify that the current binding still permits using the continued submission's ready review."""
+    if attempt.checkpoint_requires_rebind or continued is None or continued.ready_review is None:
+        return None
+    verified = verify_commissioned_ready_review_by_id(
+        store, artifacts, attempt_id=attempt.attempt_id, review_ref_id=continued.ready_review.artifact_ref_id
+    )
+    if (
+        isinstance(verified, DecisionFailure)
+        or verified.brief_reference.artifact_ref_id != attempt.brief_artifact_ref_id
+        or verified.snapshot_reference != continued.snapshot.reference
+        or not continued_candidate_matches(continued, verified.review.candidate)
+    ):
+        return None
+    return verified
+
+
 def continued_candidate_matches(submission: query_models.ContinuedCompletionSubmission, candidate: str) -> bool:
     receipt = submission.acceptance
     try:

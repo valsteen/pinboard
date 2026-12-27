@@ -2549,7 +2549,9 @@ def _mcp_action(
         )
     label = projected.label
     if focused and isinstance(action, decision_models.DispatchAction):
-        label += ". " + attempt_review.dispatch_guidance(store, artifacts, action.capability.subject)
+        label += ". " + attempt_review.dispatch_guidance(
+            store, artifacts, action.capability.subject, Path(project_root)
+        )
     return contracts.ActionView(
         identity,
         label,

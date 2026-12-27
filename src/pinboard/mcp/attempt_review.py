@@ -1,16 +1,17 @@
 """Read the review evidence that selects an MCP attempt continuation."""
 
 from datetime import datetime
+from pathlib import Path
 
-from pinboard.adapters import dispatch_recovery, review_operations
+from pinboard.adapters import dispatch_operations, dispatch_recovery, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.errors import ArtifactError
+from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.file_io import DurableRoots
+from pinboard.adapters.files.root import observe_checkout_identity, resolve_source_checkout_root
 from pinboard.application import query_models, work_brief_models, work_briefs
 from pinboard.application.ports import WorkStore
-from pinboard.domain import authority_models, work_models
-from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain import authority_models, decision_models, work_models
+from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import contracts
 
 
@@ -64,20 +65,12 @@ def active_routing(
         and authority.status == authority_models.AttemptLeaseStatus.ACTIVE
         and authority.expires_at > now
     )
-    if continued is None or continued.ready_review is None:
-        return worker, False
-    verified = review_operations.verify_commissioned_ready_review_by_id(
-        store, artifacts, attempt_id=context.attempt_id, review_ref_id=continued.ready_review.artifact_ref_id
-    )
-    return worker, (
-        not isinstance(verified, DecisionFailure)
-        and verified.brief_reference.artifact_ref_id == context.brief_artifact_ref_id
-        and verified.snapshot_reference == continued.snapshot.reference
-        and review_operations.continued_candidate_matches(continued, verified.review.candidate)
-    )
+    return worker, review_operations.applicable_continued_review(store, artifacts, context, continued) is not None
 
 
-def dispatch_guidance(store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId) -> str:
+def dispatch_guidance(
+    store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId, project_root: Path
+) -> str:
     attempt = store.read_attempt_context(attempt_id)
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
         return "Reinspect the attempt with pinboard_attempt_inspect before dispatch."
@@ -89,4 +82,37 @@ def dispatch_guidance(store: WorkStore, artifacts: ArtifactRepository, attempt_i
         return brief.message
     if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
         return "Rebind a current brief before dispatch."
-    return dispatch_recovery.discovery_guidance(dispatch_recovery.latest_review_event(store, attempt), attempt, brief)
+    event = dispatch_recovery.latest_review_event(store, attempt)
+    current = dispatch_recovery.CURRENT
+    if (
+        isinstance(brief, work_brief_models.WorkBrief)
+        and event is not None
+        and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION
+        and not event.rebound_since
+    ):
+        current = _current_correction_guidance(
+            store, artifacts, attempt_id, event.receipt.history_id, brief, project_root
+        )
+    return dispatch_recovery.discovery_guidance(event, attempt, brief, current)
+
+
+def _current_correction_guidance(
+    store: WorkStore,
+    artifacts: ArtifactRepository,
+    attempt_id: AttemptId,
+    history_id: HistoryId,
+    brief: work_brief_models.WorkBrief,
+    project_root: Path,
+) -> str:
+    returned = dispatch_operations.read_returned_evidence(store, artifacts, attempt_id, history_id)
+    if isinstance(returned, dispatch_operations.CorrectionReadFailure):
+        return returned.message
+    try:
+        branch, head = observe_checkout_identity(resolve_source_checkout_root(project_root))
+    except (OSError, ValueError, RootError) as error:
+        return f"Select a readable Git checkout for the attempted correction. {error}"
+    mismatches = dispatch_recovery.lineage_mismatches(brief, returned.snapshot, branch, head, "checkout_head")
+    facts = " ".join(
+        f"{mismatch.field} expected '{mismatch.expected}', observed '{mismatch.observed}'." for mismatch in mismatches
+    )
+    return (facts + " " if facts else "") + dispatch_recovery.correction_guidance(mismatches)

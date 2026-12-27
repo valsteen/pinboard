@@ -261,6 +261,19 @@ def _validate_bound_schema(
     return None
 
 
+def _reviewed_rebind_candidate(
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    value: work_models.RebindAttemptInput,
+) -> str | None:
+    if value.early_landing is not None or value.base_revision == attempt.base_revision:
+        return None
+    _, continued = store.read_active_routing(attempt)
+    ready = review_operations.applicable_continued_review(store, artifacts, attempt, continued)
+    return None if ready is None else ready.review.candidate
+
+
 def _bind_transition_brief(
     source_checkout: Path,
     store: ports.WorkStore,
@@ -297,7 +310,14 @@ def _bind_transition_brief(
         attempt := store.read_attempt_context(command.action.capability.subject),
         query_models.NonterminalAttemptContextFacts,
     ):
-        binding = early_continuations.prepare_rebind(source_checkout, store, artifacts, attempt, command)
+        binding = early_continuations.prepare_rebind(
+            source_checkout,
+            store,
+            artifacts,
+            attempt,
+            command,
+            _reviewed_rebind_candidate(store, artifacts, attempt, command.value),
+        )
         if isinstance(binding, DecisionFailure):
             return binding
         checkout, command = binding

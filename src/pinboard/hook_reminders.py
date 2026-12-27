@@ -11,11 +11,12 @@ import msgspec
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files import views
+from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import queries, query_models, stored_state
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import WorkItemId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
 from pinboard.mcp import common as mcp_common
 
@@ -110,6 +111,21 @@ def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.Ite
     if isinstance(status, (DecisionFailure, query_models.DamagedTransitionReceipt)):
         return None
     return status
+
+
+def applicable_continued_candidate(
+    opened: CheckoutStore, attempt_id: AttemptId, verdict: query_models.ReviewVerdict
+) -> str | None:
+    if not isinstance(verdict, query_models.AcceptedAndContinuedVerdict):
+        return None
+    attempt = opened.store.read_attempt_context(attempt_id)
+    if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+        return None
+    _, continued = opened.store.read_active_routing(attempt)
+    ready = review_operations.applicable_continued_review(
+        opened.store, ArtifactRepository(opened.durable), attempt, continued
+    )
+    return None if ready is None else ready.review.candidate
 
 
 def _checkout_assignments(
@@ -286,7 +302,11 @@ def _ready_reviewed_head_reminder(
 def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
     for attempt in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
         status = project_item_status(opened, str(attempt.work_item_id))
-        if status is not None and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
+        if (
+            status is not None
+            and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness)
+            and applicable_continued_candidate(opened, attempt.attempt, status.review_verdict) is None
+        ):
             return (
                 f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
                 f"and {attempt.work_item_id} / {attempt.attempt} still needs a commissioned review. "
@@ -322,6 +342,11 @@ def _merge_readiness_reminder(
     label = f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch})"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
+            if (
+                applicable_continued_candidate(opened, AttemptId(attempt.attempt_id), status.review_verdict)
+                == opened.head_revision
+            ):
+                return None
             return (
                 f"{label}: no current ready candidate review covers HEAD {opened.head_revision}. Keep any PR draft; "
                 "do not mark it ready or invite merge until an independent ready review covers this exact head on "

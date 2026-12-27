@@ -1,16 +1,16 @@
 """Verify the exact Git segments that continue a single unreviewed landing."""
 
 import shlex
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pinboard.adapters import candidate_evidence
+from pinboard.adapters import candidate_evidence, dispatch_recovery
 from pinboard.adapters.files import root
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import RootError
-from pinboard.application import base_advances, ports, query_models
+from pinboard.application import base_advances, candidate_snapshots, ports, query_models
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
@@ -37,6 +37,7 @@ def prepare_rebind(
     artifacts: ArtifactRepository,
     attempt: query_models.NonterminalAttemptContextFacts,
     command: decision_models.RebindAttemptCommand,
+    reviewed_candidate: str | None,
 ) -> DecisionResult[
     tuple[work_models.CheckoutSelection, decision_models.RebindAttemptCommand],
     Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID],
@@ -52,6 +53,21 @@ def prepare_rebind(
     selection, commits = root.classify_rebind_checkout(
         checkout, attempt.base_revision, command.value.base_revision, previous_commit_id=trusted_base
     )
+    if (
+        trusted_base is not None
+        and commits is not None
+        and trusted_base != commits.accepted_commit_id
+        and not attempt.checkpoint_requires_rebind
+        and root.resolve_local_ref_revision(checkout, trusted_base) is not None
+    ):
+        sources = _landing_sources(checkout, store, artifacts, attempt, command.value.branch, trusted_base)
+        if (
+            proven := _first_parent_source(checkout, sources, trusted_base, commits.accepted_commit_id)
+        ) is not None and (proven.tip != reviewed_candidate):
+            return _rejected(
+                f"The proposed base contains the unreviewed attempt commit {proven.tip} on its first-parent chain. "
+                "Use rebind-attempt with early_landing and the unchanged trusted base_revision."
+            )
     return selection, replace(command, base_commits=commits)
 
 
@@ -100,13 +116,26 @@ def _observe_rebind(
                 return _rejected("Rebinding a continuation must preserve its verified early endpoints and patch.")
             attribution = current.attribution
         else:
-            attribution = _attribute_patch(
-                checkout, store, artifacts, attempt, branch, trusted_base, observed.diff
-            ) or (
-                None
-                if selected.operator_observation is None
-                else work_models.EarlyOperatorAttribution(selected.operator_observation)
+            sources = _landing_sources(checkout, store, artifacts, attempt, branch, trusted_base)
+            proven = _first_parent_source(checkout, sources, trusted_base, observed.target_revision)
+            if proven is not None and (
+                proven.tip != landing.landed_revision or not candidate_diffs_match(proven.diff, observed.diff)
+            ):
+                return _rejected(
+                    f"The selected early_landing contradicts first-parent attempt evidence at {proven.tip}. "
+                    "Select that landing and its exact item patch before binding the follow-up."
+                )
+            attribution: work_models.EarlyLandingAttribution | None
+            attribution = (
+                proven.attribution
+                if proven is not None
+                else next(
+                    (source.attribution for source in sources if candidate_diffs_match(source.diff, observed.diff)),
+                    None,
+                )
             )
+            if attribution is None and selected.operator_observation is not None:
+                attribution = work_models.EarlyOperatorAttribution(selected.operator_observation)
             if attribution is None:
                 return _rejected(
                     "The early patch does not match available attempt branch or submission evidence. "
@@ -141,28 +170,84 @@ def _qualify_range(
     return observed
 
 
-def _attribute_patch(
+@dataclass(frozen=True, slots=True)
+class _LandingSource:
+    tip: str | None
+    diff: bytes
+    attribution: work_models.EarlyBranchAttribution | work_models.EarlySnapshotAttribution
+
+
+def _landing_sources(
     checkout: Path,
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     attempt: query_models.NonterminalAttemptContextFacts,
     branch: str,
     trusted_base: str,
-    diff: bytes,
-) -> work_models.EarlyBranchAttribution | work_models.EarlySnapshotAttribution | None:
-    accepted = store.read_candidate_snapshot_context(attempt.attempt_id)
+) -> tuple[_LandingSource, ...]:
+    sources: list[_LandingSource] = []
+    accepted: query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts | None = (
+        store.read_candidate_snapshot_context(attempt.attempt_id)
+    )
+    if accepted is None:
+        event = dispatch_recovery.latest_review_event(store, attempt)
+        if event is not None and event.action_kind == decision_models.ActionKind.RETURN_FOR_CORRECTION:
+            returned = store.read_returned_candidate_context(attempt.attempt_id, event.receipt.history_id)
+            if returned is not None:
+                accepted = returned.returned_candidate_snapshot
     if accepted is not None:
-        snapshot = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, accepted, None)
-        if not isinstance(snapshot, DecisionFailure) and candidate_diffs_match(snapshot.snapshot.diff, diff):
-            return work_models.EarlySnapshotAttribution(
-                snapshot.reference.artifact_ref_id, snapshot.reference.content_sha256
+        evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, accepted, None)
+        if not isinstance(evidence, DecisionFailure):
+            snapshot = evidence.snapshot
+            if snapshot.branch == attempt.branch and snapshot.accepted_base_revision == attempt.base_revision:
+                tip = (
+                    snapshot.candidate
+                    if isinstance(
+                        snapshot,
+                        (
+                            candidate_snapshots.CommitCandidateSnapshot,
+                            candidate_snapshots.DeclaredCommitCandidateSnapshot,
+                        ),
+                    )
+                    else None
+                )
+                sources.append(
+                    _LandingSource(
+                        tip,
+                        snapshot.diff,
+                        work_models.EarlySnapshotAttribution(
+                            evidence.reference.artifact_ref_id, evidence.reference.content_sha256
+                        ),
+                    )
+                )
+    if attempt.branch != branch:
+        tip = root.resolve_local_ref_revision(checkout, f"refs/heads/{attempt.branch}")
+        if tip is not None and tip != trusted_base:
+            sources.append(
+                _LandingSource(
+                    tip,
+                    root.read_commit_patch(checkout, trusted_base, tip),
+                    work_models.EarlyBranchAttribution(attempt.branch, tip),
+                )
             )
-    if attempt.branch == branch:
-        return None
-    old_tip = root.resolve_local_ref_revision(checkout, f"refs/heads/{attempt.branch}")
-    if old_tip is not None and candidate_diffs_match(root.read_commit_patch(checkout, trusted_base, old_tip), diff):
-        return work_models.EarlyBranchAttribution(attempt.branch, old_tip)
-    return None
+    return tuple(sources)
+
+
+def _first_parent_source(
+    checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str
+) -> _LandingSource | None:
+    return next(
+        (
+            source
+            for source in sources
+            if source.diff
+            and source.tip is not None
+            and root.is_ancestor(checkout, trusted_base, source.tip)
+            and root.is_ancestor(checkout, source.tip, target)
+            and root.first_parent_distance(checkout, source.tip, target) is not None
+        ),
+        None,
+    )
 
 
 def verify_review_scope(

@@ -191,6 +191,21 @@ def _ready_review_stop_reason(
     )
 
 
+def _branch_tip_landed(
+    opened: hook_reminders.CheckoutStore, attempt: query_models.ItemStatusAttempt, tip: str, base_revision: str
+) -> bool:
+    context = opened.store.read_attempt_context(AttemptId(attempt.attempt_id))
+    early = (
+        opened.store.read_early_continuation(
+            context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+        )
+        if isinstance(context, query_models.NonterminalAttemptContextFacts)
+        else None
+    )
+    base = base_revision if early is None else early.landing.followup_preimage
+    return git_root.branch_tip_on_default_target(opened.source_checkout, attempt.branch, tip, base)
+
+
 def _split_branch_stop_reason(
     opened: hook_reminders.CheckoutStore,
     item_id: str,
@@ -208,22 +223,33 @@ def _split_branch_stop_reason(
     if tip is None:
         situation = "is missing locally"
     else:
-        context = opened.store.read_attempt_context(AttemptId(attempt.attempt_id))
-        early = (
-            opened.store.read_early_continuation(
-                context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
-            )
-            if isinstance(context, query_models.NonterminalAttemptContextFacts)
-            else None
-        )
-        base = readiness.base_revision if early is None else early.landing.followup_preimage
-        if not git_root.branch_tip_on_default_target(opened.source_checkout, attempt.branch, tip, base):
+        if not _branch_tip_landed(opened, attempt, tip, readiness.base_revision):
             return None
         situation = "already merged or has its exact patch on the locally observed target"
     return (
         f"Pinboard attempt {item_id} / {attempt.attempt_id}: branch {attempt.branch} {situation}. "
         "The attempt cannot close without commissioned review. Inspect it with pinboard_attempt_inspect "
         "and continue the same attempt, binding any follow-up branch through rebind-attempt."
+    )
+
+
+def _reviewed_split_branch(
+    opened: hook_reminders.CheckoutStore,
+    attempt: query_models.ItemStatusAttempt,
+    tip: str | None,
+    status: query_models.ItemStatus,
+) -> bool:
+    candidate = hook_reminders.applicable_continued_candidate(
+        opened, AttemptId(attempt.attempt_id), status.review_verdict
+    )
+    if candidate is None:
+        return False
+    if tip is None:
+        return True
+    return (
+        tip == candidate
+        and isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness)
+        and _branch_tip_landed(opened, attempt, tip, status.merge_readiness.base_revision)
     )
 
 
@@ -252,6 +278,8 @@ def _session_attempt_stop_reason(
         if attempt is None:
             continue
         branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+        if _reviewed_split_branch(opened, attempt, branch_tip, status):
+            continue
         split = _split_branch_stop_reason(
             opened, str(attempt_record.work_item_id), attempt, branch_tip, status.merge_readiness, reply_requests_input
         )
@@ -302,6 +330,8 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 continue
             attempt = next((entry for entry in status.attempts if entry.attempt_id == owner.attempt_id), None)
             if attempt is None:
+                continue
+            if _reviewed_split_branch(opened, attempt, opened.head_revision, status):
                 continue
             if (
                 session_id is not None

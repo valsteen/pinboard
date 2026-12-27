@@ -1571,21 +1571,6 @@ def _damaged(
     )
 
 
-def _historical_receipt_outcome(
-    receipt: query_models.ConsumedTransitionReceipt,
-) -> history.TransitionReceiptOutcome | None:
-    """Read a retained historical receipt's outcome when it decodes; its absence is never damage."""
-
-    if receipt.outcome_schema != "transition-receipt/v1":
-        return None
-    try:
-        return msgspec.json.decode(
-            receipt.outcome_json.encode("utf-8"), type=history.TransitionReceiptOutcome, strict=True
-        )
-    except msgspec.DecodeError:
-        return None
-
-
 def _decode_return(
     attempt_id: AttemptId, receipt: query_models.ConsumedTransitionReceipt
 ) -> query_models.ReturnedCondition | query_models.RetainedReturnedCondition | query_models.DamagedTransitionReceipt:
@@ -1603,7 +1588,9 @@ def _decode_return(
             return _damaged(attempt_id, receipt, returned, "The return outcome records no reason.")
         return query_models.ReturnedCondition(receipt.committed_at, decoded.outcome.evidence)
     if receipt.input_schema == "decision/v1":
-        historical = _historical_receipt_outcome(receipt)
+        historical = checkpoint_packages.read_historical_receipt_outcome(
+            receipt.outcome_schema, receipt.outcome_json.encode("utf-8")
+        )
         return query_models.RetainedReturnedCondition(
             receipt.committed_at, None if historical is None else historical.evidence
         )
@@ -1655,7 +1642,9 @@ def _decode_checkpoint_acceptance(
                 return _damaged(attempt_id, receipt, accepted, outcome)
             return query_models.CheckpointAcceptedCondition(receipt.committed_at, outcome.checkpoint, outcome.evidence)
         case "transition-receipt/v1":
-            historical = _historical_receipt_outcome(receipt)
+            historical = checkpoint_packages.read_historical_receipt_outcome(
+                receipt.outcome_schema, receipt.outcome_json.encode("utf-8")
+            )
             return query_models.RetainedCheckpointAcceptedCondition(
                 receipt.committed_at,
                 None if historical is None else historical.checkpoint,

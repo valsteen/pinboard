@@ -38,15 +38,15 @@ def observe_proposed_correction_return(
     source_checkout: Path,
     work_root: Path,
     context: ports.ProposedCorrectionReturnFacts,
-    returned_candidates: tuple[str | None, ...],
+    recent_returned_candidates: tuple[str | None, ...],
 ) -> tuple[diff_shape.DiffShapeSummary, tuple[str, ...]]:
     """Summarize a proposed return and prove repeated path changes across actual returned rounds."""
     candidate, returned = _read_diff_shape_candidates(work_root, context.diff_shape)
     summary = _analyze_diff_shape_candidates(source_checkout, work_root, context.diff_shape, candidate, returned, 1)
-    if len(context.returned_rounds) != 2 or candidate is None or returned is None:
+    if len(recent_returned_candidates) < 2 or candidate is None or returned is None:
         return summary, ()
     earlier = _read_diff_shape_candidate(work_root, context.returned_rounds[1].snapshot)
-    if earlier is None or (returned.snapshot.candidate, earlier.snapshot.candidate) != returned_candidates:
+    if earlier is None or (returned.snapshot.candidate, earlier.snapshot.candidate) != recent_returned_candidates:
         return summary, ()
     base = candidate_snapshots.live_comparison_preimage(candidate.snapshot)
     if (

@@ -56,6 +56,7 @@ AttemptInspectRequest = action_contracts.AttemptInspectRequest
 CorrectionContextRequest = action_contracts.CorrectionContextRequest
 HistoricalReturnSelection = action_contracts.HistoricalReturnSelection
 CurrentCandidateReturnSelection = action_contracts.CurrentCandidateReturnSelection
+ProposedReturnSelection = action_contracts.ProposedReturnSelection
 ReturnSelection = action_contracts.ReturnSelection
 ReturnContextRequest = action_contracts.ReturnContextRequest
 CandidateObserveRequest = action_contracts.CandidateObserveRequest
@@ -65,15 +66,17 @@ RootPath = contract_values.RootPath
 PositiveInt = contract_values.PositiveInt
 PathComponent = contract_values.PathComponent
 NonEmptyText = contract_values.NonEmptyText
-
-type JsonScalar = bool | int | float | str | None
+JsonScalar = contract_values.JsonScalar
+Empty = contract_values.Empty
+FailureObservation = contract_values.FailureObservation
+FailureMismatch = contract_values.FailureMismatch
+_UnchangedReadRejection = contract_values.UnchangedReadRejection
 
 
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
 type JsonSchemaValue = JsonScalar | list[JsonSchemaValue] | dict[str, JsonSchemaValue]
 type NonNegativeInt = Annotated[int, msgspec.Meta(ge=0)]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
-type Empty = tuple[()]
 type LedgerSurface = tuple[Literal["ledger"]]
 type ArtifactSurface = tuple[Literal["immutable-artifact"]]
 type ReferenceSurfaces = tuple[Literal["accepted-artifact-reference"], Literal["ledger"]]
@@ -1590,30 +1593,6 @@ class AttemptAuthorityEnvelope(msgspec.Struct, frozen=True, forbid_unknown_field
     request: AttemptAuthorityRequest
 
 
-class FailureObservation(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    field: NonEmptyText
-    value: JsonScalar
-
-
-class FailureMismatch(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    field: NonEmptyText
-    expected: JsonScalar
-    observed: JsonScalar
-
-
-class _UnchangedReadRejection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: NonEmptyText
-    status: Literal["rejected"]
-    code: NonEmptyText
-    message: NonEmptyText
-    state_changed: Literal[False]
-    effect: Literal["unchanged"]
-    retry: Literal["correct-input", "do-not-retry", "refresh-action", "reacquire-authority"]
-    changed_surfaces: Empty
-    observed: tuple[FailureObservation, ...]
-    mismatches: tuple[FailureMismatch, ...]
-
-
 class _InvalidReadRequest(_UnchangedReadRejection, frozen=True):
     retry: Literal["correct-input"]
     observed: Empty
@@ -2546,6 +2525,25 @@ class ReturnContextRejected(_UnchangedReadRejection, frozen=True):
     retry: Literal["correct-input", "refresh-action", "do-not-retry"]
 
 
+class ProposedReturnContextReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-proposed-return-context/v1"]
+    status: Literal["ready"]
+    attempt_id: PathComponent
+    subject_revision: NonEmptyText
+    candidate: NonEmptyText
+    requires_human_continue: bool
+    observed: tuple[FailureObservation, ...]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: Empty
+
+
+class ProposedReturnContextRejected(_UnchangedReadRejection, frozen=True):
+    schema: Literal["pinboard-proposed-return-context/v1"]
+    retry: Literal["correct-input", "refresh-action"]
+
+
 class ArtifactVerified(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-verified-artifact-reference/v1"]
     artifact_ref_id: PositiveInt
@@ -2694,7 +2692,9 @@ class ExecutorBusyResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True
 
 type PrReviewResult = PrReviewSuccess | PrReviewRejected
 type CorrectionContextResult = CorrectionContextReusable | CorrectionContextNotReusable | CorrectionContextRejected
-type ReturnContextResult = ReturnContextReady | ReturnContextRejected
+type ReturnContextResult = (
+    ReturnContextReady | ReturnContextRejected | ProposedReturnContextReady | ProposedReturnContextRejected
+)
 
 
 class WarningResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

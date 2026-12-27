@@ -39,7 +39,7 @@ from pinboard.application.work_briefs import (
     validate_executable_work_brief,
     validate_reviewed_authority_digests,
 )
-from pinboard.domain import decision_models, routing, work_models
+from pinboard.domain import decision_models, return_decisions, routing, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
@@ -49,7 +49,14 @@ from pinboard.domain.errors import (
     FailureMismatch,
     RetryDisposition,
 )
-from pinboard.domain.identifiers import ActionId, ArtifactRefId, AttemptId, HostId, LeaseId, TaskId
+from pinboard.domain.identifiers import ActionId, ArtifactRefId, AttemptId, CandidateId, HostId, LeaseId, TaskId
+
+type ProposedReturnFailureCode = Literal[
+    DecisionFailureCode.ACTION_NOT_AVAILABLE,
+    DecisionFailureCode.ATTEMPT_LEASE_REQUIRED,
+    DecisionFailureCode.ROUTE_CLASSIFICATION_REQUIRED,
+    DecisionFailureCode.TRANSITION_INPUT_INVALID,
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,43 +238,137 @@ def resolve_return_for_correction(
         if decoded.human_continue is None
         else action_models.human_correction_continue_from_payload(decoded.human_continue)
     )
-    attempt_id = action.capability.subject
+    history = _observe_correction_return_history(source_checkout, store, artifacts, action.capability.subject)
+    if isinstance(history, DecisionFailure):
+        return history
+    return decision_models.ReturnForCorrectionCommand(
+        action, work_models.ReturnForCorrectionInput(decoded.reason, consolidation_decision, human_continue, history)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ProposedCorrectionReturn:
+    candidate: CandidateId
+    assessment: return_decisions.CorrectionReturnAssessment
+
+
+def preview_correction_return(
+    source_checkout: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    attempt_id: AttemptId,
+    subject_revision: str,
+    proposed: work_models.ReturnConsolidationDecision | None,
+    observed_at: datetime,
+) -> DecisionResult[ProposedCorrectionReturn, ProposedReturnFailureCode]:
+    """Observe the writer's return evidence while the selected project action still protects the same review."""
+
+    before = _select_proposed_return(store, attempt_id, subject_revision, observed_at)
+    if isinstance(before, DecisionFailure):
+        return before
+    history = _observe_correction_return_history(source_checkout, store, artifacts, attempt_id)
+    after = _select_proposed_return(store, attempt_id, subject_revision, observed_at)
+    if isinstance(after, DecisionFailure):
+        return after
+    if before != after:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE, "The protected candidate changed during the proposed read.", None
+        )
+    if isinstance(history, DecisionFailure):
+        return history
+    return ProposedCorrectionReturn(after, return_decisions.assess_correction_return(history, proposed))
+
+
+def _select_proposed_return(
+    store: ports.WorkStore, attempt_id: AttemptId, subject_revision: str, observed_at: datetime
+) -> DecisionResult[
+    CandidateId,
+    Literal[
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        DecisionFailureCode.ATTEMPT_LEASE_REQUIRED,
+        DecisionFailureCode.ROUTE_CLASSIFICATION_REQUIRED,
+    ],
+]:
+    selected = actions.select_current_actions(
+        store,
+        decision_models.Role.PROJECT,
+        observed_at=observed_at,
+        lease_id=None,
+        generation=None,
+        selection=ActionId(f"return-for-correction:{attempt_id}"),
+    )
+    if isinstance(selected, routing.RouteClassificationRequired):
+        return selected.failure()
+    if isinstance(selected, DecisionFailure):
+        return selected
+    action = selected.actions[0]
+    attempt = selected.snapshot.attempt(attempt_id)
+    if not isinstance(action, decision_models.ReturnForCorrectionAction) or attempt is None:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE, "The exact project correction return is unavailable.", None
+        )
+    if (failure := _validate_action_revision(action.capability.subject_revision, subject_revision)) is not None:
+        return failure
+    if attempt.protected_candidate_revision is None:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE, "There is no exact protected candidate to return.", None
+        )
+    return attempt.protected_candidate_revision
+
+
+def _reason_headline(reason: str | None) -> str | None:
+    headline = next((line.strip() for line in (reason or "").splitlines() if line.strip()), None)
+    if headline is not None and len(headline) > 200:
+        return f"{headline[:199]}…"
+    return headline
+
+
+def _observe_correction_return_history(
+    source_checkout: Path, store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
+) -> DecisionResult[
+    work_models.CorrectionReturnHistory,
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
+]:
     context = store.read_proposed_correction_return(attempt_id)
     if context is None:
         return DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt for this correction return is unavailable.", None
         )
-    returned_candidates: list[str | None] = []
-    previous_decision = None
+    rounds: list[work_models.CommittedCorrectionReturn] = []
+    recent_returned_candidates: list[str | None] = []
     for index, round_facts in enumerate(context.returned_rounds):
-        if round_facts.receipt.input_schema == "decision/v1":
-            # A historical return has no canonical correction input or typed consolidation.
-            returned_candidates.append(None)
+        receipt = round_facts.receipt
+        if receipt.input_schema == "decision/v1":
+            historical = checkpoint_packages.read_historical_receipt_outcome(
+                receipt.outcome_schema, bytes(receipt.outcome_payload)
+            )
+            reason = None if historical is None else historical.evidence
+            rounds.append(
+                work_models.CommittedCorrectionReturn(receipt.history_id, _reason_headline(reason), "unavailable")
+            )
+            if index < 2:
+                # Legacy outcome candidates cannot prove the identity of a canonical correction snapshot.
+                recent_returned_candidates.append(None)
             continue
-        returned = checkpoint_packages.decode_correction_receipt(round_facts.receipt, attempt_id)
+        returned = checkpoint_packages.decode_correction_receipt(receipt, attempt_id)
         if isinstance(returned, DecisionFailure):
             return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, returned.message, returned.details)
-        returned_candidates.append(returned.outcome.candidate)
-        if index == 0:
-            previous_decision = returned.consolidation_decision
+        rounds.append(
+            work_models.CommittedCorrectionReturn(
+                receipt.history_id, _reason_headline(returned.outcome.evidence), returned.consolidation_decision
+            )
+        )
+        if index < 2:
+            recent_returned_candidates.append(returned.outcome.candidate)
     summary, repeated_paths = review_diff_shape.observe_proposed_correction_return(
-        source_checkout, artifacts.work_root, context, tuple(returned_candidates)
+        source_checkout, artifacts.work_root, context, tuple(recent_returned_candidates)
     )
     diagnostic_summary = diff_shape.format_diff_shape_summary(summary).lstrip("\n").removeprefix("- ")
-    return decision_models.ReturnForCorrectionCommand(
-        action,
-        work_models.ReturnForCorrectionInput(
-            decoded.reason,
-            consolidation_decision,
-            human_continue,
-            work_models.CorrectionReturnHistory(
-                context.diff_shape.correction_return_count,
-                previous_decision,
-                repeated_paths,
-                diagnostic_summary,
-                base_sync.has_ready_review(store, artifacts, attempt_id),
-            ),
-        ),
+    return work_models.CorrectionReturnHistory(
+        tuple(reversed(rounds)),
+        repeated_paths,
+        diagnostic_summary,
+        base_sync.has_ready_review(store, artifacts, attempt_id),
     )
 
 
@@ -357,6 +458,25 @@ def _bind_transition_brief(
     return command
 
 
+def _validate_action_revision(
+    current: str, supplied: str
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    if current == supplied:
+        return None
+    return DecisionFailure(
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        "The action subject changed after this action was selected.",
+        FailureDetails(
+            observed=(),
+            mismatches=(FailureMismatch("subject_revision", current, supplied),),
+            retry=RetryDisposition.REFRESH_ACTION,
+            effect=EffectDisposition.UNCHANGED,
+            changed_surfaces=(),
+            alternatives=(),
+        ),
+    )
+
+
 def select_transition(
     source_checkout: Path,
     store: ports.WorkStore,
@@ -396,21 +516,8 @@ def select_transition(
             f"Action '{receipt.action_id}' is not a canonical transition.",
             None,
         )
-    if capability.subject_revision != receipt.subject_revision:
-        return DecisionFailure(
-            DecisionFailureCode.ACTION_NOT_AVAILABLE,
-            "The action subject changed after this action was selected.",
-            FailureDetails(
-                observed=(),
-                mismatches=(
-                    FailureMismatch("subject_revision", capability.subject_revision, receipt.subject_revision),
-                ),
-                retry=RetryDisposition.REFRESH_ACTION,
-                effect=EffectDisposition.UNCHANGED,
-                changed_surfaces=(),
-                alternatives=(),
-            ),
-        )
+    if (failure := _validate_action_revision(capability.subject_revision, receipt.subject_revision)) is not None:
+        return failure
     decoded: ParsedTransitionInput | TransitionInputFailure = parse_transition_input(action, payload)
     if isinstance(decoded, TransitionInputFailure):
         return DecisionFailure(decoded.code, decoded.message, decoded.details)

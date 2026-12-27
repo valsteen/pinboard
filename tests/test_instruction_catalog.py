@@ -249,6 +249,21 @@ class GuidanceMetadataTest(unittest.TestCase):
                     ):
                         self.assertNotIn(owner, owners)
 
+    def test_escalation_briefing_is_delivered_on_demand_within_startup_budgets(self) -> None:
+        table = instruction_catalog.source()
+        compiled = instruction_catalog.compile_documents(table)
+        sizes = instruction_catalog.validate_startup_composition()
+        owners = {"procedure.review-coordinator", "shared.consolidation-pause"}
+        for runtime in ALL_RUNTIMES:
+            with self.subTest(runtime=runtime):
+                startup, startup_owners = compiled[f"coordinator-{runtime}"]
+                self.assertTrue(owners.isdisjoint(startup_owners))
+                self.assertLessEqual(len(startup), 17_600)
+                self.assertTrue(all(size <= 17_600 for name, size in sizes.items() if name.endswith(f":{runtime}")))
+                for route in ACTION_ROUTES:
+                    _body, route_owners = compiled[f"return-for-correction-{runtime}-{route}"]
+                    self.assertTrue(owners.issubset(route_owners), route)
+
     def test_preparation_and_completion_documents_have_their_own_size_limit(self) -> None:
         table = instruction_catalog.source()
         key = "shared.write-fences"

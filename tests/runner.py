@@ -61,6 +61,7 @@ PLATFORM_CONTRACT_MODULES = frozenset(
         "test_sqlite_concurrency",
         "test_sqlite_store",
         "test_storage_migration",
+        "test_verification",
         "test_worktree_preparation",
     }
 )
@@ -267,14 +268,32 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--platform-contract", action="store_true", help="run only the modules in PLATFORM_CONTRACT_MODULES"
     )
-    options = parser.parse_args(arguments)
+    parser.add_argument("modules", nargs="*", metavar="module", help="test module names or test file paths")
+    options = parser.parse_intermixed_args(arguments)
     if options.platform_contract and options.coverage:
         parser.error("--coverage measures the full suite; omit it with --platform-contract")
+    if options.modules and (options.platform_contract or options.coverage):
+        parser.error("test module selectors cannot be combined with --coverage or --platform-contract")
 
+    modules = PLATFORM_CONTRACT_MODULES if options.platform_contract else None
+    if options.modules:
+        test_root = TEST_ROOT.resolve()
+        available = {path.stem for path in test_root.glob("test_*.py")}
+        selected: set[str] = set()
+        for selector in options.modules:
+            path = Path(selector)
+            if path.suffix == ".py":
+                resolved = (test_root / path if path.name == selector else path).resolve()
+                name = resolved.stem if resolved.parent == test_root else ""
+            else:
+                name = selector.removeprefix(f"{test_root.name}.")
+            if name not in available:
+                parser.error(f"unknown test module or file: {selector}")
+            selected.add(name)
+        modules = frozenset(selected)
     coverage_statuses: list[int] = []
     if options.coverage:
         coverage_statuses.append(subprocess.run([sys.executable, "-m", "coverage", "erase"], check=False).returncode)
-    modules = PLATFORM_CONTRACT_MODULES if options.platform_contract else None
     test_status = run(TEST_ROOT, jobs=options.jobs, coverage=options.coverage, modules=modules)
     if options.coverage:
         coverage_statuses.extend(

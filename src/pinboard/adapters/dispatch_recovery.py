@@ -10,10 +10,6 @@ from pinboard.domain import decision_models
 from pinboard.domain.errors import FailureMismatch
 from pinboard.domain.identifiers import HistoryId
 
-CURRENT = (
-    "Call pinboard_return_context with selection.kind 'current-candidate', assess the current checkout, "
-    "then use pinboard_dispatch dispatch.kind 'candidate-correction'."
-)
 _HISTORICAL_RETURN = (
     "Call pinboard_return_context with selection.kind 'historical' and verify the original return and snapshot."
 )
@@ -112,7 +108,26 @@ def lineage_mismatches(
     )
 
 
-def correction_guidance(mismatches: tuple[FailureMismatch, ...]) -> str:
+def current_correction_dispatch(
+    checkpoint: work_brief_models.WorkBriefCheckpoint,
+) -> tuple[Literal["candidate-correction", "local-correction"], str]:
+    kind: Literal["candidate-correction", "local-correction"]
+    match checkpoint:
+        case work_brief_models.CrossBoundaryCheckpoint():
+            kind, checkout = "candidate-correction", "the current checkout"
+        case work_brief_models.LocalCheckpoint():
+            kind, checkout = "local-correction", "the exact returned snapshot"
+        case _ as unreachable:
+            assert_never(unreachable)
+    return kind, f"Obtain an independent assessment of {checkout}, then use pinboard_dispatch dispatch.kind '{kind}'."
+
+
+def current_correction_guidance(brief: work_brief_models.WorkBrief) -> str:
+    _, dispatch_hint = current_correction_dispatch(brief.checkpoint)
+    return "Call pinboard_return_context with selection.kind 'current-candidate'. " + dispatch_hint
+
+
+def correction_guidance(brief: work_brief_models.WorkBrief, mismatches: tuple[FailureMismatch, ...]) -> str:
     if any(value.field in {"snapshot_branch", "snapshot_base", "snapshot_preimage"} for value in mismatches):
         return REBIND
     if any(value.field in {"checkout_branch", "checkout_head", "checkout_preimage"} for value in mismatches):
@@ -121,7 +136,7 @@ def correction_guidance(mismatches: tuple[FailureMismatch, ...]) -> str:
             "To correct the original submission, select the checkout at the expected returned branch and HEAD, "
             "then call pinboard_return_context with selection.kind 'current-candidate'."
         )
-    return CURRENT
+    return current_correction_guidance(brief)
 
 
 def historical_guidance(checkout: Path, brief: work_brief_models.WorkBrief) -> tuple[str, FailureMismatch | None]:
@@ -145,7 +160,7 @@ def stale_dispatch_guidance(
 ) -> tuple[str, FailureMismatch | None]:
     match return_round:
         case CurrentReturn():
-            return CURRENT, None
+            return current_correction_guidance(brief), None
         case HistoricalReturn():
             return historical_guidance(checkout, brief)
         case None:

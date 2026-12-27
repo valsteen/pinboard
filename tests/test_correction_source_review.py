@@ -3171,6 +3171,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertEqual("pinboard_correction_context", observed_by_field["binding_source_tool"])
                 self.assertEqual("pinboard_return_context", observed_by_field["alternate_binding_source_tool"])
                 self.assertEqual("current-candidate", observed_by_field["alternate_binding_source_selection"])
+                self.assertEqual("candidate-correction", observed_by_field["next_dispatch_kind"])
                 self.assertIn("pinboard_correction_context", str(rejected["message"]))
                 self.assertIn("pinboard_return_context", str(rejected["message"]))
                 self.assertEqual(before, fixture.store.validated_snapshot())
@@ -3275,6 +3276,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         local_observed_map = {fact["field"]: fact["value"] for fact in local_observed if isinstance(fact, dict)}
         self.assertEqual("pinboard_correction_context", local_observed_map["binding_source_tool"])
         self.assertEqual("pinboard_return_context", local_observed_map["alternate_binding_source_tool"])
+        self.assertEqual("local-correction", local_observed_map["next_dispatch_kind"])
+        self.assertIn("dispatch.kind 'local-correction'", str(local_rejected["message"]))
         self.assertEqual(local_before, local_fixture.store.validated_snapshot())
         local_ready = local_fixture.call_advertised_tool(
             server.DISPATCH_TOOL,

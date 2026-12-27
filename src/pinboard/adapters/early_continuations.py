@@ -155,7 +155,7 @@ def _observe_rebind(
         else:
             sources = _landing_sources(checkout, store, artifacts, attempt, trusted_base)
             proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision)
-            attribution = _select_attribution(checkout, sources, proven, selected, observed.diff, branch)
+            attribution = _select_attribution(checkout, sources, proven, selected, observed.diff)
             if isinstance(attribution, DecisionFailure):
                 return attribution
         return work_models.ObservedEarlyContinuation(landing, trusted_base, digest, attribution)
@@ -207,7 +207,6 @@ def _select_attribution(
     proven: _ProvenLanding | None,
     selected: work_models.EarlyLandingSelection,
     diff: bytes,
-    followup_branch: str,
 ) -> DecisionResult[work_models.EarlyLandingAttribution, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if proven is not None:
         landing = selected.landing
@@ -236,19 +235,14 @@ def _select_attribution(
             )
         return work_models.EarlyOperatorAttribution(selected.operator_observation)
     for source in sources:
-        if not candidate_diffs_match(source.diff, diff):
-            continue
-        attribution = source.attribution
-        if isinstance(attribution, work_models.EarlyBranchAttribution) and (
-            attribution.branch == followup_branch
-            or root.first_parent_distance(checkout, attribution.tip, selected.landing.followup_preimage) is not None
+        if isinstance(source.attribution, work_models.EarlySnapshotAttribution) and candidate_diffs_match(
+            source.diff, diff
         ):
-            continue
-        return attribution
+            return source.attribution
     if selected.operator_observation is not None:
         return work_models.EarlyOperatorAttribution(selected.operator_observation)
     return _rejected(
-        "The early patch does not match available attempt branch or submission evidence. "
+        "Git history and the verified submission do not independently attribute the selected early patch. "
         "Verify the exact PR landing locally and give its attribution in early_landing.operator_observation."
     )
 

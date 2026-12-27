@@ -123,6 +123,25 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual("committed", rebound["status"], rebound)
         return replace(fixture, brief=brief)
 
+    def dispatch_input(self, fixture: CheckpointFixture, action: JsonObject) -> JsonObject:
+        return {
+            "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+            "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
+            "environment": {
+                "schema": "pinboard-dispatch/v2",
+                "runtime": "codex",
+                "background": False,
+                "checkout": str(fixture.project),
+                "branch": fixture.brief.branch,
+                "starting_revision": fixture.brief.base_revision,
+                "host_id": "codex",
+                "fresh_context": True,
+                "lease_ttl_seconds": 3600,
+                "permissions": ["repository-read", "repository-write"],
+            },
+            "prompt": None,
+        }
+
     def verify_dispatch(self, fixture: CheckpointFixture, preimage: str) -> None:
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
         self.assertIn("dispatch.kind 'ordinary'", str(action["label"]))
@@ -130,24 +149,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             server.DISPATCH_TOOL,
             {
                 **self.roots(fixture),
-                "dispatch": {
-                    "kind": "ordinary",
-                    "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
-                    "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
-                    "environment": {
-                        "schema": "pinboard-dispatch/v2",
-                        "runtime": "codex",
-                        "background": False,
-                        "checkout": str(fixture.project),
-                        "branch": fixture.brief.branch,
-                        "starting_revision": fixture.brief.base_revision,
-                        "host_id": "codex",
-                        "fresh_context": True,
-                        "lease_ttl_seconds": 3600,
-                        "permissions": ["repository-read", "repository-write"],
-                    },
-                    "prompt": None,
-                },
+                "dispatch": self.dispatch_input(fixture, action) | {"kind": "ordinary"},
             },
         )
         self.assertEqual("ready", dispatched["status"], dispatched)
@@ -206,7 +208,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         early_parent = fixture.brief.base_revision
         early_revision = fixture.candidate_revision
         returned_prefix = None
-        if initial in {"two-parent", "squash", "rebased-fast-forward"}:
+        if initial in {"two-parent", "squash", "returned-squash", "rebased-fast-forward"}:
             git(fixture.project, "switch", "-c", "main", early_parent)
             if initial in {"two-parent", "rebased-fast-forward"}:
                 (fixture.project / "target-before.txt").write_text("earlier unrelated target change\n")
@@ -258,6 +260,8 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             observation = "The operator verified the original PR fast-forwarded from the preceding target commit."
         elif initial == "returned-descendant":
             observation = "The operator verified the fast-forward included the returned commit and its correction."
+        elif initial == "squash":
+            observation = "The operator verified the original PR was squashed at the selected commit."
         landing: JsonObject = {
             "target": "main",
             "pre_landing_revision": early_parent,
@@ -268,7 +272,11 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             "operator_observation": observation,
         }
         fixture = self.bind_followup(
-            fixture, branch, landing, proven=initial != "squash", returned_prefix=returned_prefix
+            fixture,
+            branch,
+            landing,
+            proven=initial not in {"squash", "returned-squash"},
+            returned_prefix=returned_prefix,
         )
         return fixture, early_parent, early_revision, preimage
 
@@ -281,7 +289,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertIn("action_id.kind 'rebind-attempt'", label)
         self.assertIn(f"checkout_branch expected '{fixture.brief.branch}', observed 'follow-up'", label)
         self.assertIn(f"checkout_head expected '{fixture.candidate_revision}', observed '{preimage}'", label)
-        self.assertNotIn("dispatch.kind 'candidate-correction'", label)
+        self.assertNotIn("dispatch.kind 'local-correction'", label)
         request: JsonObject = {
             **self.roots(fixture),
             "attempt_id": fixture.brief.attempt_id,
@@ -290,7 +298,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         rejected = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, request)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"], rejected)
         self.assertIn("action_id.kind 'rebind-attempt'", str(rejected["message"]))
-        self.assertNotIn("dispatch.kind 'candidate-correction'", str(rejected["message"]))
+        self.assertNotIn("dispatch.kind 'local-correction'", str(rejected["message"]))
         mismatches = rejected["mismatches"]
         assert isinstance(mismatches, list)
         self.assertEqual(
@@ -414,6 +422,110 @@ class EarlyContinuationTest(CheckpointPackageSupport):
         self.assertEqual(("rejected", "unchanged"), (cannot_submit["status"], cannot_submit["effect"]))
         self.assertIn(message, str(cannot_submit["message"]))
 
+    def test_mutable_branch_patch_cannot_attribute_a_squash_and_later_target_work(self) -> None:
+        fixture = self.terminalize_brief(
+            self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        )
+        early_parent, _, _ = self.create_early_landing(fixture, "squash")
+        (fixture.project / "target-only.txt").write_text("unrelated target change\n")
+        target = self.commit_all(fixture.project, "Unrelated target work")
+        git(fixture.project, "switch", fixture.brief.branch)
+        git(fixture.project, "cherry-pick", "--no-commit", target)
+        branch_tip = self.commit_all(fixture.project, "Copy target changes onto the old branch")
+        self.assertNotEqual(target, branch_tip)
+        self.assertEqual(
+            read_commit_patch(fixture.project, early_parent, target),
+            read_commit_patch(fixture.project, early_parent, branch_tip),
+        )
+        git(fixture.project, "switch", "-c", "follow-up", "main")
+
+        reference_id = self.publish_rebind_brief(fixture, fixture.brief.base_revision, branch="follow-up")
+        before = fixture.store.validated_snapshot()
+        rejected = self.transition_result(
+            fixture,
+            self.project_action(fixture, "rebind-attempt:work-a-1"),
+            {
+                "branch": "follow-up",
+                "base_revision": fixture.brief.base_revision,
+                "brief_artifact_ref_id": reference_id,
+                "early_landing": {
+                    "target": "main",
+                    "pre_landing_revision": early_parent,
+                    "landed_revision": target,
+                    "followup_preimage": target,
+                    "pre_landing_depth": 2,
+                    "landed_depth": 0,
+                    "operator_observation": None,
+                },
+            },
+        )
+        self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]), rejected)
+        self.assertIn("early_landing.operator_observation", str(rejected["message"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
+    def test_early_local_return_dispatches_discovered_leaf_after_reattaching_checkout(self) -> None:
+        fixture = self.terminalize_brief(
+            self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        )
+        fixture, _, _, preimage = self.land_early(fixture, "two-parent", None)
+        (fixture.project / "follow-up.txt").write_text("Finish the item.\n")
+        head = self.commit_all(fixture.project, "Follow-up patch")
+        attempt_id = fixture.brief.attempt_id
+        lease = self.native_attempt_acquire(fixture, "follow-up-worker")
+        submitted = self.transition_result(
+            fixture,
+            self.native_actions(fixture, "submit-review", attempt_id, role="worker", lease=lease),
+            {"candidate": head},
+        )
+        self.assertEqual("committed", submitted["status"], submitted)
+        returned = self.transition_result(
+            fixture, self.project_action(fixture, "return-for-correction:work-a-1"), {"reason": "Complete the item."}
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        return_id = returned["history_id"]
+        context = fixture.call_advertised_tool(
+            server.CORRECTION_CONTEXT_TOOL,
+            {**self.roots(fixture), "attempt_id": attempt_id, "correction_history_id": return_id},
+        )
+        self.assertEqual("ready", context["status"], context)
+        action = self.native_actions(fixture, "dispatch", attempt_id)
+        kind = str(action["label"]).partition("dispatch.kind '")[2].partition("'")[0]
+        request: JsonObject = {
+            **self.roots(fixture),
+            "dispatch": self.dispatch_input(fixture, action)
+            | {
+                "kind": kind,
+                "correction_history_id": return_id,
+                "review_id": "local-follow-up-review",
+                "brief_review": {
+                    "schema": "pinboard-local-correction-source-review/v1",
+                    "accepted_brief_sha256": context["effective_brief_sha256"],
+                    "starting_candidate": context["starting_candidate"],
+                    "correction_input": {"reason": context["correction_reason"]},
+                    "reviewer_task_id": "independent-follow-up-reviewer",
+                    "assessment": "The reviewed follow-up snapshot is the exact current return.",
+                },
+            },
+        }
+
+        git(fixture.project, "switch", "--detach", head)
+        before = fixture.store.validated_snapshot()
+        rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
+        self.assertEqual(("DISPATCH_BRANCH_MISMATCH", "unchanged"), (rejected["code"], rejected["effect"]), rejected)
+        self.assertEqual(
+            [{"field": "checkout_branch", "expected": fixture.brief.branch, "observed": None}], rejected["mismatches"]
+        )
+        observed = rejected["observed"]
+        assert isinstance(observed, list)
+        self.assertIn({"field": "followup_preimage", "value": preimage}, observed)
+        self.assertIn("action_id.kind 'rebind-attempt'", str(rejected["message"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
+        git(fixture.project, "switch", fixture.brief.branch)
+        ready = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
+        self.assertEqual("ready", ready["status"], ready)
+        self.assertEqual("local-correction", kind)
+
     def test_combined_review_covers_early_and_multi_commit_followup_landings(self) -> None:
         for initial in (
             "unprotected",
@@ -427,6 +539,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
             "amended-ready",
             "two-parent",
             "squash",
+            "returned-squash",
         ):
             with self.subTest(initial=initial):
                 returned = initial.startswith("returned")
@@ -454,7 +567,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     assert isinstance(return_history_id, int)
                     action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
                     self.assertIn("current-candidate", str(action["label"]))
-                    self.assertIn("dispatch.kind 'candidate-correction'", str(action["label"]))
+                    self.assertIn("dispatch.kind 'local-correction'", str(action["label"]))
                 first_review = None
                 if initial == "amended-ready":
                     first_review = self.record_commissioned_review(
@@ -489,6 +602,7 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                         "operator-observed",
                         "rebased-fast-forward",
                         "returned-descendant",
+                        "squash",
                     },
                 )
                 self.verify_dispatch(fixture, preimage)

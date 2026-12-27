@@ -120,4 +120,4 @@ def _current_correction_guidance(
     facts = " ".join(
         f"{mismatch.field} expected '{mismatch.expected}', observed '{mismatch.observed}'." for mismatch in mismatches
     )
-    return (facts + " " if facts else "") + dispatch_recovery.correction_guidance(mismatches)
+    return (facts + " " if facts else "") + dispatch_recovery.correction_guidance(brief, mismatches)

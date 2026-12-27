@@ -139,16 +139,6 @@ class OrdinaryDispatch:
 
 
 @dataclass(frozen=True, slots=True)
-class ReturnedCorrectionStart:
-    pass
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewedCurrentCorrectionStart:
-    binding: work_brief_models.CorrectionCandidateBinding
-
-
-@dataclass(frozen=True, slots=True)
 class ReturnedEvidence:
     receipt: stored_state.StoredTransitionReceipt
     input_schema: action_models.ReturnReceiptInputSchema
@@ -221,13 +211,8 @@ class CorrectionSources:
 
     @property
     def reviewed_authorities(self) -> tuple[work_brief_models.ReviewedAuthority, ...]:
-        match self.brief.checkpoint:
-            case work_brief_models.LocalCheckpoint():
-                return ()
-            case work_brief_models.CrossBoundaryCheckpoint(reviewed_authorities=authorities):
-                return authorities
-            case _ as unreachable:
-                assert_never(unreachable)
+        checkpoint = dispatch_recovery.cross_boundary_checkpoint(self.brief.checkpoint)
+        return () if checkpoint is None else checkpoint.reviewed_authorities
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,10 +814,11 @@ def _read_dispatch_brief(
         )
     ) is not None:
         return failure
-    if validate_original_authorities and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint):
+    cross_boundary = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+    if validate_original_authorities and cross_boundary is not None:
         failure = validate_reviewed_authority_digests(
             partial(select_base_brief_source, source_checkout_root, trusted_base_commit or attempt_base_revision),
-            brief.checkpoint.reviewed_authorities,
+            cross_boundary.reviewed_authorities,
         )
         match failure:
             case None:
@@ -890,6 +876,7 @@ def _bound_checkout_problem(
 def _replacement_candidate_route(
     checkout: Path,
     brief: work_brief_models.WorkBrief,
+    checkpoint: work_brief_models.CrossBoundaryCheckpoint,
     comparison: str | None,
     snapshot: candidate_snapshots.CandidateSnapshot,
     head: str,
@@ -905,7 +892,7 @@ def _replacement_candidate_route(
             () if failure.details is None else failure.details.observed,
             (),
         )
-    return dispatch_recovery.select_dispatch_route(brief.checkpoint, dispatch_recovery.ReboundDispatch())
+    return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.ReboundDispatch())
 
 
 def observe_dispatch_route(
@@ -937,8 +924,9 @@ def observe_dispatch_route(
             branch, head = root.observe_candidate_checkout_identity(checkout)
             if (problem := _bound_checkout_problem(checkout, brief.branch, branch, head, followup)) is not None:
                 return problem
-            if isinstance(brief.checkpoint, work_brief_models.LocalCheckpoint):
-                return dispatch_recovery.select_dispatch_route(brief.checkpoint, dispatch_recovery.ReboundDispatch())
+            checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+            if checkpoint is None:
+                return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.ReboundDispatch())
             evidence = read_returned_evidence(store, artifacts, attempt.attempt_id, history_id)
             if isinstance(evidence, CorrectionReadFailure):
                 return dispatch_recovery.DispatchPrerequisite(
@@ -946,7 +934,9 @@ def observe_dispatch_route(
                     () if evidence.details is None else evidence.details.observed,
                     () if evidence.details is None else evidence.details.mismatches,
                 )
-            return _replacement_candidate_route(checkout, brief, comparison, evidence.snapshot, head, followup, None)
+            return _replacement_candidate_route(
+                checkout, brief, checkpoint, comparison, evidence.snapshot, head, followup, None
+            )
         case dispatch_recovery.NoReturn():
             early = store.read_early_continuation(
                 attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
@@ -959,10 +949,9 @@ def observe_dispatch_route(
                     )
                 ) is not None:
                     return problem
-            readiness = dispatch_recovery.brief_review_readiness(attempt, brief)
-            return dispatch_recovery.select_dispatch_route(
-                brief.checkpoint, dispatch_recovery.InitialDispatch(readiness)
-            )
+            checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+            readiness = dispatch_recovery.brief_review_readiness(attempt, checkpoint)
+            return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.InitialDispatch(readiness))
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1029,10 +1018,8 @@ def _replacement_readiness_context(
                 (),
             ),
         )
-    checkpoint = brief.checkpoint
-    if checkpoint.checkpoint_id != checkpoint_id or not isinstance(
-        checkpoint, work_brief_models.CrossBoundaryCheckpoint
-    ):
+    checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+    if checkpoint is None or checkpoint.checkpoint_id != checkpoint_id:
         route = observe_dispatch_route(store, artifacts, source_checkout_root, attempt, brief, return_round)
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
@@ -1051,7 +1038,7 @@ def _replacement_readiness_context(
         return returned.dispatch_failure()
     snapshot = returned.snapshot
     route = _replacement_candidate_route(
-        source_checkout_root, brief, comparison, snapshot, head, followup, current_candidate
+        source_checkout_root, brief, checkpoint, comparison, snapshot, head, followup, current_candidate
     )
     if isinstance(route, dispatch_recovery.DispatchPrerequisite):
         return DispatchFailure(
@@ -1397,7 +1384,8 @@ def _observe_returned(
 def _correction_route(
     brief: work_brief_models.WorkBrief, observation: dispatch_recovery.ReturnedCheckout
 ) -> dispatch_recovery.DispatchRoute:
-    return dispatch_recovery.select_dispatch_route(brief.checkpoint, dispatch_recovery.CorrectionDispatch(observation))
+    checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+    return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.CorrectionDispatch(observation))
 
 
 def _exact_correction_failure(
@@ -1474,12 +1462,9 @@ def _read_correction_start(
                 )
             ) is not None:
                 return failure.dispatch_failure()
-            if (
-                failure := _validate_current_correction_candidate(
-                    source_checkout_root, brief, returned.snapshot, binding
-                )
-            ) is not None:
-                return failure.dispatch_failure()
+            checked = _read_current_correction_binding(source_checkout_root, brief, returned.snapshot, binding)
+            if isinstance(checked, CorrectionReadFailure):
+                return checked.dispatch_failure()
             return _observe_returned(source_checkout_root, brief, returned)
         case _ as unreachable:
             assert_never(unreachable)
@@ -1520,54 +1505,36 @@ def _recheck_published_correction(
     return checked
 
 
-def observe_correction_candidate(
-    source_checkout_root: Path,
-) -> work_brief_models.CorrectionCandidateBinding | CorrectionReadFailure:
-    current = root.read_working_tree_candidate(source_checkout_root)
-    return _canonical_correction_binding(current, root.read_untracked_paths(source_checkout_root))
-
-
-def _canonical_correction_binding(
-    current: root.WorkingTreeCandidate, omitted_paths: tuple[str, ...]
-) -> work_brief_models.CorrectionCandidateBinding | CorrectionReadFailure:
-    binding = dispatch_recovery.correction_candidate_binding(current, omitted_paths)
-    if not isinstance(binding, dispatch_recovery.UnbindableCorrectionPaths):
-        return binding
-    prerequisite = dispatch_recovery.omission_binding_prerequisite(binding)
-    return CorrectionReadFailure(
-        DispatchErrorCode.DISPATCH_CHECKOUT_MISMATCH,
-        prerequisite.guidance,
-        _correction_read_details(prerequisite.observed, prerequisite.mismatches),
-    )
-
-
-def _validate_current_correction_candidate(
+def _read_current_correction_binding(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     snapshot: candidate_snapshots.CandidateSnapshot,
-    binding: work_brief_models.CorrectionCandidateBinding,
-) -> CorrectionReadFailure | None:
-    """Allow reviewed diff/path drift on the returned branch, HEAD and accepted base."""
-    branch, _ = root.observe_candidate_checkout_identity(source_checkout_root)
-    current = root.read_working_tree_candidate(source_checkout_root)
-    observed = _canonical_correction_binding(current, root.read_untracked_paths(source_checkout_root))
-    drift = (
-        dispatch_recovery.returned_lineage_drift(
-            brief, snapshot, branch, current.preimage_revision, exact_checkout=False
-        )
-        if isinstance(observed, CorrectionReadFailure)
-        else dispatch_recovery.assessed_candidate_drift(
-            brief, snapshot, branch, current.preimage_revision, observed, binding
-        )
-    )
-    if drift is None:
-        return observed if isinstance(observed, CorrectionReadFailure) else None
-    return CorrectionReadFailure(
-        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-        "Current correction assessment no longer matches its candidate, omitted path names or returned Git lineage. "
-        + _correction_route(brief, drift).guidance,
-        _correction_read_details((), drift.mismatches),
-    )
+    assessed: work_brief_models.CorrectionCandidateBinding | None,
+) -> work_brief_models.CorrectionCandidateBinding | CorrectionReadFailure:
+    observed = dispatch_recovery.observe_current_correction_candidate(source_checkout_root, brief, snapshot, assessed)
+    match observed:
+        case work_brief_models.CorrectionCandidateBinding():
+            return observed
+        case dispatch_recovery.UnbindableCorrectionPaths():
+            prerequisite = dispatch_recovery.omission_binding_prerequisite(observed)
+            return CorrectionReadFailure(
+                DispatchErrorCode.DISPATCH_CHECKOUT_MISMATCH,
+                prerequisite.guidance,
+                _correction_read_details(prerequisite.observed, prerequisite.mismatches),
+            )
+        case dispatch_recovery.ReturnedCheckoutDrift():
+            message = (
+                "The current correction requires the returned Git lineage. "
+                if assessed is None
+                else "Current correction assessment no longer matches its candidate, omitted path names or returned Git lineage. "
+            )
+            return CorrectionReadFailure(
+                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+                message + _correction_route(brief, observed).guidance,
+                _correction_read_details((), observed.mismatches),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _correction_review_bytes(choice: CorrectionPreparation) -> bytes:
@@ -1591,15 +1558,16 @@ def _correction_review_bytes(choice: CorrectionPreparation) -> bytes:
             assert_never(unreachable)
 
 
-def read_correction_context(  # noqa: C901, PLR0912 - one read binds current return, brief and accepted snapshot
+def _read_current_return(
     store: WorkStore,
     artifacts: DispatchArtifactPort,
     source_checkout_root: Path,
     attempt_id: AttemptId,
     correction_history_id: HistoryId,
-    start: ReturnedCorrectionStart | ReviewedCurrentCorrectionStart,
-) -> CorrectionContext | CorrectionReadFailure:
-    """Read the exact effective source and returned candidate before independent review."""
+) -> (
+    tuple[query_models.NonterminalAttemptContextFacts, work_brief_models.WorkBrief, ReturnedEvidence]
+    | CorrectionReadFailure
+):
     attempt = store.read_attempt_context(attempt_id)
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
         return CorrectionReadFailure(
@@ -1646,25 +1614,52 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
     returned = read_returned_evidence(store, artifacts, attempt_id, correction_history_id)
     if isinstance(returned, CorrectionReadFailure):
         return returned
-    checkout = _observe_returned(source_checkout_root, brief, returned)
-    match start:
-        case ReturnedCorrectionStart():
-            if isinstance(checkout, UnverifiedCheckoutDrift):
-                return _exact_correction_failure(brief, checkout.observation)
-        case ReviewedCurrentCorrectionStart(binding=binding):
-            if (
-                failure := _validate_current_correction_candidate(
-                    source_checkout_root, brief, returned.snapshot, binding
-                )
-            ) is not None:
-                return failure
-        case _ as unreachable:
-            assert_never(unreachable)
+    return attempt, brief, returned
+
+
+def read_correction_context(
+    store: WorkStore, artifacts: DispatchArtifactPort, checkout: Path, attempt_id: AttemptId, history_id: HistoryId
+) -> CorrectionContext | CorrectionReadFailure:
+    """Read the exact effective source and returned candidate before independent review."""
+    selected = _read_current_return(store, artifacts, checkout, attempt_id, history_id)
+    if isinstance(selected, CorrectionReadFailure):
+        return selected
+    attempt, brief, returned = selected
+    observed = _observe_returned(checkout, brief, returned)
+    if isinstance(observed, UnverifiedCheckoutDrift):
+        return _exact_correction_failure(brief, observed.observation)
+    return _correction_context(store, artifacts, checkout, attempt, brief, returned, observed)
+
+
+def read_current_correction_context(
+    store: WorkStore, artifacts: DispatchArtifactPort, checkout: Path, attempt_id: AttemptId, history_id: HistoryId
+) -> tuple[CorrectionContext, work_brief_models.CorrectionCandidateBinding] | CorrectionReadFailure:
+    selected = _read_current_return(store, artifacts, checkout, attempt_id, history_id)
+    if isinstance(selected, CorrectionReadFailure):
+        return selected
+    attempt, brief, returned = selected
+    observed = _observe_returned(checkout, brief, returned)
+    binding = _read_current_correction_binding(checkout, brief, returned.snapshot, None)
+    if isinstance(binding, CorrectionReadFailure):
+        return binding
+    context = _correction_context(store, artifacts, checkout, attempt, brief, returned, observed)
+    return context if isinstance(context, CorrectionReadFailure) else (context, binding)
+
+
+def _correction_context(
+    store: WorkStore,
+    artifacts: DispatchArtifactPort,
+    source_checkout_root: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    returned: ReturnedEvidence,
+    checkout: CorrectionCheckoutWitness,
+) -> CorrectionContext | CorrectionReadFailure:
     sources = _observe_correction_sources(source_checkout_root, brief, checkout)
     if isinstance(sources, CorrectionReadFailure):
         return sources
     effective_brief = sources.brief
-    if isinstance(brief.checkpoint, work_brief_models.LocalCheckpoint):
+    if dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint) is None:
         reuse_blockers = ("Local checkpoints use the local correction review.",)
     elif isinstance(checkout, UnverifiedCheckoutDrift):
         reuse_blockers = (_correction_route(brief, checkout.observation).guidance,)
@@ -1686,7 +1681,7 @@ def read_correction_context(  # noqa: C901, PLR0912 - one read binds current ret
         returned.reference,
         returned.snapshot,
         returned.reason,
-        correction_history_id,
+        returned.receipt.history_id,
         not reuse_blockers,
         reuse_blockers,
     )
@@ -1777,8 +1772,8 @@ def _observe_correction_sources(
     checkout: CorrectionCheckoutWitness,
 ) -> CorrectionSources | CorrectionReadFailure:
     """Read structural candidate bytes, reserving base-pin credit for verified candidates."""
-    checkpoint = brief.checkpoint
-    if isinstance(checkpoint, work_brief_models.LocalCheckpoint):
+    checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
+    if checkpoint is None:
         return CorrectionSources(brief, (), (), ())
     verified = isinstance(checkout, VerifiedReturnedCandidate)
     mismatches: list[FailureMismatch] = []
@@ -2146,14 +2141,12 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     if isinstance(selected_dispatch, ApplicationDispatchFailure):
         return _dispatch_failure(selected_dispatch)
     attempt = selected_dispatch.attempt
-    route = attempt.work_item.route_facts
-    if route is None:
+    if attempt.work_item.route_facts is None:
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_INVALID,
             "The current item has no recorded route facts. Read its current definition and submit the complete explicit classification through revise-item before dispatch; then rebind the stale accepted brief.",
             None,
         )
-    requires_brief_review = route.size_class.requires_cross_boundary_brief_review
     accepted_brief_reference = selected_dispatch.brief_reference
     accepted_brief_bytes = artifacts.read(accepted_brief_reference)
     if isinstance(decode_canonical_accepted_brief(accepted_brief_bytes), work_brief_models.SmallWorkBrief):
@@ -2200,6 +2193,10 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         return validated_brief
     if (failure := _validate_dispatch_checkout(store, source_checkout_root, validated_brief)) is not None:
         return failure
+    readiness = dispatch_recovery.brief_review_readiness(
+        attempt, dispatch_recovery.cross_boundary_checkpoint(validated_brief.checkpoint)
+    )
+    requires_brief_review = readiness is not dispatch_recovery.BriefReviewReadiness.NOT_REQUIRED
     reusable_ready_bytes: bytes | None = None
     accepted_source_brief = validated_brief
     correction_sources: CorrectionSources | None = None
@@ -2240,12 +2237,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         reusable_reviewed_brief = validated_brief
     review_choice: DispatchReviewChoice | None
     if isinstance(choice, OrdinaryDispatch):
-        review_choice = (
-            ReuseAcceptedDispatchReview(attempt.brief_artifact_ref_id)
-            if requires_brief_review
-            and isinstance(validated_brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-            else None
-        )
+        review_choice = ReuseAcceptedDispatchReview(attempt.brief_artifact_ref_id) if requires_brief_review else None
     else:
         supplied = _select_supplied_dispatch_review(validated_brief, choice, review_source)
         if isinstance(supplied, DispatchFailure):

@@ -324,7 +324,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         )
         self.assertEqual("ready", result["status"], result)
 
-    def test_detached_and_mixed_head_drift_name_selection_before_dispatch(self) -> None:
+    def test_detached_and_wrong_lineage_take_precedence_over_unbindable_paths(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
         returned = self.transition_result(
             fixture,
@@ -334,6 +334,8 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         history_id = returned["history_id"]
         assert isinstance(history_id, int)
         review = self.local_review(fixture, history_id)
+        unbindable = fixture.project / "arrangement [draft].txt"
+        unbindable.write_text("untracked draft\n")
         for checkout, expected_fields in (
             (("switch", "--detach"), {"checkout_branch"}),
             (("switch", "-c", "different-branch", fixture.brief.base_revision), {"checkout_branch", "checkout_head"}),
@@ -343,12 +345,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                 action, leaf = self.discovered(fixture)
                 self.assertIsNone(leaf, action)
                 self.assertIn("expected returned branch and HEAD", str(action["label"]))
-                stale = self.return_context(fixture, history_id, "current-candidate")
-                self.assertEqual(("rejected", "unchanged"), (stale["status"], stale["effect"]), stale)
-                self.assertEqual(
-                    expected_fields,
-                    {self.json_object(value)["field"] for value in self.json_array(stale["mismatches"])},
-                )
+                self.assertNotIn("rename the offending path components", str(action["label"]))
                 exact_choice = self.dispatch_request(fixture, action, "local-correction") | {
                     "brief_review": review,
                     "review_id": "mismatched-checkout-review",
@@ -357,6 +354,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                 exact = self.assert_rejects_unchanged(fixture, exact_choice, "DISPATCH_BRIEF_REVIEW_STALE")
                 for rejected in (
                     exact,
+                    self.return_context(fixture, history_id, "current-candidate"),
                     fixture.call_advertised_tool(
                         server.CORRECTION_CONTEXT_TOOL,
                         self.roots(fixture)
@@ -370,19 +368,29 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                     )
                     self.assertIn("expected returned branch and HEAD", str(rejected["message"]))
                     self.assertNotIn("restore the exact returned checkout", str(rejected["message"]))
+                    self.assertNotIn("rename the offending path components", str(rejected["message"]))
                 self.assertEqual("ready", self.return_context(fixture, history_id, "historical")["status"])
                 subprocess.run(
                     ["git", "switch", fixture.brief.branch], cwd=fixture.project, check=True, capture_output=True
                 )
-                action, leaf = self.discovered(fixture)
-                self.assertEqual("local-correction", leaf, action)
-                assert leaf is not None
-                choice = self.dispatch_request(fixture, action, leaf) | {
-                    "brief_review": self.local_review(fixture, history_id),
-                    "review_id": "reattached-review",
-                    "correction_history_id": history_id,
-                }
-                self.assertEqual("ready", self.dispatch(fixture, choice)["status"])
+        action, leaf = self.discovered(fixture)
+        self.assertIsNone(leaf, action)
+        refusal = self.return_context(fixture, history_id, "current-candidate")
+        self.assertEqual(
+            ("rejected", "DISPATCH_CHECKOUT_MISMATCH", "unchanged"),
+            (refusal["status"], refusal["code"], refusal["effect"]),
+            refusal,
+        )
+        for guidance in (action["label"], refusal["message"]):
+            self.assertIn("rename the offending path components", str(guidance))
+            self.assertIn(unbindable.name, str(guidance))
+        unbindable.rename(unbindable.with_name("arrangement-draft.txt"))
+        action, leaf = self.discovered(fixture)
+        self.assertEqual("candidate-correction", leaf, action)
+        assert leaf is not None
+        choice = self.dispatch_request(fixture, action, leaf) | {"correction_history_id": history_id}
+        result = self.dispatch(fixture, self.current_choice(fixture, choice, review, history_id, leaf))
+        self.assertEqual("ready", result["status"], result)
 
     def returned_history(self, fixture: CheckpointFixture) -> int:
         result = self.transition_result(

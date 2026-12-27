@@ -466,7 +466,6 @@ def _read_correction_context(
         resolve_source_checkout_root(Path(request.project_root)),
         AttemptId(request.attempt_id),
         HistoryId(request.correction_history_id),
-        dispatch_operations.ReturnedCorrectionStart(),
     )
     if isinstance(context, dispatch_operations.CorrectionReadFailure):
         return _correction_rejected(
@@ -616,19 +615,12 @@ def _read_return_context(
                 _correction_snapshot_metadata(evidence.snapshot),
             )
         case contracts.CurrentCandidateReturnSelection():
-            binding = dispatch_operations.observe_correction_candidate(source_checkout)
-            if isinstance(binding, dispatch_operations.CorrectionReadFailure):
-                return _return_rejected(binding.code.value, binding.message, binding.details)
-            correction = dispatch_operations.read_correction_context(
-                store,
-                artifacts,
-                source_checkout,
-                attempt_id,
-                history_id,
-                dispatch_operations.ReviewedCurrentCorrectionStart(binding),
+            current = dispatch_operations.read_current_correction_context(
+                store, artifacts, source_checkout, attempt_id, history_id
             )
-            if isinstance(correction, dispatch_operations.CorrectionReadFailure):
-                return _return_rejected(correction.code.value, correction.message, correction.details)
+            if isinstance(current, dispatch_operations.CorrectionReadFailure):
+                return _return_rejected(current.code.value, current.message, current.details)
+            correction, binding = current
             selected = contracts.CurrentCandidateReturnContext(
                 _return_receipt(correction.return_receipt, correction.return_input_schema),
                 _correction_review_evidence(correction, request.project_root, request.work_root),

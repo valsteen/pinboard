@@ -35,7 +35,6 @@ from pinboard.adapters.sqlite.lifecycle import (
 from pinboard.adapters.sqlite.pr_review import validate_review_history
 from pinboard.adapters.sqlite.proposals import read_pending_proposals, read_proposals
 from pinboard.application import (
-    action_models,
     checkpoint_packages,
     consolidation,
     consolidation_models,
@@ -48,7 +47,6 @@ from pinboard.application import (
     design_notes as note_models,
 )
 from pinboard.domain import authority_models, decision_models, history, work_models
-from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import (
     ArtifactRefId,
     AttemptId,
@@ -792,10 +790,8 @@ def _validate_approved_returns(
     receipts: tuple[stored_state.StoredTransitionReceipt, ...], error_code: StorageErrorCode
 ) -> None:
     for receipt in receipts:
-        if receipt.input_schema == action_models.RETURN_FOR_CORRECTION_V3_SCHEMA:
-            decoded = checkpoint_packages.decode_correction_receipt(receipt, str(receipt.subject_id))
-            if isinstance(decoded, DecisionFailure):
-                raise StorageError(error_code, f"Correction return receipt {receipt.history_id}: {decoded.message}")
+        if (failure := checkpoint_packages.validate_stored_return_approval(receipt)) is not None:
+            raise StorageError(error_code, f"Correction return receipt {receipt.history_id}: {failure.message}")
 
 
 def read_project_export_state(connection: sqlite3.Connection) -> project_export.ProjectExportState:

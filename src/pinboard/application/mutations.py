@@ -293,7 +293,10 @@ def project_transition_mutation(
         )
     elif isinstance(decision.change, decision_models.ReviewReturnChange):
         input_schema, input_payload = action_models.encode_correction_return(
-            decision.change.reason, decision.change.consolidation_decision, decision.change.human_continue
+            decision.change.reason,
+            decision.change.consolidation_decision,
+            decision.change.human_continue,
+            decision.action.capability.subject_revision,
         )
     elif isinstance(decision.change, decision_models.WorkItemClosureChange):
         closure = decision.change

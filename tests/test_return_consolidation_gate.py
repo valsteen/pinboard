@@ -588,6 +588,37 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             ("binary.dat", "script"), diff_shape.repeated_correction_paths(first_blob, second_blob + changed_mode, b"")
         )
 
+    def test_hotspot_requires_approval_when_git_rename_destinations_change_twice(self) -> None:
+        fixture = self.checkpoint_fixture(
+            base_files=(("src-one", "first file\n"), ("src-two", "second file\n")), submitted=False
+        )
+        project = fixture.project
+        with (project / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write("\n[diff]\n\trenames = true\n")
+        first_destination = project / "dst-one"
+        second_destination = project / "dst-two"
+        temp = project / "rename-tmp"
+        (project / "src-one").rename(first_destination)
+        (project / "src-two").rename(second_destination)
+        for round_number in range(1, 4):
+            if round_number > 1:
+                first_destination.rename(temp)
+                second_destination.rename(first_destination)
+                temp.rename(second_destination)
+            commit = self.commit_all(project, f"Rename round {round_number}")
+            candidate = self.submit_review(fixture, "candidate", f"rename-round-{round_number}")
+            self.assertEqual(commit, candidate)
+            if round_number < 3:
+                self.return_for_correction(fixture, "Repair the rename.", f"rename-{round_number}", pf=True)
+
+        action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+        payload: JsonObject = {
+            "reason": "Repair the rename again.",
+            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
+        }
+        rejected = self._assert_return_rejected(fixture, action, payload)
+        self.assertIn("both correction comparisons changed 'dst-one', 'dst-two'", str(rejected["message"]))
+
     def test_same_consolidation_owner_requires_approval_with_a_rewritten_seam(self) -> None:
         for approve_repeat in (False, True):
             with self.subTest(approve_repeat=approve_repeat):
@@ -849,7 +880,6 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
         choice = support.correction_choice(fixture, "approved-return", snapshot.reference, history_id, reason)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         status_request: JsonObject = {"request": {**roots, "operation": "item", "item_id": fixture.brief.item_id}}
-        dispatch_request: JsonObject = {**roots, "dispatch": choice}
 
         def return_context(kind: str) -> JsonObject:
             return fixture.call_advertised_tool(
@@ -867,7 +897,7 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
                 approval, support.json_object(msgspec.json.decode(str(receipt["input_payload"])))["human_continue"]
             )
 
-        dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, dispatch_request)
+        dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, {**roots, "dispatch": choice})
         self.assertEqual("ready", dispatched["status"], dispatched)
         prompt = fixture.work / str(support.json_object(dispatched["prompt_reference"])["selector"])
         self.assertIn('Consolidation decision (patch-forward): reason="Independent correction."', prompt.read_text())
@@ -875,23 +905,34 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
 
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
         self.assertTrue(reloaded.read_project_export_batches())
-        self._replace_approval_candidate(fixture, reloaded, attempt, HistoryId(history_id), approval)
-        self.assertEqual(
-            "TRANSITION_RECEIPT_DAMAGED", fixture.call_native_tool(server.ITEM_STATUS_TOOL, status_request)["code"]
-        )
-        for kind in ("historical", "current-candidate"):
-            context_result = return_context(kind)
-            self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", context_result["code"], context_result)
-            self.assertIn("stale human_continue binding", str(context_result["message"]))
-        rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, dispatch_request)
-        self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
-        self.assertEqual("unchanged", rejected["effect"], rejected)
-        with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
-            reloaded.validated_snapshot()
-        with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
-            reloaded.read_project_export_batches()
+        protected_revision = int(str(approval["subject_revision"]))
+        for field, stale_value in (("subject_revision", str(protected_revision - 1)), ("candidate", "a" * 40)):
+            with self.subTest(field=field):
+                self._replace_stored_approval(
+                    fixture, reloaded, attempt, HistoryId(history_id), {**approval, field: stale_value}
+                )
+                stale = reloaded.read_returned_candidate_context(attempt, HistoryId(history_id))
+                assert stale is not None and stale.correction_receipt is not None
+                self.assertIsInstance(
+                    checkpoint_packages.decode_correction_receipt(stale.correction_receipt, attempt), DecisionFailure
+                )
+                self.assertEqual(
+                    "TRANSITION_RECEIPT_DAMAGED",
+                    fixture.call_native_tool(server.ITEM_STATUS_TOOL, status_request)["code"],
+                )
+                for kind in ("historical", "current-candidate"):
+                    context_result = return_context(kind)
+                    self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", context_result["code"], context_result)
+                    self.assertIn("stale human_continue binding", str(context_result["message"]))
+                rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, {**roots, "dispatch": choice})
+                self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
+                self.assertEqual("unchanged", rejected["effect"], rejected)
+                with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
+                    reloaded.validated_snapshot()
+                with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
+                    reloaded.read_project_export_batches()
 
-    def _replace_approval_candidate(
+    def _replace_stored_approval(
         self,
         fixture: CheckpointFixture,
         store: SQLiteWorkStore,
@@ -902,7 +943,7 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
         context = store.read_returned_candidate_context(attempt, history_id)
         assert context is not None and context.correction_receipt is not None
         stale: JsonObject = msgspec.json.decode(bytes(context.correction_receipt.input_payload))
-        stale["human_continue"] = {**approval, "candidate": "a" * 40}
+        stale["human_continue"] = approval
         with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
             connection.execute(
                 "UPDATE transition_history SET input_json = ? WHERE history_id = ?",

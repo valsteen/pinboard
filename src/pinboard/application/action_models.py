@@ -141,6 +141,7 @@ class ReturnForCorrectionReceiptV3(msgspec.Struct, frozen=True, forbid_unknown_f
     reason: RecordText
     consolidation_decision: ReturnConsolidationDecision | None
     human_continue: HumanCorrectionContinuePayload
+    protected_subject_revision: Annotated[int, msgspec.Meta(ge=1)]
 
 
 def human_correction_continue_from_payload(
@@ -181,12 +182,17 @@ def encode_correction_return(
     reason: str,
     decision: work_models.ReturnConsolidationDecision | None,
     human_continue: work_models.HumanCorrectionContinue | None,
+    protected_subject_revision: str,
 ) -> tuple[ReturnReceiptInputSchema, work_models.CanonicalJson]:
     consolidation = None if decision is None else consolidation_decision_payload(decision)
     if human_continue is not None:
         schema = RETURN_FOR_CORRECTION_V3_SCHEMA
         payload = ReturnForCorrectionReceiptV3(
-            schema, reason, consolidation, human_correction_continue_payload(human_continue)
+            schema,
+            reason,
+            consolidation,
+            human_correction_continue_payload(human_continue),
+            int(protected_subject_revision),
         )
         return schema, work_models.CanonicalJson(msgspec.json.encode(payload, order="sorted"))
     if consolidation is not None:

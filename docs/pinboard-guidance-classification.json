@@ -878,7 +878,8 @@
       "source": "skills/pinboard/sources/tool-contract.DISPATCH_TOOL.md",
       "implementing_tests": [
         "tests/test_dispatch.py::DispatchTest.test_small_cross_boundary_dispatch_publishes_only_the_worker_prompt",
-        "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe"
+        "tests/test_mcp_jobs.py::McpJobsTest.test_lost_correction_request_recovers_exact_exported_review_and_fresh_recipe",
+        "tests/test_return_consolidation_gate.py::ConsolidationDispatchEndToEndTest.test_approved_return_reopens_for_status_context_export_and_correction_dispatch"
       ]
     },
     "tool-contract.CANDIDATE_OBSERVE_TOOL": {

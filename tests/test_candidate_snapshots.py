@@ -1589,6 +1589,9 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
                     _git(fixture.project, "switch", brief.branch)
         observed_candidate = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
         self.assertEqual("observed", observed_candidate["status"], observed_candidate)
+        dispatch = self.native_actions(fixture, "dispatch", brief.attempt_id)
+        self.assertIn("selection.kind 'historical'", str(dispatch["label"]))
+        self.assertIn("dispatch.kind 'replacement-readiness'", str(dispatch["label"]))
         ready = self.observe_replacement_readiness(fixture, history_id, reason, fixture.candidate_revision)
         self.assertEqual("replacement-ready", ready["status"], ready)
 
@@ -1640,11 +1643,8 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             observed = "detached HEAD" if branch is None else f"'{branch}'"
             self.assertIn(f"expected '{expected}', observed {observed}", guidance)
             self.assertIn("action_id.kind 'rebind-attempt' in pinboard_actions", guidance)
-            self.assertLess(
-                guidance.index("before candidate observation"), guidance.index("pinboard_candidate_observe")
-            )
-            self.assertIn("selection.kind 'historical'", guidance)
-            self.assertIn("dispatch.kind 'replacement-readiness'", guidance)
+            self.assertIn("before candidate observation", guidance)
+            self.assertNotIn("dispatch.kind 'replacement-readiness'", guidance)
 
     def test_superseded_return_routes_to_ordinary_dispatch_after_resubmission_and_amendment(self) -> None:
         fixture, history_id, reason = self.rebound_historical_replacement()

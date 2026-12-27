@@ -19,7 +19,7 @@ HISTORICAL_RETURN = (
     "Call pinboard_return_context with selection.kind 'historical' and verify the original return and snapshot."
 )
 REBIND = (
-    "Discover action_id.kind 'rebind-attempt' for this attempt in pinboard_actions. Bind the follow-up checkout "
+    "Discover action_id.kind 'rebind-attempt' in pinboard_actions for this attempt. Bind the follow-up checkout "
     "through pinboard_transition, supplying early_landing when this attempt's unreviewed work landed on target. "
     "Then rediscover action_id.kind 'dispatch' for the rebound attempt."
 )
@@ -504,7 +504,7 @@ def _replacement_working_tree_problem(
                     assert_never(unreachable)
             return DispatchPrerequisite(
                 f"{prepare} Set aside or commit Git-visible untracked paths outside the returned snapshot's "
-                "declared omissions. Independently assess the resulting clean HEAD commit, "
+                "declared omissions. Obtain an independent assessment of the clean HEAD commit, "
                 "then rediscover action_id.kind 'dispatch' for replacement readiness.",
                 (FailureFact("current_head_revision", head),),
                 mismatches,
@@ -516,7 +516,7 @@ def _replacement_working_tree_problem(
 def _replacement_stale(brief: work_brief_models.WorkBrief, expected: str, observed: str) -> DispatchPrerequisite:
     match brief.checkout_selection:
         case work_models.CheckoutSelection.ISOLATED:
-            step = "Prepare the full clean HEAD commit on the bound branch and obtain a fresh independent assessment."
+            step = "On the bound branch, prepare and independently assess its full clean HEAD commit."
         case work_models.CheckoutSelection.MAIN:
             step = (
                 "Call pinboard_candidate_observe for this attempt and independently assess the eligible candidate "

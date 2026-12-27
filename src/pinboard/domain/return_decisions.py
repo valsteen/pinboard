@@ -78,14 +78,21 @@ def _validate_return_decisions(
     if assessment.trigger_explanations and approval is None:
         return _refuse(
             history,
-            f"Pinboard stopped correction return #{assessment.number} in the current checkpoint because it suspects a "
-            f"review loop: {', '.join(assessment.trigger_explanations)}. "
-            "Present the blockers round by round through the current review and what already passed. Explain the "
-            "suspected loop and each exact trigger. If you add a brief factual assessment, say that the agent inside "
-            "the loop may be biased toward re-insurance theatre, especially on Git, Bash or filesystem edge cases. "
-            "Offer all three choices neutrally: continue with this one bounded return, descope, bound or waive the "
-            "remaining finding, or redesign. Leave the review protected pending the decision. Supply human_continue "
-            "only for approval of this exact protected review. Follow existing scope authority for any scope change.",
+            "**Architect**\n\n"
+            "Give one line per round through the current review using the recorded headlines, receipt IDs, current "
+            "independent review and verified evidence. Identify unavailable historical reasons. Separate the current "
+            "blocker from what already passed. If you give a brief factual assessment, include the caveat that an "
+            "agent inside the loop may overestimate the need for another safeguard, especially on Git, Bash or "
+            "filesystem edge cases. Give three neutral options and their consequences. Continue with this one "
+            "bounded return, descope, bound or waive the remaining finding, or redesign.\n\n"
+            "**Process metadata**\n\n"
+            f"Pinboard suspects a review loop at checkpoint return #{assessment.number}. "
+            f"Exact trigger evidence includes {', '.join(assessment.trigger_explanations)}. "
+            f"Protected candidate `{candidate}`, `subject_revision` `{review.subject_revision}`. "
+            "Link the current review and result. State this block once immediately before **Pending decisions**. "
+            "State the triggers and governing rule only here. Keep process metadata out of the technical findings. "
+            "Leave the review protected pending the decision. Supply human_continue only for approval of this exact "
+            "protected review. Follow existing scope authority for any scope change.",
             assessment.return_facts + assessment.loop_facts,
         )
     if approval is not None and (

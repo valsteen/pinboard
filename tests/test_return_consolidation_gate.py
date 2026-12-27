@@ -20,6 +20,7 @@ from pinboard.adapters.dispatch_operations import (
     DispatchErrorCode,
     DispatchFailure,
     OrdinaryDispatch,
+    _BriefReviewBindingSource,
     _render_dispatch_prompt,
 )
 from pinboard.adapters.files.artifacts import ArtifactRepository
@@ -1129,6 +1130,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=None,
             consolidation_decision=None,
             early=None,
+            review_source=_BriefReviewBindingSource.STATUS,
         )
         assert isinstance(ordinary, str)
         self.assertNotIn("Correction context:", ordinary)
@@ -1150,6 +1152,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=None,
             early=None,
+            review_source=_BriefReviewBindingSource.STATUS,
         )
         assert isinstance(v1_prompt, str)
         self.assertIn(
@@ -1174,6 +1177,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
             early=None,
+            review_source=_BriefReviewBindingSource.STATUS,
         )
         assert isinstance(consolidate_prompt, str)
         self.assertIn("Elevated diff shape", consolidate_prompt)
@@ -1199,6 +1203,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=None,
             consolidation_decision=work_models.PatchForwardJustified("Two unrelated formatting fixes."),
             early=None,
+            review_source=_BriefReviewBindingSource.STATUS,
         )
         assert isinstance(patch_forward_prompt, str)
         self.assertIn("Diff shape: retouch history unavailable.", patch_forward_prompt)
@@ -1223,6 +1228,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
             early=None,
+            review_source=_BriefReviewBindingSource.STATUS,
         )
         self.assertIsInstance(tampered, DispatchFailure)
         assert isinstance(tampered, DispatchFailure)

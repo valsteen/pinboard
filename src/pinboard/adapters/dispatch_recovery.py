@@ -139,8 +139,22 @@ type DispatchRoute = DispatchAvailable | DispatchPrerequisite
 
 
 class BriefReviewReadiness(Enum):
-    ORDINARY = "ordinary"
-    REVIEW_REQUIRED = "review-required"
+    NOT_REQUIRED = "not-required"
+    BOUND = "bound"
+    MISSING = "missing"
+
+
+def cross_boundary_checkpoint(
+    checkpoint: work_brief_models.WorkBriefCheckpoint,
+) -> work_brief_models.CrossBoundaryCheckpoint | None:
+    """Classify the boundary and preserve the checkpoint with review contracts."""
+    match checkpoint:
+        case work_brief_models.LocalCheckpoint():
+            return None
+        case work_brief_models.CrossBoundaryCheckpoint():
+            return checkpoint
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,15 +176,15 @@ type SelectedDispatch = InitialDispatch | CorrectionDispatch | ReboundDispatch
 
 
 def select_dispatch_route(
-    checkpoint: work_brief_models.WorkBriefCheckpoint, selected: SelectedDispatch
+    cross_boundary: work_brief_models.CrossBoundaryCheckpoint | None, selected: SelectedDispatch
 ) -> DispatchRoute:
     """Select the leaf, or the prerequisite that must be met before choosing one."""
     match selected:
         case InitialDispatch(readiness=readiness):
             match readiness:
-                case BriefReviewReadiness.ORDINARY:
+                case BriefReviewReadiness.NOT_REQUIRED | BriefReviewReadiness.BOUND:
                     return _ordinary()
-                case BriefReviewReadiness.REVIEW_REQUIRED:
+                case BriefReviewReadiness.MISSING:
                     return DispatchAvailable(
                         "reviewed",
                         "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'.",
@@ -178,36 +192,29 @@ def select_dispatch_route(
                 case _ as unreachable:
                     assert_never(unreachable)
         case CorrectionDispatch(checkout=checkout):
-            return _correction_route(checkpoint, checkout, exact_refusal=False)
+            return _correction_route(cross_boundary, checkout, exact_refusal=False)
         case ReboundDispatch():
-            match checkpoint:
-                case work_brief_models.LocalCheckpoint():
-                    return DispatchAvailable("ordinary", f"{HISTORICAL_RETURN} {_ordinary().guidance}")
-                case work_brief_models.CrossBoundaryCheckpoint():
-                    return DispatchAvailable(
-                        "replacement-readiness",
-                        f"{HISTORICAL_RETURN} Next, call pinboard_candidate_observe for the current identity, "
-                        "independently assess the eligible candidate (use the full clean HEAD when a commit is required), "
-                        "then use pinboard_dispatch "
-                        "dispatch.kind 'replacement-readiness'.",
-                    )
-                case _ as unreachable:
-                    assert_never(unreachable)
+            if cross_boundary is None:
+                return DispatchAvailable("ordinary", f"{HISTORICAL_RETURN} {_ordinary().guidance}")
+            return DispatchAvailable(
+                "replacement-readiness",
+                f"{HISTORICAL_RETURN} Next, call pinboard_candidate_observe for the current identity, "
+                "independently assess the eligible candidate (use the full clean HEAD when a commit is required), "
+                "then use pinboard_dispatch "
+                "dispatch.kind 'replacement-readiness'.",
+            )
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def brief_review_readiness(
-    attempt: query_models.NonterminalAttemptContextFacts, brief: work_brief_models.WorkBrief
+    attempt: query_models.NonterminalAttemptContextFacts,
+    cross_boundary: work_brief_models.CrossBoundaryCheckpoint | None,
 ) -> BriefReviewReadiness:
     route = attempt.work_item.route_facts
-    if (
-        isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-        and (route is None or route.size_class.requires_cross_boundary_brief_review)
-        and attempt.brief_review_binding is None
-    ):
-        return BriefReviewReadiness.REVIEW_REQUIRED
-    return BriefReviewReadiness.ORDINARY
+    if cross_boundary is None or (route is not None and not route.size_class.requires_cross_boundary_brief_review):
+        return BriefReviewReadiness.NOT_REQUIRED
+    return BriefReviewReadiness.MISSING if attempt.brief_review_binding is None else BriefReviewReadiness.BOUND
 
 
 def _ordinary() -> DispatchAvailable:
@@ -226,15 +233,27 @@ def _candidate_correction(prerequisite: str) -> DispatchAvailable:
 def exact_correction_refusal_route(
     checkpoint: work_brief_models.WorkBriefCheckpoint, drift: ReturnedCheckoutDrift
 ) -> DispatchRoute:
-    return _correction_route(checkpoint, drift, exact_refusal=True)
+    return _correction_route(cross_boundary_checkpoint(checkpoint), drift, exact_refusal=True)
+
+
+def _exact_correction_route(
+    cross_boundary: work_brief_models.CrossBoundaryCheckpoint | None,
+) -> DispatchAvailable:
+    if cross_boundary is not None:
+        return _candidate_correction("")
+    return DispatchAvailable(
+        "local-correction",
+        f"{_CURRENT_CANDIDATE_CONTEXT} Obtain an independent assessment of the exact "
+        "returned snapshot, then use pinboard_dispatch dispatch.kind 'local-correction'.",
+    )
 
 
 def _correction_route(
-    checkpoint: work_brief_models.WorkBriefCheckpoint, checkout: ReturnedCheckout, *, exact_refusal: bool
+    cross_boundary: work_brief_models.CrossBoundaryCheckpoint | None, checkout: ReturnedCheckout, *, exact_refusal: bool
 ) -> DispatchRoute:
     match checkout:
         case ExactReturnedCheckout():
-            return _exact_correction_route(checkpoint)
+            return _exact_correction_route(cross_boundary)
         case UnboundWorkingTreePaths(paths=paths, omission_problem=omission_problem):
             unknown_provenance = (
                 f"Git shows {len(paths)} untracked path(s) outside the returned snapshot's evidence. "
@@ -242,7 +261,7 @@ def _correction_route(
             )
             if omission_problem is None:
                 return _candidate_correction(unknown_provenance)
-            exact = _tracked_snapshot_route(checkpoint, restore=False)
+            exact = _tracked_snapshot_route(cross_boundary, restore=False)
             return replace(
                 exact,
                 guidance=(
@@ -267,7 +286,7 @@ def _correction_route(
                         omission_problem, "The checkout differs from the returned snapshot. ", mismatches
                     )
                     if exact_refusal:
-                        restoration = _tracked_snapshot_route(checkpoint, restore=True)
+                        restoration = _tracked_snapshot_route(cross_boundary, restore=True)
                         return replace(route, guidance=f"{route.guidance} {restoration.guidance}")
                     return route
                 case CorrectionDrift.UNPROVEN_COMPARISON:
@@ -286,41 +305,25 @@ def _correction_route(
             assert_never(unreachable)
 
 
-def _exact_correction_route(checkpoint: work_brief_models.WorkBriefCheckpoint) -> DispatchAvailable:
-    match checkpoint:
-        case work_brief_models.LocalCheckpoint():
-            return DispatchAvailable(
-                "local-correction",
-                f"{_CURRENT_CANDIDATE_CONTEXT} Obtain an independent assessment of the exact "
-                "returned snapshot, then use pinboard_dispatch dispatch.kind 'local-correction'.",
-            )
-        case work_brief_models.CrossBoundaryCheckpoint():
-            return _candidate_correction("")
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def _tracked_snapshot_route(checkpoint: work_brief_models.WorkBriefCheckpoint, *, restore: bool) -> DispatchAvailable:
+def _tracked_snapshot_route(
+    cross_boundary: work_brief_models.CrossBoundaryCheckpoint | None, *, restore: bool
+) -> DispatchAvailable:
     starting_evidence = (
         f"To use the exact-snapshot route, {HISTORICAL_RETURN} Then restore the exact returned checkout using that evidence. "
         if restore
         else f"{HISTORICAL_RETURN} The exact tracked snapshot can still be assessed through pinboard_correction_context. "
     )
-    match checkpoint:
-        case work_brief_models.LocalCheckpoint():
-            return DispatchAvailable(
-                "local-correction",
-                f"{starting_evidence}Obtain an independent assessment of the snapshot, "
-                "then use pinboard_dispatch dispatch.kind 'local-correction'.",
-            )
-        case work_brief_models.CrossBoundaryCheckpoint():
-            return DispatchAvailable(
-                "correction",
-                f"{starting_evidence}Obtain a full independent source review, "
-                "then use pinboard_dispatch dispatch.kind 'correction'.",
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+    if cross_boundary is None:
+        return DispatchAvailable(
+            "local-correction",
+            f"{starting_evidence}Obtain an independent assessment of the snapshot, "
+            "then use pinboard_dispatch dispatch.kind 'local-correction'.",
+        )
+    return DispatchAvailable(
+        "correction",
+        f"{starting_evidence}Obtain a full independent source review, "
+        "then use pinboard_dispatch dispatch.kind 'correction'.",
+    )
 
 
 def _assessment_route(
@@ -502,15 +505,34 @@ def _diff_drift(expected: bytes, observed: bytes) -> ReturnedCheckoutDrift | Non
     )
 
 
-def assessed_candidate_drift(
+def observe_current_correction_candidate(
+    checkout: Path,
     brief: work_brief_models.WorkBrief,
     snapshot: candidate_snapshots.CandidateSnapshot,
-    branch: str | None,
-    head: str,
+    assessed: work_brief_models.CorrectionCandidateBinding | None,
+) -> work_brief_models.CorrectionCandidateBinding | ReturnedCheckoutDrift | UnbindableCorrectionPaths:
+    """Bind the live candidate after selecting its returned lineage, or recheck an existing assessment."""
+    branch, head = root.observe_candidate_checkout_identity(checkout)
+    if (
+        assessed is None
+        and (lineage := returned_lineage_drift(brief, snapshot, branch, head, exact_checkout=False)) is not None
+    ):
+        return lineage
+    candidate = root.read_working_tree_candidate(checkout)
+    lineage = returned_lineage_drift(brief, snapshot, branch, candidate.preimage_revision, exact_checkout=False)
+    if assessed is None and lineage is not None:
+        return lineage
+    current = correction_candidate_binding(candidate, root.read_untracked_paths(checkout))
+    if assessed is None or isinstance(current, UnbindableCorrectionPaths):
+        return lineage or current
+    return _assessed_candidate_drift(lineage, current, assessed) or current
+
+
+def _assessed_candidate_drift(
+    lineage: ReturnedCheckoutDrift | None,
     current: work_brief_models.CorrectionCandidateBinding,
     assessed: work_brief_models.CorrectionCandidateBinding,
 ) -> ReturnedCheckoutDrift | None:
-    lineage = returned_lineage_drift(brief, snapshot, branch, head, exact_checkout=False)
     assessed_mismatches = changed_fields(
         ("current_candidate", assessed.candidate, current.candidate),
         (

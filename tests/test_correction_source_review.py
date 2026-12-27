@@ -828,8 +828,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 history_id, full = self.submit_and_return(fixture, "unusable", committed=True)
                 current = self.current_candidate_choice(fixture, history_id, full)
                 (fixture.project / "architecture.md").write_bytes(content)
-                binding = dispatch_operations.observe_correction_candidate(fixture.project)
-                self.json_object(current["brief_review"])["current_candidate"] = msgspec.to_builtins(binding)
+                binding = self.json_object(self.json_object(current["brief_review"])["current_candidate"])
+                binding["candidate"] = root.read_working_tree_candidate(fixture.project).identity
                 _, context = self.correction_contexts(fixture, history_id)
                 for refused in (context, self.dispatch_native(fixture, current)):
                     self.assertEqual("DISPATCH_AUTHORITY_UNREADABLE", refused["code"], refused)
@@ -1415,14 +1415,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             history_id,
             "Reassess the candidate on its new accepted base.",
         )
+        return_context: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": "work-a-1",
+        }
         historical = fixture.call_advertised_tool(
             server.RETURN_CONTEXT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "selection": {"kind": "historical", "return_history_id": history_id},
-            },
+            return_context | {"selection": {"kind": "historical", "return_history_id": history_id}},
         )
         self.assertEqual("ready", historical["status"], historical)
         recovered = self.json_object(historical["context"])
@@ -1441,12 +1441,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.json_object(choice["brief_review"])["correction_input"] = {"reason": recovered["correction_reason"]}
         forbidden = fixture.call_advertised_tool(
             server.RETURN_CONTEXT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "selection": {"kind": "current-candidate", "return_history_id": history_id},
-            },
+            return_context | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", forbidden["code"], forbidden)
         choice["kind"] = "replacement-readiness"
@@ -1473,15 +1468,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         rejected = self.dispatch_native(fixture, correction)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
         self.assertEqual(before, fixture.store.validated_snapshot())
-        observed_binding = dispatch_operations.observe_correction_candidate(fixture.project)
-        assert isinstance(observed_binding, work_brief_models.CorrectionCandidateBinding)
         current_correction = deepcopy(correction)
         current_correction["kind"] = "candidate-correction"
         current_correction["brief_review"] = {
             "schema": "pinboard-dispatch-current-correction-source-review/v1",
             "boundary": "cross-boundary",
             "source_review": correction["brief_review"],
-            "current_candidate": msgspec.to_builtins(observed_binding),
+            "current_candidate": {
+                "candidate": root.read_working_tree_candidate(fixture.project).identity,
+                "omitted_untracked_paths": list(root.read_untracked_paths(fixture.project)),
+            },
         }
         rejected = fixture.call_advertised_tool(
             server.DISPATCH_TOOL,

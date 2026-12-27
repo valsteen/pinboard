@@ -70,7 +70,7 @@ from pinboard.domain.identifiers import (
     TaskId,
     WorkItemId,
 )
-from pinboard.mcp import common, contracts, execution, tool_names
+from pinboard.mcp import common, contracts, execution, input_diagnostics, tool_names
 from pinboard.mcp.contracts import JsonValue
 from pinboard.mcp.transition_presentation import (
     TransitionCommit,
@@ -193,7 +193,7 @@ def _brief_decode_failure(
     brief: JsonValue,
     error: msgspec.ValidationError,
 ) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
-    message = f"Cannot decode brief publication request: {error}"
+    message = f"Cannot decode brief publication request: {input_diagnostics.describe_input_error(error)}"
     if not str(error).endswith(f" - at `{_ARCHITECTURE_IMPACT_KIND_PATH}`"):
         return _brief_failure("WORK_BRIEF_INVALID", message)
     checkpoint = brief.get("checkpoint") if isinstance(brief, dict) else None
@@ -246,7 +246,11 @@ def _proposal_created(
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _proposal_failure(
-            DecisionFailure(DecisionFailureCode.PROPOSAL_INVALID, f"Cannot decode proposal request: {error}", None)
+            DecisionFailure(
+                DecisionFailureCode.PROPOSAL_INVALID,
+                f"Cannot decode proposal request: {input_diagnostics.describe_input_error(error)}",
+                None,
+            )
         )
     decoded = request.proposal
     store = common.compose_store(durable)
@@ -338,7 +342,7 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
     try:
         request = msgspec.convert(raw, type=contracts.BriefPublishFileRequest, strict=True)
     except msgspec.ValidationError as error:
-        return _brief_failure("WORK_BRIEF_INVALID", str(error))
+        return _brief_failure("WORK_BRIEF_INVALID", input_diagnostics.describe_input_error(error))
     content = file_io.read_verified_input(Path(request.brief_path), request.brief_sha256)
     if isinstance(content, file_io.SelectedInputFailure):
         return _brief_failure(content.code, content.message)
@@ -951,7 +955,7 @@ def _transition(
             identity,
             DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot decode transition request: {error}",
+                f"Cannot decode transition request: {input_diagnostics.describe_input_error(error)}",
                 _transition_decode_details(inner, identity_decoded=identity_decoded),
             ),
             role=None,
@@ -1019,7 +1023,7 @@ def _close(
         decision = payload.get("human_decision") if isinstance(payload, dict) else None
         return _close_route_rejected(
             identity,
-            f"Cannot decode close request: {error}",
+            f"Cannot decode close request: {input_diagnostics.describe_input_error(error)}",
             FailureFact("human_decision_valid", isinstance(decision, str) and bool(decision) and "\n" not in decision),
         )
     identity = contracts.ActionIdentity(decision_models.ActionKind.CLOSE, request.receipt.action_id.subject)
@@ -1635,7 +1639,7 @@ def _preparation_authority(
                 "rejected",
                 _fallback_subject(subject),
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot perform preparation authority operation: {error}",
+                f"Cannot perform preparation authority operation: {input_diagnostics.describe_input_error(error)}",
                 None,
                 False,
                 "unchanged",
@@ -1788,7 +1792,7 @@ def _attempt_authority(
                 "rejected",
                 _fallback_subject(subject),
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot perform attempt authority operation: {error}",
+                f"Cannot perform attempt authority operation: {input_diagnostics.describe_input_error(error)}",
                 None,
                 False,
                 "unchanged",

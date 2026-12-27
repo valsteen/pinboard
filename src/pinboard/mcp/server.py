@@ -20,10 +20,7 @@ from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetad
 from mcp.types import ToolAnnotations
 
 from pinboard import __version__
-from pinboard.application import (
-    proposal_models,
-    work_brief_models,
-)
+from pinboard.application import proposal_models, work_brief_models
 from pinboard.mcp import (
     cancellation_operations,
     common,
@@ -36,6 +33,7 @@ from pinboard.mcp import (
     host_profiles,
     initiative_contracts,
     initiative_operations,
+    input_diagnostics,
     job_operations,
     mutation_operations,
     obligation_operations,
@@ -1383,7 +1381,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             target_read_only=request.get("operation") in ("read", "roadmap", "live-summary"),
         )
 
-    return MCPServer(
+    return input_diagnostics.InputDiagnosticServer(
         "pinboard",
         version=__version__,
         tools=_install_boundary_contracts(registrations),
@@ -1682,8 +1680,7 @@ def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[
     for registration in registrations:
         input_schema, output_schema = schemas[registration.name]
         argument_model, context = _tool_argument_model(registration.callback)
-        # Decode the immutable cache into a fresh schema graph for each server.
-        # The SDK still validates arguments, converts the dict result and publishes the exact schemas.
+        # Give each SDK registration its own schemas; the SDK validates arguments and converts results.
         metadata = FuncMetadata(
             arg_model=argument_model,
             output_schema=msgspec.json.decode(output_schema),

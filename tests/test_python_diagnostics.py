@@ -87,7 +87,7 @@ class RuffDiagnosticsTest(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / "ruff.toml").write_text(
             """\
-lint.select = ["C901", "F401", "F821", "I001", "PLR0912", "PLR0915", "SIM105"]
+lint.select = ["C901", "F401", "F821", "I001", "PLC0415", "PLR0912", "PLR0915", "SIM105"]
 lint.mccabe.max-complexity = 1
 lint.pylint.max-branches = 1
 lint.pylint.max-statements = 1
@@ -123,10 +123,18 @@ def second(value):
 
 
 def read():
+    import math
+
     try:
-        missing()
+        missing(math.pi)
     except OSError:
         pass
+
+
+def location():
+    import pathlib
+
+    return pathlib.Path.cwd()
 """
         )
         native = subprocess.run(
@@ -144,7 +152,7 @@ def read():
         self.assertIn("F821", native.stdout)
         self.assertIn("- import sys", native.stdout)
         self.assertIn("This is an unsafe fix and may change runtime behavior", native.stdout)
-        for code in ("C901", "PLR0912", "PLR0915"):
+        for code in ("C901", "PLC0415", "PLR0912", "PLR0915"):
             self.assertGreaterEqual(native.stdout.count(f"{code} "), 2)
 
         log = io.StringIO()
@@ -158,14 +166,23 @@ def read():
         native_log = f"$ {shlex.join(verify.RUFF_CHECK)}\n{native.stdout}"
         self.assertEqual(native_log, log.getvalue()[: len(native_log)])
         cards = log.getvalue()[len(native_log) :].strip().split("\n\n")
-        self.assertCountEqual(
-            ["Repair Card (C901)", "Repair Card (PLR0912)", "Repair Card (PLR0915)"],
+        self.assertEqual(
+            ["Repair Card (PLR0912)", "Repair Card (PLR0915)", "Repair Card (C901)", "Repair Card (PLC0415)"],
             [card.splitlines()[0] for card in cards],
         )
         for card in cards:
             self.assertIn(len(card.splitlines()), range(3, 6))
-            for warning in ("# noqa", "mechanical file splits", "collapsing exhaustive matches"):
+        branches, statements, _, imports = cards
+        for card in (branches, statements):
+            for warning in (
+                "# noqa",
+                "mechanical numbered splits",
+                "collapsing exhaustive match arms into a bare `case _:`",
+            ):
                 self.assertIn(warning, card)
+            self.assertIn("cohesive domain helpers by responsibility", card)
+        self.assertIn("top level of the module", imports)
+        self.assertIn("break the cycle", imports)
 
     def test_passing_check_runs_only_native_ruff(self) -> None:
         root = self.ruff_fixture("value = 1\n")

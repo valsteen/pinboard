@@ -933,7 +933,8 @@ def _replacement_readiness_context(
         failure := _validate_replacement_candidate(
             source_checkout_root,
             brief,
-            bound_base_commit if early is None else early.landing.followup_preimage,
+            bound_base_commit,
+            None if early is None else early.landing.followup_preimage,
             snapshot,
             current_candidate,
         )
@@ -1262,10 +1263,12 @@ def _validate_replacement_candidate(
     source_checkout_root: Path,
     brief: work_brief_models.WorkBrief,
     bound_base_commit: work_models.GitCommitId | None,
+    followup_preimage: work_models.GitCommitId | None,
     historical_snapshot: candidate_snapshots.CandidateSnapshot,
     current_candidate: str,
 ) -> DispatchFailure | None:
     """Recheck current candidate lineage on the verified replacement checkout."""
+    comparison = followup_preimage or bound_base_commit
     mismatches: list[FailureMismatch] = []
     if current_candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         current = root.read_working_tree_candidate(source_checkout_root)
@@ -1273,10 +1276,12 @@ def _validate_replacement_candidate(
         if (stale := _stale_replacement_candidate(mismatches, brief.checkout_selection)) is not None:
             return stale
         match working_tree_submission(
-            brief.checkout_selection, brief.base_revision, bound_base_commit, current.preimage_revision, current.diff
+            brief.checkout_selection, brief.base_revision, comparison, current.preimage_revision, current.diff
         ):
             case WorkingTreeSubmittable():
-                return None
+                return _validate_replacement_preimage(
+                    source_checkout_root, followup_preimage, current.preimage_revision
+                )
             case WorkingTreeCommitRequired() as required:
                 return DispatchFailure(
                     DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
@@ -1293,12 +1298,12 @@ def _validate_replacement_candidate(
     committed = root.read_current_head_candidate(
         source_checkout_root,
         current_candidate,
-        bound_base_commit or brief.base_revision,
+        comparison or brief.base_revision,
         excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(historical_snapshot),
     )
     match committed:
         case root.CurrentHeadCandidate():
-            pass
+            return _validate_replacement_preimage(source_checkout_root, followup_preimage, committed.identity)
         case root.DifferentHeadCandidate():
             mismatches.append(FailureMismatch("current_candidate", current_candidate, committed.current_head))
         case root.DirtyHeadCandidate():
@@ -1306,6 +1311,22 @@ def _validate_replacement_candidate(
         case _ as unreachable:
             assert_never(unreachable)
     return _stale_replacement_candidate(mismatches, brief.checkout_selection)
+
+
+def _validate_replacement_preimage(
+    checkout: Path, followup_preimage: work_models.GitCommitId | None, head: str
+) -> DispatchFailure | None:
+    if followup_preimage is None or root.is_ancestor(checkout, followup_preimage, head):
+        return None
+    return DispatchFailure(
+        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+        f"Replacement readiness requires HEAD {head} to descend from the bound follow-up preimage "
+        f"{followup_preimage}. Restore the follow-up ancestry before obtaining a fresh independent assessment. "
+        f"To select a different preimage, {dispatch_recovery.REBIND}",
+        _fresh_review_details(
+            (FailureFact("checkout_head", head), FailureFact("followup_preimage", followup_preimage)), ()
+        ),
+    )
 
 
 def _stale_replacement_candidate(

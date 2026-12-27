@@ -1446,6 +1446,65 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         submitted = _submit_candidate(fixture, head)
         self.assertEqual("committed", submitted["status"], submitted)
 
+    def test_isolated_early_replacement_requires_the_bound_followup_preimage(self) -> None:
+        fixture = self.checkpoint_fixture(
+            checkout_selection=work_models.CheckoutSelection.ISOLATED, candidate_form="current-head"
+        )
+        reason = "Finish the incomplete behavior after landing."
+        returned = _project_transition(fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": reason})
+        self.assertEqual("committed", returned["status"], returned)
+        history_id = _as_int(returned["history_id"])
+        _git(fixture.project, "switch", "-c", "main")
+        (fixture.project / "target-only.txt").write_text("unrelated target advance\n", encoding="utf-8")
+        preimage = self.commit_all(fixture.project, "Unrelated target advance")
+        _git(fixture.project, "switch", "-c", "follow-up")
+        brief = msgspec.structs.replace(fixture.brief, artifact_revision=2, branch="follow-up")
+        rebound = _project_transition(
+            fixture,
+            "rebind-attempt",
+            brief.attempt_id,
+            {
+                "branch": brief.branch,
+                "base_revision": brief.base_revision,
+                "brief_artifact_ref_id": _publish_brief(fixture, brief),
+                "early_landing": {
+                    "target": "main",
+                    "pre_landing_revision": brief.base_revision,
+                    "landed_revision": fixture.candidate_revision,
+                    "pre_landing_depth": 2,
+                    "landed_depth": 1,
+                    "followup_preimage": preimage,
+                    "operator_observation": None,
+                },
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        fixture = replace(fixture, brief=brief)
+
+        _git(fixture.project, "reset", "--hard", brief.base_revision)
+        stale = self.observe_replacement_readiness(fixture, history_id, reason, brief.base_revision)
+        self.assertEqual(
+            ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged", []),
+            (stale["code"], stale["effect"], stale["changed_surfaces"]),
+            stale,
+        )
+        self.assertIn(preimage, str(stale["message"]))
+        self.assertIn("rebind-attempt", str(stale["message"]))
+
+        _git(fixture.project, "reset", "--hard", preimage)
+        (fixture.project / "tracked.txt").write_text("corrected candidate\n", encoding="utf-8")
+        head = self.commit_all(fixture.project, "Commit the correction")
+        ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
+        self.assertEqual(("replacement-ready", head), (ready["status"], ready["candidate_revision"]), ready)
+        submitted = _submit_candidate(fixture, head)
+        self.assertEqual("committed", submitted["status"], submitted)
+        current = fixture.store.read_candidate_snapshot_context(AttemptId(brief.attempt_id))
+        assert current is not None
+        snapshot = verify_candidate_snapshot_context(
+            current, head, (fixture.work / current.reference.selector).read_bytes()
+        ).snapshot
+        self.assertEqual((brief.base_revision, preimage), (snapshot.accepted_base_revision, snapshot.preimage_revision))
+
     def observe_replacement_readiness(
         self, fixture: CheckpointFixture, history_id: int, reason: str, candidate: str
     ) -> JsonObject:

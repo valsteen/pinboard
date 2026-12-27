@@ -1,0 +1,201 @@
+import unittest
+from hashlib import sha256
+from typing import override
+
+import msgspec
+from mcp_types import TextContent
+
+from pinboard.mcp import contracts
+from pinboard.mcp import server as mcp_server
+from tests import test_mcp
+from tests.native_support import native_tools
+from tests.test_proposals import proposal as proposal_input
+
+
+class McpInputDiagnosticsTest(unittest.TestCase):
+    @override
+    def setUp(self) -> None:
+        temporary, self.project, roots = test_mcp.McpTransportTest()._project()
+        self.addCleanup(temporary.cleanup)
+        self.paths: dict[str, contracts.JsonValue] = {
+            "project_root": str(self.project),
+            "work_root": str(roots.work_root),
+        }
+
+    def test_advertised_argument_failures_name_the_correct_envelope_and_selected_leaf(self) -> None:
+        paths = self.paths
+        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str | None, type[msgspec.Struct]], ...] = (
+            (mcp_server.ITEM_DEFINITION_TOOL, paths | {"item_id": "work-a"}, None, contracts.ItemDefinitionEnvelope),
+            (
+                mcp_server.ITEM_DEFINITION_TOOL,
+                {"request": paths | {"item_id": "work-a"}},
+                "ITEM_DEFINITION_REQUEST_INVALID",
+                contracts.ItemDefinitionEnvelope,
+            ),
+            (
+                mcp_server.ITEM_STATUS_TOOL,
+                {"request": paths | {"operation": "branch"}},
+                "ITEM_STATUS_INVALID",
+                contracts.ItemStatusEnvelope,
+            ),
+            (
+                mcp_server.ACTIONS_TOOL,
+                {"request": paths | {"role": "worker", "generation": 1}},
+                "ACTIONS_INVALID",
+                contracts.ActionsEnvelope,
+            ),
+            (
+                mcp_server.BRIEF_REVIEW_TOOL,
+                {"request": paths | {"operation": "publish-file", "brief_artifact_ref_id": 1}},
+                "BRIEF_REVIEW_REQUEST_INVALID",
+                contracts.BriefReviewEnvelope,
+            ),
+            (
+                mcp_server.OVERVIEW_TOOL,
+                {"request": paths | {"max_items": 1, "continuation": None}},
+                None,
+                contracts.OverviewRequest,
+            ),
+            (
+                mcp_server.OVERVIEW_TOOL,
+                paths | {"max_items": 1, "continuation": {"after_position": 1, "work_root": paths["work_root"]}},
+                "OVERVIEW_INVALID",
+                contracts.OverviewRequest,
+            ),
+        )
+        with native_tools() as native:
+            for name, arguments, code, wire_type in cases:
+                with self.subTest(tool=name, sdk_error=code is None):
+                    reply = native.advertised_reply(name, arguments)
+                    if code is None:
+                        self.assertTrue(reply.is_error)
+                        self.assertIsNone(reply.structured_content)
+                        block = reply.content[0]
+                        assert isinstance(block, TextContent)
+                        message = block.text
+                    else:
+                        self.assertFalse(reply.is_error)
+                        record = reply.structured_content
+                        assert isinstance(record, dict)
+                        self.assertEqual(code, record["code"])
+                        self.assertEqual("correct-input", record["retry"])
+                        self.assertEqual("unchanged", record["effect"])
+                        self.assertIs(False, record["state_changed"])
+                        self.assertEqual([], record["changed_surfaces"])
+                        message = str(record["message"])
+                    label, separator, example = message.splitlines()[-1].partition(": ")
+                    self.assertTrue(separator and label.startswith("Minimal argument shape"))
+                    shape = msgspec.json.decode(example, type=wire_type)
+                    inner = arguments.get("request", arguments)
+                    assert isinstance(inner, dict)
+                    if "role" in inner:
+                        self.assertIn('"role":"worker"', example)
+                        self.assertIn('"lease_id":', example)
+                    if "operation" in inner:
+                        self.assertIn(f'"operation":"{inner["operation"]}"', example)
+                    if isinstance(shape, contracts.ItemDefinitionEnvelope):
+                        repaired = native.call_advertised_tool(
+                            name, {"request": msgspec.to_builtins(shape.request) | paths | {"item_id": "work-a"}}
+                        )
+                        self.assertEqual("work-a", repaired["item_id"])
+                    if isinstance(shape, contracts.OverviewRequest):
+                        repaired = native.call_advertised_tool(name, msgspec.to_builtins(shape) | paths)
+                        self.assertIn("items", repaired)
+
+    def test_advertised_regex_rejections_explain_the_named_field_without_changing_effects(self) -> None:
+        paths = self.paths
+        transition: dict[str, contracts.JsonValue] = paths | {
+            "role": "project",
+            "receipt": {
+                "action_id": {"kind": "accept-checkpoint", "subject": "work-a-1"},
+                "subject_revision": "1",
+            },
+            "payload": {"checkpoint": "delivery", "candidate": "candidate", "evidence": "Review evidence."},
+            "actor_task_id": "project/task",
+            "actor_host_id": "local",
+        }
+        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str, str, str], ...] = (
+            (
+                mcp_server.PROPOSAL_CREATE_TOOL,
+                paths
+                | {
+                    "proposal": proposal_input() | {"proposal_id": "ID with spaces"},
+                    "actor_task_id": "test-task",
+                    "actor_host_id": "local",
+                },
+                "PROPOSAL_INVALID",
+                "$.proposal.proposal_id",
+                "lowercase ASCII letters or digits",
+            ),
+            (
+                mcp_server.REVIEW_JOB_TOOL,
+                paths
+                | {
+                    "review": {
+                        "kind": "initial",
+                        "attempt_id": "a/b",
+                        "candidate_revision": "candidate",
+                        "runtime": "codex",
+                        "background": False,
+                    }
+                },
+                "REVIEW_JOB_INVALID",
+                "$.review.attempt_id",
+                "one path component without slashes",
+            ),
+            (
+                mcp_server.TRANSITION_TOOL,
+                {"request": transition},
+                "TRANSITION_INPUT_INVALID",
+                "$.request.actor_task_id",
+                "runtime-issued ID without slashes",
+            ),
+            (
+                mcp_server.ITEM_STATUS_TOOL,
+                {"request": paths | {"operation": "item", "item_id": "a/b"}},
+                "ITEM_STATUS_INVALID",
+                "$.request.item_id",
+                "one path component without slashes",
+            ),
+        )
+        with native_tools() as native:
+            for name, arguments, code, field, constraint in cases:
+                with self.subTest(tool=name):
+                    result = native.call_advertised_tool(name, arguments)
+                    self.assertEqual(code, result["code"])
+                    self.assertEqual("correct-input", result["retry"])
+                    self.assertEqual("unchanged", result["effect"])
+                    self.assertIs(False, result["state_changed"])
+                    self.assertEqual([], result["changed_surfaces"])
+                    message = str(result["message"])
+                    self.assertIn(field, message)
+                    self.assertIn(constraint, message)
+                    self.assertNotIn("matching regex", message)
+                    self.assertNotIn("Minimal argument shape", message)
+
+    def test_argument_shapes_stay_off_root_and_selected_file_failures(self) -> None:
+        paths = self.paths
+        review = self.project / "invalid-review.json"
+        review.write_bytes(b"{}")
+        with native_tools() as native:
+            root = native.call_advertised_tool(
+                mcp_server.OVERVIEW_TOOL,
+                paths | {"project_root": str(self.project / "missing"), "max_items": 1, "continuation": None},
+            )
+            self.assertEqual("OVERVIEW_INVALID", root["code"])
+            self.assertNotIn("Minimal argument shape", str(root["message"]))
+            file = native.call_advertised_tool(
+                mcp_server.BRIEF_REVIEW_TOOL,
+                {
+                    "request": paths
+                    | {
+                        "operation": "publish-file",
+                        "brief_artifact_ref_id": 1,
+                        "review_path": str(review),
+                        "review_sha256": sha256(review.read_bytes()).hexdigest(),
+                    }
+                },
+            )
+            self.assertEqual("BRIEF_REVIEW_REQUEST_INVALID", file["code"])
+            self.assertIn("Cannot decode selected review", str(file["message"]))
+            self.assertNotIn("Minimal argument shape", str(file["message"]))

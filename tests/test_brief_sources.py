@@ -437,7 +437,11 @@ class BriefSourcesTest(unittest.TestCase):
             emitted = self.sources(project, "emit", plan=plan, batch_index=0)
             self.assertIn(raw.decode(), str(emitted["text"]))
 
-            for other in ("source.md", "source.md#B", "/lines/2-3:source.md"):
+            for other, expected_range in (
+                ("source.md", "1-3"),
+                ("source.md#B", "3-4"),
+                ("/lines/2-3:source.md", "2-3"),
+            ):
                 with self.subTest(other=other):
                     result = self.sources(
                         project,
@@ -446,6 +450,8 @@ class BriefSourcesTest(unittest.TestCase):
                         max_batch_bytes="host-profile",
                     )
                     self.assertEqual("BRIEF_SOURCE_SELECTOR_OVERLAP", result["code"], result)
+                    self.assertIn("'selected' (lines 3-4)", str(result["message"]))
+                    self.assertIn(f"'other' (lines {expected_range})", str(result["message"]))
             adjacent = self.sources(
                 project,
                 "plan",
@@ -471,6 +477,38 @@ class BriefSourcesTest(unittest.TestCase):
             source.write_bytes("# A\r\nfirst\u2028# B\r\nother".encode())
             changed = self.sources(project, "emit", plan=plan, batch_index=0)
             self.assertEqual("BRIEF_SOURCE_CHANGED", changed["code"])
+
+    def test_missing_heading_suggests_only_bounded_literal_titles_from_the_selected_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            self.run_git(project, "init", "--quiet")
+            source = project / "source.md"
+            manifest = self.manifest_value(BriefSourceRequest("selected", "source.md#Deploymnt", ("contract",)))
+            with native_tools() as native:
+                arguments: JsonObject = {
+                    "request": {
+                        "project_root": str(project),
+                        "work_root": str(project / "absent-state"),
+                        "operation": "plan",
+                        "manifest": manifest,
+                        "max_batch_bytes": "host-profile",
+                    }
+                }
+                source.write_text("# Overview\n## Deployment\nBody text is private.\n", encoding="utf-8")
+                available = native.call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
+                self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", available["code"])
+                self.assertEqual("unchanged", available["effect"])
+                self.assertIn("'Overview', 'Deployment'", str(available["message"]))
+                self.assertNotIn("Body text is private.", str(available["message"]))
+
+                headings = ["Deployment", *[f"Deployment {index} " + "界" * 100 for index in range(25)]]
+                source.write_text("".join(f"## {heading}\n" for heading in headings), encoding="utf-8")
+                closest = native.call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
+                message = str(closest["message"])
+                self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", closest["code"])
+                self.assertIn("Closest headings: 'Deployment',", message)
+                self.assertLessEqual(message.count("'Deployment "), 4)
+                self.assertLess(len(message.encode()), 500)
 
     def test_native_plans_and_emits_an_empty_selected_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

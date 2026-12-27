@@ -8,6 +8,9 @@ from enum import Enum
 from itertools import zip_longest
 from typing import assert_never
 
+from pinboard.domain import work_models
+from pinboard.domain.errors import FailureMismatch
+
 _INDEX_HEADER = re.compile(rb"index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?\n")
 WORKING_TREE_CANDIDATE_PREFIX = "working-tree-state-sha256:"
 
@@ -18,7 +21,7 @@ def working_tree_identity(preimage_revision: str, diff: bytes) -> str:
 
 
 class CommitStep(Enum):
-    """The commit route that replaces a working-tree identity observed past the accepted base."""
+    """The commit route available for the observed working tree."""
 
     SUBMIT_HEAD_COMMIT = "submit-head-commit"
     COMMIT_TRACKED_CHANGES = "commit-tracked-changes"
@@ -31,58 +34,65 @@ class WorkingTreeSubmittable:
 
 @dataclass(frozen=True, slots=True)
 class WorkingTreeCommitRequired:
-    """The observed HEAD could not qualify this working-tree identity for submission."""
+    """The observed working-tree identity cannot be submitted."""
 
     head_revision: str
-    accepted_base_revision: str
-    bound_base_commit: str | None
     step: CommitStep
+    message: str
+    mismatches: tuple[FailureMismatch, ...]
 
 
 type WorkingTreeSubmission = WorkingTreeSubmittable | WorkingTreeCommitRequired
 
 
 def working_tree_submission(
-    accepted_base_revision: str, bound_base_commit: str | None, preimage_revision: str, diff: bytes
+    checkout_selection: work_models.CheckoutSelection,
+    accepted_base_revision: str,
+    bound_base_commit: str | None,
+    preimage_revision: str,
+    diff: bytes,
 ) -> WorkingTreeSubmission:
-    """Accept a working-tree identity only at the proven accepted base."""
+    """Accept working-tree identities only in a main checkout at the proven accepted base."""
 
-    # An unbound spelling proves equality only if it is itself the observed full Git ID.
-    if preimage_revision == (bound_base_commit or accepted_base_revision):
-        return WorkingTreeSubmittable()
-    step = CommitStep.COMMIT_TRACKED_CHANGES if diff else CommitStep.SUBMIT_HEAD_COMMIT
-    return WorkingTreeCommitRequired(preimage_revision, accepted_base_revision, bound_base_commit, step)
-
-
-def commit_required_message(required: WorkingTreeCommitRequired) -> str:
-    """State why the working-tree identity is refused and the exact commit step that replaces it."""
-
-    if required.bound_base_commit is None:
-        reason = (
-            f"This working-tree identity cannot be submitted for review: the commit bound to the accepted base "
-            f"{required.accepted_base_revision} cannot be established for HEAD {required.head_revision}."
-        )
-    else:
-        reason = (
-            f"This working-tree identity cannot be submitted for review: HEAD {required.head_revision} differs from "
-            f"the accepted base {required.bound_base_commit}, so a working-tree diff covers none of the commits "
-            "between them."
-        )
-    match required.step:
-        case CommitStep.SUBMIT_HEAD_COMMIT:
-            step = (
-                f"The tracked diff is empty: submit HEAD {required.head_revision} as a commit candidate, declaring "
-                "any Git-visible untracked paths it omits."
+    mismatches: tuple[FailureMismatch, ...]
+    match checkout_selection:
+        case work_models.CheckoutSelection.MAIN:
+            # An unbound spelling proves equality only if it is itself the observed full Git ID.
+            if preimage_revision == (bound_base_commit or accepted_base_revision):
+                return WorkingTreeSubmittable()
+            mismatches = (FailureMismatch("preimage_revision", bound_base_commit, preimage_revision),)
+            if bound_base_commit is None:
+                reason = (
+                    "This working-tree identity cannot be submitted for review: the commit bound to the accepted base "
+                    f"{accepted_base_revision} cannot be established for HEAD {preimage_revision}."
+                )
+            else:
+                reason = (
+                    f"This working-tree identity cannot be submitted for review: HEAD {preimage_revision} differs from "
+                    f"the accepted base {bound_base_commit}, so a working-tree diff covers none of the commits "
+                    "between them."
+                )
+        case work_models.CheckoutSelection.ISOLATED:
+            reason = (
+                f"An isolated attempt requires a clean HEAD commit for review. The current HEAD is {preimage_revision}."
             )
-        case CommitStep.COMMIT_TRACKED_CHANGES:
-            step = (
-                "Commit the tracked changes on the attempt branch, committing or declaring any Git-visible "
-                "untracked paths so the new HEAD is clean, call pinboard_candidate_observe again and submit the "
-                "new clean HEAD commit."
-            )
+            mismatches = ()
         case _ as unreachable:
             assert_never(unreachable)
-    return f"{reason} {step} A commit candidate records its diff from the accepted base."
+    if diff:
+        step = CommitStep.COMMIT_TRACKED_CHANGES
+        instruction = (
+            "Commit the tracked changes on the attempt branch, committing or declaring any Git-visible "
+            "untracked paths so the new HEAD is clean. Submit the new clean HEAD commit."
+        )
+    else:
+        step = CommitStep.SUBMIT_HEAD_COMMIT
+        instruction = (
+            f"The tracked diff is empty. With a clean checkout, submit HEAD {preimage_revision} as a commit "
+            "candidate, declaring any Git-visible untracked paths it omits."
+        )
+    message = f"{reason} {instruction} A commit candidate records its diff from the accepted base."
+    return WorkingTreeCommitRequired(preimage_revision, step, message, mismatches)
 
 
 def candidate_diffs_match(accepted: bytes, observed: bytes) -> bool:

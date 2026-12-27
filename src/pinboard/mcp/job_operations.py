@@ -20,6 +20,7 @@ from pinboard.adapters import (
     candidate_evidence,
     dispatch_operations,
     early_continuations,
+    lifecycle_artifacts,
     review_operations,
 )
 from pinboard.adapters.files import file_io
@@ -54,7 +55,6 @@ from pinboard.application.artifacts import NewArtifact
 from pinboard.application.candidate_identity import (
     WorkingTreeCommitRequired,
     WorkingTreeSubmittable,
-    commit_required_message,
     working_tree_submission,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
@@ -1365,6 +1365,9 @@ def _observe_candidate(
         return _observation_rejected(
             "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
         )
+    brief = lifecycle_artifacts.read_current_attempt_brief(ArtifactRepository(durable), context)
+    if isinstance(brief, DecisionFailure):
+        return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
     token.checkpoint()
     try:
         branch, _ = git_root.observe_checkout_identity(source_checkout)
@@ -1380,13 +1383,13 @@ def _observe_candidate(
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot read candidate checkout: {error}", (), ())
     comparison, _ = early_continuations.candidate_comparison(store, context)
-    match working_tree_submission(context.base_revision, comparison, candidate.preimage_revision, candidate.diff):
+    match working_tree_submission(
+        brief.checkout_selection, context.base_revision, comparison, candidate.preimage_revision, candidate.diff
+    ):
         case WorkingTreeSubmittable():
             submission: contracts.CandidateSubmission = contracts.CandidateSubmittable()
         case WorkingTreeCommitRequired() as required:
-            submission = contracts.CandidateCommitRequired(
-                required.head_revision, required.step, commit_required_message(required)
-            )
+            submission = contracts.CandidateCommitRequired(required.head_revision, required.step, required.message)
         case _ as unreachable:
             assert_never(unreachable)
     result = contracts.CandidateObserved(

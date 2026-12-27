@@ -5,6 +5,7 @@ import unittest
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import msgspec
@@ -35,6 +36,7 @@ from pinboard.application.artifact_publication import ArtifactWriteCause, Artifa
 from pinboard.application.artifacts import ArtifactPublication, ArtifactRef
 from pinboard.application.candidate_identity import working_tree_identity
 from pinboard.application.candidate_snapshots import (
+    CandidateSnapshot,
     CandidateSnapshotEvidence,
     CandidateSnapshotReceiptInput,
     CommitCandidateSnapshot,
@@ -51,6 +53,7 @@ from pinboard.domain.errors import (
     ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
+    DecisionResult,
     EffectDisposition,
     FailureFact,
     RetryDisposition,
@@ -73,7 +76,7 @@ from tests.test_merge_delta_and_refresh_base import (
     _run_refresh_base,
     _submit_candidate,
 )
-from tests.work_brief_support import ready_review, set_correction_contract_review
+from tests.work_brief_support import example_work_brief, ready_review, set_correction_contract_review
 
 
 def _evidence_reference(reference: stored_state.ArtifactReference) -> stored_state.EvidenceArtifactReference:
@@ -939,10 +942,21 @@ class CandidateSnapshotTest(unittest.TestCase):
             action(decision_models.SubmitReviewAction, AttemptId("missing")),
             work_models.SubmitReviewInput(CandidateId("commit")),
         )
+        artifacts = ArtifactRepository(resolve_durable_roots(checkout))
         self.assertIsInstance(
-            lifecycle_artifacts._observe_review_candidate(checkout, store, missing, SQLITE_NOW),
+            lifecycle_artifacts._submit_review(checkout, store, artifacts, missing, SQLITE_NOW, lambda: SQLITE_NOW),
             DecisionFailure,
         )
+
+        context = store.read_attempt_context(attempt_id)
+        assert isinstance(context, query_models.NonterminalAttemptContextFacts)
+
+        def observe(
+            command: decision_models.SubmitReviewCommand,
+        ) -> DecisionResult[CandidateSnapshot, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+            return lifecycle_artifacts._observe_review_candidate(
+                checkout, store, context, work_models.CheckoutSelection.MAIN, command, SQLITE_NOW
+            )
 
         bound_base = "a" * 40
         working_candidate = working_tree_identity(bound_base, b"diff")
@@ -962,12 +976,12 @@ class CandidateSnapshotTest(unittest.TestCase):
 
         with patch.object(lifecycle_artifacts, "observe_checkout_identity", side_effect=root_error):
             self.assertIsInstance(
-                lifecycle_artifacts._observe_review_candidate(checkout, store, committed, SQLITE_NOW),
+                observe(committed),
                 DecisionFailure,
             )
         with patch.object(lifecycle_artifacts, "observe_checkout_identity", return_value=("wrong", "head")):
             self.assertIsInstance(
-                lifecycle_artifacts._observe_review_candidate(checkout, store, committed, SQLITE_NOW),
+                observe(committed),
                 DecisionFailure,
             )
 
@@ -977,7 +991,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             patch.object(lifecycle_artifacts, "read_working_tree_candidate", side_effect=root_error),
         ):
             self.assertIsInstance(
-                lifecycle_artifacts._observe_review_candidate(checkout, store, working, SQLITE_NOW),
+                observe(working),
                 DecisionFailure,
             )
         with (
@@ -985,13 +999,13 @@ class CandidateSnapshotTest(unittest.TestCase):
             patch.object(
                 lifecycle_artifacts,
                 "read_working_tree_candidate",
-                return_value=WorkingTreeCandidate("working-tree-sha256:" + "1" * 64, "head", b"diff"),
+                return_value=WorkingTreeCandidate("working-tree-state-sha256:" + "1" * 64, bound_base, b"diff"),
             ),
+            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
-            self.assertIsInstance(
-                lifecycle_artifacts._observe_review_candidate(checkout, store, working, SQLITE_NOW),
-                DecisionFailure,
-            )
+            stale = observe(working)
+            assert isinstance(stale, DecisionFailure)
+            self.assertIn("Supplied candidate identity differs", stale.message)
         with (
             patch.object(lifecycle_artifacts, "observe_checkout_identity", return_value=observed_identity),
             patch.object(
@@ -1001,7 +1015,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             ),
             patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
-            snapshot = lifecycle_artifacts._observe_review_candidate(checkout, store, working, SQLITE_NOW)
+            snapshot = observe(working)
         self.assertIsInstance(snapshot, WorkingTreeCandidateSnapshot)
         assert isinstance(snapshot, WorkingTreeCandidateSnapshot)
         self.assertEqual(bound_base, snapshot.preimage_revision)
@@ -1014,7 +1028,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             ),
             patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
-            refused = lifecycle_artifacts._observe_review_candidate(checkout, store, past_base, SQLITE_NOW)
+            refused = observe(past_base)
         assert isinstance(refused, DecisionFailure) and refused.details is not None
         self.assertIn(f"HEAD head differs from the accepted base {bound_base}", refused.message)
         self.assertEqual(
@@ -1033,14 +1047,14 @@ class CandidateSnapshotTest(unittest.TestCase):
                 patch.object(lifecycle_artifacts, "observe_checkout_identity", return_value=observed_identity),
                 patch.object(lifecycle_artifacts, "read_current_head_candidate", return_value=observation),
             ):
-                result = lifecycle_artifacts._observe_review_candidate(checkout, store, committed, SQLITE_NOW)
+                result = observe(committed)
                 self.assertIsInstance(result, expected_type)
         with (
             patch.object(lifecycle_artifacts, "observe_checkout_identity", return_value=observed_identity),
             patch.object(lifecycle_artifacts, "read_current_head_candidate", side_effect=root_error),
         ):
             self.assertIsInstance(
-                lifecycle_artifacts._observe_review_candidate(checkout, store, committed, SQLITE_NOW),
+                observe(committed),
                 DecisionFailure,
             )
 
@@ -1120,7 +1134,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             restore.assert_called_once()
 
     @patch.object(lifecycle_artifacts, "current_attempt_work_brief_identity", return_value=None)
-    @patch.object(lifecycle_artifacts, "_read_current_attempt_brief", return_value=object())
+    @patch.object(lifecycle_artifacts, "read_current_attempt_brief", return_value=example_work_brief())
     def test_review_snapshot_publication_preserves_partial_effects(self, *_brief_mocks: object) -> None:
         store = self.initialized_store()
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -1389,6 +1403,48 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             current, candidate, (fixture.work / current.reference.selector).read_bytes()
         ).snapshot
         self.assertEqual((alias, bound_base), (snapshot.accepted_base_revision, snapshot.preimage_revision))
+
+    def test_isolated_replacement_certifies_only_current_clean_head(self) -> None:
+        fixture = self.checkpoint_fixture(checkout_selection=work_models.CheckoutSelection.ISOLATED)
+        reason = "Reassess the candidate on the replacement base."
+        returned = _project_transition(fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": reason})
+        self.assertEqual("committed", returned["status"], returned)
+        history_id = _as_int(returned["history_id"])
+        _git(fixture.project, "restore", "tracked.txt")
+        base = self.commit_all(fixture.project, "advance the accepted base", "--allow-empty")
+        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=2, base_revision=base)
+        rebound = _rebind_brief(fixture, replacement)
+        self.assertEqual("committed", rebound["status"], rebound)
+        fixture = replace(fixture, brief=replacement)
+        before = fixture.store.validated_snapshot()
+        artifacts = sorted((fixture.work / "artifacts").rglob("*"))
+        (fixture.project / "tracked.txt").write_text("replacement candidate\n", encoding="utf-8")
+        observed = read_working_tree_candidate(fixture.project)
+        self.assertEqual(base, observed.preimage_revision)
+        refused = self.observe_replacement_readiness(fixture, history_id, reason, observed.identity)
+        self.assertEqual(
+            ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged", [], []),
+            (refused["code"], refused["effect"], refused["changed_surfaces"], refused["mismatches"]),
+        )
+        self.assertIn(base, str(refused["message"]))
+        self.assertIn("Commit the tracked changes", str(refused["message"]))
+        self.assertIn("independent assessment of the clean HEAD", str(refused["message"]))
+
+        head = self.commit_all(fixture.project, "commit the independently assessed replacement")
+        stale = self.observe_replacement_readiness(fixture, history_id, reason, base)
+        self.assertEqual(
+            ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged", []),
+            (stale["code"], stale["effect"], stale["changed_surfaces"]),
+        )
+        self.assertIn("independently assess its full clean HEAD commit", str(stale["message"]))
+        self.assertEqual([{"field": "current_candidate", "expected": base, "observed": head}], stale["mismatches"])
+        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(artifacts, sorted((fixture.work / "artifacts").rglob("*")))
+
+        ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
+        self.assertEqual(("replacement-ready", head), (ready["status"], ready["candidate_revision"]), ready)
+        submitted = _submit_candidate(fixture, head)
+        self.assertEqual("committed", submitted["status"], submitted)
 
     def observe_replacement_readiness(
         self, fixture: CheckpointFixture, history_id: int, reason: str, candidate: str

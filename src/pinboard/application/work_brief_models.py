@@ -74,6 +74,12 @@ type WorkBriefResult[T] = T | WorkBriefFailure
 
 
 @dataclass(frozen=True, slots=True)
+class BriefSourceBindingDecodeFailure:
+    context: str
+    error: msgspec.DecodeError | ValueError
+
+
+@dataclass(frozen=True, slots=True)
 class ReviewEvidenceFailure:
     code: ReviewEvidenceErrorCode
     message: str

@@ -115,7 +115,7 @@ def _replacement_guidance(project_root: Path, expected_branch: str) -> str:
         return f"Select a readable Git checkout on the bound branch '{expected_branch}'. {error}"
     mismatch = dispatch_recovery.replacement_checkout_mismatch(expected_branch, branch)
     if mismatch is not None:
-        return dispatch_recovery.replacement_checkout_guidance(mismatch)
+        return dispatch_recovery.replacement_checkout_guidance(mismatch, dispatch_recovery.REPLACEMENT)
     return dispatch_recovery.REPLACEMENT
 
 

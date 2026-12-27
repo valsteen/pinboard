@@ -1436,7 +1436,31 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         fixture = replace(fixture, brief=brief)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         observe_candidate = roots | {"attempt_id": brief.attempt_id}
+        historical_args = observe_candidate | {"selection": {"kind": "historical", "return_history_id": history_id}}
+        historical = fixture.call_advertised_tool("pinboard_return_context", historical_args)
+        self.assertEqual("ready", historical["status"], historical)
         _git(fixture.project, "switch", "-c", "wrong-branch")
+        self.assertEqual(historical, fixture.call_advertised_tool("pinboard_return_context", historical_args))
+        correction_reads = (
+            ("pinboard_correction_context", observe_candidate | {"correction_history_id": history_id}),
+            (
+                "pinboard_return_context",
+                observe_candidate | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+            ),
+        )
+        mismatch = {"field": "checkout_branch", "expected": brief.branch, "observed": "wrong-branch"}
+        guidance_messages = []
+        for tool, arguments in correction_reads:
+            correction = fixture.call_advertised_tool(tool, arguments)
+            self.assertEqual(
+                ("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", "unchanged"),
+                (correction["code"], correction["effect"]),
+                correction,
+            )
+            mismatches = correction["mismatches"]
+            assert isinstance(mismatches, list)
+            self.assertIn(mismatch, mismatches)
+            guidance_messages.append(str(correction["message"]))
         action = self.native_actions(fixture, "dispatch", brief.attempt_id)
         rejected = fixture.call_advertised_tool("pinboard_candidate_observe", observe_candidate)
         self.assertEqual("CANDIDATE_BRANCH_MISMATCH", rejected["code"], rejected)
@@ -1445,10 +1469,10 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
             ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (wrong_branch["code"], wrong_branch["effect"]), wrong_branch
         )
         self.assertEqual(
-            [{"field": "checkout_branch", "expected": brief.branch, "observed": "wrong-branch"}],
+            [mismatch],
             wrong_branch["mismatches"],
         )
-        for guidance in (str(action["label"]), str(wrong_branch["message"])):
+        for guidance in (*guidance_messages, str(action["label"]), str(wrong_branch["message"])):
             self.assertIn(f"expected '{brief.branch}', observed 'wrong-branch'", guidance)
             self.assertIn("action_id.kind 'rebind-attempt' in pinboard_actions", guidance)
             self.assertLess(

@@ -251,6 +251,7 @@ def _landing_sources(
 def _prove_landing(
     checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str
 ) -> _ProvenLanding | None:
+    proven = None
     for source in sources:
         tip = source.tip
         if not (
@@ -261,12 +262,20 @@ def _prove_landing(
         ):
             continue
         if root.first_parent_distance(checkout, tip, target) is not None:
-            return _ProvenLanding(source, tip, None)
-        merge = root.first_parent_merge_landing(checkout, trusted_base, tip, target)
-        if merge is not None:
+            landing = _ProvenLanding(source, tip, None)
+        elif (merge := root.first_parent_merge_landing(checkout, trusted_base, tip, target)) is not None:
             pre_landing, landed = merge
-            return _ProvenLanding(source, landed, pre_landing)
-    return None
+            landing = _ProvenLanding(source, landed, pre_landing)
+        else:
+            continue
+        if proven is None or (
+            (previous_tip := proven.source.tip) is not None
+            and proven.landed_revision != landing.landed_revision
+            and root.is_ancestor(checkout, previous_tip, tip)
+            and root.is_ancestor(checkout, proven.landed_revision, landing.landed_revision)
+        ):
+            proven = landing
+    return proven
 
 
 def verify_review_scope(

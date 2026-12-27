@@ -9,15 +9,17 @@ CURRENT = (
     "Call pinboard_return_context with selection.kind 'current-candidate', assess the current checkout, "
     "then use pinboard_dispatch dispatch.kind 'candidate-correction'."
 )
-HISTORICAL = (
-    "Call pinboard_return_context with selection.kind 'historical' for provenance. For a cross-boundary "
-    "replacement, assess the current candidate and use pinboard_dispatch dispatch.kind 'replacement-readiness'. "
-    "For a local replacement, use pinboard_dispatch dispatch.kind 'ordinary'."
+_HISTORICAL_RETURN = (
+    "Call pinboard_return_context with selection.kind 'historical' and verify the original return and snapshot."
 )
-REPLACEMENT = (
-    "Call pinboard_return_context with selection.kind 'historical', verify the original return and snapshot, "
-    "observe the current identity with pinboard_candidate_observe, and refresh the independent assessment. "
-    "Use pinboard_dispatch dispatch.kind 'replacement-readiness'."
+_REPLACEMENT_ASSESSMENT = (
+    "observe the current identity with pinboard_candidate_observe, obtain an independent assessment, "
+    "then use pinboard_dispatch dispatch.kind 'replacement-readiness'."
+)
+REPLACEMENT = f"{_HISTORICAL_RETURN} Next, {_REPLACEMENT_ASSESSMENT}"
+HISTORICAL = (
+    f"{_HISTORICAL_RETURN} For a cross-boundary replacement, {_REPLACEMENT_ASSESSMENT} "
+    "For a local replacement, use pinboard_dispatch dispatch.kind 'ordinary'."
 )
 REBIND = (
     "Discover action_id.kind 'rebind-attempt' for this attempt in pinboard_actions. Bind the follow-up checkout "
@@ -76,14 +78,15 @@ def correction_guidance(mismatches: tuple[FailureMismatch, ...]) -> str:
     return CURRENT
 
 
-def replacement_checkout_mismatch(expected: str, observed: str) -> FailureMismatch | None:
+def replacement_checkout_mismatch(expected: str, observed: str | None) -> FailureMismatch | None:
     return None if expected == observed else FailureMismatch("checkout_branch", expected, observed)
 
 
-def replacement_checkout_guidance(mismatch: FailureMismatch) -> str:
+def replacement_checkout_guidance(mismatch: FailureMismatch, route: str) -> str:
+    observed = "detached HEAD" if mismatch.observed is None else f"'{mismatch.observed}'"
     return (
-        f"Checkout branch expected '{mismatch.expected}', observed '{mismatch.observed}'. "
+        f"Checkout branch expected '{mismatch.expected}', observed {observed}. "
         f"Select the checkout on the bound branch '{mismatch.expected}' or intentionally rebind the attempt "
         "before candidate observation. To rebind, discover action_id.kind 'rebind-attempt' in pinboard_actions "
-        "and apply it through pinboard_transition. " + REPLACEMENT
+        f"and apply it through pinboard_transition. {route}"
     )

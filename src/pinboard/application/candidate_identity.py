@@ -29,7 +29,7 @@ class CommitStep(Enum):
 
 @dataclass(frozen=True, slots=True)
 class WorkingTreeSubmittable:
-    """The working tree sits on the accepted base, so its diff starts there."""
+    """The working tree sits on the proven comparison commit, so its diff starts there."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,20 +48,20 @@ type WorkingTreeSubmission = WorkingTreeSubmittable | WorkingTreeCommitRequired
 def working_tree_submission(
     checkout_selection: work_models.CheckoutSelection,
     accepted_base_revision: str,
-    bound_base_commit: str | None,
+    bound_comparison_commit: str | None,
     preimage_revision: str,
     diff: bytes,
 ) -> WorkingTreeSubmission:
-    """Accept working-tree identities only in a main checkout at the proven accepted base."""
+    """Accept working-tree identities only in a main checkout at the proven comparison commit."""
 
     mismatches: tuple[FailureMismatch, ...]
     match checkout_selection:
         case work_models.CheckoutSelection.MAIN:
             # An unbound spelling proves equality only if it is itself the observed full Git ID.
-            if preimage_revision == (bound_base_commit or accepted_base_revision):
+            if preimage_revision == (bound_comparison_commit or accepted_base_revision):
                 return WorkingTreeSubmittable()
-            mismatches = (FailureMismatch("preimage_revision", bound_base_commit, preimage_revision),)
-            if bound_base_commit is None:
+            mismatches = (FailureMismatch("preimage_revision", bound_comparison_commit, preimage_revision),)
+            if bound_comparison_commit is None:
                 reason = (
                     "This working-tree identity cannot be submitted for review: the commit bound to the accepted base "
                     f"{accepted_base_revision} cannot be established for HEAD {preimage_revision}."
@@ -69,7 +69,7 @@ def working_tree_submission(
             else:
                 reason = (
                     f"This working-tree identity cannot be submitted for review: HEAD {preimage_revision} differs from "
-                    f"the accepted base {bound_base_commit}, so a working-tree diff covers none of the commits "
+                    f"the bound comparison commit {bound_comparison_commit}, so a working-tree diff covers none of the commits "
                     "between them."
                 )
         case work_models.CheckoutSelection.ISOLATED:
@@ -91,7 +91,10 @@ def working_tree_submission(
             f"The tracked diff is empty. With a clean checkout, submit HEAD {preimage_revision} as a commit "
             "candidate, declaring any Git-visible untracked paths it omits."
         )
-    message = f"{reason} {instruction} A commit candidate records its diff from the accepted base."
+    message = (
+        f"{reason} {instruction} A commit candidate records its diff from comparison preimage "
+        f"{bound_comparison_commit or accepted_base_revision}."
+    )
     return WorkingTreeCommitRequired(preimage_revision, step, message, mismatches)
 
 

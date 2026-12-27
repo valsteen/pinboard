@@ -1379,10 +1379,16 @@ def _observe_candidate(
                 (contracts.FailureMismatch("branch", context.branch, branch),),
             )
         candidate = git_root.read_working_tree_candidate(source_checkout)
+        comparison, early = early_continuations.candidate_comparison(store, context)
+        failure = early_continuations.followup_ancestry_failure(
+            source_checkout, None if early is None else early.landing.followup_preimage, candidate.preimage_revision
+        )
+        if failure is not None:
+            observed, mismatches = common._failure_evidence(failure.details)
+            return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", failure.message, observed, mismatches)
         omitted = git_root.read_untracked_paths(source_checkout)
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot read candidate checkout: {error}", (), ())
-    comparison, _ = early_continuations.candidate_comparison(store, context)
     match working_tree_submission(
         brief.checkout_selection, context.base_revision, comparison, candidate.preimage_revision, candidate.diff
     ):

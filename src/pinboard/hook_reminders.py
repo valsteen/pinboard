@@ -149,15 +149,16 @@ def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_mode
             assert_never(unreachable)
 
 
-def applicable_continued_candidate(opened: CheckoutStore, attempt_id: AttemptId) -> str | None:
+def continued_review_covers_branch_tip(opened: CheckoutStore, attempt_id: AttemptId, branch_tip: str | None) -> bool:
+    """Keep applicable coverage when the branch is gone or its observed tip is still the reviewed candidate."""
     attempt = opened.store.read_attempt_context(attempt_id)
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-        return None
+        return False
     _, continued = opened.store.read_active_routing(attempt)
     ready = review_operations.applicable_continued_review(
         opened.store, ArtifactRepository(opened.durable), attempt, continued
     )
-    return None if ready is None else ready.review.candidate
+    return ready is not None and (branch_tip is None or branch_tip == ready.review.candidate)
 
 
 def _checkout_assignments(
@@ -342,8 +343,10 @@ def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
         review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
         if review in (ReviewPhase.NEXT_CHECKPOINT, ReviewPhase.CHECKPOINT_UNREADABLE):
             continue
-        if review is ReviewPhase.CONTINUED and applicable_continued_candidate(opened, record.attempt) is not None:
-            continue
+        if review is ReviewPhase.CONTINUED:
+            branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+            if continued_review_covers_branch_tip(opened, record.attempt, branch_tip):
+                continue
         return (
             f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
             f"and {record.work_item_id} / {record.attempt} still needs a commissioned review. "
@@ -382,9 +385,8 @@ def _merge_readiness_reminder(
         return f"{label}: checkpoint accepted. {NEXT_CHECKPOINT_GUIDANCE}"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
-            if (
-                review is ReviewPhase.CONTINUED
-                and applicable_continued_candidate(opened, AttemptId(attempt.attempt_id)) == opened.head_revision
+            if review is ReviewPhase.CONTINUED and continued_review_covers_branch_tip(
+                opened, AttemptId(attempt.attempt_id), opened.head_revision
             ):
                 return None
             return (

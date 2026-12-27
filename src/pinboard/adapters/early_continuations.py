@@ -13,7 +13,15 @@ from pinboard.adapters.files.errors import RootError
 from pinboard.application import base_advances, candidate_snapshots, ports, query_models
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
-from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
+from pinboard.domain.errors import (
+    DecisionFailure,
+    DecisionFailureCode,
+    DecisionResult,
+    EffectDisposition,
+    FailureDetails,
+    FailureFact,
+    RetryDisposition,
+)
 
 
 def _rejected(message: str) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
@@ -29,6 +37,28 @@ def candidate_comparison(
     if early is not None:
         return early.landing.followup_preimage, early
     return store.read_bound_base_commit(*identity, snapshot_ref_id=None), None
+
+
+def followup_ancestry_failure(
+    checkout: Path, followup_preimage: work_models.GitCommitId | None, revision: str
+) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
+    """Verify that the candidate can use the bound comparison preimage."""
+    if followup_preimage is None or root.is_ancestor(checkout, followup_preimage, revision):
+        return None
+    return DecisionFailure(
+        DecisionFailureCode.TRANSITION_INPUT_INVALID,
+        f"Follow-up commit {revision} must descend from the bound follow-up preimage {followup_preimage}. "
+        "Restore that ancestry on the bound branch, then call pinboard_candidate_observe. "
+        "To select a different preimage, discover action_id.kind 'rebind-attempt' in pinboard_actions.",
+        FailureDetails(
+            observed=(FailureFact("checkout_head", revision), FailureFact("followup_preimage", followup_preimage)),
+            mismatches=(),
+            retry=RetryDisposition.CORRECT_INPUT,
+            effect=EffectDisposition.UNCHANGED,
+            changed_surfaces=(),
+            alternatives=(),
+        ),
+    )
 
 
 def prepare_rebind(
@@ -69,9 +99,7 @@ def prepare_rebind(
         )
         if sources:
             for target in root.default_target_revisions(checkout, attempt.branch):
-                if (
-                    proven := _prove_landing(checkout, sources, trusted_base, target, command.value.branch)
-                ) is not None:
+                if (proven := _prove_landing(checkout, sources, trusted_base, target)) is not None:
                     return _rejected(
                         f"The proposed base includes unreviewed attempt work from first-parent landing "
                         f"{proven.landed_revision} on the default target. "
@@ -126,7 +154,7 @@ def _observe_rebind(
             attribution = current.attribution
         else:
             sources = _landing_sources(checkout, store, artifacts, attempt, trusted_base)
-            proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision, branch)
+            proven = _prove_landing(checkout, sources, trusted_base, observed.target_revision)
             attribution = _select_attribution(checkout, sources, proven, selected, observed.diff, branch)
             if isinstance(attribution, DecisionFailure):
                 return attribution
@@ -182,20 +210,28 @@ def _select_attribution(
     followup_branch: str,
 ) -> DecisionResult[work_models.EarlyLandingAttribution, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if proven is not None:
+        landing = selected.landing
         start = proven.pre_landing_revision
-        if selected.landing.landed_revision != proven.landed_revision or (
-            start is not None and selected.landing.pre_landing_revision != start
+        exact_endpoint = landing.landed_revision == proven.landed_revision
+        # A proven two-parent landing uses the merge commit, distinct from the source tip.
+        extension = (
+            root.first_parent_distance(checkout, proven.landed_revision, landing.landed_revision)
+            if not exact_endpoint and proven.landed_revision == proven.source.tip
+            else None
+        )
+        if (start is not None and landing.pre_landing_revision != start) or (
+            not exact_endpoint and (extension is None or landing.pre_landing_depth - landing.landed_depth <= extension)
         ):
             return _rejected(
                 f"The selected early_landing contradicts first-parent attempt evidence at {proven.landed_revision}. "
                 "Select that landing and its exact item patch before binding the follow-up."
             )
-        if start is not None:
+        if exact_endpoint and start is not None:
             return proven.source.attribution
         if selected.operator_observation is None:
             return _rejected(
-                f"Git proves the fast-forward landed at {proven.landed_revision}. "
-                "Identify the actual pre-landing target commit and attribute that exact range in "
+                f"Git proves the fast-forward through {proven.landed_revision}. "
+                "Identify the actual pre-landing target commit and attribute any unproven part of the range in "
                 "early_landing.operator_observation."
             )
         return work_models.EarlyOperatorAttribution(selected.operator_observation)
@@ -274,7 +310,7 @@ def _landing_sources(
 
 
 def _prove_landing(
-    checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str, followup_branch: str
+    checkout: Path, sources: tuple[_LandingSource, ...], trusted_base: str, target: str
 ) -> _ProvenLanding | None:
     proven = None
     for source in sources:
@@ -287,10 +323,8 @@ def _prove_landing(
         ):
             continue
         if root.first_parent_distance(checkout, tip, target) is not None:
-            if isinstance(source.attribution, work_models.EarlyBranchAttribution) and (
-                proven is None or source.attribution.branch == followup_branch
-            ):
-                # This ref supplies neither a proven prefix nor an independent branch tip extending it.
+            if isinstance(source.attribution, work_models.EarlyBranchAttribution):
+                # A mutable ref can follow target-only changes beyond an independently proven item prefix.
                 continue
             # The trusted review base proves the start only when no other first-parent start fits.
             start = trusted_base if root.resolve_target_commit(checkout, f"{tip}^") == trusted_base else None

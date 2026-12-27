@@ -1030,7 +1030,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         ):
             refused = observe(past_base)
         assert isinstance(refused, DecisionFailure) and refused.details is not None
-        self.assertIn(f"HEAD head differs from the accepted base {bound_base}", refused.message)
+        self.assertIn(f"HEAD head differs from the bound comparison commit {bound_base}", refused.message)
         self.assertEqual(
             (RetryDisposition.CORRECT_INPUT, EffectDisposition.UNCHANGED),
             (refused.details.retry, refused.details.effect),
@@ -1481,19 +1481,38 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         self.assertEqual("committed", rebound["status"], rebound)
         fixture = replace(fixture, brief=brief)
 
+        observation_input: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": brief.attempt_id,
+        }
         _git(fixture.project, "reset", "--hard", brief.base_revision)
-        stale = self.observe_replacement_readiness(fixture, history_id, reason, brief.base_revision)
-        self.assertEqual(
-            ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged", []),
-            (stale["code"], stale["effect"], stale["changed_surfaces"]),
-            stale,
-        )
-        self.assertIn(preimage, str(stale["message"]))
-        self.assertIn("rebind-attempt", str(stale["message"]))
+        (fixture.project / "divergent.txt").write_text("An unbound candidate change.\n", encoding="utf-8")
+        divergent = self.commit_all(fixture.project, "Commit outside the bound follow-up preimage")
+        observed = fixture.call_advertised_tool("pinboard_candidate_observe", observation_input)
+        stale = self.observe_replacement_readiness(fixture, history_id, reason, divergent)
+        submitted = _submit_candidate(fixture, divergent)
+        for result, code in (
+            (observed, "CANDIDATE_CONTEXT_UNAVAILABLE"),
+            (stale, "DISPATCH_BRIEF_REVIEW_STALE"),
+            (submitted, "TRANSITION_INPUT_INVALID"),
+        ):
+            self.assertEqual((code, "unchanged", []), (result["code"], result["effect"], result["changed_surfaces"]))
+            facts = result["observed"]
+            assert isinstance(facts, list)
+            self.assertIn({"field": "checkout_head", "value": divergent}, facts)
+            self.assertIn({"field": "followup_preimage", "value": preimage}, facts)
+            self.assertIn("Restore that ancestry on the bound branch", str(result["message"]))
+            self.assertIn("rebind-attempt", str(result["message"]))
 
         _git(fixture.project, "reset", "--hard", preimage)
         (fixture.project / "tracked.txt").write_text("corrected candidate\n", encoding="utf-8")
         head = self.commit_all(fixture.project, "Commit the correction")
+        observed = fixture.call_advertised_tool("pinboard_candidate_observe", observation_input)
+        self.assertEqual(("observed", brief.base_revision), (observed["status"], observed["accepted_base_revision"]))
+        submission = _as_dict(observed["submission"])
+        self.assertEqual(("submit-head-commit", head), (submission["next_step"], submission["head_revision"]))
+        self.assertIn(f"comparison preimage {preimage}", str(submission["message"]))
         ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
         self.assertEqual(("replacement-ready", head), (ready["status"], ready["candidate_revision"]), ready)
         submitted = _submit_candidate(fixture, head)

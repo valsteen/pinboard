@@ -19,7 +19,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters import dispatch_prompts, dispatch_recovery, review_diff_shape
+from pinboard.adapters import dispatch_prompts, dispatch_recovery, early_continuations, review_diff_shape
 from pinboard.adapters.dispatch_failures import (
     CorrectionReadDetails as CorrectionReadDetails,
 )
@@ -1316,16 +1316,13 @@ def _validate_replacement_candidate(
 def _validate_replacement_preimage(
     checkout: Path, followup_preimage: work_models.GitCommitId | None, head: str
 ) -> DispatchFailure | None:
-    if followup_preimage is None or root.is_ancestor(checkout, followup_preimage, head):
+    failure = early_continuations.followup_ancestry_failure(checkout, followup_preimage, head)
+    if failure is None:
         return None
     return DispatchFailure(
         DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-        f"Replacement readiness requires HEAD {head} to descend from the bound follow-up preimage "
-        f"{followup_preimage}. Restore the follow-up ancestry before obtaining a fresh independent assessment. "
-        f"To select a different preimage, {dispatch_recovery.REBIND}",
-        _fresh_review_details(
-            (FailureFact("checkout_head", head), FailureFact("followup_preimage", followup_preimage)), ()
-        ),
+        f"{failure.message} Obtain a fresh independent assessment before replacement-readiness.",
+        failure.details,
     )
 
 

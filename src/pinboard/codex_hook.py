@@ -228,17 +228,14 @@ def _reviewed_split_branch(
     review: hook_reminders.HookReview,
     readiness: query_models.MergeReadiness | None,
 ) -> bool:
-    if review is not hook_reminders.ReviewPhase.CONTINUED:
-        return False
-    candidate = hook_reminders.applicable_continued_candidate(opened, AttemptId(attempt.attempt_id))
-    if candidate is None:
+    if review is not hook_reminders.ReviewPhase.CONTINUED or not hook_reminders.continued_review_covers_branch_tip(
+        opened, AttemptId(attempt.attempt_id), tip
+    ):
         return False
     if tip is None:
         return True
-    return (
-        tip == candidate
-        and isinstance(readiness, query_models.UnreviewedMergeReadiness)
-        and _branch_tip_landed(opened, attempt, tip, readiness.base_revision)
+    return isinstance(readiness, query_models.UnreviewedMergeReadiness) and _branch_tip_landed(
+        opened, attempt, tip, readiness.base_revision
     )
 
 

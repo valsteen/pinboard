@@ -24,7 +24,6 @@ from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
     DifferentHeadCandidate,
     DirtyHeadCandidate,
-    is_ancestor,
     observe_checkout_identity,
     read_current_head_candidate,
     read_untracked_paths,
@@ -349,12 +348,6 @@ def _observe_review_candidate(
     if isinstance(excluded, DecisionFailure):
         return excluded
     comparison, early = early_continuations.candidate_comparison(store, context)
-    if (
-        early is not None
-        and not candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX)
-        and not is_ancestor(source_checkout, early.landing.followup_preimage, candidate)
-    ):
-        return _unchanged("The follow-up commit must descend from the bound follow-up preimage.", candidate=candidate)
     if candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         return _observe_working_tree_review_candidate(
             source_checkout, context, checkout_selection, comparison, command.value, branch, recorded_at
@@ -367,6 +360,14 @@ def _observe_review_candidate(
         return _unchanged(f"Cannot read the commit candidate: {error}", candidate=candidate)
     match observed_commit:
         case CurrentHeadCandidate():
+            if (
+                failure := early_continuations.followup_ancestry_failure(
+                    source_checkout,
+                    None if early is None else early.landing.followup_preimage,
+                    observed_commit.identity,
+                )
+            ) is not None:
+                return failure
             return candidate_evidence.snapshot_observed_candidate(
                 context, command.value, branch, recorded_at, observed_commit
             )

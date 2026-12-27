@@ -162,21 +162,33 @@ def _same_path_header(header: bytes) -> bytes:
     return b""
 
 
+def _hash_file_records(file: _FilePatch, records: bytes | bytearray, bodies: dict[bytes, blake2b]) -> None:
+    if file.body is None:
+        # A type change can emit two patches for the same path.
+        file.body = bodies.setdefault(file.path, blake2b())
+    file.body.update(records)
+
+
 def _file_patches(diff: bytes, *, compare_file_records: bool) -> Iterator[_FilePatch]:
     # Only LF ends records in the Git patch, including when a file contains CR or vertical tab.
     current = None
     bodies: dict[bytes, blake2b] = {}
+    unresolved_body = bytearray()
     for line in BytesIO(diff):
         if line.startswith(b"diff --git "):
             if current is not None:
                 yield current
             path = _same_path_header(line.removeprefix(b"diff --git ").removesuffix(b"\n"))
             current = _FilePatch(path, b"", 0, 0, 0, None)
+            unresolved_body.clear()
         elif current is not None:
             if line.startswith((b"rename from ", b"copy from ")):
                 current.previous_path = _unquote_path(line.partition(b" from ")[2].removesuffix(b"\n"))
             elif line.startswith((b"rename to ", b"copy to ")):
                 current.path = _unquote_path(line.partition(b" to ")[2].removesuffix(b"\n"))
+                if current.path and unresolved_body:
+                    _hash_file_records(current, unresolved_body, bodies)
+                    unresolved_body.clear()
             elif line.startswith(b"@@ "):
                 current.hunk_count += 1
             elif (current.hunk_count and line.startswith((b"+", b"-"))) or (
@@ -185,10 +197,11 @@ def _file_patches(diff: bytes, *, compare_file_records: bool) -> Iterator[_FileP
             ):
                 current.added_lines += bool(current.hunk_count and line.startswith(b"+"))
                 current.deleted_lines += bool(current.hunk_count and line.startswith(b"-"))
-                if current.body is None:
-                    # A type change can emit two patches for the same path.
-                    current.body = bodies.setdefault(current.path, blake2b())
-                current.body.update(line)
+                if not current.path:
+                    # Mode records can precede the destination name.
+                    unresolved_body.extend(line)
+                    continue
+                _hash_file_records(current, line, bodies)
     if current is not None:
         yield current
 

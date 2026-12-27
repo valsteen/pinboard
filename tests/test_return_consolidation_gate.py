@@ -611,6 +611,29 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             result = self.transition_result(fixture, action, payload)
             self.assertEqual("committed", result["status"], result)
 
+    def test_disjoint_git_renames_with_mode_changes_allow_third_return(self) -> None:
+        fixture = self.checkpoint_fixture(
+            base_files=(("old-a", "first file\n"), ("old-b", "second file\n"), ("old-c", "third file\n")),
+            submitted=False,
+        )
+        project = fixture.project
+        with (project / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write("\n[diff]\n\trenames = true\n")
+        payload: JsonObject = {
+            "reason": "Repair a separate issue.",
+            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
+        }
+        for suffix in ("a", "b", "c"):
+            destination = project / f"new-{suffix}"
+            (project / f"old-{suffix}").rename(destination)
+            destination.chmod(0o755)
+            commit = self.commit_all(project, f"Rename and chmod {suffix}")
+            candidate = self.submit_review(fixture, "candidate", f"rename-and-chmod-{suffix}")
+            self.assertEqual(commit, candidate)
+            action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+            result = self.transition_result(fixture, action, payload)
+            self.assertEqual("committed", result["status"], result)
+
     def test_pure_git_rename_destination_swaps_can_first_require_approval_on_fourth_return(self) -> None:
         fixture = self.checkpoint_fixture(
             base_files=(("src-one", "first file\n"), ("src-two", "second file\n")), submitted=False

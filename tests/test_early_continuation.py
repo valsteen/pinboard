@@ -341,6 +341,32 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                     self.assertEqual("committed", rebound["status"], rebound)
                     self.assertEqual(preimage, attempt.base_revision)
 
+    def verify_early_binding(
+        self,
+        fixture: CheckpointFixture,
+        fresh: SQLiteWorkStore,
+        expected: tuple[str, str, str],
+        *,
+        rebased_fast_forward: bool,
+    ) -> None:
+        attempt_id = AttemptId(fixture.brief.attempt_id)
+        attempt = fresh.read_attempt_context(attempt_id)
+        assert isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual(fixture.brief.base_revision, attempt.base_revision)
+        stored = fresh.read_early_continuation(
+            attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
+        )
+        assert stored is not None
+        landing = stored.landing
+        self.assertEqual(expected, (landing.pre_landing_revision, landing.landed_revision, landing.followup_preimage))
+        if rebased_fast_forward:
+            self.assertIsInstance(stored.attribution, work_models.EarlyOperatorAttribution)
+            early_patch = read_commit_patch(fixture.project, landing.pre_landing_revision, landing.landed_revision)
+            self.assertEqual(sha256(early_patch).hexdigest(), stored.diff_sha256)
+            self.assertIn(b"tracked.txt", early_patch)
+            self.assertNotIn(b"target-before.txt", early_patch)
+            self.assertNotIn(b"target-only.txt", early_patch)
+
     def test_combined_review_covers_early_and_multi_commit_followup_landings(self) -> None:
         for initial in (
             "unprotected",
@@ -396,28 +422,12 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                 fixture, early_parent, early_revision, preimage = self.land_early(fixture, initial, return_history_id)
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
                 attempt_id = AttemptId(fixture.brief.attempt_id)
-                attempt = fresh.read_attempt_context(attempt_id)
-                assert isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                self.assertEqual(fixture.brief.base_revision, attempt.base_revision)
-                stored = fresh.read_early_continuation(
-                    attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
-                )
-                assert stored is not None
-                self.assertEqual(
+                self.verify_early_binding(
+                    fixture,
+                    fresh,
                     (early_parent, early_revision, preimage),
-                    (
-                        stored.landing.pre_landing_revision,
-                        stored.landing.landed_revision,
-                        stored.landing.followup_preimage,
-                    ),
+                    rebased_fast_forward=initial == "rebased-fast-forward",
                 )
-                if initial == "rebased-fast-forward":
-                    self.assertIsInstance(stored.attribution, work_models.EarlyOperatorAttribution)
-                    early_patch = read_commit_patch(fixture.project, early_parent, early_revision)
-                    self.assertEqual(sha256(early_patch).hexdigest(), stored.diff_sha256)
-                    self.assertIn(b"tracked.txt", early_patch)
-                    self.assertNotIn(b"target-before.txt", early_patch)
-                    self.assertNotIn(b"target-only.txt", early_patch)
                 self.verify_dispatch(fixture, preimage)
                 observed = fixture.call_advertised_tool(
                     server.CANDIDATE_OBSERVE_TOOL,

@@ -267,13 +267,11 @@ def _prove_landing(
             continue
         if root.first_parent_distance(checkout, tip, target) is not None:
             # The trusted review base proves the start only when no other first-parent start fits.
-            start = trusted_base if root.first_parent_distance(checkout, trusted_base, tip) == 1 else None
+            start = trusted_base if root.resolve_target_commit(checkout, f"{tip}^") == trusted_base else None
             landing = _ProvenLanding(source, tip, start)
-            fast_forward = True
         elif (merge := root.first_parent_merge_landing(checkout, trusted_base, tip, target)) is not None:
             pre_landing, landed = merge
             landing = _ProvenLanding(source, landed, pre_landing)
-            fast_forward = False
         else:
             continue
         if proven is None:
@@ -284,7 +282,7 @@ def _prove_landing(
             and root.is_ancestor(checkout, previous_tip, tip)
             and root.is_ancestor(checkout, proven.landed_revision, landing.landed_revision)
         ):
-            if fast_forward and proven.pre_landing_revision is not None:
+            if landing.pre_landing_revision is None and proven.pre_landing_revision is not None:
                 # The descendant extends an independently verified item prefix on this target chain.
                 landing = replace(landing, pre_landing_revision=proven.pre_landing_revision)
             proven = landing

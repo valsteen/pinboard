@@ -1543,7 +1543,22 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         facts = {str(fact["field"]): fact["value"] for fact in map(_as_dict, observations)}
         self.assertEqual(submission["history_id"], facts["current_review_history_id"])
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
-        for guidance in (str(rejected["message"]), str(action["label"])):
+        roots: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": fixture.brief.attempt_id,
+        }
+        correction = fixture.call_advertised_tool(
+            "pinboard_correction_context", roots | {"correction_history_id": history_id}
+        )
+        current_return = fixture.call_advertised_tool(
+            "pinboard_return_context",
+            roots | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+        )
+        for stale_read in (correction, current_return):
+            self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", stale_read["code"], stale_read)
+        for guidance in (rejected["message"], action["label"], correction["message"], current_return["message"]):
+            assert isinstance(guidance, str)
             self.assertIn("pinboard_dispatch dispatch.kind 'ordinary'", guidance)
             self.assertNotIn("'current-candidate'", guidance)
 

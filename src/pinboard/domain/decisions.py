@@ -1699,6 +1699,24 @@ def _resume(
     )
 
 
+def _validate_rebind_git(
+    command: decision_models.RebindAttemptCommand, current_base: str
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    value = command.value
+    if (commits := command.base_commits) is not None and (commits.previous_revision, commits.accepted_revision) != (
+        current_base,
+        value.base_revision,
+    ):
+        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Rebind bases changed.", None)
+    early = command.early_continuation
+    selected = None if value.early_landing is None else value.early_landing.landing
+    if (None if early is None else early.landing) != selected or (
+        early is not None and value.base_revision != current_base
+    ):
+        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Early continuation binding changed.", None)
+    return None
+
+
 def _rebind_attempt(
     snapshot: LedgerSnapshot,
     command: decision_models.RebindAttemptCommand,
@@ -1717,11 +1735,7 @@ def _rebind_attempt(
         case work_models.WorkState.PAUSED:
             expected_attempt_state = work_models.AttemptState.PAUSED
         case work_models.WorkState.READY | work_models.WorkState.BLOCKED | work_models.WorkState.REVIEW:
-            return DecisionFailure(
-                DecisionFailureCode.ACTION_NOT_AVAILABLE,
-                "Only an active or paused attempt can be rebound.",
-                None,
-            )
+            expected_attempt_state = None
         case _ as unreachable:
             assert_never(unreachable)
     if attempt.state != expected_attempt_state:
@@ -1775,19 +1789,8 @@ def _rebind_attempt(
             "The paused attempt records no current unblocker to carry forward.",
             None,
         )
-    commits = command.base_commits
-    if commits is not None and (commits.previous_revision, commits.accepted_revision) != (
-        attempt.base_revision,
-        value.base_revision,
-    ):
-        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Rebind bases changed.", None)
-    early = command.early_continuation
-    if (None if early is None else early.landing) != (
-        None if value.early_landing is None else value.early_landing.landing
-    ):
-        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Early continuation binding changed.", None)
-    if early is not None and value.base_revision != attempt.base_revision:
-        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Early continuation binding changed.", None)
+    if (failure := _validate_rebind_git(command, attempt.base_revision)) is not None:
+        return failure
     return _accepted_transition_decision(
         snapshot,
         action,
@@ -1799,8 +1802,8 @@ def _rebind_attempt(
             value.branch,
             attempt.base_revision,
             value.base_revision,
-            commits,
-            early,
+            command.base_commits,
+            command.early_continuation,
             value.brief_artifact_ref_id,
             definition.revision,
             definition.digest,

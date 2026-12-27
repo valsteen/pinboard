@@ -1470,7 +1470,7 @@ def _recheck_published_correction(
 ) -> DispatchResult[CorrectionCheckoutWitness]:
     try:
         history = _validate_correction_history(
-            store, source_checkout_root, attempt.attempt_id, attempt.subject_revision, choice.correction_history_id
+            store, source_checkout_root, attempt, brief, choice.correction_history_id
         )
         checked = (
             _read_correction_start(store, artifacts, source_checkout_root, brief, choice)

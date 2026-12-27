@@ -2196,7 +2196,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     readiness = dispatch_recovery.brief_review_readiness(
         attempt, dispatch_recovery.cross_boundary_checkpoint(validated_brief.checkpoint)
     )
-    requires_brief_review = readiness is not dispatch_recovery.BriefReviewReadiness.NOT_REQUIRED
+    requires_brief_review = dispatch_recovery.brief_review_required(readiness)
     reusable_ready_bytes: bytes | None = None
     accepted_source_brief = validated_brief
     correction_sources: CorrectionSources | None = None

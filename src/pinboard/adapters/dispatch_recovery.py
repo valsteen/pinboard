@@ -144,6 +144,16 @@ class BriefReviewReadiness(Enum):
     MISSING = "missing"
 
 
+def brief_review_required(readiness: BriefReviewReadiness) -> bool:
+    match readiness:
+        case BriefReviewReadiness.NOT_REQUIRED:
+            return False
+        case BriefReviewReadiness.BOUND | BriefReviewReadiness.MISSING:
+            return True
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def cross_boundary_checkpoint(
     checkpoint: work_brief_models.WorkBriefCheckpoint,
 ) -> work_brief_models.CrossBoundaryCheckpoint | None:

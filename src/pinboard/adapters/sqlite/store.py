@@ -807,11 +807,7 @@ def _read_continued_completion_submission(
     submission = sqlite_state.read_history_receipt(connection, submission_id)
     if (
         submission is None
-        or submission.action_kind
-        not in {
-            decision_models.ActionKind.SUBMIT_REVIEW,
-            decision_models.ActionKind.REFRESH_BASE,
-        }
+        or submission.action_kind not in candidate_snapshots.SNAPSHOT_SUBMISSION_KINDS
         or submission.artifact_ref_id is None
     ):
         return None

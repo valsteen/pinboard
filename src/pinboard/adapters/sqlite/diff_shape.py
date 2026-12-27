@@ -13,15 +13,14 @@ from pinboard.adapters.sqlite.artifacts import decode_reference_rows, read_artif
 from pinboard.adapters.sqlite.database import decode_row
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import HistoryActionRow, HistoryIdRow, ItemIdRow
-from pinboard.application import ports, query_models, stored_state
+from pinboard.application import candidate_snapshots, ports, query_models, stored_state
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
 PRIOR_SUBMISSION_LIMIT = 5
 SQLITE_MAX_ROWID: Final = 2**63 - 1
-SNAPSHOT_SUBMISSION_KINDS: Final = (decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE)
 SNAPSHOT_SUBMISSION_PREDICATE_SQL: Final = (
-    f"action_kind IN ({', '.join(f"'{kind.value}'" for kind in SNAPSHOT_SUBMISSION_KINDS)})"
+    f"action_kind IN ({', '.join(f"'{kind.value}'" for kind in candidate_snapshots.SNAPSHOT_SUBMISSION_KINDS)})"
 )
 
 
@@ -94,7 +93,7 @@ def _continuation_had_ready_review(
     submission = sqlite_state.read_history_receipt(connection, decode_row(submission_row, HistoryIdRow).history_id)
     return (
         submission is not None
-        and submission.action_kind in SNAPSHOT_SUBMISSION_KINDS
+        and submission.action_kind in candidate_snapshots.SNAPSHOT_SUBMISSION_KINDS
         and read_recorded_ready_review(connection, attempt_id, submission, acceptance) is not None
     )
 

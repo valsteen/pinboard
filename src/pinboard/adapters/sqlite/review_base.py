@@ -8,6 +8,7 @@ import msgspec
 from pinboard.adapters.sqlite import state
 from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL
 from pinboard.adapters.sqlite.database import decode_row
+from pinboard.adapters.sqlite.diff_shape import SNAPSHOT_SUBMISSION_PREDICATE_SQL
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.application import base_advances, decision_batches
 from pinboard.domain import decision_models, work_models
@@ -113,13 +114,13 @@ def read_bound_base_commit(
         ).fetchone()
     else:
         row = connection.execute(
-            """
+            f"""
             SELECT a.item_id, h.project_revision FROM transition_history AS h
             JOIN attempts AS a ON a.attempt_id = h.subject_id
             JOIN artifact_refs AS s ON s.artifact_ref_id = h.artifact_ref_id AND s.accepted_revision = h.project_revision
             JOIN artifact_refs AS b ON b.artifact_ref_id = ? AND b.kind = 'brief' AND b.artifact_key = a.attempt_id
             WHERE h.subject_id = ? AND s.artifact_ref_id = ? AND b.accepted_revision <= h.project_revision
-              AND h.action_kind IN ('submit-review', 'refresh-base')
+              AND {SNAPSHOT_SUBMISSION_PREDICATE_SQL}
             """,
             (brief_ref_id, attempt_id, snapshot_ref_id),
         ).fetchone()

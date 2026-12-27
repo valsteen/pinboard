@@ -627,17 +627,24 @@ def _default_target_branch(cwd: Path) -> str | None:
             return None
 
 
-def branch_tip_on_default_target(cwd: Path, branch: str, tip: str, base_revision: str) -> bool:
-    """Check local target ancestry or exact patch presence after squash or rebase."""
+def default_target_revisions(cwd: Path, attempt_branch: str) -> tuple[str, ...]:
+    """Resolve the default target's local and remote-tracking refs, independent of the attempt branch."""
     target = _default_target_branch(cwd)
-    base = resolve_local_ref_revision(cwd, base_revision)
-    if target is None or branch == target or base is None or base == tip:
-        return False
-    targets = tuple(
+    if target is None or attempt_branch == target:
+        return ()
+    return tuple(
         revision
         for ref in (f"refs/heads/{target}", f"refs/remotes/origin/{target}")
-        if (revision := resolve_local_ref_revision(cwd, ref)) is not None and revision != base
+        if (revision := resolve_local_ref_revision(cwd, ref)) is not None
     )
+
+
+def branch_tip_on_default_target(cwd: Path, branch: str, tip: str, base_revision: str) -> bool:
+    """Check local target ancestry or exact patch presence after squash or rebase."""
+    base = resolve_local_ref_revision(cwd, base_revision)
+    if base is None or base == tip:
+        return False
+    targets = tuple(revision for revision in default_target_revisions(cwd, branch) if revision != base)
     if any(is_ancestor(cwd, tip, revision) for revision in targets):
         return True
     if not targets:
@@ -827,6 +834,11 @@ def first_parent_distance(cwd: Path, ancestor: str, descendant: str) -> int | No
     raw = _git_text(cwd, "rev-list", "--first-parent", "--count", f"{ancestor}..{descendant}")
     depth = int(raw)
     return depth if resolve_target_commit(cwd, f"{descendant}~{depth}") == ancestor else None
+
+
+def on_first_parent_chain(cwd: Path, ancestor: str, descendant: str) -> bool:
+    """Check first-parent lineage, including cases where either named commit is absent locally."""
+    return is_ancestor(cwd, ancestor, descendant) and first_parent_distance(cwd, ancestor, descendant) is not None
 
 
 def read_landing_range(

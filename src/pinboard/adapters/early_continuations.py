@@ -63,9 +63,10 @@ def prepare_rebind(
         sources = _landing_sources(checkout, store, artifacts, attempt, command.value.branch, trusted_base)
         if (
             proven := _first_parent_source(checkout, sources, trusted_base, commits.accepted_commit_id)
-        ) is not None and (proven.tip != reviewed_candidate):
+        ) is not None and _unreviewed_on_target(checkout, attempt, proven, reviewed_candidate):
             return _rejected(
-                f"The proposed base contains the unreviewed attempt commit {proven.tip} on its first-parent chain. "
+                f"The proposed base includes the unreviewed attempt commit {proven.tip} already on the default "
+                "target's first-parent chain. "
                 "Use rebind-attempt with early_landing and the unchanged trusted base_revision."
             )
     return selection, replace(command, base_commits=commits)
@@ -243,10 +244,23 @@ def _first_parent_source(
             if source.diff
             and source.tip is not None
             and root.is_ancestor(checkout, trusted_base, source.tip)
-            and root.is_ancestor(checkout, source.tip, target)
-            and root.first_parent_distance(checkout, source.tip, target) is not None
+            and root.on_first_parent_chain(checkout, source.tip, target)
         ),
         None,
+    )
+
+
+def _unreviewed_on_target(
+    checkout: Path, attempt: query_models.NonterminalAttemptContextFacts, source: _LandingSource, reviewed: str | None
+) -> bool:
+    tip = source.tip
+    return (
+        tip is not None
+        and tip != reviewed
+        and any(
+            root.on_first_parent_chain(checkout, tip, target)
+            for target in root.default_target_revisions(checkout, attempt.branch)
+        )
     )
 
 

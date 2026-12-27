@@ -20,8 +20,10 @@ from pinboard.application import (
     checkpoint_packages,
     decision_batches,
     definition_compatibility,
+    merge_readiness,
     ports,
     query_models,
+    rebind_guidance,
     released_receipt_compatibility,
     stored_state,
     unblockers,
@@ -556,6 +558,10 @@ def select_resumed_review_operation(
     match reconciliation:
         case query_models.StaleTarget():
             return query_models.RefreshTargetContinuation(target)
+        case query_models.DivergedTarget() if (
+            sync := next((value for value in actions if isinstance(value, decision_models.RebindAttemptAction)), None)
+        ) is not None:
+            return query_models.ReviewActionContinuation(sync, rebind_guidance.BASE_SYNC_CONDITION)
         case query_models.ResidualCandidate() | query_models.DivergedTarget():
             return _review_action_for_repository(
                 actions,
@@ -1760,7 +1766,7 @@ def _merge_readiness(
         return None
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
-            return query_models.ready_reviewed_merge_readiness(
+            return merge_readiness.ready_reviewed_merge_readiness(
                 candidate_revision, followup_preimage or attempt.base_revision, disposition
             )
         case (
@@ -1770,7 +1776,7 @@ def _merge_readiness(
             | query_models.AcceptedAndContinuedVerdict()
             | query_models.CheckpointAcceptedVerdict()
         ):
-            return query_models.unreviewed_merge_readiness(attempt.base_revision)
+            return merge_readiness.unreviewed_merge_readiness(attempt.base_revision)
         case _ as unreachable:
             assert_never(unreachable)
 

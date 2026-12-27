@@ -14,7 +14,7 @@ from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files import views
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.application import queries, query_models, stored_state
+from pinboard.application import merge_readiness, queries, query_models, stored_state
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId, WorkItemId
@@ -273,7 +273,7 @@ def _closing_line_cue(line: str) -> str:
 
 
 def _unreviewed_closing_line_cue(head_revision: str) -> str:
-    return f"{_closing_line_cue(query_models.unreviewed_pr_closing_line(head_revision))} {_RETURN_TO_DRAFT}"
+    return f"{_closing_line_cue(merge_readiness.unreviewed_pr_closing_line(head_revision))} {_RETURN_TO_DRAFT}"
 
 
 def _ready_reviewed_head_reminder(
@@ -302,7 +302,7 @@ def _ready_reviewed_head_reminder(
             return None
         case _ as unreachable:
             assert_never(unreachable)
-    reviewed_line = query_models.reviewed_pr_closing_line(draft_state, opened.head_revision)
+    reviewed_line = merge_readiness.reviewed_pr_closing_line(draft_state, opened.head_revision)
     match git_root.observe_target_base_freshness(
         opened.source_checkout,
         attempt_branch=opened.branch,
@@ -313,7 +313,7 @@ def _ready_reviewed_head_reminder(
             return (
                 f"{covered} Local refs do not show whether the target moved past base {base_revision}. Confirm that "
                 f"it has not before using this line. {_closing_line_cue(reviewed_line)} If it moved or you cannot "
-                f"confirm it, use `{query_models.unreviewed_pr_closing_line(opened.head_revision)}` instead. "
+                f"confirm it, use `{merge_readiness.unreviewed_pr_closing_line(opened.head_revision)}` instead. "
                 f"{_RETURN_TO_DRAFT}"
             )
         case git_root.TargetBaseCurrent():

@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from enum import Enum
 from itertools import batched
 from pathlib import Path
 from typing import BinaryIO, Literal, assert_never
@@ -306,17 +307,26 @@ def _query_git_paths_and_bases(
     return paths + "\n", observation
 
 
-def verify_advanced_base(cwd: Path, previous: str, accepted: str) -> str | None:
+class BaseAdvanceProblem(Enum):
+    """The Git condition that prevents a linear move from the current base to a new one."""
+
+    NEW_BASE_UNRESOLVED = "new-base-unresolved"
+    CURRENT_BASE_MISSING = "current-base-missing"
+    UNMOVED = "unmoved"
+    NOT_DESCENDANT = "not-descendant"
+
+
+def verify_advanced_base(cwd: Path, previous: str, accepted: str) -> BaseAdvanceProblem | None:
     """Return the first Git condition that prevents refreshing to the requested base."""
     _, commits = _query_git_paths_and_bases(cwd, (), (), (previous, accepted), None)
-    if commits is None or commits.previous_commit_id != previous or commits.accepted_commit_id != accepted:
-        return (
-            f"Cannot verify the current base '{previous}' and new_base_revision '{accepted}' as full local commit IDs."
-        )
-    if commits.previous_commit_id == commits.accepted_commit_id:
-        return "Base refresh requires a new_base_revision distinct from the current base commit."
+    if commits is None or commits.accepted_commit_id != accepted:
+        return BaseAdvanceProblem.NEW_BASE_UNRESOLVED
+    if commits.previous_commit_id != previous:
+        return BaseAdvanceProblem.CURRENT_BASE_MISSING
+    if previous == accepted:
+        return BaseAdvanceProblem.UNMOVED
     if not is_ancestor(cwd, previous, accepted):
-        return f"new_base_revision '{accepted}' does not descend from current base '{previous}'."
+        return BaseAdvanceProblem.NOT_DESCENDANT
     return None
 
 

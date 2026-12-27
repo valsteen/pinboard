@@ -2,24 +2,9 @@
 
 from typing import Literal, assert_never
 
-from pinboard.application import query_models, work_brief_models, work_briefs
+from pinboard.application import query_models, rebind_guidance, work_brief_models, work_briefs
 from pinboard.domain import decision_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
-
-
-def _rebind_guidance(context: query_models.NonterminalAttemptContextFacts) -> str:
-    if context.checkpoint_requires_rebind:
-        return (
-            "Checkpoint accepted. Item authority covers binding the next declared brief, its required review "
-            "and dispatch. Proceed in this turn unless an explicit hold, unresolved product or contract decision, "
-            "or missing resource permission blocks that step."
-        )
-    if work_briefs.takes_small_brief(context.work_item.route_facts):
-        return (
-            "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
-            "its owning coordinator delivers it inline."
-        )
-    return "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition."
 
 
 def select_active_operation(
@@ -60,7 +45,7 @@ def select_active_operation(
                     )
             case decision_models.RebindAttemptAction():
                 rebind = query_models.ActiveActionContinuation(
-                    action, work_briefs.V4_RECOVERY if legacy else _rebind_guidance(context)
+                    action, work_briefs.V4_RECOVERY if legacy else rebind_guidance.replacement_brief_condition(context)
                 )
             case decision_models.PauseAction():
                 pause = query_models.ActiveActionContinuation(

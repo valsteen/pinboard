@@ -20,27 +20,6 @@ from pinboard.application import (
     unblockers,
     work_brief_models,
 )
-from pinboard.application.merge_readiness import (
-    MergeReadiness as MergeReadiness,
-)
-from pinboard.application.merge_readiness import (
-    ReadyReviewedMergeReadiness as ReadyReviewedMergeReadiness,
-)
-from pinboard.application.merge_readiness import (
-    UnreviewedMergeReadiness as UnreviewedMergeReadiness,
-)
-from pinboard.application.merge_readiness import (
-    ready_reviewed_merge_readiness as ready_reviewed_merge_readiness,
-)
-from pinboard.application.merge_readiness import (
-    reviewed_pr_closing_line as reviewed_pr_closing_line,
-)
-from pinboard.application.merge_readiness import (
-    unreviewed_merge_readiness as unreviewed_merge_readiness,
-)
-from pinboard.application.merge_readiness import (
-    unreviewed_pr_closing_line as unreviewed_pr_closing_line,
-)
 from pinboard.domain import authority_models, decision_models, history, work_models
 from pinboard.domain.errors import DescribedCode
 from pinboard.domain.identifiers import (
@@ -294,7 +273,10 @@ type ActiveNextAction = (
     | decision_models.CompleteAction
 )
 type ReviewNextAction = (
-    decision_models.AcceptCheckpointAction | decision_models.CompleteAction | decision_models.ReturnForCorrectionAction
+    decision_models.AcceptCheckpointAction
+    | decision_models.CompleteAction
+    | decision_models.ReturnForCorrectionAction
+    | decision_models.RebindAttemptAction
 )
 type HeldNextAction = decision_models.ResumeAction | decision_models.CloseAction
 
@@ -987,6 +969,24 @@ class BoardPages(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     markdown: str
     html: str
+
+
+class UnreviewedMergeReadiness(
+    msgspec.Struct, tag="unreviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    base_revision: str
+    guidance: str
+
+
+class ReadyReviewedMergeReadiness(
+    msgspec.Struct, tag="ready-reviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    candidate_revision: str
+    base_revision: str
+    guidance: str
+
+
+type MergeReadiness = UnreviewedMergeReadiness | ReadyReviewedMergeReadiness
 
 
 class ItemStatus(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

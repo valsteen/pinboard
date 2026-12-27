@@ -54,7 +54,7 @@ class ActionLifecyclePrecondition(Enum):
     SELECTED_PROJECT_ROOT = "selected-project-root"
     ACTIVE_ATTEMPT = "active-attempt"
     ACTIVE_ATTEMPT_CURRENT_SCOPE = "active-attempt-current-scope"
-    ACTIVE_OR_PAUSED_ATTEMPT = "active-or-paused-attempt"
+    ACTIVE_PAUSED_OR_READY_REVIEWED_ATTEMPT = "active-paused-or-ready-reviewed-attempt"
     ACTIVE_OR_PAUSED_ATTEMPT_CURRENT_SCOPE = "active-or-paused-attempt-current-scope"
     ACTIVE_OR_REVIEW_ATTEMPT_CURRENT_SCOPE = "active-or-review-attempt-current-scope"
     COMPLETABLE_REVIEWED_ATTEMPT = "completable-reviewed-attempt"
@@ -419,12 +419,14 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
             )
         case ActionKind.REBIND_ATTEMPT:
             return ActionSemantics(
-                "Accept current scope and correct an active or paused attempt's Git lineage without restarting it.",
+                "Accept current scope and correct an active or paused attempt's Git lineage without restarting it, or "
+                "sync a ready-reviewed candidate onto a moved base.",
                 LifecycleEffect.CHANGES_LIFECYCLE,
                 (Role.PROJECT,),
                 ActionSubjectKind.ATTEMPT,
-                ActionLifecyclePrecondition.ACTIVE_OR_PAUSED_ATTEMPT,
-                "Replace the accepted scope, branch, base revision, and brief while preserving lifecycle state; "
+                ActionLifecyclePrecondition.ACTIVE_PAUSED_OR_READY_REVIEWED_ATTEMPT,
+                "Replace the accepted scope, branch, base revision, and brief while preserving an active or paused state; "
+                "a base sync moves ready-reviewed work to active, clears its candidate and records no correction return; "
                 "fences prior worker authority when present and leaves absent worker authority absent until normal "
                 "acquisition.",
                 requires_recorded_route=True,
@@ -778,6 +780,7 @@ type ReviewAttemptLegalAction = (
     ReturnForCorrectionAction
     | ReviewCandidateAction
     | RefreshBaseAction
+    | RebindAttemptAction
     | AcceptCheckpointAction
     | AcceptReviewAndContinueAction
     | RecordAmendmentAction
@@ -867,6 +870,8 @@ class RebindAttemptCommand:
     value: work_models.RebindAttemptInput
     base_commits: work_models.ObservedBaseCommits | None
     early_continuation: work_models.ObservedEarlyContinuation | None
+    base_sync: work_models.BaseSyncProof | None
+    """The adapter's proof for a rebind that leaves review; None for an active or paused attempt."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1065,7 +1070,10 @@ class ResumeAttemptChange:
 class RebindAttemptChange:
     work_item_id: WorkItemId
     attempt: AttemptId
-    attempt_state: work_models.AttemptState
+    attempt_before: work_models.AttemptState
+    attempt_after: work_models.AttemptState
+    cleared_candidate: CandidateId | None
+    """The protected candidate a base sync returns to active work; none outside review."""
     branch: str
     prior_base_revision: str
     base_revision: str

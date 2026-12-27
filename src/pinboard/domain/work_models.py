@@ -506,6 +506,16 @@ class ObservedBaseCommits(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
 
 
 @dataclass(frozen=True, slots=True)
+class BaseSyncProof:
+    """Adapter-observed ready review of the protected candidate and a replacement brief with the same agreed work."""
+
+    candidate: CandidateId
+    reviewed_brief_ref_id: ArtifactRefId
+    replacement_brief_ref_id: ArtifactRefId
+    previous_followup_preimage: GitCommitId | None
+
+
+@dataclass(frozen=True, slots=True)
 class RefreshBaseInput:
     new_base_revision: str
     candidate: CandidateId
@@ -561,10 +571,13 @@ class HumanCorrectionContinue:
 
 @dataclass(frozen=True, slots=True)
 class CorrectionReturnHistory:
+    """Observed facts about the current checkpoint's returns and the protected candidate being returned."""
+
     committed_returns: int
     previous_decision: ReturnConsolidationDecision | None
     repeated_paths: tuple[str, ...]
     diagnostic_summary: str
+    ready_reviewed: bool
 
 
 @dataclass(frozen=True, slots=True)

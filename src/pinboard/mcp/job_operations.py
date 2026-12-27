@@ -33,6 +33,7 @@ from pinboard.application import (
     actions,
     artifact_identity,
     dispatch_models,
+    merge_readiness,
     ports,
     queries,
     query_models,
@@ -558,7 +559,7 @@ def _record_ready_review(
             reference.size_bytes,
             reference.accepted_revision,
         ),
-        query_models.ready_reviewed_merge_readiness(
+        merge_readiness.ready_reviewed_merge_readiness(
             choice.candidate_revision, recorded.base_revision, recorded.checkpoint_disposition
         ),
     )
@@ -1257,7 +1258,7 @@ def _review_job(
         prepared.review_round,
         prepared.verification_packet,
         prepared.return_contract,
-        query_models.unreviewed_merge_readiness(brief.base_revision),
+        merge_readiness.unreviewed_merge_readiness(brief.base_revision),
         contracts.ReviewInvocation(
             "pinboard_review_job",
             contracts.ReviewStarterArguments(

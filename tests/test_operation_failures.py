@@ -204,6 +204,7 @@ class OperationFailureTest(unittest.TestCase):
             ),
             None,
             None,
+            None,
         )
         supplied = WorkBriefIdentity("wrong-attempt", "wrong-item", "wrong-branch", "wrong-base", 2, "f" * 64, ())
 

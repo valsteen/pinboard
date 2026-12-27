@@ -8,9 +8,9 @@ from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL
 from pinboard.adapters.sqlite.artifacts import decode_reference_rows, read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import decode_row
-from pinboard.application import query_models
+from pinboard.application import query_models, stored_state
 from pinboard.domain import decision_models, work_models
-from pinboard.domain.identifiers import HistoryId
+from pinboard.domain.identifiers import AttemptId, HistoryId
 
 
 class _ReviewActionAnchor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -75,7 +75,23 @@ def read_continued_completion_submission(
     reference = read_artifact_reference_by_id(connection, submission.artifact_ref_id)
     if reference is None:
         return None
-    review_row = connection.execute(
+    ready_review = read_recorded_ready_review(connection, attempt.attempt_id, submission, acceptance)
+    return query_models.ContinuedCompletionSubmission(
+        acceptance,
+        query_models.HistoricalCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
+        ready_review,
+    )
+
+
+def read_recorded_ready_review(
+    connection: sqlite3.Connection,
+    attempt_id: AttemptId,
+    submission: stored_state.StoredTransitionReceipt,
+    acceptance: stored_state.StoredTransitionReceipt,
+) -> stored_state.ArtifactReference | None:
+    """Read the ready candidate review recorded while the accepted submission was protected."""
+
+    row = connection.execute(
         """
         SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
                relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
@@ -85,11 +101,6 @@ def read_continued_completion_submission(
           AND artifact_key GLOB 'candidate-review-*' AND accepted_revision > ? AND accepted_revision < ?
         ORDER BY artifact_ref_id DESC LIMIT 1
         """,
-        (attempt.attempt_id, submission.project_revision, acceptance.project_revision),
+        (attempt_id, submission.project_revision, acceptance.project_revision),
     ).fetchone()
-    ready_review = None if review_row is None else decode_reference_rows(connection, [review_row])[0]
-    return query_models.ContinuedCompletionSubmission(
-        acceptance,
-        query_models.HistoricalCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
-        ready_review,
-    )
+    return None if row is None else decode_reference_rows(connection, [row])[0]

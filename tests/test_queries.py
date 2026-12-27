@@ -11,6 +11,7 @@ from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     definition_compatibility,
+    merge_readiness,
     query_models,
     released_receipt_compatibility,
     stored_state,
@@ -293,7 +294,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                     ),
                 ),
                 query_models.NoReviewVerdict(),
-                query_models.unreviewed_merge_readiness(active.base_revision),
+                merge_readiness.unreviewed_merge_readiness(active.base_revision),
                 None,
                 None,
                 BOARD,
@@ -664,6 +665,22 @@ class SQLiteQueriesTest(unittest.TestCase):
             (query_models.DivergedTarget("target"), query_models.ReviewActionContinuation),
             (query_models.StaleTarget("target"), query_models.RefreshTargetContinuation),
         )
+        for reconciliation, expected_kind in (
+            (query_models.DivergedTarget("target"), decision_models.ActionKind.REBIND_ATTEMPT),
+            (query_models.ResidualCandidate("target"), decision_models.ActionKind.RETURN_FOR_CORRECTION),
+        ):
+            with self.subTest(reconciliation=reconciliation, expected_kind=expected_kind):
+                moved = select_resumed_review_operation(
+                    reconciliation,
+                    attempt_id="attempt-1",
+                    candidate_revision="candidate-1",
+                    candidate_lineage=query_models.CandidateLineage.COMMIT_CURRENT,
+                    ready_review=True,
+                    actions=(*actions, decision_models.RebindAttemptAction(capability)),
+                    brief=brief,
+                )
+                assert isinstance(moved, query_models.ReviewActionContinuation)
+                self.assertEqual(expected_kind, moved.action.kind)
         for reconciliation, expected in cases:
             with self.subTest(reconciliation=reconciliation):
                 self.assertIsInstance(

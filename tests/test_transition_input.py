@@ -217,6 +217,7 @@ class TransitionInputTest(unittest.TestCase):
                 work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(9), (), None),
                 None,
                 None,
+                None,
             ),
             expect_transition_command(
                 parse_transition_input(

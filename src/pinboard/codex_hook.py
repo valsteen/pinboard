@@ -12,7 +12,7 @@ from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.application import queries, query_models, stored_state, work_brief_models
-from pinboard.domain import work_models
+from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
 
@@ -148,12 +148,8 @@ def _ready_review_stop_reason(
     observation = git_root.observe_target_base_freshness(
         source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision
     )
-    correction = (
-        "return-for-correction, rebind after any required brief review, "
-        "resubmit, and obtain fresh full candidate review. For a combined early continuation, "
-        "rebind with the same early_landing and a refreshed followup_preimage"
-    )
-    route = f"Use {correction}."
+    base_sync = f"sync the base: {rebind_decisions.BASE_SYNC_ROUTE}"
+    route = f"With ready review of this candidate, {base_sync}. {rebind_decisions.EARLY_BASE_SYNC_GUIDANCE}"
     match observation:
         case git_root.TargetBaseUnknown() | git_root.TargetBaseCurrent():
             return None
@@ -162,9 +158,9 @@ def _ready_review_stop_reason(
             # A ready working-tree identity covers a snapshot, even when its branch tip is known.
             if merge_readiness.candidate_revision == head_revision:
                 route = (
-                    "With a single-range ready review of the prior commit, unchanged reviewed authorities, and a "
-                    "clean resulting commit, use refresh-base and independent merge-delta review. For a combined "
-                    f"early continuation or changed authorities, use {correction}."
+                    "With single-range ready review of the prior commit, unchanged reviewed authorities, and a "
+                    "clean resulting commit, use refresh-base and independent merge-delta review. Otherwise "
+                    f"{base_sync}. {rebind_decisions.EARLY_BASE_SYNC_GUIDANCE}"
                 )
         case git_root.TargetBaseDiverged(ref=ref, revision=revision):
             movement = f"diverged from reviewed base {base_revision} and now points to {revision}"

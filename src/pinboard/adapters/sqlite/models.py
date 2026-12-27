@@ -5,7 +5,7 @@ from pathlib import Path
 
 import msgspec
 
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
 
@@ -32,6 +32,11 @@ class AttemptIdRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class HistoryIdRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     history_id: HistoryId
+
+
+class HistoryActionRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    history_id: HistoryId
+    action_kind: decision_models.ActionKind
 
 
 class MutationAllocationRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

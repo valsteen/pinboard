@@ -8,7 +8,7 @@ import msgspec
 
 from pinboard.application import action_models, ports, query_models, stored_state, work_brief_models, work_briefs
 from pinboard.application.artifact_publication import ArtifactReader
-from pinboard.domain import decision_models, routing, work_models
+from pinboard.domain import decision_models, rebind_decisions, routing, work_models
 from pinboard.domain.decisions import available_actions
 from pinboard.domain.errors import (
     DecisionFailure,
@@ -277,11 +277,24 @@ def select_current_actions(
         if (refused := routing.validate_action_route(snapshot, selected[0])) is not None:
             return refused
         return ActionSelection(selected, snapshot)
+    if (blocked := _blocked_base_sync(snapshot, role, action_id)) is not None:
+        return blocked
     return DecisionFailure(
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         f"Action '{action_id}' is not currently legal for this role and lease.",
         None,
     )
+
+
+def _blocked_base_sync(
+    snapshot: LedgerSnapshot, role: decision_models.Role, action_id: ActionId
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    """Explain why a review-state attempt cannot select its base sync."""
+
+    kind, _, subject = action_id.partition(":")
+    if role != decision_models.Role.PROJECT or kind != decision_models.ActionKind.REBIND_ATTEMPT.value:
+        return None
+    return rebind_decisions.base_sync_unavailable(snapshot, AttemptId(subject))
 
 
 @dataclass(frozen=True, slots=True)

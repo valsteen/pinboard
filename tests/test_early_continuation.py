@@ -526,6 +526,83 @@ class EarlyContinuationTest(CheckpointPackageSupport):
                 ready = self.commission(fixture, early_parent, early_revision, preimage)
                 self.verify_completion(fixture, early_revision, preimage, head, ready)
 
+    def test_ready_early_continuation_rebinds_only_to_a_moved_followup_preimage(self) -> None:
+        fixture = self.terminalize_brief(
+            self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
+        )
+        fixture, early_parent, early_revision, preimage = self.land_early(fixture, "two-parent", None)
+        attempt_id = AttemptId(fixture.brief.attempt_id)
+        lease = self.native_attempt_acquire(fixture, "follow-up-worker")
+        (fixture.project / "follow-up.txt").write_text("Complete the item.\n")
+        head = self.commit_all(fixture.project, "Follow-up patch")
+        fixture = replace(fixture, candidate_revision=head)
+        submitted = self.transition_result(
+            fixture,
+            self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease),
+            {"candidate": head},
+        )
+        self.assertEqual("committed", submitted["status"], submitted)
+        self.commission(fixture, early_parent, early_revision, preimage)
+
+        brief = fixture.brief
+        reference_id = self.publish_rebind_brief(fixture, brief.base_revision, branch=brief.branch)
+        payload: JsonObject = {
+            "branch": brief.branch,
+            "base_revision": brief.base_revision,
+            "brief_artifact_ref_id": reference_id,
+        }
+        landing: JsonObject = {
+            "target": "main",
+            "pre_landing_revision": early_parent,
+            "landed_revision": early_revision,
+            "followup_preimage": preimage,
+            "pre_landing_depth": 2,
+            "landed_depth": 1,
+            "operator_observation": None,
+        }
+        action = self.project_action(fixture, "rebind-attempt:work-a-1")
+        before = fixture.store.validated_snapshot()
+        for refused in (payload, payload | {"early_landing": landing}):
+            rejected = self.transition_result(fixture, action, refused)
+            self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]), rejected)
+            self.assertEqual(before, fixture.store.validated_snapshot())
+
+        git(fixture.project, "switch", "main")
+        (fixture.project / "more-target.txt").write_text("Unrelated target work.\n")
+        new_preimage = self.commit_all(fixture.project, "Advance target")
+        git(fixture.project, "switch", brief.branch)
+        git(fixture.project, "merge", "--no-edit", "main")
+        updated = landing | {"followup_preimage": new_preimage, "pre_landing_depth": 3, "landed_depth": 2}
+        synced = self.transition_result(fixture, action, payload | {"early_landing": updated})
+        self.assertEqual("committed", synced["status"], synced)
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        self.verify_early_binding(
+            fixture, fresh, (early_parent, early_revision, new_preimage), operator_attributed=False
+        )
+        after = fresh.read_attempt_context(attempt_id)
+        assert isinstance(after, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual(work_models.AttemptState.ACTIVE, after.state)
+        self.assertIsNone(after.candidate_revision)
+        observed = fixture.call_advertised_tool(
+            server.CANDIDATE_OBSERVE_TOOL, {**self.roots(fixture), "attempt_id": fixture.brief.attempt_id}
+        )
+        self.assertEqual("observed", observed["status"], observed)
+        admission = self.json_object(observed["submission"])
+        self.assertIn(f"comparison preimage {new_preimage}", str(admission["message"]))
+        lease = self.native_attempt_acquire(fixture, "synced-worker")
+        synced_head = git(fixture.project, "rev-parse", "HEAD")
+        submitted = self.transition_result(
+            fixture,
+            self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease),
+            {"candidate": synced_head},
+        )
+        self.assertEqual("committed", submitted["status"], submitted)
+        snapshot = read_candidate_evidence(fixture.work, fresh, attempt_id, synced_head)
+        assert not isinstance(snapshot, DecisionFailure)
+        self.assertEqual(new_preimage, snapshot.snapshot.preimage_revision)
+        self.assertIn(b"follow-up.txt", snapshot.snapshot.diff)
+        self.assertNotIn(b"more-target.txt", snapshot.snapshot.diff)
+
     def verify_completion(
         self, fixture: CheckpointFixture, early_revision: str, preimage: str, head: str, ready: JsonObject
     ) -> None:

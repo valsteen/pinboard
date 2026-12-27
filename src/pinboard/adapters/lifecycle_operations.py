@@ -1,13 +1,13 @@
 """Compose shared lifecycle selection with checkout and artifact adapters."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
-from pinboard.adapters import early_continuations, review_diff_shape, review_operations
+from pinboard.adapters import base_sync, early_continuations, review_diff_shape, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
@@ -261,7 +261,11 @@ def resolve_return_for_correction(
             consolidation_decision,
             human_continue,
             work_models.CorrectionReturnHistory(
-                context.diff_shape.correction_return_count, previous_decision, repeated_paths, diagnostic_summary
+                context.diff_shape.correction_return_count,
+                previous_decision,
+                repeated_paths,
+                diagnostic_summary,
+                base_sync.has_ready_review(store, artifacts, attempt_id),
             ),
         ),
     )
@@ -291,12 +295,43 @@ def _reviewed_rebind_candidate(
     return None if ready is None else ready.review.candidate
 
 
+def _observe_brief_checkout(
+    source_checkout: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    command: decision_models.TransitionCommand,
+    brief: work_brief_models.AcceptedBrief,
+) -> DecisionResult[
+    tuple[work_models.CheckoutSelection, decision_models.TransitionCommand],
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
+]:
+    """Classify the checkout and observe the Git and review evidence needed to rebind."""
+
+    if not isinstance(command, decision_models.RebindAttemptCommand) or not isinstance(
+        attempt := store.read_attempt_context(command.action.capability.subject),
+        query_models.NonterminalAttemptContextFacts,
+    ):
+        return classify_checkout(source_checkout), command
+    proof = base_sync.observe_base_sync(store, artifacts, attempt, command.value.brief_artifact_ref_id, brief)
+    if isinstance(proof, DecisionFailure):
+        return proof
+    reviewed = (
+        proof.candidate if proof is not None else _reviewed_rebind_candidate(store, artifacts, attempt, command.value)
+    )
+    return early_continuations.prepare_rebind(
+        source_checkout, store, artifacts, attempt, replace(command, base_sync=proof), reviewed
+    )
+
+
 def _bind_transition_brief(
     source_checkout: Path,
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     command: decision_models.TransitionCommand,
-) -> DecisionResult[decision_models.TransitionCommand, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+) -> DecisionResult[
+    decision_models.TransitionCommand,
+    Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
+]:
     match command:
         case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
             reference_id = value.brief_artifact_ref_id
@@ -323,29 +358,13 @@ def _bind_transition_brief(
     brief = decode_canonical_accepted_brief(artifacts.read(reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(f"The selected brief artifact is invalid: {brief.message}", ())
-    if isinstance(command, decision_models.RebindAttemptCommand) and isinstance(
-        attempt := store.read_attempt_context(command.action.capability.subject),
-        query_models.NonterminalAttemptContextFacts,
-    ):
-        binding = early_continuations.prepare_rebind(
-            source_checkout,
-            store,
-            artifacts,
-            attempt,
-            command,
-            _reviewed_rebind_candidate(store, artifacts, attempt, command.value),
-        )
-        if isinstance(binding, DecisionFailure):
-            return binding
-        checkout, command = binding
-    else:
-        checkout = classify_checkout(source_checkout)
-    failure = validate_executable_work_brief(store, brief, checkout)
-    return (
-        command
-        if failure is None
-        else _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
-    )
+    observed = _observe_brief_checkout(source_checkout, store, artifacts, command, brief)
+    if isinstance(observed, DecisionFailure):
+        return observed
+    checkout, command = observed
+    if (failure := validate_executable_work_brief(store, brief, checkout)) is not None:
+        return _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
+    return command
 
 
 def select_transition(

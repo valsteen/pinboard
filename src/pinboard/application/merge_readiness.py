@@ -1,28 +1,9 @@
-"""Wire records and PR guidance for current candidate review coverage."""
+"""State what a candidate's review coverage permits before merge, including how to follow a moved target."""
 
 from typing import Literal, assert_never
 
-import msgspec
-
-from pinboard.application import work_brief_models
-
-
-class UnreviewedMergeReadiness(
-    msgspec.Struct, tag="unreviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
-    base_revision: str
-    guidance: str
-
-
-class ReadyReviewedMergeReadiness(
-    msgspec.Struct, tag="ready-reviewed", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
-    candidate_revision: str
-    base_revision: str
-    guidance: str
-
-
-type MergeReadiness = UnreviewedMergeReadiness | ReadyReviewedMergeReadiness
+from pinboard.application import query_models, work_brief_models
+from pinboard.domain import rebind_decisions
 
 
 def reviewed_pr_closing_line(draft_state: str, head: str) -> str:
@@ -43,8 +24,8 @@ def _pr_closing_line_rule(draft_state: Literal["draft", "<draft|ready>"]) -> str
     )
 
 
-def unreviewed_merge_readiness(base_revision: str) -> UnreviewedMergeReadiness:
-    return UnreviewedMergeReadiness(
+def unreviewed_merge_readiness(base_revision: str) -> query_models.UnreviewedMergeReadiness:
+    return query_models.UnreviewedMergeReadiness(
         base_revision,
         "No current ready candidate review covers this branch head. Keep any PR draft; "
         "do not mark it ready or invite merge until an independent ready review covers "
@@ -56,7 +37,7 @@ def ready_reviewed_merge_readiness(
     candidate_revision: str,
     base_revision: str,
     disposition: work_brief_models.CheckpointDisposition,
-) -> ReadyReviewedMergeReadiness:
+) -> query_models.ReadyReviewedMergeReadiness:
     match disposition:
         case work_brief_models.ContinueCheckpointDisposition():
             guidance = (
@@ -71,15 +52,14 @@ def ready_reviewed_merge_readiness(
                 f"Closeout next step: verify the target branch has not moved past {base_revision} "
                 f"(and any PR head matches {candidate_revision}). If the target moved, sync the attempt branch, "
                 "inspect the conflict hunks, resolve non-ambiguous conflicts and obtain fresh review in this turn. "
-                "For a single-range commission, use refresh-base and independent merge-delta review for a linear "
-                "move with ready review of the prior Git commit, unchanged reviewed authorities, and a clean resulting "
-                "commit. For other cases use return-for-correction, rebind, resubmit, and obtain fresh full candidate "
-                "review. For a combined early continuation, rebind with the same early_landing and a refreshed "
-                "followup_preimage. Keep any PR draft until fresh review covers the result. "
+                "For a single-range review, use refresh-base and independent merge-delta review for a linear move "
+                "with ready review of the prior Git commit, unchanged reviewed authorities, and a clean resulting "
+                f"commit. Otherwise sync the base: {rebind_decisions.BASE_SYNC_ROUTE}. "
+                f"{rebind_decisions.EARLY_BASE_SYNC_GUIDANCE} Keep any PR draft until fresh review covers the result. "
                 "With current target and review coverage, report "
                 "what changed, review coverage, and agreed work left (or none), recommend an available draft PR, "
                 "and offer permitted direct merge." + _pr_closing_line_rule("<draft|ready>")
             )
         case _ as unreachable:
             assert_never(unreachable)
-    return ReadyReviewedMergeReadiness(candidate_revision, base_revision, guidance)
+    return query_models.ReadyReviewedMergeReadiness(candidate_revision, base_revision, guidance)

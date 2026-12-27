@@ -16,7 +16,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters import candidate_evidence, early_continuations, review_operations
+from pinboard.adapters import base_sync, candidate_evidence, early_continuations, review_operations
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
@@ -80,7 +80,7 @@ from pinboard.application.work_briefs import (
     validate_current_brief_definition,
     validate_reviewed_authority_digests,
 )
-from pinboard.domain import decision_models, history, work_models
+from pinboard.domain import decision_models, history, rebind_decisions, work_models
 from pinboard.domain.errors import (
     ChangedSurface,
     DecisionFailure,
@@ -1394,8 +1394,11 @@ def _validate_refresh_base_checkout(
             "Base refresh requires a new_base_revision distinct from the current base_revision.", candidate=candidate
         )
     try:
-        if (failure := verify_advanced_base(source_checkout, previous_base_commit, new_base_revision)) is not None:
-            return _unchanged(failure, candidate=candidate)
+        if (problem := verify_advanced_base(source_checkout, previous_base_commit, new_base_revision)) is not None:
+            return _unchanged(
+                base_sync.describe_base_advance_problem(problem, previous_base_commit, new_base_revision),
+                candidate=candidate,
+            )
         branch, _ = observe_checkout_identity(source_checkout)
         if branch != context.branch:
             return _unchanged("Base refresh requires the attempt's exact branch.", candidate=candidate)
@@ -1408,17 +1411,14 @@ def _validate_refresh_base_checkout(
         case CurrentHeadCandidate():
             return branch, observed_commit
         case DifferentHeadCandidate():
-            return _unchanged(
-                "Base refresh requires a clean commit candidate matching the exact current HEAD.",
-                candidate=candidate,
-            )
+            problem = "Base refresh requires a clean commit candidate matching the exact current HEAD."
         case DirtyHeadCandidate():
-            return _unchanged(
-                "Base refresh requires a clean working tree for the commit candidate.",
-                candidate=candidate,
-            )
+            problem = "Base refresh requires a clean working tree for the commit candidate."
         case _ as unreachable:
             assert_never(unreachable)
+    if context.candidate_revision is not None and context.candidate_revision.startswith(WORKING_TREE_CANDIDATE_PREFIX):
+        problem = f"{problem} The reviewed candidate is a working-tree snapshot. {base_sync.REFRESH_RECOVERY}"
+    return _unchanged(problem, candidate=candidate)
 
 
 def _validate_refresh_base_cross_boundary(
@@ -1436,11 +1436,6 @@ def _validate_refresh_base_cross_boundary(
         partial(select_base_brief_source, source_checkout, new_base_revision),
         brief.checkpoint.reviewed_authorities,
     )
-    recovery = (
-        "Use return-for-correction, then pinboard_brief_draft_export with the updated base_revision and "
-        "refreshed reviewed_authorities. Use pinboard_brief_publish_file, obtain independent brief review, "
-        "then use rebind-attempt, submit-review, and obtain fresh candidate review."
-    )
     match authority_failure:
         case None:
             pass
@@ -1451,7 +1446,7 @@ def _validate_refresh_base_cross_boundary(
         ):
             return _unchanged(
                 f"Cannot read reviewed authority '{authority_id}' ('{selector}') at new base "
-                f"'{new_base_revision}': {reason} {recovery}",
+                f"'{new_base_revision}': {reason} {base_sync.REFRESH_RECOVERY}",
                 candidate=candidate,
             )
         case work_brief_models.ReviewedAuthorityDigestMismatch(
@@ -1463,7 +1458,7 @@ def _validate_refresh_base_cross_boundary(
             return DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
                 f"Reviewed authority '{authority_id}' ('{selector}') changed at new base "
-                f"'{new_base_revision}'. {recovery}",
+                f"'{new_base_revision}'. {base_sync.REFRESH_RECOVERY}",
                 FailureDetails(
                     observed=(
                         FailureFact("candidate", candidate),
@@ -1496,7 +1491,7 @@ def _validate_refresh_base_cross_boundary(
             invalid_prefix="The prior ready brief review is invalid",
         )
         if isinstance(verified, DecisionFailure):
-            return verified
+            return _unchanged(f"{verified.message} {base_sync.REFRESH_RECOVERY}", candidate=candidate)
     return None
 
 
@@ -1534,7 +1529,7 @@ def _verify_refresh_prior_review(
         is not None
     ):
         return _unchanged(
-            "Return the candidate, then rebind with the same early landing and refreshed followup_preimage for full review.",
+            rebind_decisions.EARLY_BASE_SYNC_GUIDANCE,
             candidate=candidate,
         )
     previous = store.read_bound_base_commit(
@@ -1612,7 +1607,7 @@ def _refresh_base(
     ):
         return _unchanged(
             f"Brief revision {refreshed_brief.artifact_revision} for '{refreshed_brief.attempt_id}' already exists "
-            "with different bytes.",
+            f"with different bytes. {base_sync.REFRESH_RECOVERY}",
             candidate=candidate,
         )
     snapshot = candidate_snapshots.CommitCandidateSnapshot(

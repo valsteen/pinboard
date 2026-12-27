@@ -319,6 +319,7 @@ class ServiceTest(unittest.TestCase):
                         ),
                         None,
                         None,
+                        None,
                     )
                 )
                 identity = WorkBriefIdentity(

@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
@@ -22,7 +23,9 @@ from pinboard.adapters.dispatch_operations import (
     _render_dispatch_prompt,
 )
 from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError
+from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
@@ -47,7 +50,7 @@ from pinboard.mcp import contracts, host_profiles, read_operations, server
 from pinboard.mcp import execution as mcp_execution
 from tests import test_correction_source_review
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.support import SQLITE_NOW, JsonObject
+from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
 
 
@@ -788,6 +791,80 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         assert isinstance(result, contracts.ProposedReturnContextRejected)
         self.assertEqual("ACTION_NOT_AVAILABLE", result.code)
         self.assertEqual((), result.observed)
+
+    def test_proposed_return_loads_checkpoint_receipts_in_one_statement(self) -> None:
+        fixture = self.checkpoint_fixture()
+        candidate = fixture.candidate_revision
+        consolidation: JsonObject = {"kind": "patch-forward", "reason": "Each finding has a distinct fix."}
+        returned: list[int] = []
+        select_counts: list[int] = []
+        statements: list[str] = []
+        open_database = sqlite_store.open_database
+
+        def traced_open(path: Path, mode: OpenMode) -> sqlite3.Connection:
+            connection = open_database(path, mode)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        for count in range(6):
+            action = self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}")
+            statements.clear()
+            with patch.object(sqlite_store, "open_database", traced_open):
+                preview = self._preview_return(fixture, action["subject_revision"], consolidation)
+            self.assertEqual("ready", preview["status"], preview)
+            self.assertEqual(returned, self._fact_values(preview, "round_history_id"))
+            receipt_reads = [
+                statement
+                for statement in statements
+                if statement.lstrip().startswith("SELECT")
+                and "input_json" in statement
+                and (
+                    "action_kind = 'return-for-correction'" in statement
+                    or any(statement.rstrip().endswith(f"WHERE history_id = {history_id}") for history_id in returned)
+                )
+            ]
+            select_counts.append(len(receipt_reads))
+            if count == 5:
+                break
+            approval = self.correction_approval(fixture, action, candidate, "Continue this exact return.")
+            returned.append(
+                self.return_for_correction(
+                    fixture,
+                    f"Blocker {count + 1}.",
+                    f"traced-{count}",
+                    consolidation_decision=consolidation,
+                    human_continue=approval,
+                )
+            )
+            candidate = self.submit_review(fixture, f"Candidate after return {count + 1}", f"worker-{count}")
+
+        self.assertEqual([1] * 6, select_counts)
+
+    def test_proposed_return_requires_explicit_route_classification_for_older_definition(self) -> None:
+        state = complete_sqlite_state()
+        original = next(value for value in state.lifecycle.definition_revisions if value.item_id == "work-a")
+        assert isinstance(original.definition, work_models.WorkItemDefinition)
+        definition = replace(original.definition, route_facts=None)
+        digest = history.work_item_definition_digest(definition)
+        assert isinstance(digest, str)
+        unclassified = replace(original, definition=definition, digest=digest, after_digest=digest)
+        definitions = tuple(
+            unclassified if value == original else value for value in state.lifecycle.definition_revisions
+        )
+        state = replace(state, lifecycle=replace(state.lifecycle, definition_revisions=definitions))
+        with patch("tests.checkpoint_support.complete_sqlite_state", return_value=state):
+            fixture = self.checkpoint_fixture()
+        baseline = fixture.store.validated_snapshot()
+        attempt = next(value for value in baseline.lifecycle.attempts if value.attempt_id == fixture.brief.attempt_id)
+
+        rejected = self._preview_return(fixture, str(attempt.subject_revision), None)
+
+        self.assertEqual(
+            ("rejected", "ROUTE_CLASSIFICATION_REQUIRED", "correct-input", "unchanged"),
+            (rejected["status"], rejected["code"], rejected["retry"], rejected["effect"]),
+        )
+        self.assertEqual([digest], self._fact_values(rejected, "definition_digest"))
+        self.assertEqual(baseline, fixture.store.validated_snapshot())
 
     def test_historical_rounds_keep_receipt_identity_and_report_available_reasons(self) -> None:
         fixture = self.checkpoint_fixture()

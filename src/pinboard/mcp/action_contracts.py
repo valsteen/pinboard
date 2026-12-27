@@ -2,7 +2,7 @@
 
 import msgspec
 
-from pinboard.application import query_models
+from pinboard.application import action_models, query_models
 from pinboard.domain import decision_models
 from pinboard.domain.identifiers import RuntimeIdentity
 from pinboard.mcp.contract_values import NonEmptyText, PathComponent, PositiveInt, RootPath
@@ -111,7 +111,14 @@ class CurrentCandidateReturnSelection(
     return_history_id: PositiveInt
 
 
-type ReturnSelection = HistoricalReturnSelection | CurrentCandidateReturnSelection
+class ProposedReturnSelection(
+    msgspec.Struct, tag="proposed", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    subject_revision: NonEmptyText
+    consolidation_decision: action_models.ReturnConsolidationDecision | None
+
+
+type ReturnSelection = HistoricalReturnSelection | CurrentCandidateReturnSelection | ProposedReturnSelection
 
 
 class ReturnContextRequest(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

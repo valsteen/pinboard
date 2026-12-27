@@ -183,7 +183,7 @@ class BaseSyncTest(CheckpointPackageSupport):
     def test_refused_return_of_a_ready_candidate_names_the_base_sync_alternative(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
         owner: JsonObject = {"kind": "consolidate", "target_owner": "src/parser.py", "seam": "Parse input."}
-        self.return_for_correction(fixture, "First finding.", "first", consolidation_decision=owner)
+        first = self.return_for_correction(fixture, "First finding.", "first", consolidation_decision=owner)
         candidate = self.submit_review(fixture, "Corrected", "first-correction")
         self._record_ready(fixture, candidate)
         before = _reopened(fixture).validated_snapshot()
@@ -203,6 +203,12 @@ class BaseSyncTest(CheckpointPackageSupport):
                 ("checkpoint_return_number", 2),
                 ("repeated_consolidation_owner", "src/parser.py"),
                 ("candidate_ready_reviewed", True),
+                ("escalation_trigger", "same-consolidation-owner"),
+                ("round_number", 1),
+                ("round_history_id", first),
+                ("round_reason_headline", "First finding."),
+                ("round_consolidation", "consolidate"),
+                ("round_consolidation_owner", "src/parser.py"),
             ],
             observed,
         )

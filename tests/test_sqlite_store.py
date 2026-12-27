@@ -1241,7 +1241,7 @@ class SQLiteStoreTest(unittest.TestCase):
                     "Address the review feedback.",
                     None,
                     None,
-                    work_models.CorrectionReturnHistory(0, None, (), "", ready_reviewed=False),
+                    work_models.CorrectionReturnHistory((), (), "", ready_reviewed=False),
                 ),
             ),
             SQLITE_NOW + timedelta(seconds=1),

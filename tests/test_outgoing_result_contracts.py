@@ -103,6 +103,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         emitted |= self.held_results()
         emitted |= self.dispatch_results()
         emitted |= self.correction_results()
+        emitted |= self.proposed_return_results()
         emitted |= self.landing_results()
         emitted |= self.schema_unsupported_results()
         for member, state in CONTINUATION_STATE.items():
@@ -115,7 +116,14 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                     msgspec.convert(payload, type=record_type, strict=True)
                 else:
                     self.assertEqual(status, payload["status"], payload)
-        drifts = self.drifts(emitted)
+        tool, _, proposed = emitted["ProposedReturnContextReady"]
+        drifts = self.drifts(emitted) | {
+            "proposed read reports a changed state": (tool, proposed | {"state_changed": True}),
+            "proposed read claims historical return schema": (
+                tool,
+                proposed | {"schema": "pinboard-return-context/v2"},
+            ),
+        }
 
         async def validate() -> None:
             async with Client(native.server) as client:
@@ -799,6 +807,29 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             "DispatchReady": (dispatch, contracts.DispatchReady, dispatched),
             "DispatchReadyUnchanged": (dispatch, contracts.DispatchReadyUnchanged, repeated),
             "DispatchInfrastructureFailure": (dispatch, contracts.DispatchInfrastructureFailure, fault),
+        }
+
+    def proposed_return_results(self) -> dict[str, Emitted]:
+        fixture = self.checkpoint_fixture()
+        attempt = fixture.brief.attempt_id
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        request: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": attempt,
+            "selection": {
+                "kind": "proposed",
+                "subject_revision": action["subject_revision"],
+                "consolidation_decision": None,
+            },
+        }
+        tool = mcp_server.RETURN_CONTEXT_TOOL
+        ready = fixture.call_native_tool(tool, request)
+        self.return_for_correction(fixture, "Apply the finding.", "contract-proposed")
+        rejected = fixture.call_native_tool(tool, request)
+        return {
+            "ProposedReturnContextReady": (tool, contracts.ProposedReturnContextReady, ready),
+            "ProposedReturnContextRejected": (tool, contracts.ProposedReturnContextRejected, rejected),
         }
 
     def correction_results(self) -> dict[str, Emitted]:

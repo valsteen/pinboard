@@ -818,23 +818,10 @@ def _read_continued_completion_submission(
     reference = read_artifact_reference_by_id(connection, submission.artifact_ref_id)
     if reference is None:
         return None
-    review_row = connection.execute(
-        """
-        SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-               relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-        FROM artifact_ownership INDEXED BY artifact_ownership_by_attempt
-        JOIN artifact_refs USING (artifact_ref_id)
-        WHERE attempt_id = ? AND artifact_refs.kind = 'evidence'
-          AND artifact_key GLOB 'candidate-review-*' AND accepted_revision > ? AND accepted_revision < ?
-        ORDER BY artifact_ref_id DESC LIMIT 1
-        """,
-        (attempt.attempt_id, submission.project_revision, acceptance.project_revision),
-    ).fetchone()
-    ready_review = None if review_row is None else decode_reference_rows(connection, [review_row])[0]
     return query_models.ContinuedCompletionSubmission(
         acceptance,
         query_models.HistoricalCandidateSnapshotFacts(attempt.attempt_id, attempt.work_item_id, submission, reference),
-        ready_review,
+        diff_shape_storage.read_recorded_ready_review(connection, attempt.attempt_id, submission, acceptance),
     )
 
 

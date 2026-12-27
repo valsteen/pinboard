@@ -4,6 +4,8 @@ import hashlib
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+from heapq import nlargest
 from pathlib import PurePosixPath
 from typing import Final, Literal, Protocol, TypedDict, assert_never
 
@@ -30,6 +32,8 @@ from pinboard.application.brief_source_models import (
 
 MARKDOWN_HEADING: Final = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _TEXT_BREAK = re.compile(rb"\r\n|[\n\r\x0b\x0c\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9]")
+_HEADING_SUGGESTION_COUNT = 5
+_HEADING_LABEL_BYTES = 72
 
 
 class BriefSourceSelector(Protocol):
@@ -56,6 +60,32 @@ class OutOfRangeBriefSource:
     failure: BriefSourceFailure
 
 
+def _heading_suggestions(lines: tuple[str, ...], requested: str) -> str:
+    headings = dict.fromkeys(match.group(2) for line in lines if (match := MARKDOWN_HEADING.fullmatch(line)))
+    if not headings:
+        return " No headings found."
+    label = "Available headings"
+    suggestions: Iterable[str] = headings
+    if len(headings) > _HEADING_SUGGESTION_COUNT:
+        label = "Closest headings"
+        compare = SequenceMatcher(a=(), b=tuple(requested.casefold()[:_HEADING_LABEL_BYTES]))
+
+        def similarity(title: str) -> float:
+            compare.set_seq1(tuple(title.casefold()[:_HEADING_LABEL_BYTES]))
+            return compare.ratio()
+
+        suggestions = nlargest(_HEADING_SUGGESTION_COUNT, headings, key=similarity)
+    labels: list[str] = []
+    for title in suggestions:
+        quoted = repr(title)
+        encoded = quoted.encode()
+        if len(encoded) > _HEADING_LABEL_BYTES:
+            prefix = encoded[: _HEADING_LABEL_BYTES - len("…'".encode())].decode(errors="ignore")
+            quoted = f"{prefix}…{quoted[-1]}"
+        labels.append(quoted)
+    return f" {label}: {', '.join(labels)}."
+
+
 def _find_heading_range(
     lines: tuple[str, ...], heading: str, relative_path: PurePosixPath
 ) -> BriefSourceResult[tuple[int, int]] | AbsentBriefSource:
@@ -68,7 +98,7 @@ def _find_heading_range(
         return AbsentBriefSource(
             BriefSourceFailure(
                 BriefSourceErrorCode.SELECTOR_INVALID,
-                f"Heading '{heading}' is not in '{relative_path}'.",
+                f"Heading '{heading}' is not in '{relative_path}'." + _heading_suggestions(lines, heading),
             )
         )
     if len(matches) != 1:
@@ -185,8 +215,8 @@ def _reject_overlap(
         ):
             return BriefSourceFailure(
                 BriefSourceErrorCode.SELECTOR_OVERLAP,
-                f"Authorities '{prior_id}' and '{request.authority_id}' select overlapping lines in "
-                f"'{selected.selector.relative_path}'.",
+                f"Authorities '{prior_id}' (lines {prior_start}-{prior_end}) and '{request.authority_id}' "
+                f"(lines {selected.start_line}-{selected.end_line}) overlap in '{selected.selector.relative_path}'.",
             )
     return None
 

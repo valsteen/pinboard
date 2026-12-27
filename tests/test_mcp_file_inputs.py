@@ -155,6 +155,116 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 assert isinstance(rejected, execution.TypedOperationResult)
                 self.assertEqual("WORK_BRIEF_INVALID", execution.wire_content(rejected.record)["code"])
 
+    def test_verified_brief_and_source_plan_rejections_explain_invalid_fields(self) -> None:
+        fixture = self.checkpoint_fixture()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        plan = fixture.work / "selected-source-plan.json"
+        plan_result = call_advertised_tool(
+            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
+            {
+                "request": roots
+                | {
+                    "operation": "plan-revision-to-file",
+                    "revision": fixture.brief.base_revision,
+                    "manifest": {
+                        "schema": "pinboard-brief-sources/v1",
+                        "sources": [{"authority_id": "tracked", "selector": "tracked.txt", "families": ["contract"]}],
+                    },
+                    "max_batch_bytes": 16_000,
+                    "destination": str(plan),
+                }
+            },
+        )
+        self.assertTrue(plan_result["created"], plan_result)
+        valid_plan: JsonObject = {"path": str(plan), "sha256": plan_result["plan_sha256"]}
+        invalid_plan = fixture.work / "invalid-source-plan.json"
+        invalid_plan_bytes = msgspec.json.encode(
+            self.json_object(msgspec.json.decode(plan.read_bytes())) | {"revision": "bad"}
+        )
+        invalid_plan.write_bytes(invalid_plan_bytes)
+        invalid_plan_sha256 = hashlib.sha256(invalid_plan_bytes).hexdigest()
+
+        brief = fixture.work / "invalid-brief.json"
+        brief_bytes = msgspec.json.encode(
+            self.json_object(msgspec.to_builtins(fixture.brief)) | {"attempt_id": "INVALID ID"}
+        )
+        brief.write_bytes(brief_bytes)
+        brief_sha256 = hashlib.sha256(brief_bytes).hexdigest()
+        arguments = roots | {"brief_path": str(brief), "brief_sha256": brief_sha256}
+        invalid_plan_input: JsonObject = {"path": str(invalid_plan), "sha256": invalid_plan_sha256}
+        brief_reference = fixture.store.read_artifact_reference(
+            work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id, fixture.brief.artifact_revision
+        )
+        assert brief_reference is not None
+        draft = fixture.work / "draft.json"
+        draft_request = roots | {
+            "brief_artifact_ref_id": int(brief_reference.artifact_ref_id),
+            "destination": str(draft),
+            "base_revision": None,
+            "source_plan": invalid_plan_input,
+        }
+        plan_constraint = "full Git commit ID of 40 or 64 lowercase hexadecimal characters"
+        plan_evidence = (str(invalid_plan), invalid_plan_sha256)
+        before = fixture.store.validated_snapshot()
+        cases: tuple[tuple[str, JsonObject, str, str, str, tuple[str, ...]], ...] = (
+            (
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments,
+                "WORK_BRIEF_INVALID",
+                "$.attempt_id",
+                "lowercase ASCII letters or digits",
+                (str(brief), brief_sha256),
+            ),
+            (
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments | {"source_plan": valid_plan},
+                "WORK_BRIEF_INVALID",
+                "$.attempt_id",
+                "lowercase ASCII letters or digits",
+                (str(brief), brief_sha256, str(plan), str(valid_plan["sha256"])),
+            ),
+            (
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                arguments | {"source_plan": invalid_plan_input},
+                "BRIEF_SOURCE_PLAN_INVALID",
+                "$.revision",
+                plan_constraint,
+                plan_evidence,
+            ),
+            (
+                server.BRIEF_DRAFT_EXPORT_TOOL,
+                {"request": draft_request},
+                "BRIEF_SOURCE_PLAN_INVALID",
+                "$.revision",
+                plan_constraint,
+                plan_evidence,
+            ),
+            (
+                server.BRIEF_SOURCES_TOOL,
+                {"request": roots | {"operation": "emit-file", "plan_path": str(invalid_plan), "batch_index": 0}},
+                "BRIEF_SOURCE_PLAN_INVALID",
+                "$.revision",
+                plan_constraint,
+                (str(invalid_plan), "fresh explicit destination"),
+            ),
+        )
+        for tool, request, code, field, constraint, evidence in cases:
+            with self.subTest(tool=tool, request=request):
+                result = call_advertised_tool(tool, request)
+                self.assertEqual("rejected", result["status"])
+                self.assertEqual(code, result["code"])
+                self.assertEqual("unchanged", result["effect"])
+                self.assertEqual("correct-input", result["retry"])
+                self.assertIs(False, result["state_changed"])
+                self.assertEqual([], result["changed_surfaces"])
+                message = str(result["message"])
+                for detail in (field, constraint, *evidence):
+                    self.assertIn(detail, message)
+                self.assertNotIn("matching regex", message)
+                self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertFalse(draft.exists())
+        self.assertEqual(invalid_plan_bytes, invalid_plan.read_bytes())
+
     def test_negative_review_file_preserves_identity_collision_and_independence(self) -> None:
         fixture = self.checkpoint_fixture()
         review = msgspec.json.decode(
@@ -339,15 +449,16 @@ class McpFileInputsTest(CheckpointPackageSupport):
         arguments: JsonObject = {"project_root": str(project), "work_root": str(roots.work_root), "dispatch": choice}
         before = store.validated_snapshot()
         review = self.json_object(inline["brief_review"])
-        cases: tuple[tuple[JsonObject | None, str], ...] = (
-            (None, "INPUT_FILE_UNREADABLE"),
-            ({}, "INPUT_FILE_DIGEST_MISMATCH"),
-            (review | {"unknown": True}, "DISPATCH_INVALID"),
-            (review | {"verdict": "needs-correction"}, "DISPATCH_INVALID"),
-            (self.json_object(msgspec.json.decode(needs_correction_review(brief))), "DISPATCH_INVALID"),
+        cases: tuple[tuple[JsonObject | None, str, str | None], ...] = (
+            (None, "INPUT_FILE_UNREADABLE", None),
+            ({}, "INPUT_FILE_DIGEST_MISMATCH", None),
+            (review | {"unknown": True}, "DISPATCH_INVALID", None),
+            (review | {"verdict": "needs-correction"}, "DISPATCH_INVALID", None),
+            (self.json_object(msgspec.json.decode(needs_correction_review(brief))), "DISPATCH_INVALID", None),
+            (review | {"attempt_id": "INVALID ID"}, "DISPATCH_INVALID", "$.attempt_id"),
         )
-        for value, code in cases:
-            with self.subTest(code=code):
+        for value, code, field in cases:
+            with self.subTest(code=code, field=field):
                 digest = "f" * 64
                 if value is not None:
                     raw = msgspec.json.encode(value)
@@ -358,8 +469,17 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     server.DISPATCH_TOOL, arguments | {"dispatch": choice | {"brief_review_sha256": digest}}
                 )
                 self.assertEqual(code, rejected["code"], rejected)
+                self.assertEqual("unchanged", rejected["effect"])
                 self.assertEqual("correct-input", rejected["retry"])
-                self.assertIn(str(selected), str(rejected["message"]))
+                self.assertIs(False, rejected["state_changed"])
+                self.assertEqual([], rejected["changed_surfaces"])
+                message = str(rejected["message"])
+                self.assertIn(str(selected), message)
+                if field is not None:
+                    self.assertIn(digest, message)
+                    self.assertIn(field, message)
+                    self.assertIn("lowercase ASCII letters or digits", message)
+                    self.assertNotIn("matching regex", message)
                 self.assertEqual(before, store.validated_snapshot())
         denied = PermissionError("Selected file access denied")
         with patch.object(Path, "read_bytes", side_effect=denied):

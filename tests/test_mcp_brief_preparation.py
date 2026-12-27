@@ -305,7 +305,7 @@ class McpBriefPreparationTest(unittest.TestCase):
         receipt = self.sources("plan-to-file", manifest=manifest, max_batch_bytes=4_000, destination=str(destination))
         self.assertTrue(receipt["created"])
         plan = brief_source_codec.decode_brief_source_plan(destination.read_bytes())
-        assert not isinstance(plan, brief_source_models.BriefSourceFailure)
+        assert isinstance(plan, brief_source_models.BriefSourcePlan)
         self.assertGreater(len(plan.batches), 1)
         batches = [
             self.sources("emit-file", plan_path=str(destination), batch_index=i) for i in range(len(plan.batches))
@@ -586,7 +586,7 @@ class McpBriefPreparationTest(unittest.TestCase):
             (created["created"], created["effect"], created["changed_surfaces"]),
         )
         plan = brief_source_codec.decode_brief_source_plan(destination.read_bytes())
-        assert not isinstance(plan, brief_source_models.BriefSourceFailure)
+        assert isinstance(plan, brief_source_models.BriefSourcePlan)
         self.assertEqual(destination.read_bytes(), brief_source_codec.encode_brief_source_plan(plan))
         self.assertEqual("unchanged", self.sources("plan-to-file", **fields)["effect"])
         collision = self.sources("plan-to-file", **{**fields, "max_batch_bytes": 400})

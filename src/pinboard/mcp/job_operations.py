@@ -77,7 +77,7 @@ from pinboard.domain.identifiers import (
     HistoryId,
     ReviewId,
 )
-from pinboard.mcp import common, contracts, execution, instructions, tool_names
+from pinboard.mcp import common, contracts, execution, input_diagnostics, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
 from pinboard.mcp.launch_envelope import mcp_launch_envelope
 
@@ -730,7 +730,8 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
         except (msgspec.DecodeError, ValueError) as error:
             return _dispatch_invalid(
                 "DISPATCH_INVALID",
-                f"Cannot decode selected review '{choice.brief_review_path}' with verified SHA-256 {choice.brief_review_sha256}: {error}. Correct that file to this exact dispatch leaf's review schema before retrying.",
+                f"Cannot decode selected review '{choice.brief_review_path}' with verified SHA-256 {choice.brief_review_sha256}: "
+                f"{input_diagnostics.describe_input_error(error)}. Correct that file to this exact dispatch leaf's review schema before retrying.",
             )
     else:
         match choice:
@@ -795,7 +796,11 @@ def _dispatch_job(
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return execution.TypedOperationResult(
-            _dispatch_invalid("DISPATCH_INVALID", f"Cannot decode dispatch request: {error}"), "rejected", None
+            _dispatch_invalid(
+                "DISPATCH_INVALID", f"Cannot decode dispatch request: {input_diagnostics.describe_input_error(error)}"
+            ),
+            "rejected",
+            None,
         )
     try:
         prepared = _dispatch_preparation(request.dispatch)
@@ -1176,7 +1181,7 @@ def _review_job(
                 schema,
                 "rejected",
                 "REVIEW_JOB_INVALID",
-                f"Cannot decode review-job request: {error}",
+                f"Cannot decode review-job request: {input_diagnostics.describe_input_error(error)}",
                 False,
                 "unchanged",
                 "correct-input",
@@ -1354,7 +1359,10 @@ def _observe_candidate(
         request = msgspec.convert(raw, type=contracts.CandidateObserveRequest, strict=True)
     except (msgspec.ValidationError, ValueError) as error:
         return _observation_rejected(
-            "CANDIDATE_OBSERVATION_INVALID", f"Cannot decode candidate observation: {error}", (), ()
+            "CANDIDATE_OBSERVATION_INVALID",
+            f"Cannot decode candidate observation: {input_diagnostics.describe_input_error(error)}",
+            (),
+            (),
         )
     try:
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
@@ -1439,7 +1447,7 @@ def _candidate_restore(
                 schema,
                 "rejected",
                 "CANDIDATE_RESTORE_INVALID",
-                f"Cannot decode candidate restore request: {error}",
+                f"Cannot decode candidate restore request: {input_diagnostics.describe_input_error(error)}",
                 False,
                 "unchanged",
                 "correct-input",

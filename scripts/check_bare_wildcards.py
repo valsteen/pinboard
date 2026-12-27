@@ -130,6 +130,10 @@ EXEMPTIONS = (
         MatchSite("mcp/host_profiles.py", "select", "client.name"),
         "MCP clients can use any name. Unmeasured clients use the unmeasured profile.",
     ),
+    Exemption(
+        MatchSite("mcp/input_diagnostics.py", "minimal_argument_shape", "tool"),
+        "MCP tool-name strings without a curated input shape have no diagnostic example.",
+    ),
 )
 
 

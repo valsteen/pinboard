@@ -339,8 +339,20 @@ def _review_basis(
             if (failure := validate_work_brief_review(review, brief)) is not None:
                 return _invalid(f"The package brief review is not ready: {failure.message}")
             return None
-        case _:
+        case (
+            (
+                work_brief_models.LocalCheckpoint() | work_brief_compatibility_models.HistoricalLocalCheckpoint(),
+                work_brief_models.CrossBoundaryReviewBasis() | work_brief_models.SmallWorkReviewBasis(),
+            )
+            | (work_brief_models.CrossBoundaryCheckpoint(), work_brief_models.LocalReviewBasis())
+            | (
+                work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint(),
+                work_brief_models.LocalReviewBasis() | work_brief_models.SmallWorkReviewBasis(),
+            )
+        ):
             return _invalid("The package review basis does not match the accepted checkpoint boundary.")
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def validate_selected_checkpoint_review_package(

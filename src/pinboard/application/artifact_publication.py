@@ -316,13 +316,20 @@ def validate_transition_work_brief(  # noqa: C901, PLR0912
             )
         return None
 
+    if not isinstance(
+        command, (decision_models.ActivateCommand, decision_models.ResumeCommand, decision_models.RebindAttemptCommand)
+    ):
+        return None
+    brief_artifact_ref_id = command.value.brief_artifact_ref_id
+    if brief_artifact_ref_id is None:
+        return None
     match command:
         case decision_models.ActivateCommand(action=action, value=value):
             attempt_id = str(value.attempt)
             item_id = str(action.capability.subject)
             branch = value.branch
             base_revision = value.base_revision
-        case decision_models.ResumeCommand(action=action, value=value) if value.brief_artifact_ref_id is not None:
+        case decision_models.ResumeCommand(action=action):
             item_id = str(action.capability.subject)
             attempt = next(
                 (candidate for candidate in facts.attempt_lineage if str(candidate.work_item_id) == item_id), None
@@ -351,17 +358,8 @@ def validate_transition_work_brief(  # noqa: C901, PLR0912
             item_id = str(attempt.work_item_id)
             branch = value.branch
             base_revision = value.base_revision
-        case _:
-            return None
-    match command:
-        case (
-            decision_models.ActivateCommand(value=value)
-            | decision_models.ResumeCommand(value=value)
-            | decision_models.RebindAttemptCommand(value=value)
-        ) if value.brief_artifact_ref_id is not None:
-            brief_artifact_ref_id = value.brief_artifact_ref_id
-        case _:
-            return None
+        case _ as unreachable:
+            assert_never(unreachable)
     reference = next(
         (candidate for candidate in snapshot.artifacts if candidate.artifact_ref_id == brief_artifact_ref_id),
         None,

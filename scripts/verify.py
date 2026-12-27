@@ -22,13 +22,20 @@ from pathlib import Path, PurePosixPath
 from typing import TextIO, assert_never
 
 from markdown_it import MarkdownIt
-from scripts import check_contract_post_init, check_file_size_budget, check_persisted_schemas
+from scripts import (
+    check_bare_wildcards,
+    check_contract_post_init,
+    check_file_size_budget,
+    check_persisted_schemas,
+    ruff_diagnostics,
+)
 from scripts.check_raising_arms import check_production_tree
 
 GUIDE_PARAGRAPH_WORD_LIMIT = 300
 GUIDE_FILENAMES = ("ARCHITECTURE.md", "CONTRIBUTING.md", "DESIGN_PRINCIPLES.md", "GUIDE.md", "INSTALL.md", "README.md")
 AGENTS_MD_FILENAME = "AGENTS.md"
 AGENTS_MD_BYTE_LIMIT = 14_000
+RUFF_CHECK = ("uv", "run", "--locked", "ruff", "check", "--output-format=json", ".")
 
 
 class Group(Enum):
@@ -103,22 +110,33 @@ class GroupResult:
     diagnostic: str
 
 
-def run_command(command: Sequence[str], root: Path, log: TextIO, stream: bool) -> int:
-    heading = f"$ {shlex.join(command)}\n"
-    log.write(heading)
+def write_command_output(output: str, log: TextIO, stream: bool) -> None:
+    log.write(output)
     log.flush()
     if stream:
-        print(heading, end="", flush=True)
+        print(output, end="", flush=True)
+
+
+def run_command(command: Sequence[str], root: Path, log: TextIO, stream: bool) -> int:
+    write_command_output(f"$ {shlex.join(command)}\n", log, stream)
+    is_ruff = command == RUFF_CHECK
     with subprocess.Popen(
-        command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        command,
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if is_ruff else subprocess.STDOUT,
+        text=True,
+        errors="replace",
     ) as process:
         assert process.stdout is not None
         try:
+            if is_ruff:
+                output, error = process.communicate()
+                write_command_output(error, log, stream)
+                write_command_output(ruff_diagnostics.render_ruff_output(output, root), log, stream)
+                return process.returncode
             for line in process.stdout:
-                log.write(line)
-                log.flush()
-                if stream:
-                    print(line, end="", flush=True)
+                write_command_output(line, log, stream)
             return process.wait()
         except BaseException:
             process.kill()
@@ -194,6 +212,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
             paragraph_status = check_guide_paragraphs(root, log, stream)
             agents_size_status = check_agents_md_size(root, log, stream)
             arm_status = report_static_check(check_production_tree(root), log, stream)
+            wildcard_status = report_static_check(check_bare_wildcards.check_production_tree(root), log, stream)
             post_init_status = report_static_check(check_contract_post_init.check_production_tree(root), log, stream)
             persisted_schema_status = report_static_check(
                 check_persisted_schemas.check_production_tree(root), log, stream
@@ -203,7 +222,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 (
                     ("uv", "run", "--locked", "python", "-m", "docs.how_it_works.render", "--check"),
                     ("uv", "run", "--locked", "ruff", "format", "--check", "."),
-                    ("uv", "run", "--locked", "ruff", "check", "."),
+                    RUFF_CHECK,
                     ("uv", "run", "--locked", "python", "scripts/validate-metadata.py"),
                     (
                         "npx",
@@ -226,6 +245,7 @@ def verify_group(group: Group, root: Path, log: TextIO, stream: bool, jobs: int 
                 or paragraph_status
                 or agents_size_status
                 or arm_status
+                or wildcard_status
                 or post_init_status
                 or persisted_schema_status
                 or file_size_status

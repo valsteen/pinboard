@@ -433,6 +433,16 @@ def _bind_transition_brief(
     decision_models.TransitionCommand,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
+    if not isinstance(
+        command,
+        (
+            decision_models.ResumeCommand,
+            decision_models.AcceptReviewAndContinueCommand,
+            decision_models.CompleteCommand,
+            decision_models.RebindAttemptCommand,
+        ),
+    ):
+        return command
     match command:
         case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
             reference_id = value.brief_artifact_ref_id
@@ -451,8 +461,8 @@ def _bind_transition_brief(
         case decision_models.RebindAttemptCommand(value=value):
             reference_id = value.brief_artifact_ref_id
             operation = "rebind"
-        case _:
-            return command
+        case _ as unreachable:
+            assert_never(unreachable)
     reference = store.read_artifact_reference_by_id(reference_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return _input_failure(f"The {operation} operation requires one existing brief artifact reference.", ())
@@ -568,18 +578,17 @@ def transition_brief_identity(
     command: decision_models.TransitionCommand,
     artifacts: ArtifactRepository,
 ) -> DecisionResult[WorkBriefIdentity | None, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    match command:
-        case (
-            decision_models.ActivateCommand(value=value)
-            | decision_models.ResumeCommand(value=value)
-            | decision_models.RebindAttemptCommand(value=value)
-        ) if value.brief_artifact_ref_id is not None:
-            reference = store.read_artifact_reference_by_id(value.brief_artifact_ref_id)
-        case decision_models.ResumeCommand(action=action):
-            held = store.read_item_status(action.capability.subject)
-            reference = held.attempts[0].brief_reference if held is not None and held.attempts else None
-        case _:
-            reference = None
+    if not isinstance(
+        command, (decision_models.ActivateCommand, decision_models.ResumeCommand, decision_models.RebindAttemptCommand)
+    ):
+        return None
+    reference = None
+    if (reference_id := command.value.brief_artifact_ref_id) is not None:
+        reference = store.read_artifact_reference_by_id(reference_id)
+    elif isinstance(command, decision_models.ResumeCommand):
+        held = store.read_item_status(command.action.capability.subject)
+        if held is not None and held.attempts:
+            reference = held.attempts[0].brief_reference
     return read_selected_work_brief_identity(reference, artifacts)
 
 

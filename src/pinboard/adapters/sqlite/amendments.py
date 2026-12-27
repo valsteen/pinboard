@@ -60,22 +60,24 @@ def _stored(row: sqlite3.Row) -> stored_state.StoredAttemptAmendment:
     `StorageError`.
     """
     value = decode_row(row, _AmendmentRow)
-    match value.base_candidate_revision, value.base_snapshot_ref_id, value.base_review_ref_id:
-        case str() as candidate, int() as snapshot, int() as review:
-            base = work_models.ReviewBase(CandidateId(candidate), ArtifactRefId(snapshot), ArtifactRefId(review))
-        case None, None, None:
-            base = None
-        case _:
-            raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment review base is incomplete.")
-    match value.end_id, value.superseding_history_id, value.superseding_human_decision:
-        case None, None, None:
-            end = None
-        case int(), None, None:
-            end = stored_state.MigratedAmendmentEnd()
-        case int(), int() as superseding_history_id, str() as superseding_human_decision:
-            end = stored_state.SupersededAmendment(HistoryId(superseding_history_id), superseding_human_decision)
-        case _:
-            raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment end is incomplete.")
+    candidate, snapshot, review = value.base_candidate_revision, value.base_snapshot_ref_id, value.base_review_ref_id
+    base = None
+    if candidate is not None and snapshot is not None and review is not None:
+        base = work_models.ReviewBase(CandidateId(candidate), snapshot, review)
+    elif candidate is not None or snapshot is not None or review is not None:
+        raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment review base is incomplete.")
+    end = None
+    end_id, superseding_history_id, decision = (
+        value.end_id,
+        value.superseding_history_id,
+        value.superseding_human_decision,
+    )
+    if end_id is not None and superseding_history_id is None and decision is None:
+        end = stored_state.MigratedAmendmentEnd()
+    elif end_id is not None and superseding_history_id is not None and decision is not None:
+        end = stored_state.SupersededAmendment(superseding_history_id, decision)
+    elif end_id is not None or superseding_history_id is not None or decision is not None:
+        raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment end is incomplete.")
     return stored_state.StoredAttemptAmendment(
         value.history_id,
         value.attempt_id,

@@ -135,17 +135,15 @@ def _review_history_kind(
     kind: decision_models.ActionKind | released_receipt_compatibility.HistoricalActionKind,
 ) -> ReviewHistoryKind | None:
     """Return the kind of a receipt the PR review history renders, or None for every other recorded action."""
-    match kind:
-        case (
-            decision_models.ActionKind.START_PR_REVIEW
-            | decision_models.ActionKind.REVIEW_PR_BRIEF
-            | decision_models.ActionKind.OBSERVE_PR_HEAD
-            | decision_models.ActionKind.RECORD_PR_ROUND
-            | decision_models.ActionKind.CLOSE_PR_REVIEW
-        ):
-            return kind
-        case _:
-            return None
+    if (
+        kind is decision_models.ActionKind.START_PR_REVIEW
+        or kind is decision_models.ActionKind.REVIEW_PR_BRIEF
+        or kind is decision_models.ActionKind.OBSERVE_PR_HEAD
+        or kind is decision_models.ActionKind.RECORD_PR_ROUND
+        or kind is decision_models.ActionKind.CLOSE_PR_REVIEW
+    ):
+        return kind
+    return None
 
 
 def render_review_history(item_id: WorkItemId, receipts: tuple[stored_state.StoredTransitionReceipt, ...]) -> str:

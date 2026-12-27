@@ -217,19 +217,23 @@ class ChangedVerificationTest(unittest.TestCase):
 
 
 class VerificationTest(unittest.TestCase):
-    def run_verify_repo(self, readme: str, agents_md: bytes) -> tuple[int, str]:
+    def run_verify_repo(self, readme: str, agents_md: bytes, match_source: str) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in verify.GUIDE_FILENAMES:
                 (root / name).write_text("# Guide\n", encoding="utf-8")
             (root / "README.md").write_text(readme, encoding="utf-8")
             (root / verify.AGENTS_MD_FILENAME).write_bytes(agents_md)
+            production = root / "src/pinboard"
+            production.mkdir(parents=True)
+            (production / "selector.py").write_text(match_source, encoding="utf-8")
             output = io.StringIO()
             with (
                 patch.object(verify, "__file__", str(root / "scripts/verify.py")),
                 patch.object(verify.tempfile, "mkdtemp", return_value=directory),
                 patch.object(verify, "run_command", return_value=0),
                 patch.object(verify, "check_production_tree", return_value=()),
+                patch.object(verify.check_bare_wildcards, "EXEMPTIONS", ()),
                 patch.object(verify.check_contract_post_init, "check_production_tree", return_value=()),
                 patch.object(verify.check_persisted_schemas, "check_production_tree", return_value=()),
                 patch.object(verify.check_file_size_budget, "check_repository", return_value=()),
@@ -239,7 +243,7 @@ class VerificationTest(unittest.TestCase):
             return status, output.getvalue()
 
     def verify_repo_with_readme(self, markdown: str) -> tuple[int, str]:
-        return self.run_verify_repo(markdown, b"# Agents\n")
+        return self.run_verify_repo(markdown, b"# Agents\n", "")
 
     def test_repo_verification_enforces_agents_md_utf8_byte_limit(self) -> None:
         self.assertNotIn(verify.AGENTS_MD_FILENAME, verify.GUIDE_FILENAMES)
@@ -249,16 +253,24 @@ class VerificationTest(unittest.TestCase):
         self.assertLess(len(at_limit_text), verify.AGENTS_MD_BYTE_LIMIT)
         for label, payload in (("below", b"# Agents\n"), ("at", at_limit_bytes)):
             with self.subTest(case=label):
-                status, output = self.run_verify_repo("# Guide\n", payload)
+                status, output = self.run_verify_repo("# Guide\n", payload, "")
                 self.assertEqual(0, status, output)
                 self.assertIn("[PASS] verify-repo (exit 0)", output)
         over_limit_bytes = at_limit_bytes + b"a"
         self.assertEqual(verify.AGENTS_MD_BYTE_LIMIT + 1, len(over_limit_bytes))
-        status, output = self.run_verify_repo("# Guide\n", over_limit_bytes)
+        status, output = self.run_verify_repo("# Guide\n", over_limit_bytes, "")
         self.assertEqual(1, status, output)
         self.assertIn("[FAIL] verify-repo (exit 1)", output)
         expected = f"AGENTS.md: {verify.AGENTS_MD_BYTE_LIMIT + 1} UTF-8 bytes (limit {verify.AGENTS_MD_BYTE_LIMIT})"
         self.assertIn(expected, output)
+
+    def test_repo_verification_rejects_an_unexempted_bare_wildcard(self) -> None:
+        status, output = self.run_verify_repo(
+            "# Guide\n", b"# Agents\n", "match selector:\n    case _:\n        pass\n"
+        )
+        self.assertEqual(1, status, output)
+        self.assertIn("src/pinboard/selector.py:2:", output)
+        self.assertIn("Repair Card", output)
 
     def test_repo_verification_reports_the_start_and_size_of_a_wrapped_overlong_paragraph(self) -> None:
         first_line = " ".join(["word"] * 150)

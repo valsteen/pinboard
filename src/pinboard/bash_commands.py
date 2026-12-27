@@ -146,33 +146,30 @@ def _lex_commands(command: str) -> list[_CommandToken]:
         kind = match.lastgroup
         if redirect is not None and kind in {"redirect", "boundary"}:
             return []
-        match kind:
-            case "redirect":
-                redirect = token
-                tokens.append(_CommandRedirection.OPERATOR)
-            case "word":
-                if redirect in {"<<", "<<-"}:
-                    (delimiter,) = shlex.split(token)
-                    documents.append((delimiter, redirect == "<<-"))
-                else:
-                    word, substitutions = _literal_word(token)
-                    tokens.extend(substitutions)
-                    if redirect is None:
-                        tokens.append(
-                            _CommandWord(LiteralWord(word, bool(_ASSIGNMENT.match(token))), token in _COMMAND_PREFIXES)
-                        )
-                redirect = None
-            case "boundary":
-                tokens.append(_CommandSeparator(token))
-                if token == "\n" and documents:
-                    after = _after_here_documents(command, offset, documents)
-                    if after is None:
-                        return []
-                    offset = after
-                    documents.clear()
-            case _:
-                # Whitespace and comments do not contribute command words.
-                continue
+        # Only the token-producing groups contribute command words.
+        if kind == "redirect":
+            redirect = token
+            tokens.append(_CommandRedirection.OPERATOR)
+        elif kind == "word":
+            if redirect in {"<<", "<<-"}:
+                (delimiter,) = shlex.split(token)
+                documents.append((delimiter, redirect == "<<-"))
+            else:
+                word, substitutions = _literal_word(token)
+                tokens.extend(substitutions)
+                if redirect is None:
+                    tokens.append(
+                        _CommandWord(LiteralWord(word, bool(_ASSIGNMENT.match(token))), token in _COMMAND_PREFIXES)
+                    )
+            redirect = None
+        elif kind == "boundary":
+            tokens.append(_CommandSeparator(token))
+            if token == "\n" and documents:
+                after = _after_here_documents(command, offset, documents)
+                if after is None:
+                    return []
+                offset = after
+                documents.clear()
     return [] if redirect is not None or documents else tokens
 
 

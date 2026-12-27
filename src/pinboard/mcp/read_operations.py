@@ -706,7 +706,17 @@ def _preview_proposed_return(
     token.checkpoint()
     if isinstance(context, DecisionFailure):
         observed, mismatches = common._failure_evidence(context.details)
-        retry = "refresh-action" if context.code == DecisionFailureCode.ACTION_NOT_AVAILABLE else "correct-input"
+        match context.code:
+            case DecisionFailureCode.ACTION_NOT_AVAILABLE:
+                retry = "refresh-action"
+            case (
+                DecisionFailureCode.ATTEMPT_LEASE_REQUIRED
+                | DecisionFailureCode.ROUTE_CLASSIFICATION_REQUIRED
+                | DecisionFailureCode.TRANSITION_INPUT_INVALID
+            ):
+                retry = "correct-input"
+            case _ as unreachable:
+                assert_never(unreachable)
         return execution.TypedOperationResult(
             contracts.ProposedReturnContextRejected(
                 schema,

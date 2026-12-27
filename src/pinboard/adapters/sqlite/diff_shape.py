@@ -12,6 +12,11 @@ from pinboard.adapters.sqlite.amendments import REVIEW_BASIS_PREDICATE_SQL
 from pinboard.adapters.sqlite.artifacts import decode_reference_rows, read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import decode_row
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.lifecycle import (
+    TRANSITION_RECEIPT_COLUMNS_SQL,
+    TransitionHistoryRow,
+    stored_receipt_from_row,
+)
 from pinboard.adapters.sqlite.models import HistoryActionRow, HistoryIdRow, ItemIdRow
 from pinboard.application import candidate_snapshots, ports, query_models, stored_state
 from pinboard.domain import decision_models
@@ -181,20 +186,16 @@ def _read_correction_receipts(
 ) -> tuple[stored_state.StoredTransitionReceipt, ...]:
     rows = connection.execute(
         f"""
-        SELECT history_id FROM transition_history INDEXED BY review_basis_history_by_subject
+        SELECT {TRANSITION_RECEIPT_COLUMNS_SQL}
+        FROM transition_history INDEXED BY review_basis_history_by_subject
         WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND history_id > ? AND history_id < ?
           AND action_kind = 'return-for-correction'
           AND {REVIEW_BASIS_PREDICATE_SQL}
         ORDER BY history_id DESC LIMIT ?
         """,
         (attempt_id, *window.sql_bounds(), -1 if limit is None else limit),
-    ).fetchall()
-    return tuple(
-        receipt
-        for row in rows
-        if (receipt := sqlite_state.read_history_receipt(connection, decode_row(row, HistoryIdRow).history_id))
-        is not None
     )
+    return tuple(stored_receipt_from_row(decode_row(row, TransitionHistoryRow)) for row in rows)
 
 
 def read_review_submission_window(

@@ -19,8 +19,10 @@ from pinboard.application import (
     checkpoint_packages,
     decision_batches,
     definition_compatibility,
+    merge_readiness,
     ports,
     query_models,
+    rebind_guidance,
     released_receipt_compatibility,
     stored_state,
     unblockers,
@@ -552,6 +554,10 @@ def select_resumed_review_operation(
     match reconciliation:
         case query_models.StaleTarget():
             return query_models.RefreshTargetContinuation(target)
+        case query_models.DivergedTarget() if (
+            sync := next((value for value in actions if isinstance(value, decision_models.RebindAttemptAction)), None)
+        ) is not None:
+            return query_models.ReviewActionContinuation(sync, rebind_guidance.BASE_SYNC_CONDITION)
         case query_models.ResidualCandidate() | query_models.DivergedTarget():
             return _review_action_for_repository(
                 actions,
@@ -635,21 +641,6 @@ def _select_review_operation(
     return _select_unreviewed_review_operation(context.attempt_id, context.candidate_revision, actions)
 
 
-def _rebind_guidance(context: query_models.NonterminalAttemptContextFacts) -> str:
-    if context.checkpoint_requires_rebind:
-        return (
-            "Checkpoint accepted. Item authority covers binding the next declared brief, its required review "
-            "and dispatch. Proceed in this turn unless an explicit hold, unresolved product or contract decision, "
-            "or missing resource permission blocks that step."
-        )
-    if work_briefs.takes_small_brief(context.work_item.route_facts):
-        return (
-            "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
-            "its owning coordinator delivers it inline."
-        )
-    return "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition."
-
-
 def _select_active_operation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.ActiveAttemptLegalAction, ...],
@@ -679,7 +670,7 @@ def _select_active_operation(
             return query_models.ActiveActionContinuation(action, condition)
     for action in actions:
         if isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ActiveActionContinuation(action, _rebind_guidance(context))
+            return query_models.ActiveActionContinuation(action, rebind_guidance.replacement_brief_condition(context))
         if isinstance(action, decision_models.PauseAction):
             return query_models.ActiveActionContinuation(
                 action, "Preserve the attempt before binding a revised accepted brief."
@@ -1817,7 +1808,9 @@ def _merge_readiness(
         return None
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
-            return query_models.ready_reviewed_merge_readiness(candidate_revision, attempt.base_revision, disposition)
+            return merge_readiness.ready_reviewed_merge_readiness(
+                candidate_revision, attempt.base_revision, disposition
+            )
         case (
             query_models.ReadyReviewVerdict()
             | query_models.NoReviewVerdict()
@@ -1825,7 +1818,7 @@ def _merge_readiness(
             | query_models.AcceptedAndContinuedVerdict()
             | query_models.CheckpointAcceptedVerdict()
         ):
-            return query_models.unreviewed_merge_readiness(attempt.base_revision)
+            return merge_readiness.unreviewed_merge_readiness(attempt.base_revision)
         case _ as unreachable:
             assert_never(unreachable)
 

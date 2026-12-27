@@ -836,6 +836,62 @@ def read_board_history(
     )
 
 
+def _read_current_ready_review(
+    attempt: query_models.NonterminalAttemptContextFacts,
+    snapshot: query_models.CandidateSnapshotContextFacts,
+    facts: query_models.ReviewJobContextFacts,
+    evidence: AttemptEvidenceDigests,
+    artifacts: ArtifactRepository,
+) -> stored_state.ArtifactReference | None:
+    """Read the ready record that binds the protected candidate, current brief, result.md and review.md."""
+
+    try:
+        brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
+        if (
+            isinstance(brief, work_brief_models.WorkBriefFailure)
+            or queries.validate_attempt_brief_identity(attempt, brief) is not None
+        ):
+            return None
+        subject = ready_record_subject(
+            brief, attempt.candidate_revision, snapshot.reference, attempt.brief_reference, evidence
+        )
+        current = None if subject is None else verify_ready_record(subject, facts.candidate_review_reference, artifacts)
+    except ArtifactError:
+        # An unreadable brief or review record leaves the submission without a ready review.
+        return None
+    return None if current is None else current.reference
+
+
+def observe_commissioned_ready_review(
+    store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
+) -> DecisionResult[VerifiedCommissionedReadyReview, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    """Observe the commissioned ready review that covers a review-state attempt exactly as it is protected now."""
+
+    evidence = read_attempt_evidence_digests(artifacts.work_root, attempt_id)
+    facts = queries.select_review_job_context(
+        store, attempt_id, None, None, evidence.result_sha256, evidence.review_sha256
+    )
+    if isinstance(facts, DecisionFailure):
+        return facts
+    attempt = facts.attempt
+    snapshot = facts.candidate_snapshot
+    reference = (
+        None
+        if not isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+        or attempt.state != work_models.AttemptState.REVIEW
+        or snapshot is None
+        else _read_current_ready_review(attempt, snapshot, facts, evidence, artifacts)
+    )
+    if reference is None:
+        return _review_job_failure(
+            f"No current ready candidate review covers attempt '{attempt_id}' with its exact protected candidate, "
+            "brief, snapshot, result.md and review.md."
+        )
+    return verify_commissioned_ready_review_by_id(
+        store, artifacts, attempt_id=attempt_id, review_ref_id=reference.artifact_ref_id
+    )
+
+
 def observe_amendment_review(
     store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
 ) -> DecisionResult[
@@ -863,24 +919,7 @@ def observe_amendment_review(
     snapshot = facts.candidate_snapshot
     if attempt.state != work_models.AttemptState.REVIEW or attempt.candidate_revision is None or snapshot is None:
         return None, carried
-    ready_review: stored_state.ArtifactReference | None = None
-    try:
-        brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
-        if (
-            not isinstance(brief, work_brief_models.WorkBriefFailure)
-            and queries.validate_attempt_brief_identity(attempt, brief) is None
-            and (
-                subject := ready_record_subject(
-                    brief, attempt.candidate_revision, snapshot.reference, attempt.brief_reference, evidence
-                )
-            )
-            is not None
-            and (current := verify_ready_record(subject, facts.candidate_review_reference, artifacts)) is not None
-        ):
-            ready_review = current.reference
-    except ArtifactError:
-        # An unreadable brief or review record leaves the submission without a ready review to capture.
-        ready_review = None
+    ready_review = _read_current_ready_review(attempt, snapshot, facts, evidence, artifacts)
     return (
         work_models.ClearedSubmission(
             CandidateId(attempt.candidate_revision),

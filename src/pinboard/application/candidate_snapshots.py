@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol, assert_never
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, assert_never
 
 import msgspec
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\r\n]+\z")]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
+SNAPSHOT_SUBMISSION_KINDS: Final = (decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE)
 _SNAPSHOT_SCHEMAS = frozenset(
     {"pinboard-candidate-snapshot/v1", "pinboard-candidate-snapshot/v2", "pinboard-candidate-snapshot/v3"}
 )
@@ -309,7 +310,7 @@ def verify_candidate_snapshot_context(
         raise ValueError("The candidate snapshot receipt schema does not match its accepted bytes.")
     outcome = msgspec.json.Decoder(history.TransitionReceiptOutcome, strict=True).decode(bytes(receipt.outcome_payload))
     if (
-        receipt.action_kind not in {decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE}
+        receipt.action_kind not in SNAPSHOT_SUBMISSION_KINDS
         or receipt.outcome_schema != "transition-receipt/v1"
         or msgspec.json.encode(outcome, order="sorted") != bytes(receipt.outcome_payload)
         or outcome.outcome != receipt.action_kind.value
@@ -354,11 +355,7 @@ def validate_candidate_snapshot_history(
     verified: list[CandidateSnapshotEvidence] = []
     linked: set[ArtifactRefId] = set()
     for receipt in state.transition_receipts:
-        if (
-            receipt.action_kind
-            not in {decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE}
-            or receipt.input_schema == "decision/v1"
-        ):
+        if receipt.action_kind not in SNAPSHOT_SUBMISSION_KINDS or receipt.input_schema == "decision/v1":
             continue
         if (
             receipt.input_schema not in _SNAPSHOT_SCHEMAS

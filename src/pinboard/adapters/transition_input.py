@@ -328,6 +328,7 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                     supersessions_from_payload(payload.supersessions),
                 ),
                 None,
+                None,
             )
         case decision_models.RefreshBaseAction():
             if isinstance(payload := _decode(data, transition_models.RefreshBaseInputPayload), TransitionInputFailure):

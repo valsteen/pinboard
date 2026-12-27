@@ -240,6 +240,7 @@ class HoldingDecisionTest(unittest.TestCase):
                     action(decision_models.RebindAttemptAction, AttemptId("build-1")),
                     work_models.RebindAttemptInput("build-branch", "base", ArtifactRefId(7), ()),
                     None,
+                    None,
                 ),
                 NOW,
             )

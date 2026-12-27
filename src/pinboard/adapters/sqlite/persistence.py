@@ -55,12 +55,10 @@ from pinboard.adapters.sqlite.lifecycle import (
     read_brief_definitions,
     read_current_definitions,
     read_held_attempt_ids,
-    rebind_attempt,
     refresh_base_attempt,
     replace_dependencies,
     set_attempt_state,
     set_item_state,
-    write_item_unblocker,
 )
 from pinboard.adapters.sqlite.models import (
     ArtifactIdAllocationRow,
@@ -77,6 +75,7 @@ from pinboard.adapters.sqlite.proposals import (
     insert_planned_replacement,
     set_proposal_disposition,
 )
+from pinboard.adapters.sqlite.rebind import persist_rebind, reopen_reviewed_item
 from pinboard.application import (
     artifact_identity,
     cancellation_models,
@@ -652,18 +651,17 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
-        case decision_models.RebindAttemptChange(authority_change=authority, carried_unblocker=carried):
-            if (failure := advance_item_revision(change.work_item_id)) is not None:
+        case decision_models.RebindAttemptChange(work_item_id=item, attempt=attempt, cleared_candidate=cleared):
+            failure = (
+                advance_item_revision(item)
+                if cleared is None
+                else reopen_reviewed_item(connection, facts.work_item(item), revision, now)
+            )
+            if failure is not None:
                 return failure
-            if (
-                failure := rebind_attempt(connection, facts.attempt(change.attempt), change, revision, now)
-            ) is not None:
-                return failure
-            if carried is not None:
-                write_item_unblocker(connection, change.work_item_id, carried)
-            if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
-                return failure
-            insert_supersessions(connection, mutation.receipt.history_id, change.supersessions)
+            return persist_rebind(
+                connection, facts.attempt(attempt), change, mutation.receipt.history_id, revision, now
+            )
         case decision_models.RefreshBaseChange(authority_change=authority, carried_brief_review=carried_binding):
             assert refreshed_brief_id is not None
             prior_attempt = facts.attempt(change.attempt)

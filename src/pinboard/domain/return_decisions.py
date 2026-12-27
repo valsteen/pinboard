@@ -3,13 +3,14 @@
 from dataclasses import replace
 from typing import Literal
 
-from pinboard.domain import decision_models, work_models
+from pinboard.domain import decision_models, rebind_decisions, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
     DecisionResult,
     EffectDisposition,
     FailureDetails,
+    FailureFact,
     RetryDisposition,
 )
 from pinboard.domain.identifiers import AttemptId, CandidateId, WorkItemId
@@ -68,35 +69,44 @@ def _validate_return_decisions(
     approval = value.human_continue
     if triggers and approval is None:
         return _refuse(
-            f"Correction return #{proposed_return} requires a human decision because {', '.join(triggers)}. "
+            value,
+            f"Correction return #{proposed_return} in the current checkpoint is a defect return and requires a human "
+            f"decision because {', '.join(triggers)}. "
             "Ask the human to continue this exact protected review, descope, or redesign. "
             "Supply the human's exact approval in human_continue to continue this return only. "
-            "Descope or redesign requires the existing scope approval before another correction."
+            "Descope or redesign requires the existing scope approval before another correction.",
         )
     if approval is not None and (
         approval.attempt_id != review.subject
         or approval.subject_revision != review.subject_revision
         or approval.candidate != candidate
     ):
-        return _refuse("human_continue must match the attempt, subject_revision and exact protected candidate.")
+        return _refuse(value, "human_continue must match the attempt, subject_revision and exact protected candidate.")
     if proposed_return >= CONSOLIDATION_RETURN_NUMBER and value.consolidation_decision is None:
         message = (
+            f"Correction return #{proposed_return} in the current checkpoint is a defect return. "
             "Repeated correction returns require an explicit consolidation_decision "
             "(kind='consolidate' with seam and target_owner, or kind='patch-forward' with reason)."
         )
         if value.return_history.diagnostic_summary:
             message = f"{message} {value.return_history.diagnostic_summary}"
-        return _refuse(message)
+        return _refuse(value, message)
     return None
 
 
 def _escalation_triggers(proposed_return: int, value: work_models.ReturnForCorrectionInput) -> tuple[str, ...]:
     triggers: list[str] = []
     if proposed_return >= ESCALATION_RETURN_NUMBER:
-        triggers.append(f"the attempt-wide ceiling starts at return #{ESCALATION_RETURN_NUMBER}")
+        triggers.append(f"the checkpoint ceiling starts at return #{ESCALATION_RETURN_NUMBER}")
     if value.return_history.repeated_paths:
         paths = ", ".join(repr(path) for path in value.return_history.repeated_paths)
         triggers.append(f"both correction comparisons changed {paths}")
+    if (owner := _repeated_consolidation_owner(value)) is not None:
+        triggers.append(f"consecutive consolidation decisions target {owner!r}")
+    return tuple(triggers)
+
+
+def _repeated_consolidation_owner(value: work_models.ReturnForCorrectionInput) -> str | None:
     previous = value.return_history.previous_decision
     proposed = value.consolidation_decision
     if (
@@ -104,16 +114,34 @@ def _escalation_triggers(proposed_return: int, value: work_models.ReturnForCorre
         and isinstance(proposed, work_models.ConsolidateSeam)
         and previous.target_owner == proposed.target_owner
     ):
-        triggers.append(f"consecutive consolidation decisions target {proposed.target_owner!r}")
-    return tuple(triggers)
+        return proposed.target_owner
+    return None
 
 
-def _refuse(message: str) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+def _refuse(
+    value: work_models.ReturnForCorrectionInput, message: str
+) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+    """Refuse with the facts that identify this defect return and, for ready work, the base-sync alternative."""
+
+    history = value.return_history
+    if history.ready_reviewed:
+        message = (
+            f"{message} Current ready review covers this candidate. If it only needs a new target base, do not return "
+            f"it: use refresh-base where legal, otherwise {rebind_decisions.BASE_SYNC_ROUTE}. A base sync is not a "
+            "defect return."
+        )
+    owner = _repeated_consolidation_owner(value)
     return DecisionFailure(
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
         message,
         FailureDetails(
-            observed=(),
+            observed=(
+                FailureFact("return_kind", "defect-return"),
+                FailureFact("checkpoint_return_number", history.committed_returns + 1),
+                *(FailureFact("repeated_path", path) for path in history.repeated_paths),
+                *(() if owner is None else (FailureFact("repeated_consolidation_owner", owner),)),
+                FailureFact("candidate_ready_reviewed", history.ready_reviewed),
+            ),
             mismatches=(),
             retry=RetryDisposition.CORRECT_INPUT,
             effect=EffectDisposition.UNCHANGED,

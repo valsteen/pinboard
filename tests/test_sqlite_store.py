@@ -1238,7 +1238,10 @@ class SQLiteStoreTest(unittest.TestCase):
             decision_models.ReturnForCorrectionCommand(
                 action,
                 work_models.ReturnForCorrectionInput(
-                    "Address the review feedback.", None, None, work_models.CorrectionReturnHistory(0, None, (), "")
+                    "Address the review feedback.",
+                    None,
+                    None,
+                    work_models.CorrectionReturnHistory(0, None, (), "", ready_reviewed=False),
                 ),
             ),
             SQLITE_NOW + timedelta(seconds=1),

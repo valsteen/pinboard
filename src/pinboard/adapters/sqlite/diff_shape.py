@@ -101,7 +101,7 @@ def read_recorded_ready_review(
     attempt_id: AttemptId,
     submission: stored_state.StoredTransitionReceipt,
     acceptance: stored_state.StoredTransitionReceipt,
-) -> stored_state.StoredArtifactReference | None:
+) -> stored_state.ArtifactReference | None:
     """Read the ready candidate review recorded while the accepted submission was protected."""
 
     row = connection.execute(

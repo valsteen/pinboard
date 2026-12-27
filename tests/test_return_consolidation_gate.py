@@ -493,10 +493,10 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
         }
         rejected_4 = self._assert_return_rejected(fixture, action_4, payload)
-        self.assertIn("attempt-wide ceiling starts at return #4", str(rejected_4["message"]))
+        self.assertIn("checkpoint ceiling starts at return #4", str(rejected_4["message"]))
         self.assertNotIn("both correction comparisons", str(rejected_4["message"]))
         second_snapshot.unlink()
-        self.assertIn("attempt-wide ceiling", str(self._assert_return_rejected(fixture, action_4, payload)["message"]))
+        self.assertIn("checkpoint ceiling", str(self._assert_return_rejected(fixture, action_4, payload)["message"]))
 
         words = "Continue this return using the separate repair.\n"
         approval = self.correction_approval(fixture, action_4, candidate_4, words)
@@ -532,6 +532,95 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             self._return_context_schema(fixture.project, fixture.work, attempt_id, latest_4.history_id),
         )
         self.assertTrue(reloaded.read_project_export_batches())
+
+    def _accept_current_checkpoint(self, fixture: CheckpointFixture, candidate: str) -> None:
+        self.record_commissioned_review(fixture, candidate, "checkpoint-reviewer")
+        accepted = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"accept-checkpoint:{fixture.brief.attempt_id}"),
+            {
+                "checkpoint": fixture.brief.checkpoint.checkpoint_id,
+                "candidate": candidate,
+                "evidence": "Accepted evidence.",
+            },
+        )
+        self.assertEqual("committed", accepted["status"], accepted)
+
+    def test_checkpoint_acceptance_opens_a_fresh_return_window(self) -> None:
+        fixture = self.checkpoint_fixture()
+        attempt_id = AttemptId(fixture.brief.attempt_id)
+        owner: JsonObject = {"kind": "consolidate", "target_owner": "src/parser.py", "seam": "Parse input."}
+        first_return = self.return_for_correction(
+            fixture, "First checkpoint finding.", "cp1", consolidation_decision=owner
+        )
+        self._accept_current_checkpoint(fixture, self.submit_review(fixture, "Checkpoint 1 corrected", "cp1-worker"))
+        fixture = self.rebind_after_checkpoint(fixture)
+
+        self.submit_review(fixture, "Checkpoint 2 first build", "cp2-build")
+        self.assertEqual(0, SQLiteWorkStore(fixture.work / "state.sqlite3").read_correction_return_count(attempt_id))
+        # The same owner in the accepted checkpoint does not make this a consecutive consolidation.
+        self.return_for_correction(fixture, "Second checkpoint finding.", "cp2", consolidation_decision=owner)
+        self.submit_review(fixture, "Checkpoint 2 corrected", "cp2-correction")
+        second = self._return_pf(fixture, "Another checkpoint 2 finding.", "cp2-second")
+        self.assertEqual("committed", second["status"], second)
+
+        self.submit_review(fixture, "Checkpoint 2 corrected again", "cp2-correction-2")
+        rejected = self._assert_return_rejected(
+            fixture,
+            self.project_action(fixture, f"return-for-correction:{attempt_id}"),
+            self._pf("Third.", "cp2-third"),
+        )
+        observed = [
+            (fact["field"], fact["value"]) for fact in map(self.json_object, self.json_array(rejected["observed"]))
+        ]
+        self.assertEqual(
+            [
+                ("return_kind", "defect-return"),
+                ("checkpoint_return_number", 3),
+                ("repeated_path", "tracked.txt"),
+                ("candidate_ready_reviewed", False),
+            ],
+            observed,
+        )
+        self.assertNotIn("rebind-attempt", str(rejected["message"]))
+
+        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        historical = reloaded.read_diff_shape_context(attempt_id, HistoryId(first_return))
+        assert historical is not None and historical.candidate_snapshot is not None
+        self.assertEqual(1, historical.correction_return_count)
+        with reloaded.review_job_snapshot(collect_diff_shape_evidence=True) as snapshot:
+            selected = snapshot.read_review_job_context(attempt_id, None, HistoryId(first_return), None, None)
+        assert selected is not None and selected.returned_candidate_snapshot is not None
+        self.assertEqual(historical.candidate_snapshot.reference, selected.returned_candidate_snapshot.reference)
+        self.assertEqual(2, selected.correction_return_count)
+        # Checkpoint 2 holds its first build and first correction; checkpoint 1 submissions stay outside the window.
+        assert selected.prior_submission_snapshots is not None
+        self.assertEqual(2, len(selected.prior_submission_snapshots))
+
+    def test_review_continuation_opens_a_window_only_with_a_recorded_ready_review(self) -> None:
+        for reviewed in (True, False):
+            with self.subTest(reviewed=reviewed):
+                fixture = self.checkpoint_fixture()
+                attempt_id = AttemptId(fixture.brief.attempt_id)
+                # Ready review of the returned submission proves nothing about the accepted one.
+                self.record_commissioned_review(fixture, fixture.candidate_revision, "earlier-reviewer")
+                self.return_for_correction(fixture, "First finding.", "continue-first")
+                candidate = self.submit_review(fixture, "Corrected", "continue-worker")
+                if reviewed:
+                    self.record_commissioned_review(fixture, candidate, "continuation-reviewer")
+                continued = self.transition_result(
+                    fixture,
+                    self.project_action(fixture, f"accept-review-and-continue:{attempt_id}"),
+                    {"candidate": candidate, "evidence": "Continue."},
+                )
+                self.assertEqual("committed", continued["status"], continued)
+                self.submit_review(fixture, "Continued", "continue-worker-2")
+                self.assertEqual(
+                    0 if reviewed else 1,
+                    SQLiteWorkStore(fixture.work / "state.sqlite3").read_correction_return_count(attempt_id),
+                )
+                self.return_for_correction(fixture, "Next finding.", "continue-next", pf=True)
+                self.assertEqual(1 if reviewed else 2, fixture.store.read_correction_return_count(attempt_id))
 
     def _prepare_dispersed_returns(self, fixture: CheckpointFixture) -> tuple[str, JsonObject, Path]:
         attempt_id = AttemptId(fixture.brief.attempt_id)
@@ -573,7 +662,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                 }
                 rejected = self._assert_return_rejected(fixture, action, payload)
                 self.assertIn("both correction comparisons changed 'tracked.txt'", str(rejected["message"]))
-                self.assertNotIn("attempt-wide ceiling", str(rejected["message"]))
+                self.assertNotIn("checkpoint ceiling", str(rejected["message"]))
                 approval = self.correction_approval(fixture, action, candidate, "Continue this exact return.")
                 accepted = self.transition_result(fixture, action, {**payload, "human_continue": approval})
                 self.assertEqual("committed", accepted["status"], accepted)
@@ -664,7 +753,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                 self.assertEqual("committed", result["status"], result)
                 continue
             rejected = self._assert_return_rejected(fixture, action, payload)
-            self.assertIn("attempt-wide ceiling starts at return #4", str(rejected["message"]))
+            self.assertIn("checkpoint ceiling starts at return #4", str(rejected["message"]))
             self.assertNotIn("both correction comparisons", str(rejected["message"]))
             approval = self.correction_approval(fixture, action, candidate, "Continue this exact return.")
             accepted = self.transition_result(fixture, action, {**payload, "human_continue": approval})

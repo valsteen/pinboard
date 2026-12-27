@@ -1438,9 +1438,10 @@ def _validate_refresh_base_cross_boundary(
         brief.checkpoint.reviewed_authorities,
     )
     recovery = (
-        "Use return-for-correction, then pinboard_brief_draft_export with the updated base_revision and "
-        "refreshed reviewed_authorities. Use pinboard_brief_publish_file, obtain independent brief review, "
-        "then use rebind-attempt, submit-review, and obtain fresh candidate review."
+        "The ready-reviewed candidate can sync its base without a correction return. Use pinboard_brief_draft_export "
+        "with the updated base_revision and refreshed reviewed_authorities, and keep the agreed work. Use "
+        "pinboard_brief_publish_file, obtain independent brief review, then use rebind-attempt from review, "
+        "submit-review, and obtain fresh full candidate review."
     )
     match authority_failure:
         case None:

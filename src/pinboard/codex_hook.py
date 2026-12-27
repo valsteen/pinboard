@@ -12,7 +12,7 @@ from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
 from pinboard.application import queries, query_models, stored_state, work_brief_models
-from pinboard.domain import work_models
+from pinboard.domain import rebind_decisions, work_models
 from pinboard.hook_values import NativeText
 
 _WAITING_STATEMENT_RE = re.compile(
@@ -161,11 +161,8 @@ def _ready_review_stop_reason(
     observation = git_root.observe_target_base_freshness(
         source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision
     )
-    correction = (
-        "return-for-correction, rebind after any required new-base brief review, "
-        "resubmit, and obtain fresh full candidate review"
-    )
-    route = f"Use {correction}."
+    base_sync = f"sync the base: {rebind_decisions.BASE_SYNC_ROUTE}"
+    route = f"With ready review of this candidate, {base_sync}."
     match observation:
         case git_root.TargetBaseUnknown() | git_root.TargetBaseCurrent():
             return None
@@ -176,7 +173,7 @@ def _ready_review_stop_reason(
                 route = (
                     "With ready review of the prior commit, unchanged reviewed authorities, and a clean "
                     "resulting commit, use refresh-base and independent merge-delta review. If authorities drifted, "
-                    f"use {correction}."
+                    f"{base_sync}."
                 )
         case git_root.TargetBaseDiverged(ref=ref, revision=revision):
             movement = f"diverged from reviewed base {base_revision} and now points to {revision}"

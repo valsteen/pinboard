@@ -482,13 +482,14 @@ class LifecycleDecisionTest(unittest.TestCase):
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
                         None,
+                        None,
                     ),
                     NOW,
                 )
 
                 self.assertIsInstance(accepted.change, decision_models.RebindAttemptChange)
                 assert isinstance(accepted.change, decision_models.RebindAttemptChange)
-                self.assertEqual(attempt_state, accepted.change.attempt_state)
+                self.assertEqual(attempt_state, accepted.change.attempt_after)
                 self.assertEqual(
                     (1, DIGEST_A), (accepted.change.accepted_scope_revision, accepted.change.accepted_scope_digest)
                 )
@@ -542,12 +543,13 @@ class LifecycleDecisionTest(unittest.TestCase):
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
                         None,
+                        None,
                     ),
                     NOW,
                 )
                 self.assertIsInstance(accepted.change, decision_models.RebindAttemptChange)
                 assert isinstance(accepted.change, decision_models.RebindAttemptChange)
-                self.assertEqual(attempt_state, accepted.change.attempt_state)
+                self.assertEqual(attempt_state, accepted.change.attempt_after)
                 self.assertIsNone(accepted.change.authority_change)
                 self.assertEqual(unblocker, accepted.change.carried_unblocker)
 
@@ -599,6 +601,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                         selected,
                         work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
                         None,
+                        None,
                     ),
                     NOW,
                 )
@@ -617,6 +620,7 @@ class LifecycleDecisionTest(unittest.TestCase):
         command = decision_models.RebindAttemptCommand(
             action(decision_models.RebindAttemptAction, AttemptId("target-1")),
             work_models.RebindAttemptInput("codex/corrected", "correct-base", ArtifactRefId(7), ()),
+            None,
             None,
         )
         cases = (

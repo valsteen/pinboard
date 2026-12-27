@@ -1667,42 +1667,6 @@ def set_attempt_state(
     )
 
 
-def rebind_attempt(
-    connection: sqlite3.Connection,
-    current: stored_state.StoredAttempt,
-    change: decision_models.RebindAttemptChange,
-    revision: int,
-    now: datetime,
-) -> DecisionFailure[StaleWriteCode] | None:
-    return require_one_changed_row(
-        connection.execute(
-            """
-            UPDATE attempts
-            SET branch = ?, base_revision = ?, brief_artifact_ref_id = ?,
-                accepted_scope_revision = ?, accepted_scope_digest = ?, subject_revision = ?, updated_at = ?
-            WHERE attempt_id = ? AND item_id = ? AND state = ? AND subject_revision = ?
-                AND accepted_scope_revision = ? AND accepted_scope_digest = ?
-            """,
-            (
-                change.branch,
-                change.base_revision,
-                change.brief_artifact_ref_id,
-                change.accepted_scope_revision,
-                change.accepted_scope_digest,
-                revision,
-                now.isoformat(),
-                change.attempt,
-                change.work_item_id,
-                change.attempt_state.value,
-                current.subject_revision,
-                current.accepted_scope_revision,
-                current.accepted_scope_digest,
-            ),
-        ),
-        "The targeted attempt rebind is stale.",
-    )
-
-
 def refresh_base_attempt(
     connection: sqlite3.Connection,
     current: stored_state.StoredAttempt,

@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, assert_never, overload
 
-from pinboard.domain import decision_models, return_decisions, routing, work_models
+from pinboard.domain import decision_models, rebind_decisions, return_decisions, routing, work_models
 from pinboard.domain.definition_decisions import (
     DefinitionRevisionCode,
     DefinitionRevisionDecision,
@@ -21,9 +21,7 @@ from pinboard.domain.errors import (
     RetryDisposition,
 )
 from pinboard.domain.identifiers import (
-    ArtifactRefId,
     AttemptId,
-    HistoryId,
     LedgerId,
     ProposalId,
     SubjectId,
@@ -412,6 +410,14 @@ def _review_attempt_actions(
                         f"Refresh base revision and candidate for {item}",
                     )
                 )
+            actions.append(
+                _attempt_action(
+                    decision_models.RebindAttemptAction,
+                    context,
+                    factory,
+                    f"Sync ready-reviewed {item} onto a moved base, keeping its agreed work",
+                )
+            )
         if review_ready:
             actions.append(
                 _attempt_action(
@@ -1553,42 +1559,6 @@ def _resolve_pause_decisions(
     return work_models.ResolvedPauseDecisions(pending.pause_history_id, resolutions)
 
 
-def _check_amendment_supersessions(
-    attempt: work_models.AttemptRecord | None,
-    replacement: ArtifactRefId | None,
-    supersessions: tuple[work_models.AmendmentSupersession, ...],
-) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
-    if not supersessions:
-        return None
-    if attempt is None or replacement is None or replacement == attempt.brief_artifact_ref_id:
-        return DecisionFailure(
-            DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            "Superseding amendments requires replacing this attempt's accepted brief.",
-            None,
-        )
-    seen: set[HistoryId] = set()
-    current = frozenset(attempt.current_amendment_ids)
-    for value in supersessions:
-        if value.history_id in seen:
-            message = f"Amendment history {value.history_id} was selected more than once."
-        elif value.history_id not in current:
-            message = f"Amendment history {value.history_id} is not a current approval on attempt '{attempt.attempt}'."
-        elif "\x00" in value.human_decision or not value.human_decision.strip():
-            message = (
-                "Provide the human's exact superseding words without NUL characters in "
-                f"supersessions.human_decision for amendment history {value.history_id}."
-            )
-        else:
-            seen.add(value.history_id)
-            continue
-        return DecisionFailure(
-            DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            f"{message} Read current approvals with pinboard_attempt_inspect before selecting supersessions.",
-            None,
-        )
-    return None
-
-
 def _resume_attempt_change(
     snapshot: LedgerSnapshot,
     item: work_models.WorkItem,
@@ -1604,7 +1574,9 @@ def _resume_attempt_change(
             None,
         )
     replacement = value.brief_artifact_ref_id
-    if (failure := _check_amendment_supersessions(attempt, replacement, value.supersessions)) is not None:
+    if (
+        failure := rebind_decisions.check_amendment_supersessions(attempt, replacement, value.supersessions)
+    ) is not None:
         return failure
     revised_brief: decision_models.RevisedAttemptBrief | None = None
     if replacement is not None and replacement != current:
@@ -1704,105 +1676,17 @@ def _rebind_attempt(
     command: decision_models.RebindAttemptCommand,
     now: datetime,
 ) -> DecisionResult[decision_models.TransitionDecision, AttemptDecisionCode]:
-    action = command.action
-    value = command.value
-    attempt_id = action.capability.subject
-    item = snapshot.work_item_for_attempt(attempt_id)
-    attempt = snapshot.attempt(attempt_id)
-    if item is None or attempt is None:
-        return DecisionFailure(DecisionFailureCode.ATTEMPT_NOT_FOUND, f"Attempt '{attempt_id}' does not exist.", None)
-    match item.state:
-        case work_models.WorkState.ACTIVE:
-            expected_attempt_state = work_models.AttemptState.ACTIVE
-        case work_models.WorkState.PAUSED:
-            expected_attempt_state = work_models.AttemptState.PAUSED
-        case work_models.WorkState.READY | work_models.WorkState.BLOCKED | work_models.WorkState.REVIEW:
-            return DecisionFailure(
-                DecisionFailureCode.ACTION_NOT_AVAILABLE,
-                "Only an active or paused attempt can be rebound.",
-                None,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-    if attempt.state != expected_attempt_state:
-        return DecisionFailure(
-            DecisionFailureCode.ACTION_NOT_AVAILABLE,
-            "Only an active or paused attempt can be rebound.",
-            None,
-        )
-    definition = snapshot.definition(item.work_item_id)
-    if definition is None or attempt.accepted_scope_revision is None or attempt.accepted_scope_digest is None:
-        return DecisionFailure(
-            DecisionFailureCode.ITEM_DEFINITION_STALE,
-            "The attempt has no accepted definition identity to replace.",
-            None,
-        )
-    artifact = next(
-        (candidate for candidate in snapshot.artifacts if candidate.artifact_ref_id == value.brief_artifact_ref_id),
-        None,
-    )
-    if artifact is None or artifact.kind != work_models.ArtifactKind.BRIEF:
-        return DecisionFailure(
-            DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            "Rebinding requires one existing brief artifact reference.",
-            None,
-        )
-    if (
-        failure := _check_amendment_supersessions(attempt, value.brief_artifact_ref_id, value.supersessions)
-    ) is not None:
-        return failure
-    authorities = tuple(candidate for candidate in snapshot.attempt_authorities if candidate.attempt == attempt_id)
-    if len(authorities) > 1:
-        return DecisionFailure(
-            DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED,
-            "Rebinding cannot proceed when more than one attempt-authority record exists.",
-            None,
-        )
-    authority_change = (
-        None
-        if not authorities
-        else decision_models.AttemptAuthorityChange(
-            authorities[0],
-            replace(authorities[0], lease_id=None, generation=authorities[0].generation + 1),
-        )
-    )
-    paused = expected_attempt_state == work_models.AttemptState.PAUSED
-    carried_pause_reason = attempt.pause_reason if paused else None
-    carried_unblocker = item.unblocker if paused else None
-    if paused and carried_unblocker is None:
-        return DecisionFailure(
-            DecisionFailureCode.ACTION_NOT_AVAILABLE,
-            "The paused attempt records no current unblocker to carry forward.",
-            None,
-        )
-    commits = command.base_commits
-    if commits is not None and (commits.previous_revision, commits.accepted_revision) != (
-        attempt.base_revision,
-        value.base_revision,
-    ):
-        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Rebind bases changed.", None)
+    prepared = rebind_decisions.prepare_rebind(snapshot, command)
+    if isinstance(prepared, DecisionFailure):
+        return prepared
     return _accepted_transition_decision(
         snapshot,
-        action,
+        command.action,
         now,
-        decision_models.RebindAttemptChange(
-            item.work_item_id,
-            attempt_id,
-            expected_attempt_state,
-            value.branch,
-            attempt.base_revision,
-            value.base_revision,
-            commits,
-            value.brief_artifact_ref_id,
-            definition.revision,
-            definition.digest,
-            authority_change,
-            carried_unblocker,
-            value.supersessions,
-        ),
-        work_item_id=item.work_item_id,
+        prepared.change,
+        work_item_id=prepared.change.work_item_id,
         outcome=None,
-        evidence=carried_pause_reason,
+        evidence=prepared.carried_pause_reason,
     )
 
 

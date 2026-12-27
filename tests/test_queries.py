@@ -11,6 +11,7 @@ from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     definition_compatibility,
+    merge_readiness,
     query_models,
     released_receipt_compatibility,
     stored_state,
@@ -293,7 +294,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                     ),
                 ),
                 query_models.NoReviewVerdict(),
-                query_models.unreviewed_merge_readiness(active.base_revision),
+                merge_readiness.unreviewed_merge_readiness(active.base_revision),
                 None,
                 None,
                 BOARD,

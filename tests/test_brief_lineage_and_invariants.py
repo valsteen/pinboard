@@ -318,7 +318,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual([], rejected["changed_surfaces"])
         self.assertRegex(
             _as_str(rejected["message"]),
-            r"return-for-correction.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
+            r"without a correction return.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
             r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
         )
         mismatches = rejected["mismatches"]

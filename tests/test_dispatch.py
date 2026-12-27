@@ -1098,6 +1098,7 @@ class DispatchTest(unittest.TestCase):
             diff_shape_summary: diff_shape.DiffShapeSummary | None,
             consolidation_decision: work_models.ReturnConsolidationDecision | None,
             early: work_models.ObservedEarlyContinuation | None,
+            review_source: dispatch_brief._ReviewBindingSource,
         ) -> DispatchResult[str]:
             rendered = render_prompt(
                 brief,
@@ -1115,6 +1116,7 @@ class DispatchTest(unittest.TestCase):
                 diff_shape_summary,
                 consolidation_decision,
                 early,
+                review_source,
             )
             expect_success(
                 store.accept_artifact_reference(

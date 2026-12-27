@@ -6,6 +6,7 @@ from pinboard.adapters.dispatch_operations import (
     DispatchFailure,
     DispatchResult,
     OrdinaryDispatch,
+    _BriefReviewBindingSource,
     _read_dispatch_brief,
     _render_dispatch_prompt,
 )
@@ -40,6 +41,7 @@ def render_ordinary_prompt(
         None,
         None,
         None,
+        _BriefReviewBindingSource.STATUS,
     )
 
 

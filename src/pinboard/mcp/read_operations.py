@@ -471,8 +471,7 @@ def _read_correction_context(
     if isinstance(context, dispatch_operations.CorrectionReadFailure):
         return _correction_rejected(
             context.code.value,
-            context.message
-            + f" Inspect attempt '{request.attempt_id}' with pinboard_attempt_inspect using the same project_root/work_root and reconciliation:null before choosing a correction round. Report invalid accepted evidence to the human; do not reconstruct it or reset the checkout.",
+            context.message,
             context.details,
         )
     result = _correction_context_view(context, request.project_root, request.work_root)
@@ -601,36 +600,15 @@ def _read_return_context(
     if isinstance(selection, contracts.ProposedReturnSelection):
         return _preview_proposed_return(request, selection, source_checkout, store, artifacts, token)
     history_id = HistoryId(selection.return_history_id)
-    evidence = dispatch_operations.read_returned_evidence(store, artifacts, AttemptId(request.attempt_id), history_id)
-    if isinstance(evidence, dispatch_operations.CorrectionReadFailure):
-        return _return_rejected(
-            evidence.code.value,
-            evidence.message
-            + f" Inspect attempt '{request.attempt_id}' with pinboard_attempt_inspect using the same project_root/work_root and reconciliation:null, and verify the selected return history. Report damaged accepted evidence to the human; do not reconstruct or overwrite it.",
-            evidence.details,
-        )
-    receipt = evidence.receipt
-    receipt_view = contracts.ReturnReceiptEvidence(
-        receipt.history_id,
-        receipt.project_revision,
-        receipt.action_id,
-        "return-for-correction",
-        receipt.subject_id,
-        None,
-        "project",
-        evidence.input_schema,
-        bytes(receipt.input_payload).decode(),
-        "transition-receipt/v1",
-        bytes(receipt.outcome_payload).decode(),
-        receipt.actor_task_id,
-        receipt.actor_host_id,
-        receipt.committed_at.isoformat(),
-    )
+    attempt_id = AttemptId(request.attempt_id)
     selected: contracts.HistoricalReturnContext | contracts.CurrentCandidateReturnContext
     match selection:
         case contracts.HistoricalReturnSelection():
+            evidence = dispatch_operations.read_returned_evidence(store, artifacts, attempt_id, history_id)
+            if isinstance(evidence, dispatch_operations.CorrectionReadFailure):
+                return _return_rejected(evidence.code.value, evidence.message, evidence.details)
             selected = contracts.HistoricalReturnContext(
-                receipt_view,
+                _return_receipt(evidence.receipt, evidence.input_schema),
                 evidence.reason,
                 evidence.identity,
                 common._review_evidence_reference(evidence.reference),
@@ -645,19 +623,16 @@ def _read_return_context(
                 store,
                 artifacts,
                 source_checkout,
-                AttemptId(request.attempt_id),
+                attempt_id,
                 history_id,
                 dispatch_operations.ReviewedCurrentCorrectionStart(binding),
             )
             if isinstance(correction, dispatch_operations.CorrectionReadFailure):
-                return _return_rejected(
-                    correction.code.value,
-                    correction.message
-                    + f" Inspect attempt '{request.attempt_id}' with pinboard_attempt_inspect using the same project_root/work_root and reconciliation:null, and verify the selected return history. Report damaged accepted evidence to the human; do not reconstruct or overwrite it.",
-                    correction.details,
-                )
+                return _return_rejected(correction.code.value, correction.message, correction.details)
             selected = contracts.CurrentCandidateReturnContext(
-                receipt_view, _correction_review_evidence(correction, request.project_root, request.work_root), binding
+                _return_receipt(correction.return_receipt, correction.return_input_schema),
+                _correction_review_evidence(correction, request.project_root, request.work_root),
+                binding,
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -668,6 +643,27 @@ def _read_return_context(
         ),
         "read",
         None,
+    )
+
+
+def _return_receipt(
+    receipt: stored_state.StoredTransitionReceipt, input_schema: action_models.ReturnReceiptInputSchema
+) -> contracts.ReturnReceiptEvidence:
+    return contracts.ReturnReceiptEvidence(
+        receipt.history_id,
+        receipt.project_revision,
+        receipt.action_id,
+        "return-for-correction",
+        receipt.subject_id,
+        None,
+        "project",
+        input_schema,
+        bytes(receipt.input_payload).decode(),
+        "transition-receipt/v1",
+        bytes(receipt.outcome_payload).decode(),
+        receipt.actor_task_id,
+        receipt.actor_host_id,
+        receipt.committed_at.isoformat(),
     )
 
 

@@ -261,7 +261,7 @@ def _landing_sources(
     if accepted is None:
         event = dispatch_recovery.latest_review_event(store, attempt)
         return_round = dispatch_recovery.classify_review_event(event)
-        if return_round is not None:
+        if isinstance(return_round, (dispatch_recovery.CurrentReturn, dispatch_recovery.HistoricalReturn)):
             returned = store.read_returned_candidate_context(attempt.attempt_id, return_round.history_id)
             if returned is not None:
                 accepted = returned.returned_candidate_snapshot

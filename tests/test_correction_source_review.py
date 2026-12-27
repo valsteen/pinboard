@@ -3216,6 +3216,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         assert local_snapshot_ctx is not None
         local_reason = "Submit a clean local commit."
         local_history_id = self.return_for_correction(local_fixture, local_reason, "local-binding")
+        (local_fixture.project / "return-local-binding.json").unlink()
         local_fixture = self.pause_and_resume(local_fixture, 2)
         local_ctx = local_fixture.call_advertised_tool(
             server.CORRECTION_CONTEXT_TOOL,
@@ -3426,10 +3427,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 assert isinstance(observed, list)
                 observed_by_field = {fact["field"]: fact["value"] for fact in observed if isinstance(fact, dict)}
                 self.assertEqual("escaped-versus-actual-line-breaks", observed_by_field["correction_reason_difference"])
-                self.assertEqual("pinboard_correction_context", observed_by_field["canonical_reason_source_tool"])
-                self.assertEqual("pinboard_return_context", observed_by_field["alternate_canonical_reason_source_tool"])
+                self.assertEqual("pinboard_return_context", observed_by_field["canonical_reason_source_tool"])
+                self.assertEqual("historical", observed_by_field["canonical_reason_source_selection"])
                 self.assertIn("escape sequences versus actual line breaks", str(rejected["message"]))
-                self.assertIn("pinboard_correction_context", str(rejected["message"]))
+                self.assertIn("selection.kind 'historical'", str(rejected["message"]))
                 self.assertIn("pinboard_return_context", str(rejected["message"]))
                 self.assertEqual(before, fixture.store.validated_snapshot())
 

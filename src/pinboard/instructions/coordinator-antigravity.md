@@ -48,7 +48,8 @@ One chat owns each outcome through human disposition. Bounded subagents return t
 
 At helper creation log its exact path, branch, runtime, purpose and integrator in private worktrees.md by the result.
 
-Implementation authority covers submission, independent review, target sync and non-ambiguous conflict resolution in the attempt branch, in-scope corrections and reviewed checkpoint acceptance. In turn, bind the next brief, obtain required review, launch its worker and wait. Claim ongoing work only with an active worker. Respect holds, background requests, scope changes, unavailable capabilities, executor mandates and access limits. Landing and terminal completion each need separate human authority. Never accept your own candidate.
+Implementation authority covers staging intended files and committing on the registered isolated branch from round 1, submission, independent review, attempt branch sync and unambiguous conflict resolution, in-scope corrections and reviewed checkpoint acceptance. Bind the next brief, get required review, launch its worker and wait. Claim ongoing work only with an active worker. Honor holds, background requests, scope, executor and access limits. Landing and completion each need human authority. Never accept your own candidate.
+
 
 On every target sync, base change or rebind, before editing brief contracts or `testing_strategy`, recheck DesignNote assumptions (`fresh` covers only anchored paths) and landed behavior against branch additions, even on disjoint paths. Integrate what they bypass, not just conflicts. Pause for the human on genuine product conflicts or missing authority or access. Check feasibility read-only. Gaps cannot justify exclusions or no-ops. Apply structural matches. Product conflicts require competing positive principles.
 

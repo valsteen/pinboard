@@ -20,13 +20,18 @@ For a diagnosed Codex sandbox restriction during already-authorized setup, reque
 
 ## Run the checks
 
-After preparation, run all verification groups in parallel.
+After preparation, use the change-based checks for local work.
 
 ```sh
-uv run --locked python -m scripts.verify verify-all
+uv run --locked python -m scripts.verify verify-changed
+uv run --locked python -m tests.runner tests.test_runner tests/test_verification.py
 ```
 
-[`scripts/verify.py`](scripts/verify.py) defines the verification groups and their checks. It uses the Pinboard package and tools installed in `<pinboard-source>/.venv`, and each group can run independently.
+[`scripts/verify.py`](scripts/verify.py) compares committed changes with the merge base of the local `origin/main` reference and adds staged, unstaged, and non-ignored untracked paths. Pass a different local Git ref after `verify-changed` when needed. The receipt reports the changed paths, which checks ran or were skipped, and why. An unavailable Git comparison fails the command.
+
+Changed paths run `verify-repo`. Python and type-check environment changes add `verify-types`. The local runner selects tests from Python imports and known consumers such as architecture checks, skill and instruction checks, and packaging tests. Shared, removed Python, and unmapped inputs can widen to the full runner without coverage. Package inputs select the wheel smoke check. For a known test set, pass module names or test file paths directly to `tests.runner`. The runner uses the same worker pool and defaults to no coverage.
+
+PR CI runs routine full coverage (`verify-tests`) and wheel smoke checks (`verify-package`). Run a full group locally when the changed surface or required evidence calls for it, such as a package build change or a coverage check. Use `verify-all` when you need all of those groups.
 
 Select one group for focused work, or stream all groups in order when debugging:
 

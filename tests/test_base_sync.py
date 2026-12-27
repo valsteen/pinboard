@@ -392,7 +392,7 @@ class BaseSyncTest(CheckpointPackageSupport):
     def test_small_candidate_syncs_with_reworded_statements_but_the_same_obligations(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
         definition = fixture.store.validated_snapshot().lifecycle.definition_revisions[0].definition
-        assert definition.route_facts is not None
+        assert isinstance(definition, work_models.WorkItemDefinition) and definition.route_facts is not None
         route = self.json_object(msgspec.to_builtins(definition.route_facts))
         revised = self._revise(
             fixture, {"checkpoints": [], "route_facts": {**route, "size_class": "small", "declares_checkpoints": False}}

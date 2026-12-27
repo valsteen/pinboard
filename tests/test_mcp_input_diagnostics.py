@@ -111,6 +111,53 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                         repaired = native.call_advertised_tool(name, msgspec.to_builtins(shape) | paths)
                         self.assertIn("items", repaired)
 
+    def test_advertised_argument_examples_cover_every_canonical_operation(self) -> None:
+        cases = (
+            (
+                mcp_server.ITEM_DEFINITION_TOOL,
+                "ITEM_DEFINITION_REQUEST_INVALID",
+                contracts.ItemDefinitionEnvelope,
+                contracts.ItemDefinitionCurrentRequest,
+            ),
+            (
+                mcp_server.ITEM_STATUS_TOOL,
+                "ITEM_STATUS_INVALID",
+                contracts.ItemStatusEnvelope,
+                contracts.ItemStatusItemRequest,
+            ),
+            (
+                mcp_server.BRIEF_REVIEW_TOOL,
+                "BRIEF_REVIEW_REQUEST_INVALID",
+                contracts.BriefReviewEnvelope,
+                contracts.BriefReviewStatusRequest,
+            ),
+        )
+        with native_tools() as native:
+            for name, code, envelope, default in cases:
+                envelope_info = msgspec.inspect.type_info(envelope)
+                assert isinstance(envelope_info, msgspec.inspect.StructType)
+                requests = next(field.type for field in envelope_info.fields if field.name == "request")
+                assert isinstance(requests, msgspec.inspect.UnionType)
+                cases_by_operation: list[tuple[dict[str, contracts.JsonValue], type[msgspec.Struct]]] = [
+                    ({}, default),
+                    ({"operation": "unknown-operation"}, default),
+                ]
+                for leaf in requests.types:
+                    assert isinstance(leaf, msgspec.inspect.StructType)
+                    assert leaf.tag_field == "operation" and isinstance(leaf.tag, str)
+                    cases_by_operation.append(({"operation": leaf.tag}, leaf.cls))
+                for request, expected_leaf in cases_by_operation:
+                    with self.subTest(tool=name, request=request):
+                        result = native.call_advertised_tool(name, {"request": request})
+                        self.assertEqual(code, result["code"])
+                        self.assertEqual("correct-input", result["retry"])
+                        self.assertEqual("unchanged", result["effect"])
+                        message = str(result["message"])
+                        label, separator, example = message.splitlines()[-1].partition(": ")
+                        self.assertTrue(separator and label.startswith("Minimal argument shape"))
+                        shape = msgspec.json.decode(example, type=envelope)
+                        self.assertIs(type(shape.request), expected_leaf)
+
     def test_advertised_regex_rejections_explain_the_named_field_without_changing_effects(self) -> None:
         paths = self.paths
         transition: dict[str, contracts.JsonValue] = paths | {

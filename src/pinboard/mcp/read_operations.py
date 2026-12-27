@@ -1061,18 +1061,19 @@ def _brief_sources(
                     "rejected",
                     None,
                 )
-            try:
-                source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
-            except (msgspec.DecodeError, ValueError) as error:
+            decoded_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+            if isinstance(decoded_plan, brief_source_codec.BriefSourcePlanDecodeFailure):
+                detail = input_diagnostics.describe_input_error(decoded_plan.error)
                 return execution.TypedOperationResult(
                     _brief_sources_rejected(
                         "BRIEF_SOURCE_PLAN_INVALID",
-                        f"Cannot decode brief source plan: {input_diagnostics.describe_input_error(error)}. "
+                        f"Cannot decode brief source plan: {detail}. "
                         f"Inspect saved plan '{request.plan_path}'. Re-plan the original selected manifest under the current negotiated schema at a fresh explicit destination; do not rewrite the old plan.",
                     ),
                     "rejected",
                     None,
                 )
+            source_plan = decoded_plan
         case _ as unreachable:
             assert_never(unreachable)
     token.checkpoint()
@@ -1692,15 +1693,15 @@ def _brief_draft_export(
         plan_bytes = file_io.read_verified_input(Path(request.source_plan.path), request.source_plan.sha256)
         if isinstance(plan_bytes, file_io.SelectedInputFailure):
             return _brief_draft_export_rejected(plan_bytes.code, plan_bytes.message, "correct-input")
-        try:
-            source_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
-        except (msgspec.DecodeError, ValueError) as error:
+        decoded_plan = brief_source_codec.decode_brief_source_plan(plan_bytes)
+        if isinstance(decoded_plan, brief_source_codec.BriefSourcePlanDecodeFailure):
             return _brief_draft_export_rejected(
                 "BRIEF_SOURCE_PLAN_INVALID",
                 f"Cannot decode source_plan '{request.source_plan.path}' with verified SHA-256 "
-                f"{request.source_plan.sha256}: {input_diagnostics.describe_input_error(error)}",
+                f"{request.source_plan.sha256}: {input_diagnostics.describe_input_error(decoded_plan.error)}",
                 "correct-input",
             )
+        source_plan = decoded_plan
     exported = work_briefs.export_work_brief_draft(
         selected.brief, base_revision=request.base_revision, source_plan=source_plan
     )

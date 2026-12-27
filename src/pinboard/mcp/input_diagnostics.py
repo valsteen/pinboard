@@ -68,27 +68,32 @@ def describe_input_error(error: Exception) -> str:
     return f"{constraint}{location}{field}"
 
 
+def _operation_example[Request: msgspec.Struct](
+    operation: JsonValue, default: Request, *alternatives: Request
+) -> Request:
+    return next((request for request in alternatives if request.__struct_config__.tag == operation), default)
+
+
 def _brief_review_example(operation: JsonValue, project: str, work: str) -> contracts.BriefReviewEnvelope:
-    match operation:
-        case "publish-file":
-            request = contracts.BriefReviewPublishFileRequest(project, work, 1, "/review.json", "0" * 64)
-        case "publish":
-            review = work_brief_models.WorkBriefReviewNeedsCorrection(
-                schema="pinboard-work-brief-review-needs-correction/v1",
-                artifact_revision=1,
-                accepted_brief_sha256="0" * 64,
-                attempt_id="item-1",
-                checkpoint_id="delivery",
-                checkpoint_sha256="0" * 64,
-                reviewed_authority_set_sha256="0" * 64,
-                reviewer_task_id="reviewer-task",
-                status="complete",
-                verdict="needs-correction",
-                findings=(work_brief_models.BlockingReviewFinding("finding", "Summary", "Detail", "Correction"),),
-            )
-            request = contracts.BriefReviewPublishRequest(project, work, 1, review)
-        case _:
-            request = contracts.BriefReviewStatusRequest(project, work, 1)
+    review = work_brief_models.WorkBriefReviewNeedsCorrection(
+        schema="pinboard-work-brief-review-needs-correction/v1",
+        artifact_revision=1,
+        accepted_brief_sha256="0" * 64,
+        attempt_id="item-1",
+        checkpoint_id="delivery",
+        checkpoint_sha256="0" * 64,
+        reviewed_authority_set_sha256="0" * 64,
+        reviewer_task_id="reviewer-task",
+        status="complete",
+        verdict="needs-correction",
+        findings=(work_brief_models.BlockingReviewFinding("finding", "Summary", "Detail", "Correction"),),
+    )
+    request = _operation_example(
+        operation,
+        contracts.BriefReviewStatusRequest(project, work, 1),
+        contracts.BriefReviewPublishRequest(project, work, 1, review),
+        contracts.BriefReviewPublishFileRequest(project, work, 1, "/review.json", "0" * 64),
+    )
     return contracts.BriefReviewEnvelope(request)
 
 
@@ -120,20 +125,19 @@ def minimal_argument_shape(tool: str, arguments: Mapping[str, JsonValue]) -> str
     operation = request.get("operation")
     match tool:
         case tool_names.ITEM_DEFINITION_TOOL:
-            definition_request = (
-                contracts.ItemDefinitionHistoryRequest(project, work, "item-id", 1, None)
-                if operation == "history"
-                else contracts.ItemDefinitionCurrentRequest(project, work, "item-id")
+            definition_request = _operation_example(
+                operation,
+                contracts.ItemDefinitionCurrentRequest(project, work, "item-id"),
+                contracts.ItemDefinitionHistoryRequest(project, work, "item-id", 1, None),
             )
             example = contracts.ItemDefinitionEnvelope(definition_request)
         case tool_names.ITEM_STATUS_TOOL:
-            match operation:
-                case "branch":
-                    status_request = contracts.ItemStatusBranchRequest(project, work, "branch-name")
-                case "integration":
-                    status_request = contracts.ItemStatusIntegrationRequest(project, work, "item-id", "main")
-                case _:
-                    status_request = contracts.ItemStatusItemRequest(project, work, "item-id")
+            status_request = _operation_example(
+                operation,
+                contracts.ItemStatusItemRequest(project, work, "item-id"),
+                contracts.ItemStatusBranchRequest(project, work, "branch-name"),
+                contracts.ItemStatusIntegrationRequest(project, work, "item-id", "main"),
+            )
             example = contracts.ItemStatusEnvelope(status_request)
         case tool_names.ACTIONS_TOOL:
             example = _actions_example(request.get("role"), project, work)

@@ -1436,16 +1436,22 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         fixture = replace(fixture, brief=brief)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         observe_candidate = roots | {"attempt_id": brief.attempt_id}
-        historical_args = observe_candidate | {"selection": {"kind": "historical", "return_history_id": history_id}}
+        historical_args: JsonObject = {
+            **observe_candidate,
+            "selection": {"kind": "historical", "return_history_id": history_id},
+        }
         historical = fixture.call_advertised_tool("pinboard_return_context", historical_args)
         self.assertEqual("ready", historical["status"], historical)
         _git(fixture.project, "switch", "-c", "wrong-branch")
         self.assertEqual(historical, fixture.call_advertised_tool("pinboard_return_context", historical_args))
-        correction_reads = (
-            ("pinboard_correction_context", observe_candidate | {"correction_history_id": history_id}),
+        correction_reads: tuple[tuple[str, JsonObject], ...] = (
+            ("pinboard_correction_context", {**observe_candidate, "correction_history_id": history_id}),
             (
                 "pinboard_return_context",
-                observe_candidate | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+                {
+                    **observe_candidate,
+                    "selection": {"kind": "current-candidate", "return_history_id": history_id},
+                },
             ),
         )
         mismatch = {"field": "checkout_branch", "expected": brief.branch, "observed": "wrong-branch"}

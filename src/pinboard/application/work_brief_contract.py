@@ -268,8 +268,17 @@ class _UnresolvedDeferralObligationTarget(
     deferral_id: None
 
 
+class _UnresolvedCheckpointPhasingObligationTarget(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="checkpoint-phasing", tag_field="kind"
+):
+    remaining_work: None
+
+
 type _UnresolvedObligationTarget = (
-    _UnresolvedContractRefObligationTarget | _UnresolvedCriterionObligationTarget | _UnresolvedDeferralObligationTarget
+    _UnresolvedContractRefObligationTarget
+    | _UnresolvedCriterionObligationTarget
+    | _UnresolvedDeferralObligationTarget
+    | _UnresolvedCheckpointPhasingObligationTarget
 )
 
 
@@ -359,7 +368,7 @@ type _UnresolvedCheckpoint = _UnresolvedLocalCheckpoint | _UnresolvedCrossBounda
 
 
 class _UnresolvedWorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-work-brief/v5"]
+    schema: Literal["pinboard-work-brief/v6"]
     artifact_revision: None
     attempt_id: None
     item_id: None
@@ -427,7 +436,7 @@ def _small_starter() -> _UnresolvedSmallWorkBrief:
 
 def _local_starter() -> _UnresolvedWorkBrief:
     return _UnresolvedWorkBrief(
-        schema="pinboard-work-brief/v5",
+        schema="pinboard-work-brief/v6",
         artifact_revision=None,
         attempt_id=None,
         item_id=None,
@@ -605,6 +614,7 @@ _OBLIGATION_TARGET_CHOICE = WorkBriefStructuralChoice(
         WorkBriefStructuralVariant("contract-ref", _raw(_UnresolvedContractRefObligationTarget(None))),
         WorkBriefStructuralVariant("criterion", _raw(_UnresolvedCriterionObligationTarget(None))),
         WorkBriefStructuralVariant("deferral", _raw(_UnresolvedDeferralObligationTarget(None))),
+        WorkBriefStructuralVariant("checkpoint-phasing", _raw(_UnresolvedCheckpointPhasingObligationTarget(None))),
     ),
 )
 
@@ -698,7 +708,7 @@ _CROSS_BOUNDARY_STRUCTURAL_CHOICES = (
 _RELATIONAL_CONSTRAINTS = (
     WorkBriefRelationalConstraint(
         "brief-limits",
-        "In v5 copy accepted non_scope by 1-based position and exact text. Phase only the exact continue remaining_work or another item's current pinned obligation and exact statement. Coordinator edit_boundaries restrict writes and allow bounded read-only checks. They grant no product authority.",
+        "In v6 copy accepted non_scope by 1-based position and exact text. Phase only the exact continue remaining_work or another item's current pinned obligation and exact statement. Coordinator edit_boundaries restrict writes and allow bounded read-only checks. They grant no product authority.",
     ),
     WorkBriefRelationalConstraint(
         "accepted-scope-identity",
@@ -754,11 +764,11 @@ _RELATIONAL_CONSTRAINTS = (
     ),
     WorkBriefRelationalConstraint(
         "complete-obligation-correspondence",
-        "Obligation correspondence must contain exactly one record for every accepted definition obligation and no other records; every target must name an existing contract by position, a criterion, or a deferral, and obligations that forbid deferral must not target a deferral.",
+        "Map every accepted obligation exactly once. Target an existing contract by position, a criterion, an allowed out-of-item deferral, or checkpoint-phasing within this item. Checkpoint phasing is legal only for a continue disposition and must copy its exact remaining_work. It is allowed for obligations that forbid deferral.",
     ),
     WorkBriefRelationalConstraint(
         "small-brief-route",
-        "A small brief is published exactly for an item whose current definition records size_class small and declares no checkpoints, and a v5 brief for every other item; its scope entries together must name every accepted definition obligation exactly once and no other obligation.",
+        "A small brief is published exactly for an item whose current definition records size_class small and declares no checkpoints, and a v6 brief for every other item; its scope entries together must name every accepted definition obligation exactly once and no other obligation.",
     ),
 )
 

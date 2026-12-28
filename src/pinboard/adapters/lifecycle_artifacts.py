@@ -66,7 +66,7 @@ from pinboard.application.candidate_identity import (
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
-    V4_RECOVERY,
+    READ_ONLY_BRIEF_RECOVERY,
     accepted_brief_disposition,
     canonical_checkpoint_bytes,
     canonical_checkpoint_review_package_bytes,
@@ -480,8 +480,8 @@ def read_current_attempt_brief(
     brief = decode_canonical_accepted_brief(artifacts.read(context.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _unchanged(f"The accepted brief is invalid: {brief.message}", candidate=None)
-    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
-        return _unchanged(V4_RECOVERY, candidate=None)
+    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+        return _unchanged(READ_ONLY_BRIEF_RECOVERY, candidate=None)
     if queries.validate_attempt_brief_identity(context, brief) is not None:
         return _unchanged("The accepted brief identity does not match the current attempt.", candidate=None)
     return brief
@@ -526,7 +526,7 @@ def _verify_bound_cross_boundary_review(
     store: ports.WorkStore,
     artifacts: ArtifactRepository,
     context: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
+    brief: work_brief_models.StandardWorkBrief,
     *,
     candidate: str | None,
     missing_message: str,
@@ -539,7 +539,7 @@ def _verify_bound_cross_boundary_review(
     if stored_review is None or stored_review.kind != work_models.ArtifactKind.EVIDENCE:
         return _unchanged(missing_message, candidate=candidate)
     if binding.reviewed_brief_artifact_ref_id == context.brief_artifact_ref_id:
-        reviewed_brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4 = brief
+        reviewed_brief: work_brief_models.StandardWorkBrief = brief
     else:
         reviewed_brief_ref = store.read_artifact_reference_by_id(binding.reviewed_brief_artifact_ref_id)
         if reviewed_brief_ref is None or reviewed_brief_ref.kind != work_models.ArtifactKind.BRIEF:
@@ -899,15 +899,18 @@ def _check_completion_accounting(
             candidate=None,
         )
     if isinstance(brief, work_brief_models.WorkBrief):
-        deferred = {
+        unresolved = {
             row.obligation_id
             for row in brief.obligation_correspondence
-            if isinstance(row.target, work_brief_models.DeferralObligationTarget)
+            if isinstance(
+                row.target,
+                (work_brief_models.DeferralObligationTarget, work_brief_models.CheckpointPhasingObligationTarget),
+            )
         }
         for row in accounting.obligations:
-            if isinstance(row, work_models.ReviewedObligation) and row.obligation_id in deferred:
+            if isinstance(row, work_models.ReviewedObligation) and row.obligation_id in unresolved:
                 return _unchanged(
-                    f"Obligation '{row.obligation_id}' was deferred by the reviewed brief. "
+                    f"Obligation '{row.obligation_id}' was deferred or phased by the reviewed brief. "
                     "Supply evidence it was done or identify the exact live obligation authorized to carry it.",
                     candidate=None,
                 )

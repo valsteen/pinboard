@@ -63,6 +63,36 @@ def seed_brief_review_binding(database_path: Path, binding: work_models.BriefRev
         upsert_brief_review_binding(transaction.connection, binding)
 
 
+def checkpoint_fixture_brief(
+    state: stored_state.StoredWorkState,
+    brief: work_brief_models.WorkBrief,
+    checkpoint_id: str | None,
+    definition: work_models.WorkItemDefinition | None,
+    configure_brief: Callable[[work_brief_models.WorkBrief], work_brief_models.WorkBrief] | None,
+) -> tuple[stored_state.StoredWorkState, work_brief_models.WorkBrief]:
+    if checkpoint_id is not None:
+        brief = replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, checkpoint_id=checkpoint_id))
+    if definition is not None:
+        digest = history.work_item_definition_digest(definition)
+        assert isinstance(digest, str), digest
+        lifecycle = replace(
+            state.lifecycle,
+            definition_revisions=tuple(
+                replace(record, definition=definition, digest=digest, after_digest=digest)
+                if record.item_id == WorkItemId("work-a")
+                else record
+                for record in state.lifecycle.definition_revisions
+            ),
+            attempts=tuple(
+                replace(value, accepted_scope_digest=digest) if value.attempt_id == AttemptId("work-a-1") else value
+                for value in state.lifecycle.attempts
+            ),
+        )
+        state = replace(state, lifecycle=lifecycle)
+        brief = replace_struct(brief, accepted_scope=work_brief_models.AcceptedScope(1, digest))
+    return state, brief if configure_brief is None else configure_brief(brief)
+
+
 @contextlib.contextmanager
 def predecessor_checkpoint_fixture() -> Generator[None]:
     """Seed saved edges through real persistence with the predecessor's authoring policy."""
@@ -455,7 +485,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                 (),
             ),
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     "next-decision",
                     work_brief_models.CriterionObligationTarget(checkpoint.acceptance_criteria[0].number),
                 ),
@@ -684,6 +714,8 @@ class CheckpointPackageSupport(unittest.TestCase):
         additional_scope: tuple[str, ...] = (),
         submitted: bool = True,
         checkout_selection: work_models.CheckoutSelection = work_models.CheckoutSelection.MAIN,
+        definition: work_models.WorkItemDefinition | None = None,
+        configure_brief: Callable[[work_brief_models.WorkBrief], work_brief_models.WorkBrief] | None = None,
     ) -> CheckpointFixture:
         state = complete_sqlite_state()
         now = datetime.now(UTC)
@@ -727,9 +759,13 @@ class CheckpointPackageSupport(unittest.TestCase):
         template, base_revision = self._checkpoint_template()
         shutil.copytree(template, project, dirs_exist_ok=True)
         # A case can customize its brief without changing the worker's Git template.
-        brief = self.local_brief(project) if local else work_a_brief(project)
-        if checkpoint_id is not None:
-            brief = replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, checkpoint_id=checkpoint_id))
+        state, brief = checkpoint_fixture_brief(
+            state,
+            self.local_brief(project) if local else work_a_brief(project),
+            checkpoint_id,
+            definition,
+            configure_brief,
+        )
         for relative, contents in base_files:
             (project / relative).parent.mkdir(parents=True, exist_ok=True)
             (project / relative).write_text(contents, encoding="utf-8")

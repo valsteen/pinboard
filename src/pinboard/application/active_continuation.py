@@ -15,7 +15,7 @@ def select_active_operation(
     continued_ready: bool,
 ) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     completion = delivery = rebind = pause = None
-    legacy = isinstance(brief, work_brief_models.CompatibilityWorkBriefV4)
+    legacy = isinstance(brief, work_brief_models.ReadOnlyWorkBrief)
     inline = isinstance(brief, work_brief_models.SmallWorkBrief)
     for action in actions:
         match action:
@@ -45,12 +45,15 @@ def select_active_operation(
                     )
             case decision_models.RebindAttemptAction():
                 rebind = query_models.ActiveActionContinuation(
-                    action, work_briefs.V4_RECOVERY if legacy else rebind_guidance.replacement_brief_condition(context)
+                    action,
+                    work_briefs.READ_ONLY_BRIEF_RECOVERY
+                    if legacy
+                    else rebind_guidance.replacement_brief_condition(context),
                 )
             case decision_models.PauseAction():
                 pause = query_models.ActiveActionContinuation(
                     action,
-                    work_briefs.V4_RECOVERY
+                    work_briefs.READ_ONLY_BRIEF_RECOVERY
                     if legacy
                     else "Preserve the attempt before binding a revised accepted brief.",
                 )

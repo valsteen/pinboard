@@ -8,6 +8,8 @@ from pinboard.application.work_brief_contract import (
     describe_work_brief_contract,
     describe_work_brief_starter,
 )
+from pinboard.mcp import contracts, server
+from tests.native_support import call_advertised_tool
 from tests.work_brief_support import example_work_brief, work_c_brief
 
 type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
@@ -106,7 +108,7 @@ class WorkBriefContractTest(unittest.TestCase):
             "coverage-owner": work_brief_models.CoverageOwner,
             "lifecycle-partition": work_brief_models.LifecyclePartition,
             "checkout-selection": work_brief_models.work_models.CheckoutSelection,
-            "obligation-target": work_brief_models.ObligationTarget,
+            "obligation-target": work_brief_models.CurrentObligationTarget,
             "checkpoint-disposition": work_brief_models.CheckpointDisposition,
         }
         # Retained invariant-text forms decode for stored briefs but are never offered to new briefs.
@@ -290,6 +292,57 @@ class WorkBriefContractTest(unittest.TestCase):
                     msgspec.json.encode(complete_starter(starter, completed_payload)), type=work_brief_models.WorkBrief
                 )
                 self.assertEqual(completed, decoded)
+
+    def test_checkpoint_phasing_starter_builds_a_current_brief_with_exact_remaining_work(self) -> None:
+        wire = call_advertised_tool(
+            server.BRIEF_CONTRACT_TOOL,
+            {
+                "request": {
+                    "operation": "full",
+                    "project_root": "/project",
+                    "work_root": "/project/.pinboard",
+                }
+            },
+        )
+        contract = msgspec.json.decode(msgspec.json.encode(wire), type=contracts.WorkBriefContractResult)
+        self.assertEqual(
+            msgspec.json.decode(bytes(contract.payload_schema)), msgspec.json.schema(work_brief_models.WorkBrief)
+        )
+        choice = next(choice for choice in contract.local_structural_choices if choice.choice_id == "obligation-target")
+        base = work_c_brief()
+        disposition = base.checkpoint.disposition
+        assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
+        row = msgspec.structs.replace(
+            base.obligation_correspondence[0],
+            target=work_brief_models.CheckpointPhasingObligationTarget(disposition.remaining_work),
+        )
+        brief = msgspec.structs.replace(
+            base,
+            checkpoint=msgspec.structs.replace(
+                base.checkpoint, architecture_impact=work_brief_models.NoArchitectureImpact("No ownership change.")
+            ),
+            obligation_correspondence=(row,),
+        )
+        starter = msgspec.json.decode(bytes(contract.local_starter))
+        select_structural_variant(starter, choice, "$.obligation_correspondence[*].target", "checkpoint-phasing")
+        completed = complete_starter(starter, msgspec.json.decode(msgspec.json.encode(brief)))
+        produced = msgspec.json.decode(msgspec.json.encode(completed), type=work_brief_models.WorkBrief)
+        self.assertEqual(brief, produced)
+        payload = json_object(completed)
+        checkpoint = json_object(payload["checkpoint"])
+        for invalid_disposition in (
+            {"kind": "terminal"},
+            {"kind": "final-human-steps", "steps": [{"step_id": "final", "description": "Complete the final check."}]},
+            {"kind": "continue", "remaining_work": "Different remaining work."},
+        ):
+            with (
+                self.subTest(disposition=invalid_disposition),
+                self.assertRaisesRegex(msgspec.ValidationError, "exact remaining_work"),
+            ):
+                msgspec.convert(
+                    payload | {"checkpoint": checkpoint | {"disposition": invalid_disposition}},
+                    type=work_brief_models.WorkBrief,
+                )
 
     def test_relational_rules_have_unique_construction_guidance(self) -> None:
         constraints = describe_work_brief_contract().relational_constraints

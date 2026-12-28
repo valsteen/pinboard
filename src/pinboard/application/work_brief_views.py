@@ -60,7 +60,9 @@ def _section(lines: list[str], heading: str, values: tuple[str, ...]) -> None:
     lines.append("")
 
 
-def _obligation_target_text(target: work_brief_models.ObligationTarget) -> str:
+def _obligation_target_text(
+    target: work_brief_models.ObligationTarget | work_brief_models.CurrentObligationTarget,
+) -> str:
     match target:
         case work_brief_models.ContractRefObligationTarget(contract=position):
             return f"contract-ref:{position}"
@@ -70,6 +72,8 @@ def _obligation_target_text(target: work_brief_models.ObligationTarget) -> str:
             return f"criterion:{number}"
         case work_brief_models.DeferralObligationTarget(deferral_id=deferral_id):
             return f"deferral:{deferral_id}"
+        case work_brief_models.CheckpointPhasingObligationTarget(remaining_work=text):
+            return f"checkpoint-phasing:{text}"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -120,6 +124,7 @@ def render_historical_work_brief_markdown(brief: HistoricalWorkBriefValue) -> by
         case (
             work_brief_models.WorkBrief()
             | work_brief_models.CompatibilityWorkBriefV4()
+            | work_brief_models.CompatibilityWorkBriefV5()
             | work_brief_compatibility_models.HistoricalWorkBriefV3()
             | work_brief_compatibility_models.HistoricalWorkBriefV2()
         ):
@@ -195,7 +200,7 @@ def brief_limits(brief: HistoricalWorkBriefValue) -> str:
     """Give both launch roles the same labelled view as the Markdown projection."""
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return ""
-    if not isinstance(brief, work_brief_models.WorkBrief):
+    if not isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV5)):
         historical: list[str] = []
         _section(historical, "Historical non-goals (provenance unknown)", brief.non_goals)
         return "\n".join(historical)
@@ -338,6 +343,7 @@ def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
         case (
             work_brief_models.WorkBrief(checkpoint=current_checkpoint)
             | work_brief_models.CompatibilityWorkBriefV4(checkpoint=current_checkpoint)
+            | work_brief_models.CompatibilityWorkBriefV5(checkpoint=current_checkpoint)
         ):
             lines.extend(_checkpoint_disposition_markdown(current_checkpoint.disposition))
         case (

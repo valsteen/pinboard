@@ -157,7 +157,7 @@ def _cross_boundary_brief(
         checkout_selection=work_models.CheckoutSelection.MAIN,
         checkpoint=updated_checkpoint,
         obligation_correspondence=(
-            work_brief_models.ObligationCorrespondence(
+            work_brief_models.CurrentObligationCorrespondence(
                 "deliver-recovery",
                 work_brief_models.ContractRefObligationTarget(1),
             ),

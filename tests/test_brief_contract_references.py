@@ -24,25 +24,34 @@ from tests.support import SQLITE_NOW, JsonObject
 from tests.work_brief_support import ready_review, work_a_brief
 
 
-def retained_invariant_text_form(brief: work_brief_models.WorkBrief) -> work_brief_models.WorkBrief:
-    """Return the same brief in the retained form whose owners and targets repeat the contract's invariant text."""
+def historical_invariant_text_form(brief: work_brief_models.WorkBrief) -> work_brief_models.CompatibilityWorkBriefV5:
+    """Build the released v5 shape whose owners and targets repeat the contract's invariant text."""
     checkpoint = brief.checkpoint
     assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
     invariant = checkpoint.contracts[0].invariant
-    return replace(
-        brief,
-        checkpoint=replace(
-            checkpoint,
-            coverage=tuple(
-                replace(record, owner=work_brief_models.CompatibilityInvariantCoverageOwner(invariant))
-                for record in checkpoint.coverage
-            ),
+    payload = msgspec.to_builtins(brief)
+    assert isinstance(payload, dict)
+    payload.update(
+        schema="pinboard-work-brief/v5",
+        checkpoint=msgspec.to_builtins(
+            replace(
+                checkpoint,
+                coverage=tuple(
+                    replace(record, owner=work_brief_models.CompatibilityInvariantCoverageOwner(invariant))
+                    for record in checkpoint.coverage
+                ),
+            )
         ),
-        obligation_correspondence=tuple(
-            replace(row, target=work_brief_models.CompatibilityInvariantObligationTarget(invariant))
-            for row in brief.obligation_correspondence
+        obligation_correspondence=msgspec.to_builtins(
+            tuple(
+                work_brief_models.ObligationCorrespondence(
+                    row.obligation_id, work_brief_models.CompatibilityInvariantObligationTarget(invariant)
+                )
+                for row in brief.obligation_correspondence
+            )
         ),
     )
+    return msgspec.convert(payload, type=work_brief_models.CompatibilityWorkBriefV5, strict=True)
 
 
 class ContractReferencePublicationTest(unittest.TestCase):
@@ -58,19 +67,27 @@ class ContractReferencePublicationTest(unittest.TestCase):
             {"project_root": str(project), "work_root": str(durable.work_root), "brief": brief},
         )
 
-    def payload(self, brief: work_brief_models.WorkBrief) -> JsonObject:
+    def payload(self, brief: work_brief_models.StandardWorkBrief) -> JsonObject:
         payload = msgspec.json.decode(msgspec.json.encode(brief))
         assert isinstance(payload, dict)
         return payload
 
     def test_reference_form_publishes_and_the_invariant_text_form_is_refused(self) -> None:
         project, durable, store, brief = self.project()
-        retained = retained_invariant_text_form(brief)
+        historical = self.payload(historical_invariant_text_form(brief))
         before = store.validated_snapshot()
-        refused = self.publish(project, durable, self.payload(retained))
+        refused = self.publish(project, durable, historical)
         self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (refused["status"], refused["code"]), refused)
-        for identifier in ("contract-ref", "architecture#contract", "next-decision"):
-            self.assertIn(identifier, str(refused["message"]))
+        self.assertIn("pinboard-work-brief/v6 starter", str(refused["message"]))
+
+        payload = self.payload(brief)
+        for field in ("obligation_correspondence", "checkpoint"):
+            refused = self.publish(project, durable, payload | {field: historical[field], "schema": brief.schema})
+            self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (refused["status"], refused["code"]), refused)
+            self.assertIn(
+                "obligation_correspondence" if field == "obligation_correspondence" else "architecture#contract",
+                str(refused["message"]),
+            )
         self.assertEqual(before, store.validated_snapshot())
         published = self.publish(project, durable, self.payload(brief))
         self.assertEqual("committed", published["status"], published)
@@ -82,7 +99,7 @@ class ContractReferencePublicationTest(unittest.TestCase):
 
     def test_identical_republication_of_a_retained_brief_is_refused_rather_than_reused(self) -> None:
         project, durable, store, brief = self.project()
-        retained = retained_invariant_text_form(brief)
+        retained = historical_invariant_text_form(brief)
         accepted = publish_accepted_artifact(
             store,
             ArtifactRepository(durable),
@@ -197,18 +214,20 @@ class RetainedInvariantTextFormTest(unittest.TestCase):
         return work_a_brief(Path(self.enterContext(tempfile.TemporaryDirectory())))
 
     def test_retained_brief_and_ready_review_decode_validate_and_reencode_identically(self) -> None:
-        retained = retained_invariant_text_form(self.brief())
+        retained = historical_invariant_text_form(self.brief())
         brief_bytes = work_briefs.canonical_work_brief_bytes(retained)
         self.assertIn(b'"disposition":"contract"', brief_bytes)
         self.assertIn(b'"kind":"contract"', brief_bytes)
         for decoded in (
             work_briefs.decode_canonical_accepted_brief(brief_bytes),
             work_briefs.decode_canonical_historical_work_brief(brief_bytes),
-            work_briefs.decode_canonical_work_brief(brief_bytes),
         ):
-            assert isinstance(decoded, work_brief_models.WorkBrief)
+            assert isinstance(decoded, work_brief_models.CompatibilityWorkBriefV5)
             self.assertEqual(retained, decoded)
             self.assertEqual(brief_bytes, work_briefs.canonical_work_brief_bytes(decoded))
+        executable = work_briefs.decode_canonical_work_brief(brief_bytes)
+        assert isinstance(executable, work_brief_models.WorkBriefFailure)
+        self.assertIn("pinboard-work-brief/v6 starter", executable.message)
         review_bytes = ready_review(retained)
         review = work_briefs.decode_canonical_work_brief_review(review_bytes)
         assert isinstance(review, work_brief_models.WorkBriefReview)
@@ -221,7 +240,7 @@ class RetainedInvariantTextFormTest(unittest.TestCase):
         review = work_briefs.decode_canonical_work_brief_review(ready_review(brief))
         assert isinstance(review, work_brief_models.WorkBriefReview)
         self.assertIsNone(work_briefs.validate_work_brief_review(review, brief))
-        retained = retained_invariant_text_form(brief)
+        retained = historical_invariant_text_form(brief)
         mixed = work_briefs.decode_canonical_work_brief_review(ready_review(retained))
         assert isinstance(mixed, work_brief_models.WorkBriefReview)
         echoed = replace(

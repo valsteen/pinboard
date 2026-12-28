@@ -182,11 +182,7 @@ def _derives_from(
 def _validate_bound_package_review(
     package: work_brief_models.CheckpointReviewPackageV3,
     accepted_brief: stored_state.ArtifactReference,
-    brief: (
-        work_brief_models.WorkBrief
-        | work_brief_models.CompatibilityWorkBriefV4
-        | work_brief_compatibility_models.HistoricalWorkBriefV3
-    ),
+    brief: (work_brief_models.StandardWorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3),
     review_reference: stored_state.ArtifactReference,
     binding: work_models.BriefReviewBinding,
     references_by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
@@ -196,11 +192,9 @@ def _validate_bound_package_review(
     if binding.attempt_id != package.attempt_id or binding.review_artifact_ref_id != review_reference.artifact_ref_id:
         return _invalid("The cross-boundary review basis does not match its explicit brief-review binding.")
     if binding.reviewed_brief_artifact_ref_id == accepted_brief.artifact_ref_id:
-        reviewed_brief: (
-            work_brief_models.WorkBrief
-            | work_brief_models.CompatibilityWorkBriefV4
-            | work_brief_compatibility_models.HistoricalWorkBriefV3
-        ) = brief
+        reviewed_brief: work_brief_models.StandardWorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3 = (
+            brief
+        )
     else:
         if not _derives_from(accepted_brief.artifact_ref_id, binding.reviewed_brief_artifact_ref_id, brief_derivations):
             return _invalid("The carried brief-review binding lacks valid refresh-base derivation lineage.")

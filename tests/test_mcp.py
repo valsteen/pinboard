@@ -1503,9 +1503,9 @@ class McpTransportTest(unittest.TestCase):
                 brief.checkpoint.deferrals,
             ),
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
-                    "next-decision",
-                    work_brief_models.CriterionObligationTarget(brief.checkpoint.acceptance_criteria[0].number),
+                replace_struct(
+                    brief.obligation_correspondence[0],
+                    target=work_brief_models.CriterionObligationTarget(brief.checkpoint.acceptance_criteria[0].number),
                 ),
             ),
         )
@@ -1625,9 +1625,9 @@ class McpTransportTest(unittest.TestCase):
             brief,
             artifact_revision=2,
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
-                    brief.obligation_correspondence[0].obligation_id,
-                    work_brief_models.CriterionObligationTarget(checkpoint.acceptance_criteria[0].number),
+                replace_struct(
+                    brief.obligation_correspondence[0],
+                    target=work_brief_models.CriterionObligationTarget(checkpoint.acceptance_criteria[0].number),
                 ),
             ),
         )
@@ -2301,7 +2301,7 @@ class McpTransportTest(unittest.TestCase):
                         ),
                     ),
                     obligation_correspondence=(
-                        work_brief_models.ObligationCorrespondence(
+                        work_brief_models.CurrentObligationCorrespondence(
                             "sqlite-persistence",
                             work_brief_models.CriterionObligationTarget(checkpoint.acceptance_criteria[0].number),
                         ),

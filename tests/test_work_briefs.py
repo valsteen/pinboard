@@ -448,7 +448,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         unknown = replace(
             brief,
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     "unknown-obligation",
                     work_brief_models.ContractRefObligationTarget(1),
                 ),
@@ -457,7 +457,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         forbidden = replace(
             brief,
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     "next-decision",
                     work_brief_models.DeferralObligationTarget("later-work"),
                 ),
@@ -677,7 +677,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
             replace(
                 value,
                 obligation_correspondence=(
-                    work_brief_models.ObligationCorrespondence(
+                    work_brief_models.CurrentObligationCorrespondence(
                         value.obligation_correspondence[0].obligation_id,
                         work_brief_models.CriterionObligationTarget(checkpoint.acceptance_criteria[0].number),
                     ),

@@ -129,7 +129,7 @@ class ToolResultTest(unittest.TestCase):
 
 class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
     async def test_brief_formats_come_from_the_export_before_any_effect(self) -> None:
-        for version in ("pinboard-work-brief/v4", "pinboard-work-brief/v5", "unsupported"):
+        for version in ("pinboard-work-brief/v4", "pinboard-work-brief/v5", "pinboard-work-brief/v6", "unsupported"):
             session = MagicMock(spec=ClientSession)
             session.list_tools = AsyncMock(
                 return_value=ListToolsResult(
@@ -171,8 +171,8 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
                 wire = msgspec.to_builtins(brief)
                 assert isinstance(wire, dict)
                 self.assertEqual(version, wire["schema"])
-                self.assertEqual(version.endswith("/v5"), "edit_boundaries" in wire)
-                self.assertEqual(version.endswith("/v5"), "exclusions" in wire)
+                self.assertEqual(not version.endswith("/v4"), "edit_boundaries" in wire)
+                self.assertEqual(not version.endswith("/v4"), "exclusions" in wire)
                 self.assertEqual(version.endswith("/v4"), "non_goals" in wire)
             session.call_tool.assert_not_called()
 
@@ -258,7 +258,7 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
 
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5")
+            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v6")
 
         with patch.object(board, "connect", connected):
             observed = await board.overview(
@@ -295,7 +295,7 @@ class ItemStateReadTest(unittest.IsolatedAsyncioTestCase):
 
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
-            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5")
+            yield board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v6")
 
         with patch.object(board, "connect", connected):
             observed = await board.item_states(
@@ -338,7 +338,7 @@ class SeededReviewTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temporary, patch.object(seeding, "head", return_value="d" * 40):
             root = Path(temporary)
             fixture = seeding.Seeder(
-                board.BoardClient(session, Window(None), "pinboard-proposal/v6", True, "pinboard-work-brief/v5"),
+                board.BoardClient(session, Window(None), "pinboard-proposal/v6", True, "pinboard-work-brief/v6"),
                 root / "project",
                 root / "board",
                 "fixture-owner",
@@ -437,7 +437,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             project = committed_project(Path(temporary), window)
             seeder = seeding.Seeder(
-                board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"),
+                board.BoardClient(session, window, "pinboard-proposal/v6", True, "pinboard-work-brief/v6"),
                 project,
                 project / ".pinboard",
                 "owner",
@@ -477,7 +477,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
         @asynccontextmanager
         async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
             yield board.BoardClient(
-                MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"
+                MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v6"
             )
 
         async def seed(seeder: seeding.Seeder, checkpoints: tuple[str, ...]) -> None:
@@ -525,7 +525,7 @@ class ContinueCheckpointWorldTest(unittest.TestCase):
             @asynccontextmanager
             async def connected(_launcher: Path, _log: Path, window: Window) -> AsyncGenerator[board.BoardClient]:
                 yield board.BoardClient(
-                    MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v5"
+                    MagicMock(spec=ClientSession), window, "pinboard-proposal/v6", True, "pinboard-work-brief/v6"
                 )
 
             async def states(*arguments: Path | tuple[str, ...] | Window) -> list[tuple[str, str]]:

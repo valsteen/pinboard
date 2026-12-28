@@ -78,7 +78,7 @@ def example_work_brief() -> work_brief_models.WorkBrief:
         ),
     )
     return work_brief_models.WorkBrief(
-        schema="pinboard-work-brief/v5",
+        schema="pinboard-work-brief/v6",
         artifact_revision=1,
         attempt_id="make-canonical-briefs-typed-json-1",
         item_id="make-canonical-briefs-typed-json",
@@ -99,7 +99,7 @@ def example_work_brief() -> work_brief_models.WorkBrief:
         checkpoint=checkpoint,
         checkout_selection=work_models.CheckoutSelection.MAIN,
         obligation_correspondence=(
-            work_brief_models.ObligationCorrespondence(
+            work_brief_models.CurrentObligationCorrespondence(
                 "next-decision",
                 work_brief_models.ContractRefObligationTarget(1),
             ),
@@ -179,7 +179,7 @@ def work_c_brief() -> work_brief_models.WorkBrief:
         accepted_scope=replace(candidate.accepted_scope, digest=test_definition(WorkItemId("work-c"))[1]),
         checkpoint=local,
         obligation_correspondence=(
-            work_brief_models.ObligationCorrespondence(
+            work_brief_models.CurrentObligationCorrespondence(
                 "next-decision",
                 work_brief_models.CriterionObligationTarget(1),
             ),
@@ -202,7 +202,7 @@ def correction_dispatch_review(review: work_brief_models.CorrectionSourceReview)
 
 
 def ready_review(
-    value: work_brief_models.WorkBrief,
+    value: work_brief_models.StandardWorkBrief,
     *,
     reviewer: str = "brief-reviewer",
     result: str = "Counterexample rejected.",

@@ -958,14 +958,14 @@ def _landing_review_job(
             None,
         )
     evidence = selected.evidence
-    if isinstance(selected.brief, work_brief_models.CompatibilityWorkBriefV4) and not isinstance(
+    if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief) and not isinstance(
         choice, contracts.ObserveLandingDifferenceChoice
     ):
         return _review_job_failure(
             str(source_checkout),
             str(durable.work_root),
             choice.attempt_id,
-            _landing_review_rejected(choice, work_briefs.V4_RECOVERY),
+            _landing_review_rejected(choice, work_briefs.READ_ONLY_BRIEF_RECOVERY),
             None,
         )
     depths = choice.target_depths

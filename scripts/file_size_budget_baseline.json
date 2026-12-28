@@ -47,11 +47,6 @@
       "max_bytes": 70000
     },
     {
-      "path": "src/pinboard/application/work_briefs.py",
-      "max_lines": 1517,
-      "max_bytes": 70000
-    },
-    {
       "path": "src/pinboard/domain/decisions.py",
       "max_lines": 2590,
       "max_bytes": 105086

@@ -522,8 +522,8 @@ def _candidate_review_record(
     brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _review_job_failure(brief.message)
-    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
-        return _review_job_failure(work_briefs.V4_RECOVERY)
+    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+        return _review_job_failure(work_briefs.READ_ONLY_BRIEF_RECOVERY)
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return failure
     candidate = candidate_evidence.read_candidate_evidence_from_context(
@@ -1598,7 +1598,9 @@ def _briefs_substantively_equivalent(
                     assert_never(unreachable)
         case (
             (work_brief_models.CompatibilityWorkBriefV4(), _)
+            | (work_brief_models.CompatibilityWorkBriefV5(), _)
             | (_, work_brief_models.CompatibilityWorkBriefV4())
+            | (_, work_brief_models.CompatibilityWorkBriefV5())
             | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
             | (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
         ):
@@ -1931,8 +1933,8 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
         if isinstance(brief, work_brief_models.WorkBriefFailure):
             return _review_job_failure(str(brief))
-        if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
-            return _review_job_failure(work_briefs.V4_RECOVERY)
+        if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+            return _review_job_failure(work_briefs.READ_ONLY_BRIEF_RECOVERY)
         if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
             return failure
         if (

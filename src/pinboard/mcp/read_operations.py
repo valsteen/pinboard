@@ -1678,18 +1678,14 @@ def _brief_draft_export(
             + f" Check accepted brief reference {request.brief_artifact_ref_id} at work_root '{request.work_root}'.",
             "correct-input",
         )
+    if (
+        failure := work_briefs.validate_draft_export_brief(
+            selected.brief, refresh_sources=request.source_plan is not None
+        )
+    ) is not None:
+        return _brief_draft_export_rejected("WORK_BRIEF_INVALID", failure.message, "correct-input")
     source_plan: brief_source_models.BriefSourcePlan | None = None
     if request.source_plan is not None:
-        if not (
-            isinstance(selected.brief, work_brief_models.WorkBrief)
-            and isinstance(selected.brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-        ):
-            return _brief_draft_export_rejected(
-                "WORK_BRIEF_INVALID",
-                "source_plan refresh applies only to pinboard-work-brief/v5 briefs with a cross-boundary checkpoint; "
-                "pass source_plan:null for local or small briefs.",
-                "correct-input",
-            )
         plan_bytes = file_io.read_verified_input(Path(request.source_plan.path), request.source_plan.sha256)
         if isinstance(plan_bytes, file_io.SelectedInputFailure):
             return _brief_draft_export_rejected(plan_bytes.code, plan_bytes.message, "correct-input")

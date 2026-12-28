@@ -125,7 +125,7 @@ DIAGRAM = Diagram(
     boxes=(
         Box(
             "brief",
-            "pinboard-work-brief/v5",
+            "pinboard-work-brief/v6",
             "One saved brief",
             ("starter → structural choices → completed brief",),
             ("WorkBriefContract · WorkBrief",),

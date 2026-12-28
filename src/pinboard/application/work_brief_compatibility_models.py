@@ -165,6 +165,7 @@ class HistoricalWorkBriefV3(_HistoricalWorkBriefBase, frozen=True):
             self,
             self.checkpoint if isinstance(self.checkpoint, HistoricalCrossBoundaryCheckpoint) else None,
             self.obligation_correspondence,
+            None,
         )
 
 

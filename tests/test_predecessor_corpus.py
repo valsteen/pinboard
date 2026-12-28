@@ -67,8 +67,14 @@ class PredecessorCorpusArtifactsTest(TestCase):
         self.assertIsInstance(brief_v3, work_brief_compatibility_models.HistoricalWorkBriefV3)
         brief_v4 = work_briefs.decode_canonical_accepted_brief((ARTIFACTS_DIR / "work-brief-v4.json").read_bytes())
         self.assertIsInstance(brief_v4, work_brief_models.CompatibilityWorkBriefV4)
-        brief_v5 = work_briefs.decode_canonical_work_brief((ARTIFACTS_DIR / "work-brief-v5.json").read_bytes())
-        self.assertIsInstance(brief_v5, work_brief_models.WorkBrief)
+        v5_bytes = (ARTIFACTS_DIR / "work-brief-v5.json").read_bytes()
+        brief_v5 = work_briefs.decode_canonical_accepted_brief(v5_bytes)
+        assert isinstance(brief_v5, work_brief_models.CompatibilityWorkBriefV5)
+        self.assertEqual(v5_bytes, work_briefs.canonical_work_brief_bytes(brief_v5))
+        self.assertEqual(brief_v5, work_briefs.decode_canonical_historical_work_brief(v5_bytes))
+        self.assertIsInstance(
+            work_briefs.decode_canonical_accepted_brief(v5_bytes.rstrip()), work_brief_models.WorkBriefFailure
+        )
         small_v1 = work_briefs.decode_canonical_accepted_brief(
             (ARTIFACTS_DIR / "small-work-brief-v1.json").read_bytes()
         )

@@ -23,4 +23,4 @@ def replacement_brief_condition(context: query_models.NonterminalAttemptContextF
             "Bind a current accepted pinboard-small-work-brief/v1 brief that matches the current definition; "
             "its owning coordinator delivers it inline."
         )
-    return "Bind a current accepted pinboard-work-brief/v5 brief that matches the current definition."
+    return "Bind a current accepted pinboard-work-brief/v6 brief that matches the current definition."

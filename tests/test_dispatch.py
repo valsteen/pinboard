@@ -722,7 +722,7 @@ class DispatchTest(unittest.TestCase):
             value,
             checkpoint=local,
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     "next-decision",
                     work_brief_models.CriterionObligationTarget(local.acceptance_criteria[0].number),
                 ),
@@ -1084,7 +1084,7 @@ class DispatchTest(unittest.TestCase):
 
         def render_then_accept_unrelated_revision(
             brief: work_brief_models.WorkBrief,
-            reviewed_brief: work_brief_models.WorkBrief | work_brief_models.CompatibilityWorkBriefV4,
+            reviewed_brief: work_brief_models.StandardWorkBrief,
             accepted_brief_bytes: bytes,
             work_root: Path,
             attempt_path: Path,

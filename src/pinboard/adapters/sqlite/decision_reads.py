@@ -429,7 +429,7 @@ def _attempts_requiring_brief_review(
             brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, reference))
         except ArtifactError:
             continue
-        if isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV4)) and isinstance(
+        if isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief)) and isinstance(
             brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint
         ):
             required.add(attempt.attempt_id)

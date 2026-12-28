@@ -322,11 +322,7 @@ class CompatibilityInvariantObligationTarget(
     tag="contract",
     tag_field="kind",
 ):
-    """Read-only retained form that repeats the discharging contract's invariant text.
-
-    Declared here because the shared target union that retained briefs decode through must name it. Publication
-    refuses it for new briefs. Remove it when no retained brief or review record uses the invariant-text form.
-    """
+    """Historical target that repeats the discharging contract's invariant text."""
 
     invariant: NonEmptyText
 
@@ -360,8 +356,35 @@ type ObligationTarget = (
 
 
 class ObligationCorrespondence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Correspondence for the released v3 through v5 briefs."""
+
     obligation_id: KebabId
     target: ObligationTarget
+
+
+class CheckpointPhasingObligationTarget(
+    msgspec.Struct,
+    frozen=True,
+    forbid_unknown_fields=True,
+    tag="checkpoint-phasing",
+    tag_field="kind",
+):
+    """Assign the obligation to the same item's remaining checkpoint work."""
+
+    remaining_work: NonEmptyText
+
+
+type CurrentObligationTarget = (
+    ContractRefObligationTarget
+    | CriterionObligationTarget
+    | DeferralObligationTarget
+    | CheckpointPhasingObligationTarget
+)
+
+
+class CurrentObligationCorrespondence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    obligation_id: KebabId
+    target: CurrentObligationTarget
 
 
 class ContinueCheckpointDisposition(
@@ -596,7 +619,8 @@ def _validate_cross_boundary_checkpoint(
 def validate_work_brief_relations(
     brief: ReadableWorkBrief,
     cross_boundary: ReadableCrossBoundaryCheckpoint | None,
-    correspondence: tuple[ObligationCorrespondence, ...],
+    correspondence: tuple[ObligationCorrespondence | CurrentObligationCorrespondence, ...],
+    disposition: CheckpointDisposition | None,
 ) -> None:
     """Validate shared original/current relations without constructing execution values."""
     checkpoint = brief.checkpoint
@@ -614,14 +638,15 @@ def validate_work_brief_relations(
     criteria = frozenset(record.number for record in checkpoint.acceptance_criteria)
     deferrals = frozenset(record.deferral_id for record in checkpoint.deferrals)
     for row in correspondence:
-        _validate_obligation_target(row, contracts, criteria, deferrals)
+        _validate_obligation_target(row, contracts, criteria, deferrals, disposition)
 
 
 def _validate_obligation_target(
-    row: ObligationCorrespondence,
+    row: ObligationCorrespondence | CurrentObligationCorrespondence,
     contracts: tuple[ContractRecord, ...],
     criteria: frozenset[int],
     deferrals: frozenset[str],
+    disposition: CheckpointDisposition | None,
 ) -> None:
     match row.target:
         case ContractRefObligationTarget(contract=position):
@@ -639,6 +664,12 @@ def _validate_obligation_target(
         case DeferralObligationTarget(deferral_id=deferral_id):
             if deferral_id not in deferrals:
                 raise ValueError(f"Obligation correspondence names unknown deferral '{deferral_id}'.")
+        case CheckpointPhasingObligationTarget(remaining_work=text):
+            if not isinstance(disposition, ContinueCheckpointDisposition) or disposition.remaining_work != text:
+                raise ValueError(
+                    f"Checkpoint-phased obligation '{row.obligation_id}' must copy a continue disposition's "
+                    "exact remaining_work."
+                )
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -689,6 +720,9 @@ class _StandardBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     compatibility: tuple[NonEmptyText, ...]
     checkpoint: WorkBriefCheckpoint
     checkout_selection: work_models.CheckoutSelection
+
+
+class _CompatibilityStandardBrief(_StandardBrief, frozen=True):
     obligation_correspondence: Annotated[tuple[ObligationCorrespondence, ...], msgspec.Meta(min_length=1)]
 
     def __post_init__(self) -> None:
@@ -696,40 +730,61 @@ class _StandardBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             self,
             self.checkpoint if isinstance(self.checkpoint, CrossBoundaryCheckpoint) else None,
             self.obligation_correspondence,
+            self.checkpoint.disposition,
         )
 
 
-class CompatibilityWorkBriefV4(_StandardBrief, frozen=True):
-    """Stored evidence only. AcceptedBrief needs both shapes here to avoid importing its compatibility readers."""
+class CompatibilityWorkBriefV4(_CompatibilityStandardBrief, frozen=True):
+    """Read-only stored brief with historical non-goals."""
 
     schema: Literal["pinboard-work-brief/v4"]
     non_goals: tuple[NonEmptyText, ...]
 
 
-class WorkBrief(_StandardBrief, frozen=True):
+class CompatibilityWorkBriefV5(_CompatibilityStandardBrief, frozen=True):
+    """Read-only stored brief with typed exclusions and the released correspondence."""
+
     schema: Literal["pinboard-work-brief/v5"]
     exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
     edit_boundaries: tuple[EditBoundary, ...]
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        for entry in self.exclusions:
-            if isinstance(entry, CheckpointPhasing):
-                match entry.owner:
-                    case RemainingWork(remaining_work=text):
-                        disposition = self.checkpoint.disposition
-                        if (
-                            not isinstance(disposition, ContinueCheckpointDisposition)
-                            or disposition.remaining_work != text
-                        ):
-                            raise ValueError(
-                                "Checkpoint phasing must copy a continue disposition's exact remaining_work or name another item's accepted obligation."
-                            )
-                    case OwningItem(item_id=item_id):
-                        if item_id == self.item_id:
-                            raise ValueError("Checkpoint phasing requires a different owning item.")
-                    case _ as unreachable:
-                        assert_never(unreachable)
+        _validate_exclusions(self.item_id, self.checkpoint.disposition, self.exclusions)
+
+
+class WorkBrief(_StandardBrief, frozen=True):
+    obligation_correspondence: Annotated[tuple[CurrentObligationCorrespondence, ...], msgspec.Meta(min_length=1)]
+    schema: Literal["pinboard-work-brief/v6"]
+    exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
+    edit_boundaries: tuple[EditBoundary, ...]
+
+    def __post_init__(self) -> None:
+        validate_work_brief_relations(
+            self,
+            self.checkpoint if isinstance(self.checkpoint, CrossBoundaryCheckpoint) else None,
+            self.obligation_correspondence,
+            self.checkpoint.disposition,
+        )
+        _validate_exclusions(self.item_id, self.checkpoint.disposition, self.exclusions)
+
+
+def _validate_exclusions(
+    item_id: str, disposition: CheckpointDisposition, exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
+) -> None:
+    for entry in exclusions:
+        if isinstance(entry, CheckpointPhasing):
+            match entry.owner:
+                case RemainingWork(remaining_work=text):
+                    if not isinstance(disposition, ContinueCheckpointDisposition) or disposition.remaining_work != text:
+                        raise ValueError(
+                            "Checkpoint phasing must copy a continue disposition's exact remaining_work or name another item's accepted obligation."
+                        )
+                case OwningItem(item_id=owner_item_id):
+                    if owner_item_id == item_id:
+                        raise ValueError("Checkpoint phasing requires a different owning item.")
+                case _ as unreachable:
+                    assert_never(unreachable)
 
 
 SMALL_BRIEF_CHECKPOINT_ID = "delivery"
@@ -777,7 +832,9 @@ def small_brief_obligation_ids(brief: SmallWorkBrief) -> tuple[str, ...]:
 
 
 type CurrentBrief = WorkBrief | SmallWorkBrief
-type AcceptedBrief = CurrentBrief | CompatibilityWorkBriefV4
+ReadOnlyWorkBrief = CompatibilityWorkBriefV4 | CompatibilityWorkBriefV5
+type StandardWorkBrief = WorkBrief | ReadOnlyWorkBrief
+type AcceptedBrief = StandardWorkBrief | SmallWorkBrief
 
 
 class ReadableCheckpoint(Protocol):
@@ -947,7 +1004,7 @@ class AcceptedWorkBrief:
     """The verified cross-boundary subject of a brief review."""
 
     reference: stored_state.BriefArtifactReference
-    brief: WorkBrief | CompatibilityWorkBriefV4
+    brief: StandardWorkBrief
     checkpoint: CrossBoundaryCheckpoint
 
 

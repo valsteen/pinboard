@@ -1137,7 +1137,7 @@ class McpDeadlineTest(unittest.IsolatedAsyncioTestCase):
                         name="pinboard_brief_publish",
                         input_schema={
                             "$defs": {
-                                "WorkBrief": {"properties": {"schema": {"enum": ["pinboard-work-brief/v5"]}}},
+                                "WorkBrief": {"properties": {"schema": {"enum": ["pinboard-work-brief/v6"]}}},
                                 "SmallWorkBrief": {},
                             }
                         },

@@ -986,7 +986,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             with self.subTest(operation=choice["kind"]):
                 result = self.landing_review(fixture, selection | choice)
                 self.assertEqual(("rejected", "unchanged"), (result["status"], result["effect"]))
-                self.assertIn("pinboard-work-brief/v5", str(result["message"]))
+                self.assertIn("pinboard-work-brief/v6", str(result["message"]))
                 self.assertIn("rebind", str(result["message"]))
                 self.assertEqual(before, fixture.store.validated_snapshot())
                 self.assertEqual(original, artifacts())

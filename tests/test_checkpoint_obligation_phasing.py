@@ -217,6 +217,30 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertEqual("committed", self.transition_result(fixture, action, payload)["status"])
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
+    def test_early_completion_accepts_reviewed_discharge_backed_by_a_contract(self) -> None:
+        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        obligation = fixture.brief.obligation_correspondence[0]
+        self.assertIsInstance(obligation.target, work_brief_models.ContractRefObligationTarget)
+        candidate = fixture.candidate_revision
+        reviewer = "contract-reviewer"
+        self.record_commissioned_review(fixture, candidate, reviewer)
+        action = self.project_action(fixture, "complete:work-a-1")
+        contract = self.json_object(action["input_contract"])
+        accounting: JsonObject = {
+            "kind": "continue",
+            "brief_sha256": contract["accepted_brief_sha256"],
+            "remaining_work": contract["remaining_work"],
+            "required_step_ids": ["structural-cleanup"],
+            "steps": [
+                {"kind": "done", "step_id": "structural-cleanup", "evidence": "The structural cleanup was checked."},
+            ],
+            "obligations": [{"kind": "reviewed", "obligation_id": obligation.obligation_id}],
+        }
+        payload = self.completion_request(fixture, candidate, reviewer, []) | {"accounting": accounting}
+        completed = self.transition_result(fixture, action, payload)
+        self.assertEqual("committed", completed["status"], completed)
+        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+
     def test_terminal_v6_completion_verifies_v5_checkpoint_and_bound_review(self) -> None:
         fixture = self.native_fixture(self.accepted_package_fixture(candidate_form="current-head"))
         package = self.package(fixture)

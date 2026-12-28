@@ -870,6 +870,16 @@ def _completion_step_problem(
     return None
 
 
+def _requires_separate_obligation_accounting(target: work_brief_models.CurrentObligationTarget) -> bool:
+    match target:
+        case work_brief_models.ContractRefObligationTarget() | work_brief_models.CriterionObligationTarget():
+            return False
+        case work_brief_models.DeferralObligationTarget() | work_brief_models.CheckpointPhasingObligationTarget():
+            return True
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _check_completion_accounting(
     command: decision_models.CoveredCompleteCommand,
     reference: BriefArtifactRef,
@@ -902,10 +912,7 @@ def _check_completion_accounting(
         unresolved = {
             row.obligation_id
             for row in brief.obligation_correspondence
-            if isinstance(
-                row.target,
-                (work_brief_models.DeferralObligationTarget, work_brief_models.CheckpointPhasingObligationTarget),
-            )
+            if _requires_separate_obligation_accounting(row.target)
         }
         for row in accounting.obligations:
             if isinstance(row, work_models.ReviewedObligation) and row.obligation_id in unresolved:

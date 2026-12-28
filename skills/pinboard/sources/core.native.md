@@ -1,1 +1,1 @@
-Read the core once via native file/skill tools. On launch, read only the verified envelope's role/runtime document. Use trusted current runtime identity. Workers use their own post-launch identity, never parent/inherited. Use exact returned launch arguments. Never blindly replay possibly committed effects.
+Use trusted current runtime identity, workers their own post-launch one, never parent/inherited. Use exact returned launch arguments. Never blindly replay possibly committed effects.

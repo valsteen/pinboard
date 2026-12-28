@@ -60,7 +60,9 @@
         "shared.design-note-precedence"
       ],
       "source": "skills/pinboard/sources/procedure.prepare.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_preparation_routes_declare_operating_envelopes_and_require_recorded_exclusions"
+      ]
     },
     "procedure.small-inline": {
       "consumers": [
@@ -89,7 +91,8 @@
       "source": "skills/pinboard/sources/procedure.brief.md",
       "implementing_tests": [
         "tests/test_work_brief_contract.py::WorkBriefContractTest.test_checkpoint_phasing_starter_builds_a_current_brief_with_exact_remaining_work",
-        "tests/test_checkpoint_obligation_phasing.py::CheckpointObligationPhasingTest.test_two_forbidden_deferral_obligations_progress_through_continue_to_terminal_completion"
+        "tests/test_checkpoint_obligation_phasing.py::CheckpointObligationPhasingTest.test_two_forbidden_deferral_obligations_progress_through_continue_to_terminal_completion",
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_brief_routes_count_producers_and_silent_defaults_and_keep_one_site_local"
       ]
     },
     "procedure.dispatch": {
@@ -134,7 +137,8 @@
       "source": "skills/pinboard/sources/procedure.reviewer.md",
       "implementing_tests": [
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance",
-        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_enumerate_the_whole_seam_in_every_candidate_review"
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_enumerate_the_whole_seam_in_every_candidate_review",
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_brief_reviewers_check_producers_envelopes_exclusions_and_local_main"
       ]
     },
     "procedure.campaign": {
@@ -1932,7 +1936,10 @@
       "kind": "host-core",
       "includes": [],
       "source": "skills/pinboard/sources/core.target-sync.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_target_sync_rule_reaches_startup_and_every_base_change_route_once",
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_target_sync_rule_keeps_its_triggers_limits_and_pause"
+      ]
     },
     "core.ending": {
       "consumers": [

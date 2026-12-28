@@ -1,25 +1,26 @@
 """Shared read-only local checkout/status lookup and Claude/Codex PostToolUse Bash reminders."""
 
+from __future__ import annotations
+
 import sys
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Literal, assert_never
+from typing import Literal, NamedTuple, assert_never
 
 import msgspec
 
-from pinboard.adapters import review_operations
-from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files import views
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.application import merge_readiness, queries, query_models, stored_state
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
-from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
-from pinboard.mcp import common as mcp_common
+lazy from pinboard.adapters import review_operations
+lazy from pinboard.adapters.files import root as git_root
+lazy from pinboard.adapters.files import views
+lazy from pinboard.adapters.files.artifacts import ArtifactRepository
+lazy from pinboard.adapters.files.file_io import resolve_durable_roots
+lazy from pinboard.application import merge_readiness, queries, query_models, stored_state
+lazy from pinboard.domain.errors import DecisionFailure
+lazy from pinboard.domain.identifiers import AttemptId, WorkItemId
+lazy from pinboard.mcp import common as mcp_common
 
 _GIT_SYNC_COMMANDS = frozenset({"merge", "rebase", "cherry-pick", "merge-tree"})
 _GIT_CHECKOUT_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
@@ -79,8 +80,7 @@ class PostToolUseHookOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     hook_specific_output: PostToolUseContext = msgspec.field(name="hookSpecificOutput")
 
 
-@dataclass(frozen=True, slots=True)
-class CheckoutStore:
+class CheckoutStore(NamedTuple):
     """Read-only local checkout identity and Pinboard store handle."""
 
     source_checkout: Path

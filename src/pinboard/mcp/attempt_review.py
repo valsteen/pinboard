@@ -8,7 +8,6 @@ from pinboard.adapters import dispatch_operations, dispatch_recovery, review_ope
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.files.root import resolve_source_checkout_root
 from pinboard.application import queries, query_models, work_brief_models, work_briefs
 from pinboard.application.ports import WorkStore
 from pinboard.domain import authority_models, work_models
@@ -70,7 +69,7 @@ def active_routing(
 
 
 def dispatch_guidance(
-    store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId, project_root: Path
+    store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId, source_checkout: Path
 ) -> str:
     attempt = store.read_attempt_context(attempt_id)
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
@@ -98,9 +97,7 @@ def dispatch_guidance(
         case _ as unreachable:
             assert_never(unreachable)
     try:
-        route = dispatch_operations.observe_dispatch_route(
-            store, artifacts, resolve_source_checkout_root(project_root), attempt, brief, round_
-        )
+        route = dispatch_operations.observe_dispatch_route(store, artifacts, source_checkout, attempt, brief, round_)
     except (OSError, ValueError, RootError) as error:
         return f"{prefix}Select a readable Git checkout on the bound branch '{brief.branch}'. {error}"
     if isinstance(route, dispatch_recovery.DispatchPrerequisite):

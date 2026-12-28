@@ -1065,8 +1065,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual(1, commands.count(ancestry_check), commands)
         allowed_git_prefixes = (
             ["rev-parse", "--path-format=absolute"],
-            ["rev-parse", "--verify"],
-            ["symbolic-ref", "--quiet"],
+            ["--no-optional-locks", "rev-parse"],
             ["--no-optional-locks", "status"],
         )
         self.assertTrue(

@@ -1379,7 +1379,7 @@ def _observe_candidate(
         return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
     token.checkpoint()
     try:
-        branch, _ = git_root.observe_checkout_identity(source_checkout)
+        branch, head = git_root.observe_checkout_identity(source_checkout)
         if branch != context.branch:
             return _observation_rejected(
                 "CANDIDATE_BRANCH_MISMATCH",
@@ -1387,7 +1387,7 @@ def _observe_candidate(
                 (contracts.FailureObservation("branch", branch),),
                 (contracts.FailureMismatch("branch", context.branch, branch),),
             )
-        candidate = git_root.read_working_tree_candidate(source_checkout)
+        candidate = git_root.read_working_tree_candidate_at_head(source_checkout, head)
         comparison, early = early_continuations.candidate_comparison(store, context)
         failure = early_continuations.followup_ancestry_failure(
             source_checkout, None if early is None else early.landing.followup_preimage, candidate.preimage_revision

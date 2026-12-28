@@ -1,14 +1,19 @@
 import ast
+import importlib
 import io
+import json
+import os
 import re
 import sys
 import tempfile
 import tomllib
 import unittest
-from contextlib import redirect_stdout
+from collections.abc import Generator
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from importlib.metadata import distribution
 from importlib.util import resolve_name
 from pathlib import Path
+from unittest.mock import patch
 
 SOURCE_ROOT = Path(__file__).parents[1] / "src" / "pinboard"
 FORBIDDEN_DEPENDENCIES = {
@@ -141,6 +146,50 @@ def _database_location_literals(source_root: Path = SOURCE_ROOT) -> tuple[Path, 
             if isinstance(node, ast.Constant) and node.value == "state.sqlite3"
         )
     return tuple(owners)
+
+
+@contextmanager
+def _fresh_pinboard_modules() -> Generator[None]:
+    saved = {
+        name: module for name, module in list(sys.modules.items()) if name == "pinboard" or name.startswith("pinboard.")
+    }
+    for name in saved:
+        sys.modules.pop(name, None)
+    try:
+        yield
+    finally:
+        for name in [key for key in sys.modules if key == "pinboard" or key.startswith("pinboard.")]:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved)
+
+
+def _loaded_pinboard_modules(*prefixes: str) -> list[str]:
+    return sorted(
+        name for name in sys.modules if any(name == prefix or name.startswith(f"{prefix}.") for prefix in prefixes)
+    )
+
+
+def _create_minimal_git_checkout(checkout: Path, *, initialized_board: bool) -> None:
+    (checkout / ".git" / "objects").mkdir(parents=True)
+    (checkout / ".git" / "refs").mkdir()
+    (checkout / ".git" / "info").mkdir()
+    (checkout / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (checkout / ".git" / "info" / "exclude").write_text("/.pinboard/\n", encoding="utf-8")
+    if initialized_board:
+        (checkout / ".pinboard").mkdir()
+        (checkout / ".pinboard" / "state.sqlite3").write_bytes(b"")
+
+
+def _post_tool_use_stdin(cwd: Path, command: str) -> io.TextIOWrapper:
+    payload = json.dumps(
+        {
+            "cwd": str(cwd),
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }
+    ).encode("utf-8")
+    return io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")
 
 
 class ArchitectureDependencyTest(unittest.TestCase):
@@ -294,6 +343,112 @@ class ArchitectureDependencyTest(unittest.TestCase):
         self.assertEqual((Path("adapters/files/file_io.py"),), _database_location_literals())
         self.assertEqual((Path("cli/work_state_commands.py"), Path("mcp/common.py")), _sqlite_store_importers())
         self.assertEqual((Path("cli/work_state_commands.py"), Path("mcp/common.py")), _sqlite_store_constructors())
+
+    def test_post_tool_use_hook_fast_paths_avoid_eager_layer_imports(self) -> None:
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sync_checkout = temp_root / "sync-checkout"
+        _create_minimal_git_checkout(sync_checkout, initialized_board=True)
+        non_matching_forbidden = (
+            "pinboard.adapters",
+            "pinboard.application",
+            "pinboard.domain",
+            "pinboard.mcp",
+        )
+        sync_forbidden = (
+            "pinboard.adapters.sqlite",
+            "pinboard.adapters.review_operations",
+            "pinboard.adapters.files.views",
+            "pinboard.adapters.generated_views",
+            "pinboard.application.queries",
+            "pinboard.application.query_models",
+            "pinboard.application.stored_state",
+            "pinboard.application.merge_readiness",
+            "pinboard.mcp",
+        )
+        with chdir(temp_root):
+            with _fresh_pinboard_modules():
+                importlib.import_module("pinboard.hook_reminders")
+                self.assertEqual([], _loaded_pinboard_modules(*non_matching_forbidden))
+
+            for command in ("echo ok", "git status --short"):
+                with self.subTest(command=command), _fresh_pinboard_modules():
+                    hook_reminders = importlib.import_module("pinboard.hook_reminders")
+                    stdout = io.StringIO()
+                    stderr = io.StringIO()
+                    with (
+                        patch.object(sys, "argv", ["pinboard-claude-post-tool-use"]),
+                        patch.object(sys, "stdin", _post_tool_use_stdin(sync_checkout, command)),
+                        redirect_stdout(stdout),
+                        redirect_stderr(stderr),
+                    ):
+                        code = hook_reminders.post_tool_use_main()
+                    self.assertEqual((0, "", ""), (code, stdout.getvalue(), stderr.getvalue()))
+                    self.assertEqual([], _loaded_pinboard_modules(*non_matching_forbidden))
+
+            with _fresh_pinboard_modules():
+                hook_reminders = importlib.import_module("pinboard.hook_reminders")
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with (
+                    patch.object(sys, "argv", ["pinboard-claude-post-tool-use"]),
+                    patch.object(sys, "stdin", _post_tool_use_stdin(sync_checkout, "git merge origin/main")),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    code = hook_reminders.post_tool_use_main()
+                self.assertEqual((0, ""), (code, stderr.getvalue()))
+                rendered = json.loads(stdout.getvalue())
+                self.assertIn("Visible Git commands: merge.", rendered["hookSpecificOutput"]["additionalContext"])
+                self.assertEqual([], _loaded_pinboard_modules(*sync_forbidden))
+
+    def test_cli_fast_paths_avoid_eager_store_and_model_imports(self) -> None:
+        temp_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cli_checkout = temp_root / "cli-checkout"
+        _create_minimal_git_checkout(cli_checkout, initialized_board=True)
+        missing_root = temp_root / "missing-checkout"
+        forbidden = (
+            "pinboard.adapters.sqlite.store",
+            "pinboard.application.ports",
+            "pinboard.application.stored_state",
+            "pinboard.application.query_models",
+            "pinboard.application.work_brief_models",
+            "pinboard.domain.decision_models",
+            "pinboard.adapters.files.views",
+            "pinboard.adapters.generated_views",
+            "pinboard.cli.work_views",
+        )
+        cases: tuple[tuple[str, list[str], bool, int], ...] = (
+            ("version", ["--version"], True, 0),
+            ("help", ["--help"], True, 0),
+            ("parse-rejection-text", ["--unknown-flag"], True, 2),
+            ("parse-rejection-json", ["--unknown-flag", "--json"], False, 2),
+            ("root", ["root"], False, 0),
+            ("missing-project-root", ["--project-root", str(missing_root), "root"], False, 2),
+            ("missing-project-root-json", ["--project-root", str(missing_root), "root", "--json"], False, 2),
+        )
+        base_env = {key: value for key, value in os.environ.items() if key != "PINBOARD_LAUNCHER_PATH"}
+        with chdir(cli_checkout):
+            for captured in (False, True):
+                for label, argv, raises_system_exit, expected_code in cases:
+                    env = dict(base_env)
+                    if captured:
+                        env["PINBOARD_LAUNCHER_PATH"] = "/plugin/scripts/pinboard"
+                    with (
+                        self.subTest(captured=captured, case=label),
+                        patch.dict(os.environ, env, clear=True),
+                        _fresh_pinboard_modules(),
+                    ):
+                        cli_entrypoint = importlib.import_module("pinboard.cli.entrypoint")
+                        stdout = io.StringIO()
+                        stderr = io.StringIO()
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            if raises_system_exit:
+                                with self.assertRaises(SystemExit) as exited:
+                                    cli_entrypoint.main(argv)
+                                self.assertEqual(expected_code, exited.exception.code)
+                            else:
+                                self.assertEqual(expected_code, cli_entrypoint.main(argv))
+                        self.assertEqual([], _loaded_pinboard_modules(*forbidden))
 
 
 if __name__ == "__main__":

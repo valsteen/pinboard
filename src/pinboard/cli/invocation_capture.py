@@ -56,11 +56,11 @@ from typing import IO, Annotated, Any, Literal, assert_never  # noqa: TID251 - t
 
 import msgspec
 
-from pinboard.adapters.files import contributor_traces
 from pinboard.adapters.files.errors import FileIOError, RootError
-from pinboard.adapters.files.setting_resolution import DanglingLink, SettingResolutionError, UnusableLinkTarget
 from pinboard.adapters.sqlite.errors import StorageError
-from pinboard.cli import work_state_commands
+lazy from pinboard.adapters.files import contributor_traces
+lazy from pinboard.adapters.files.setting_resolution import DanglingLink, SettingResolutionError, UnusableLinkTarget
+lazy from pinboard.cli import work_state_commands
 
 LAUNCHER_PATH_VARIABLE = "PINBOARD_LAUNCHER_PATH"
 CAPTURED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)

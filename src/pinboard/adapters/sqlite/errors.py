@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pinboard.application.ports import WorkStoreError
+from pinboard.application.errors import WorkStoreError
 from pinboard.domain.errors import DescribedCode
 
 

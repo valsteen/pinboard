@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 from copy import deepcopy
+from functools import partial
 from unittest.mock import patch
 
 import msgspec
@@ -12,6 +13,7 @@ from mcp import Client
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp_types import CallToolResult
+from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.root import read_working_tree_candidate
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -311,6 +313,43 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 }
             },
         )
+
+    def test_protected_v5_completion_requires_a_fresh_brief_for_both_dispositions(self) -> None:
+        def v5_bytes(brief: work_brief_models.WorkBrief) -> bytes:
+            record = self.json_object(msgspec.to_builtins(brief))
+            record["schema"] = "pinboard-work-brief/v5"
+            return msgspec.json.encode(record, order="sorted") + b"\n"
+
+        def configure(
+            brief: work_brief_models.WorkBrief, *, disposition: work_brief_models.CheckpointDisposition
+        ) -> work_brief_models.WorkBrief:
+            return replace_struct(brief, checkpoint=replace_struct(brief.checkpoint, disposition=disposition))
+
+        for disposition in (
+            work_brief_models.ContinueCheckpointDisposition("Finish the next checkpoint."),
+            work_brief_models.TerminalCheckpointDisposition(),
+        ):
+            with (
+                self.subTest(disposition=disposition),
+                patch("tests.checkpoint_support.canonical_work_brief_bytes", side_effect=v5_bytes),
+            ):
+                fixture = self.checkpoint_fixture(
+                    candidate_form="current-head",
+                    review_condition="missing",
+                    configure_brief=partial(configure, disposition=disposition),
+                )
+                before = fixture.store.validated_snapshot()
+                result = self.focused_completion(fixture)
+                self.assertEqual("ACTION_NOT_AVAILABLE", result.get("code"), result)
+                inspection = self.assert_bounded_completion_warning(result)
+                self.assertIn("pinboard-work-brief/v6", str(result["message"]))
+                self.assertIn("return a protected candidate for correction", str(result["message"]))
+                self.assertEqual("review", self.json_object(inspection["continuation"])["state"])
+                subject = self.actions_result(
+                    fixture, {"role": "project", "subject": {"kind": "attempt", "attempt_id": "work-a-1"}}
+                )
+                self.assertNotIn({"kind": "complete", "subject": "work-a-1"}, self.json_array(subject["actions"]))
+                self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_damaged_accepted_brief_rejects_focused_completion_without_retry(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())

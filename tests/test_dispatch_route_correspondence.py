@@ -629,3 +629,78 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
             observe.assert_not_called()
             self.assertEqual("local-correction", self.discovered(fixture)[1])
             observe.assert_called_once_with(fixture.project)
+
+    def test_focused_dispatch_and_candidate_observations_batch_git_subprocesses(self) -> None:
+        wt_fixture = self.checkpoint_fixture(local=True, candidate_form="working-tree")
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git_calls:
+            observed = wt_fixture.call_advertised_tool(
+                server.CANDIDATE_OBSERVE_TOOL, self.roots(wt_fixture) | {"attempt_id": wt_fixture.brief.attempt_id}
+            )
+        self.assertEqual("observed", observed["status"], observed)
+        observe_commands = [call.args[0][1:3] for call in git_calls.call_args_list]
+        self.assertEqual(
+            [
+                ["rev-parse", "--path-format=absolute"],
+                ["--no-optional-locks", "rev-parse"],
+                ["-c", "diff.autoRefreshIndex=false"],
+                ["ls-files", "--others"],
+            ],
+            observe_commands,
+        )
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as wt_mismatch_calls:
+            branch, head, matched = root.observe_checkout_candidate_match(
+                wt_fixture.project,
+                expected_branch=wt_fixture.brief.branch,
+                candidate=wt_fixture.candidate_revision,
+                preimage_revision=wt_fixture.brief.base_revision,
+                diff=b"tracked\n",
+                excluded_untracked_paths=(),
+            )
+        self.assertEqual((wt_fixture.brief.branch, wt_fixture.brief.base_revision, False), (branch, head, matched))
+        self.assertEqual(2, wt_mismatch_calls.call_count)
+
+        history_id = self.returned_history(wt_fixture)
+        returned_evidence = dispatch_operations.read_returned_evidence(
+            wt_fixture.store,
+            ArtifactRepository(resolve_durable_roots(wt_fixture.project, wt_fixture.work)),
+            AttemptId(wt_fixture.brief.attempt_id),
+            HistoryId(history_id),
+        )
+        assert not isinstance(returned_evidence, dispatch_operations.CorrectionReadFailure)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as wt_match_calls:
+            branch, head, matched = root.observe_checkout_candidate_match(
+                wt_fixture.project,
+                expected_branch=wt_fixture.brief.branch,
+                candidate=wt_fixture.candidate_revision,
+                preimage_revision=wt_fixture.brief.base_revision,
+                diff=returned_evidence.snapshot.diff,
+                excluded_untracked_paths=(),
+            )
+        self.assertEqual((wt_fixture.brief.branch, wt_fixture.brief.base_revision, True), (branch, head, matched))
+        self.assertEqual(3, wt_match_calls.call_count)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as returned_calls:
+            returned_state = dispatch_recovery.observe_returned_checkout(
+                wt_fixture.project, wt_fixture.brief, returned_evidence.snapshot
+            )
+        self.assertIsInstance(returned_state, dispatch_recovery.ExactReturnedCheckout)
+        self.assertEqual(3, returned_calls.call_count)
+
+        rebound_fixture = self.rebind_return(wt_fixture, wt_fixture.brief.base_revision)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as dispatch_calls:
+            _action, leaf = self.discovered(rebound_fixture)
+        self.assertEqual("ordinary", leaf)
+        self.assertEqual(3, dispatch_calls.call_count)
+
+        subprocess.run(
+            ["git", "switch", "-c", "wrong-branch"],
+            cwd=rebound_fixture.project,
+            check=True,
+            capture_output=True,
+        )
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as mismatch_calls:
+            rejected = rebound_fixture.call_advertised_tool(
+                server.CANDIDATE_OBSERVE_TOOL,
+                self.roots(rebound_fixture) | {"attempt_id": rebound_fixture.brief.attempt_id},
+            )
+        self.assertEqual("CANDIDATE_BRANCH_MISMATCH", rejected["code"], rejected)
+        self.assertEqual(2, mismatch_calls.call_count)

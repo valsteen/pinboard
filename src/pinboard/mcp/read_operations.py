@@ -454,7 +454,7 @@ def _read_correction_context(
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.CorrectionContextRequest, strict=True)
-        durable = common._resolve_durable(request.project_root, request.work_root)
+        source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _correction_rejected(
             ProducerOnlyCode.CORRECTION_CONTEXT_INVALID.value,
@@ -465,7 +465,7 @@ def _read_correction_context(
     context = dispatch_operations.read_correction_context(
         common.compose_store(durable),
         ArtifactRepository(durable),
-        resolve_source_checkout_root(Path(request.project_root)),
+        source_checkout,
         AttemptId(request.attempt_id),
         HistoryId(request.correction_history_id),
     )
@@ -2233,7 +2233,7 @@ def _action_failure_details(
             assert_never(unreachable)
 
 
-def _action_roots(request: contracts.ActionsRequest | contracts.SubjectActionsRequest) -> DurableRoots:
+def _action_roots(request: contracts.ActionsRequest | contracts.SubjectActionsRequest) -> tuple[Path, DurableRoots]:
     """The intake advisory needs no saved board; all state-backed actions keep the initialized-root boundary."""
     if (
         isinstance(request, contracts.ProjectActionsRequest)
@@ -2241,10 +2241,10 @@ def _action_roots(request: contracts.ActionsRequest | contracts.SubjectActionsRe
         and request.action_id.kind == decision_models.ActionKind.CREATE_PROPOSAL
         and request.action_id.subject == "ledger"
     ):
-        resolve_source_checkout_root(Path(request.project_root))
+        source_checkout = resolve_source_checkout_root(Path(request.project_root))
         work = Path(request.work_root).absolute()
-        return DurableRoots(work.parent, (work.name,))
-    return common._resolve_durable(request.project_root, request.work_root)
+        return source_checkout, DurableRoots(work.parent, (work.name,))
+    return common.resolve_mcp_roots(request.project_root, request.work_root)
 
 
 def _actions_actor(
@@ -2292,7 +2292,7 @@ def _read_actions(
             if isinstance(request_raw, dict) and "subject" in request_raw
             else msgspec.convert(raw, type=contracts.ActionsEnvelope, strict=True).request
         )
-        durable = _action_roots(request)
+        source_checkout, durable = _action_roots(request)
     except (msgspec.ValidationError, ValueError, OSError, RootError, FileIOError) as error:
         return execution.TypedOperationResult(
             contracts.ActionsInvalid(
@@ -2403,6 +2403,7 @@ def _read_actions(
         selected,
         store,
         artifacts,
+        source_checkout,
         request.project_root,
         request.work_root,
         selected_role,
@@ -2415,6 +2416,7 @@ def _project_actions(
     selected: actions.ActionSelection,
     store: WorkStore,
     artifacts: ArtifactRepository,
+    source_checkout: Path,
     project_root: str,
     work_root: str,
     selected_role: decision_models.Role,
@@ -2432,6 +2434,7 @@ def _project_actions(
             store,
             project_root,
             work_root,
+            source_checkout=source_checkout,
             focused=selected_action is not None,
             artifacts=artifacts,
             snapshot=selected.snapshot,
@@ -2586,6 +2589,7 @@ def _mcp_action(
     project_root: str,
     work_root: str,
     *,
+    source_checkout: Path,
     focused: bool,
     snapshot: LedgerSnapshot,
     caller_role: decision_models.Role,
@@ -2654,9 +2658,7 @@ def _mcp_action(
         )
     label = projected.label
     if focused and isinstance(action, decision_models.DispatchAction):
-        label += ". " + attempt_review.dispatch_guidance(
-            store, artifacts, action.capability.subject, Path(project_root)
-        )
+        label += ". " + attempt_review.dispatch_guidance(store, artifacts, action.capability.subject, source_checkout)
     return contracts.ActionView(
         identity,
         label,
@@ -2954,7 +2956,7 @@ def _candidate_lineage_failure(attempt_id: str, message: str) -> contracts.Attem
 
 
 def _candidate_lineage_for_disposition(
-    project_root: str,
+    source_checkout: Path,
     durable: DurableRoots,
     store: WorkStore,
     context: query_models.NonterminalAttemptContextFacts,
@@ -2979,7 +2981,6 @@ def _candidate_lineage_for_disposition(
             f"Accepted candidate snapshot could not be revalidated: {evidence.message}",
         )
     try:
-        source_checkout = resolve_source_checkout_root(Path(project_root))
         lineage = candidate_evidence.observe_candidate_lineage(source_checkout, evidence)
     except RootError as error:
         return _candidate_lineage_failure(
@@ -3154,7 +3155,7 @@ def _read_attempt_inspection(
     token.checkpoint()
     try:
         request = msgspec.convert(raw, type=contracts.AttemptInspectRequest, strict=True)
-        durable = common._resolve_durable(request.project_root, request.work_root)
+        source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return execution.TypedOperationResult(
             contracts.AttemptInspectInvalid(
@@ -3238,7 +3239,7 @@ def _read_attempt_inspection(
         durable, store, context, inspection.brief, result, review
     )
     candidate_lineage = _candidate_lineage_for_disposition(
-        request.project_root,
+        source_checkout,
         durable,
         store,
         context,

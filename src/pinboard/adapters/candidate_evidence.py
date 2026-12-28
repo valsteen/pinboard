@@ -185,7 +185,7 @@ def observe_candidate_lineage(
                 candidate_snapshots.WorkingTreeCandidateSnapshot()
                 | candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot()
             ):
-                current = root.read_working_tree_candidate(source_checkout)
+                current = root.read_working_tree_candidate_at_head(source_checkout, head)
                 if current.preimage_revision == snapshot.preimage_revision and candidate_diffs_match(
                     snapshot.diff, current.diff
                 ):

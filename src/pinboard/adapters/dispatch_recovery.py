@@ -460,7 +460,7 @@ def observe_returned_checkout(
             candidate_snapshots.WorkingTreeCandidateSnapshot()
             | candidate_snapshots.DeclaredWorkingTreeCandidateSnapshot()
         ):
-            observed = root.read_working_tree_candidate(checkout)
+            observed = root.read_working_tree_candidate_at_head(checkout, head)
             if (
                 lineage := returned_lineage_drift(
                     brief, snapshot, branch, observed.preimage_revision, exact_checkout=True
@@ -528,7 +528,7 @@ def observe_current_correction_candidate(
         and (lineage := returned_lineage_drift(brief, snapshot, branch, head, exact_checkout=False)) is not None
     ):
         return lineage
-    candidate = root.read_working_tree_candidate(checkout)
+    candidate = root.read_working_tree_candidate_at_head(checkout, head)
     lineage = returned_lineage_drift(brief, snapshot, branch, candidate.preimage_revision, exact_checkout=False)
     if assessed is None and lineage is not None:
         return lineage
@@ -606,7 +606,7 @@ def observe_replacement_candidate(
 ) -> ReplacementCandidate | DispatchPrerequisite:
     """Use one admission check for discovery and a caller's replacement assessment."""
     if assessed is not None and assessed.startswith(candidate_identity.WORKING_TREE_CANDIDATE_PREFIX):
-        current = root.read_working_tree_candidate(checkout)
+        current = root.read_working_tree_candidate_at_head(checkout, head)
         if current.identity != assessed:
             return _replacement_stale(brief, assessed, current.identity)
         return _replacement_working_tree_problem(brief, comparison, current) or ReplacementCandidate(
@@ -623,7 +623,7 @@ def observe_replacement_candidate(
         case root.DifferentHeadCandidate(candidate_revision=expected, current_head=observed):
             return _replacement_stale(brief, expected, observed)
         case root.DirtyHeadCandidate():
-            current = root.read_working_tree_candidate(checkout)
+            current = root.read_working_tree_candidate_at_head(checkout, head)
             problem = _replacement_working_tree_problem(brief, comparison, current)
             if assessed is None:
                 return problem or ReplacementCandidate(current.preimage_revision)

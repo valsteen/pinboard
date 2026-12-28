@@ -479,7 +479,9 @@ class GuidanceMetadataTest(unittest.TestCase):
                     route = f"{action}-{runtime}-standard-{checkpoints}"
                     with self.subTest(route=route):
                         text = compiled[route][0].decode()
-                        self.assertIn("Count the existing producers, harnesses and streams of each changed behavior", text)
+                        self.assertIn(
+                            "Count the existing producers, harnesses and streams of each changed behavior", text
+                        )
                         self.assertIn("each touched builder or constructor for a silent default", text)
                         self.assertIn("One site with no silent default stays local", text)
                         self.assertIn("consolidate or explicitly bound them before dispatch", text)

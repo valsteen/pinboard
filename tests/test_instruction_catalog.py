@@ -39,6 +39,12 @@ REVIEW_COORDINATOR_ROUTES = (
 INTEGRATE_ROUTES = ("complete-{runtime}-*", "close-{runtime}-*")
 LAUNCH_ROUTES = ("dispatch-{runtime}-*", "review-candidate-{runtime}-*", "refresh-base-{runtime}-*")
 ACTION_ROUTES = ("small-single", "small-checkpoints", "standard-single", "standard-checkpoints")
+OPEN_SUBSTRATES = (
+    "shell or PTY relay",
+    "Git ref or history topology",
+    "filesystem links",
+    "syntactic source scanner",
+)
 ROLES = ("coordinator-{runtime}", "worker-{runtime}", "reviewer-{runtime}")
 SHARED_RULE_ROUTES = {
     "shared.questions": (ALL_RUNTIMES, ("coordinator-{runtime}", "worker-{runtime}")),
@@ -458,9 +464,71 @@ class GuidanceMetadataTest(unittest.TestCase):
             "landed behavior against branch additions, even on disjoint paths",
             "Integrate what they bypass, not just conflicts",
             "Pause for the human on genuine product conflicts or missing authority or access",
+            "A sibling PR's exclusion is an unverified choice unless Pinboard records the human's decision",
+            "ask if it changes the promised outcome",
+            "Before any human or host pause, check touched paths in local main past the recorded base",
+            "without fetching",
         ):
             with self.subTest(element=element):
                 self.assertIn(element, rule)
+
+    def test_brief_routes_count_producers_and_silent_defaults_and_keep_one_site_local(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            for action in ("prepare", "activate", "rebind-attempt"):
+                for checkpoints in ("single", "checkpoints"):
+                    route = f"{action}-{runtime}-standard-{checkpoints}"
+                    with self.subTest(route=route):
+                        text = compiled[route][0].decode()
+                        self.assertIn("Count the existing producers, harnesses and streams of each changed behavior", text)
+                        self.assertIn("each touched builder or constructor for a silent default", text)
+                        self.assertIn("One site with no silent default stays local", text)
+                        self.assertIn("consolidate or explicitly bound them before dispatch", text)
+
+    def test_preparation_routes_declare_operating_envelopes_and_require_recorded_exclusions(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        routes = [
+            route
+            for route in compiled
+            for runtime in ALL_RUNTIMES
+            if any(fnmatchcase(route, pattern.format(runtime=runtime)) for pattern in PREPARE_PROCEDURE_ROUTES)
+        ]
+        self.assertEqual(4 * len(ALL_RUNTIMES) * len(ACTION_ROUTES), len(routes))
+        for route in routes:
+            with self.subTest(route=route):
+                text = compiled[route][0].decode()
+                for element in (
+                    *OPEN_SUBSTRATES,
+                    "other work needs none",
+                    "A v6 brief, including a small item's with checkpoints, cites the definition's exact envelope",
+                    "If it has none, state one in scope prose from documented supported use and continue",
+                    "A small brief without checkpoints uses free-text exclusions",
+                    "Require the same envelope in the owning module's docstring",
+                    "is an unverified implementation choice unless a Pinboard item definition, amendment or recorded "
+                    "decision carries the human's words or decision",
+                    "Recorded human decisions stand",
+                    "only if it changes the promised outcome or introduces or widens a material limitation",
+                ):
+                    self.assertIn(element, text)
+
+    def test_brief_reviewers_check_producers_envelopes_exclusions_and_local_main(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            with self.subTest(runtime=runtime):
+                text = compiled[f"reviewer-{runtime}"][0].decode()
+                for element in (
+                    *OPEN_SUBSTRATES,
+                    "count each changed behavior's producers, harnesses and streams in source",
+                    "Return needs-correction when an uncounted parallel producer or silent default",
+                    "a single site without one stays local",
+                    "lacks an operating envelope or its module-docstring requirement",
+                    "only when a Pinboard definition, amendment, recorded decision or product_decision_and_provenance "
+                    "carries the human's words or decision",
+                    "Cite a supported path or in-scope contract to block, even inside an envelope",
+                    "Report cases beyond those limits as observations",
+                    "seek one in local main since the recorded base on touched paths, without fetching",
+                ):
+                    self.assertIn(element, text)
 
     def test_architect_audit_reaches_return_and_dispatch_with_inputs_ordered_output_and_launch_failure(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())

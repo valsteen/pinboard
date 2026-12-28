@@ -11,7 +11,12 @@ from pinboard.application.diff_shape import (
 
 CANDIDATE_REVIEW_RETURN = (
     "Return a complete verdict for this exact candidate, acceptance-criterion evidence, required verification, "
-    "and actionable findings with file locations. Classify every prior evidence family as reused, revalidated, "
+    "and actionable findings with file locations. Whole-seam enumeration applies in every round and for every diff "
+    "shape. For a finding on a closed-family escape, a silent default or a missing sibling consumer, enumerate every "
+    "matching site on the touched seam across the diff and the owning module in this one verdict, with file and "
+    "symbol for each. Do not report one sample and leave the rest for a later round. In an amendment-delta or "
+    "merge-delta review, such a finding is itself a demonstrated coverage gap that permits a sweep of that seam only. "
+    "Accepted non_scope bounds the sweep. Classify every prior evidence family as reused, revalidated, "
     "or stale; justify reuse from unchanged relationships, reread changed owners and neighboring contracts or "
     "consumers, and never treat an unchanged hash alone as sufficient. Apply accepted non_scope and each declared "
     "best-effort heuristic's boundary. A blocking finding must cite an in-scope contract or supported-path "
@@ -36,9 +41,11 @@ def diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> s
     return (
         f"{formatted}"
         "\n- Next-Sibling Memory-Site Check:"
-        f"{focus} Identify a plausible next sibling (in a touched closed family, pick at least one sibling "
-        "lacking a new test rather than an already-tested sibling), or explain why the change is a one-off. "
-        "For a sibling, identify file, symbol, and enforcement sites under the current design. "
+        " If you already have a finding that requires whole-seam enumeration, enumerate that seam and skip the sibling "
+        f"search. Only when no such finding exists, search for a plausible next sibling.{focus} In a touched closed "
+        "family, start with the siblings that lack a new test. If the search confirms such a finding, enumerate its "
+        "whole seam. If there is no plausible sibling, explain why the change is a one-off. "
+        "For each sibling, identify file, symbol, and enforcement sites under the current design. "
         "Inspect the touched subsystem for parallel hand-synced inventories or formatters. "
         "Flag even 1 avoidable memory-enforced subset check or new single-variant policy predicate on an "
         "already-closed enum or sealed type within the accepted contract. Apply accepted non_scope before selecting "

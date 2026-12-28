@@ -461,6 +461,48 @@ class GuidanceMetadataTest(unittest.TestCase):
             with self.subTest(element=element):
                 self.assertIn(element, rule)
 
+    def test_architect_audit_reaches_return_and_dispatch_with_inputs_ordered_output_and_launch_failure(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        ordered_output = (
+            "Require this output in order",
+            "user or product consequence in 1 to 2 plain sentences",
+            "exact file:line of the current finding",
+            "count of remaining matching siblings (0, or N with each location)",
+            "One recommended option among continue, descope or bound or waive, and redesign",
+        )
+        for runtime in ALL_RUNTIMES:
+            for action in ("return-for-correction", "dispatch"):
+                for route in ACTION_ROUTES:
+                    with self.subTest(runtime=runtime, action=action, route=route):
+                        text = compiled[f"{action}-{runtime}-{route}"][0].decode()
+                        for element in (
+                            "one fresh read-only Architect Audit subagent",
+                            "One audit covers both for the same protected candidate",
+                            "A second consecutive `consolidate` for the same `target_owner` is dispatched",
+                            "protected candidate, current independent review, result, accepted brief and definition, "
+                            "`observed` return facts and the recommendation rubric text",
+                            "Do not give it your draft assessment or preferred option",
+                            "Reopening already-reviewed code is not a permitted reason against redesign",
+                            "the audit did not run and why",
+                            *ordered_output,
+                        ):
+                            self.assertIn(element, text)
+                        positions = [text.index(element) for element in ordered_output]
+                        self.assertEqual(sorted(positions), positions)
+
+    def test_reviewers_enumerate_the_whole_seam_in_every_candidate_review(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            with self.subTest(runtime=runtime):
+                text = compiled[f"reviewer-{runtime}"][0].decode()
+                self.assertIn("In every candidate review round and diff shape", text)
+                self.assertIn(
+                    "enumerate every matching site on the touched seam across the diff and owning module in one verdict",
+                    text,
+                )
+                self.assertIn("Accepted `non_scope` and declared best-effort limits bound the sweep", text)
+                self.assertIn("coverage gap permitting a sweep of that seam only", text)
+
     def test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
         for runtime in instruction_catalog.RUNTIMES:
@@ -471,7 +513,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertIn(
                     "For a best-effort heuristic, select a case governed by the declared supported behavior", text
                 )
-                self.assertIn("inspect at least one sibling lacking a new test", text)
+                self.assertIn("searching for a sibling only when no such finding exists", text)
                 self.assertIn("scan the touched subsystem for parallel hand-synced inventories or formatters", text)
                 self.assertIn("or a new single-variant policy predicate", text)
                 self.assertIn("On an already-closed enum or sealed type, return needs-correction", text)

@@ -1266,9 +1266,9 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )
         self.assertNotIn("Next-Sibling Memory-Site Check", delta_prompt)
-        self.assertIn(_ENUMERATION_RULE, delta_prompt)
-        self.assertIn(_DELTA_SEAM_SWEEP, delta_prompt)
         for requirement in (
+            _ENUMERATION_RULE,
+            _DELTA_SEAM_SWEEP,
             "Establish test execution on the current commit separately",
             "independent review and fresh checks on the target commits",
             "overlapping files",

@@ -1,6 +1,6 @@
 ---
 name: technical-writing
-description: Shape or edit substantial technical documents and human-facing project artifacts, including RFCs, design notes, investigation reports, decision records, briefs, results, reviews, and pull-request descriptions. Use collaborative composition when the author is still making material choices, and quiet editorial production when accepted facts are sufficient. Also use when explicitly invoked for ambiguous document work. Do not use for routine Pinboard coordination, minor copy edits, or generic coding work without a meaningful human-facing artifact.
+description: Shape or edit substantial technical documents and human-facing project artifacts, including RFCs, prose design docs, investigation reports, decision records, briefs, results, reviews, and pull-request descriptions. Use collaborative composition when the author is still making material choices, and quiet editorial production when accepted facts are sufficient. Also use when explicitly invoked for ambiguous document work. Do not use for routine Pinboard coordination, advisory Pinboard DesignNote warmup or refreshes (use investigate-and-plan instead), minor copy edits, or generic coding work without a meaningful human-facing artifact.
 ---
 
 # Technical writing

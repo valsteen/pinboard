@@ -9,8 +9,8 @@
   "documents": {
     "coordinator-codex": {
       "path": "coordinator-codex.md",
-      "sha256": "a28a7c85b5f8971ed731688c9abc946198a903a1f2c69d76a84761cd131889be",
-      "size_bytes": 15916,
+      "sha256": "ef5c6757e99bee2bf32484c6efef018d87f63b6143788709518a96d13ca174de",
+      "size_bytes": 15888,
       "owners": [
         "core.route",
         "core.authority",
@@ -24,6 +24,7 @@
         "shared.design-note-precedence",
         "shared.questions",
         "core.discussion",
+        "core.design-note-authoring",
         "core.status",
         "core.product",
         "core.decisions",
@@ -41,8 +42,8 @@
     },
     "coordinator-claude-code": {
       "path": "coordinator-claude-code.md",
-      "sha256": "a28a7c85b5f8971ed731688c9abc946198a903a1f2c69d76a84761cd131889be",
-      "size_bytes": 15916,
+      "sha256": "ef5c6757e99bee2bf32484c6efef018d87f63b6143788709518a96d13ca174de",
+      "size_bytes": 15888,
       "owners": [
         "core.route",
         "core.authority",
@@ -56,6 +57,7 @@
         "shared.design-note-precedence",
         "shared.questions",
         "core.discussion",
+        "core.design-note-authoring",
         "core.status",
         "core.product",
         "core.decisions",
@@ -73,8 +75,8 @@
     },
     "coordinator-antigravity": {
       "path": "coordinator-antigravity.md",
-      "sha256": "a28a7c85b5f8971ed731688c9abc946198a903a1f2c69d76a84761cd131889be",
-      "size_bytes": 15916,
+      "sha256": "ef5c6757e99bee2bf32484c6efef018d87f63b6143788709518a96d13ca174de",
+      "size_bytes": 15888,
       "owners": [
         "core.route",
         "core.authority",
@@ -88,6 +90,7 @@
         "shared.design-note-precedence",
         "shared.questions",
         "core.discussion",
+        "core.design-note-authoring",
         "core.status",
         "core.product",
         "core.decisions",

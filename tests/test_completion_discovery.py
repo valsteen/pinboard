@@ -9,10 +9,8 @@ from functools import partial
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.root import read_working_tree_candidate
@@ -24,7 +22,7 @@ from pinboard.mcp import contracts
 from pinboard.mcp import server as mcp_server
 from pinboard.mcp.contracts import JsonValue
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_advertised_tool, native_tools
+from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.support import JsonObject
 
 
@@ -264,20 +262,11 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                         self.assertEqual(unchanged, invalid)
                 self.assertEqual(before, fixture.store.validated_snapshot())
 
-        async def advertised_schema_scenario() -> None:
-            async with Client(native.server) as client:
-                for valid in valid_results:
-                    await client.session.validate_tool_result(
-                        mcp_server.ACTIONS_TOOL, CallToolResult(content=[], structured_content=valid)
-                    )
-                for label, invalid in invalid_results:
-                    with self.subTest(advertised_rejection=label), self.assertRaises(RuntimeError):
-                        await client.session.validate_tool_result(
-                            mcp_server.ACTIONS_TOOL, CallToolResult(content=[], structured_content=invalid)
-                        )
-
-        with native_tools() as native:
-            asyncio.run(advertised_schema_scenario())
+        for valid in valid_results:
+            validate_advertised_result(mcp_server.ACTIONS_TOOL, valid)
+        for label, invalid in invalid_results:
+            with self.subTest(advertised_rejection=label), self.assertRaises(RuntimeError):
+                validate_advertised_result(mcp_server.ACTIONS_TOOL, invalid)
 
     def test_broad_native_discovery_omits_checkpoint_package_enumeration(self) -> None:
 

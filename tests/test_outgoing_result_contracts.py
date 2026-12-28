@@ -5,7 +5,6 @@ advertised schema the contract audit changed. Each payload is also decoded into 
 flow that silently produced a sibling member fails instead of leaving that member unvalidated.
 """
 
-import asyncio
 import dataclasses
 import json
 import subprocess
@@ -17,8 +16,6 @@ from typing import Literal
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
-from mcp_types import CallToolResult
 
 from pinboard.adapters import candidate_evidence, dispatch_operations
 from pinboard.adapters.files import contributor_traces, root
@@ -50,7 +47,7 @@ from tests import (
     test_mcp_schema_failures,
 )
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_advertised_tool, native_tools
+from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import block_sqlite_commit
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.work_brief_support import CHECKPOINT_ID
@@ -125,21 +122,12 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             ),
         }
 
-        async def validate() -> None:
-            async with Client(native.server) as client:
-                for member, (tool, _record_type, payload) in emitted.items():
-                    with self.subTest(member=member):
-                        await client.session.validate_tool_result(
-                            tool, CallToolResult(content=[], structured_content=payload)
-                        )
-                for drift, (tool, payload) in drifts.items():
-                    with self.subTest(drift=drift), self.assertRaises(RuntimeError):
-                        await client.session.validate_tool_result(
-                            tool, CallToolResult(content=[], structured_content=payload)
-                        )
-
-        with native_tools() as native:
-            asyncio.run(validate())
+        for member, (tool, _record_type, payload) in emitted.items():
+            with self.subTest(member=member):
+                validate_advertised_result(tool, payload)
+        for drift, (tool, payload) in drifts.items():
+            with self.subTest(drift=drift), self.assertRaises(RuntimeError):
+                validate_advertised_result(tool, payload)
 
     def drifts(self, emitted: dict[str, Emitted]) -> dict[str, tuple[str, JsonObject]]:
         """Return one payload per closed correlation that the advertised schema admitted before the audit."""

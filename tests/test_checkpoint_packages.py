@@ -51,7 +51,7 @@ from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_native_tool, native_tools
+from tests.native_support import advertised_reply, call_native_tool
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 
 
@@ -902,9 +902,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, arguments)
             self.assertIsInstance(raised.exception.__cause__, ArtifactError)
             before = fixture.store.validated_snapshot()
-            with native_tools() as native:
-                response = native.advertised_reply(mcp_server.REVIEW_JOB_TOOL, arguments)
-                self.assertTrue(response.is_error)
+            response = advertised_reply(mcp_server.REVIEW_JOB_TOOL, arguments)
+            self.assertTrue(response.is_error)
             self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_review_job_keeps_selected_return_and_current_review_independent(self) -> None:

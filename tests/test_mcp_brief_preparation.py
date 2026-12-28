@@ -33,7 +33,7 @@ from pinboard.mcp import contracts, host_profiles, server
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import read_operations as mcp_reads
 from tests import test_mcp
-from tests.native_support import native_tools
+from tests.native_support import call_advertised_tool
 from tests.test_work_brief_contract import complete_starter, json_object, select_structural_variant
 from tests.work_brief_support import example_work_brief, work_a_brief, work_c_brief
 
@@ -42,16 +42,14 @@ class McpBriefPreparationTest(unittest.TestCase):
     def test_prepublication_lookup_survives_lost_inline_and_file_responses(self) -> None:
         for construction in ({"operation": "full"}, {"operation": "starter", "boundary": "local"}):
             for file_input in (False, True):
-                with self.subTest(construction=construction, file_input=file_input), native_tools() as native:
+                with self.subTest(construction=construction, file_input=file_input):
                     temporary, project, durable = test_mcp.McpTransportTest()._project()
                     self.addCleanup(temporary.cleanup)
                     roots: dict[str, contracts.JsonValue] = {
                         "project_root": str(project),
                         "work_root": str(durable.work_root),
                     }
-                    contract = native.call_advertised_tool(
-                        server.BRIEF_CONTRACT_TOOL, {"request": roots | construction}
-                    )
+                    contract = call_advertised_tool(server.BRIEF_CONTRACT_TOOL, {"request": roots | construction})
                     lookup = json_object(contract["lookup"])
                     arguments = json_object(lookup["arguments"])
                     self.assertEqual(roots | {"attempt_id": None, "artifact_revision": None}, arguments)
@@ -60,7 +58,7 @@ class McpBriefPreparationTest(unittest.TestCase):
                     if file_input:
                         source = project / "brief.json"
                         source.write_bytes(msgspec.json.encode(brief))
-                        native.call_advertised_tool(
+                        call_advertised_tool(
                             server.BRIEF_PUBLISH_FILE_TOOL,
                             roots
                             | {
@@ -69,11 +67,9 @@ class McpBriefPreparationTest(unittest.TestCase):
                             },
                         )
                     else:
-                        native.call_advertised_tool(
-                            server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)}
-                        )
+                        call_advertised_tool(server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)})
                     # The publication response is deliberately discarded; only the original brief fills the starter.
-                    recovered = native.call_advertised_tool(str(lookup["tool"]), arguments)
+                    recovered = call_advertised_tool(str(lookup["tool"]), arguments)
                     self.assertEqual("pinboard-verified-artifact-reference/v1", recovered["schema"])
                     self.assertEqual(
                         hashlib.sha256(work_briefs.canonical_work_brief_bytes(brief)).hexdigest(), recovered["sha256"]
@@ -81,7 +77,7 @@ class McpBriefPreparationTest(unittest.TestCase):
                     accepted = durable.work_root / str(recovered["selector"])
                     saved = accepted.read_bytes()
                     before = {path: path.read_bytes() for path in durable.work_root.rglob("*") if path.is_file()}
-                    missing = native.call_advertised_tool(str(lookup["tool"]), arguments | {"artifact_revision": 3})
+                    missing = call_advertised_tool(str(lookup["tool"]), arguments | {"artifact_revision": 3})
                     self.assertEqual("BRIEF_NOT_FOUND", missing["code"])
                     self.assertEqual([], missing["changed_surfaces"])
                     self.assertEqual(
@@ -89,7 +85,7 @@ class McpBriefPreparationTest(unittest.TestCase):
                     )
                     try:
                         accepted.write_bytes(b"damaged")
-                        rejected = native.call_advertised_tool(str(lookup["tool"]), arguments)
+                        rejected = call_advertised_tool(str(lookup["tool"]), arguments)
                         self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"])
                         self.assertEqual("do-not-retry", rejected["retry"])
                         self.assertEqual(b"damaged", accepted.read_bytes())

@@ -27,20 +27,16 @@ are present and unique, an action next operation names one of them, and a review
 attempt and candidate and appears only while accept-checkpoint or complete is legal.
 """
 
-import asyncio
 import itertools
 import json
 import unittest
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import ClassVar, override
+from functools import cache
 from unittest import mock
 
 import msgspec
-from mcp import Client
-from mcp.server.mcpserver import MCPServer
-from mcp_types import CallToolResult
 
 from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
 from pinboard.application.artifacts import BriefArtifactRef
@@ -51,7 +47,7 @@ from pinboard.mcp import contracts, execution, instructions
 from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import validate_advertised_result
 from tests.support import HOLD_UNBLOCKER, SQLITE_DIGEST
 from tests.test_small_item_route import small_work_a_brief
 from tests.work_brief_support import example_work_brief
@@ -427,17 +423,13 @@ def run_matrix() -> MatrixRun:
     return MatrixRun(count, payloads, failures, crashes, unexpected, violations)
 
 
-async def _advertised_rejections(server: MCPServer, payloads: dict[str, list[Case]]) -> list[tuple[Case, str]]:
+def _advertised_rejections(payloads: dict[str, list[Case]]) -> list[tuple[Case, str]]:
     rejected: list[tuple[Case, str]] = []
-    async with Client(server) as client:
-        for encoded, cases in payloads.items():
-            try:
-                await client.session.validate_tool_result(
-                    mcp_server.ATTEMPT_INSPECT_TOOL,
-                    CallToolResult(content=[], structured_content=json.loads(encoded)),
-                )
-            except RuntimeError as error:
-                rejected.append((cases[0], str(error)))
+    for encoded, cases in payloads.items():
+        try:
+            validate_advertised_result(mcp_server.ATTEMPT_INSPECT_TOOL, json.loads(encoded))
+        except RuntimeError as error:
+            rejected.append((cases[0], str(error)))
     return rejected
 
 
@@ -449,27 +441,24 @@ def _always_review_subagent(
     return query_models.ReviewContinuation(attempt_id, candidate_revision, "runtime-subagent")
 
 
+@cache
+def _shared_matrix() -> MatrixRun:
+    return run_matrix()
+
+
 class AttemptContinuationMatrixTests(unittest.TestCase):
-    matrix: ClassVar[MatrixRun]
-
-    @classmethod
-    @override
-    def setUpClass(cls) -> None:
-        cls.matrix = run_matrix()
-
     def test_every_reachable_continuation_validates_against_the_advertised_inspect_schema(self) -> None:
-        run = self.matrix
+        run = _shared_matrix()
 
         self.assertEqual([], run.crashes[:5], f"{len(run.crashes)} cases crashed")
         self.assertEqual([], run.unexpected_failures[:5], f"{len(run.unexpected_failures)} unexpected failures")
         disagreement = sum(count for (code, _), count in run.failures.items() if code == "ITEM_STATUS_INCONSISTENT")
         self.assertGreater(disagreement, 0)
-        with native_tools() as native:
-            rejected = asyncio.run(_advertised_rejections(native.server, run.payloads))
+        rejected = _advertised_rejections(run.payloads)
         self.assertEqual([], rejected[:5], f"{len(rejected)} distinct payloads failed the advertised schema")
 
     def test_every_reachable_continuation_holds_its_field_relations(self) -> None:
-        run = self.matrix
+        run = _shared_matrix()
         kinds = {json.loads(encoded)["continuation"]["next_operation"]["kind"] for encoded in run.payloads}
 
         self.assertEqual([], run.violations[:5], f"{len(run.violations)} relation violations")

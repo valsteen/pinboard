@@ -33,7 +33,7 @@ class TestResult:
 
 TEST_ROOT = Path(__file__).parent
 DEFAULT_JOBS = min(max(os.process_cpu_count() or 1, 1), 8)
-MAX_METHODS_PER_TARGET = 25
+MAX_METHODS_PER_TARGET = 3
 # These tests manipulate sys.modules and assert what a CLI call loads.
 ISOLATED_MODULES = frozenset({"test_architecture_dependencies"})
 
@@ -75,6 +75,11 @@ def _positive_jobs(value: str) -> int:
     return jobs
 
 
+def _isolated_targets(path: Path) -> tuple[int, tuple[tuple[str, ...], ...]]:
+    size = path.stat().st_size
+    return size * size, ((),)
+
+
 def _file_targets(test_root: Path, path: Path) -> tuple[int, tuple[tuple[str, ...], ...]]:
     size = path.stat().st_size
     try:
@@ -89,12 +94,13 @@ def _file_targets(test_root: Path, path: Path) -> tuple[int, tuple[tuple[str, ..
         if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name.startswith("test_")
     )
     method_count = max(len(methods), 1)
+    priority = size * (size // method_count)
     if len(methods) <= MAX_METHODS_PER_TARGET or not (test_root / "__init__.py").is_file():
-        return size * (size // method_count), ((),)
+        return priority, ((),)
     chunk_count = (len(methods) + MAX_METHODS_PER_TARGET - 1) // MAX_METHODS_PER_TARGET
     chunk_size = (len(methods) + chunk_count - 1) // chunk_count
     targets = tuple(methods[index : index + chunk_size] for index in range(0, len(methods), chunk_size))
-    return (size // len(targets)) * (size // method_count), targets
+    return priority, targets
 
 
 def _python_command(coverage: bool) -> list[str]:
@@ -225,7 +231,7 @@ def run(test_root: Path, *, jobs: int, coverage: bool, modules: frozenset[str] |
             return 1
         paths = [path for path in paths if path.stem in modules]
     plans = {
-        path: (path.stat().st_size, ((),)) if path.stem in ISOLATED_MODULES else _file_targets(test_root, path)
+        path: _isolated_targets(path) if path.stem in ISOLATED_MODULES else _file_targets(test_root, path)
         for path in paths
     }
     scheduled_paths = sorted(

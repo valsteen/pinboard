@@ -6,7 +6,10 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from tests import runner
+from mcp_types import CallToolResult
+
+from pinboard.mcp import tool_names
+from tests import native_support, runner
 
 
 class RunnerTest(unittest.TestCase):
@@ -267,6 +270,106 @@ class RunnerTest(unittest.TestCase):
             "test_contributor_traces.py",
             {call.args[0].name for call in run_target.call_args_list if call.args[1]},
         )
+
+    def test_file_targets_splits_modules_above_three_methods_without_priority_penalty(self) -> None:
+        self.assertEqual(3, runner.MAX_METHODS_PER_TARGET)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tests"
+        root.mkdir()
+        (root / "__init__.py").touch()
+
+        def write_suite(name: str, count: int) -> Path:
+            methods = "\n".join(f"    def test_{index}(self) -> None:\n        pass\n" for index in range(count))
+            path = root / f"{name}.py"
+            path.write_text(f"import unittest\n\nclass Suite(unittest.TestCase):\n{methods}", encoding="utf-8")
+            return path
+
+        unchunked = write_suite("test_three", 3)
+        unchunked_size = unchunked.stat().st_size
+        self.assertEqual((unchunked_size * (unchunked_size // 3), ((),)), runner._file_targets(root, unchunked))
+
+        for count, expected_lengths in ((4, (2, 2)), (5, (3, 2)), (10, (3, 3, 3, 1))):
+            with self.subTest(method_count=count):
+                module = write_suite(f"test_{count}", count)
+                size = module.stat().st_size
+                priority, targets = runner._file_targets(root, module)
+                self.assertEqual(size * (size // count), priority)
+                self.assertEqual(expected_lengths, tuple(len(chunk) for chunk in targets))
+                self.assertTrue(all(len(chunk) <= runner.MAX_METHODS_PER_TARGET for chunk in targets))
+
+        (root / "__init__.py").unlink()
+        non_package = write_suite("test_non_package", 6)
+        non_package_size = non_package.stat().st_size
+        self.assertEqual((non_package_size * (non_package_size // 6), ((),)), runner._file_targets(root, non_package))
+
+    def test_scheduling_orders_isolated_and_multi_chunk_modules_ahead_of_smaller_modules(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tests"
+        root.mkdir()
+        (root / "__init__.py").touch()
+
+        def write_padded_suite(name: str, count: int, target_bytes: int) -> None:
+            methods = "\n".join(f"    def test_{index:02d}(self) -> None:\n        pass\n" for index in range(count))
+            body = f"import unittest\n\nclass Suite(unittest.TestCase):\n{methods}"
+            padding = max(target_bytes - len(body.encode("utf-8")) - 2, 0)
+            (root / f"{name}.py").write_text(f"{body}# {'x' * padding}\n", encoding="utf-8")
+
+        # Priorities: isolated = 2_000 * 2_000 = 4_000_000; chunked (12 methods -> 4 chunks) = 6_000 * 500 = 3_000_000
+        # (would have inverted to 1_500 * 500 = 750_000 under 1/len(targets)); medium (3 methods) = 2_400 * 800 =
+        # 1_920_000; small (1 method) = 1_000 * 1_000 = 1_000_000 (would have beaten linear st_size = 2_000).
+        write_padded_suite("test_isolated", 6, 2_000)
+        write_padded_suite("test_chunked", 12, 6_000)
+        write_padded_suite("test_medium", 3, 2_400)
+        write_padded_suite("test_small", 1, 1_000)
+
+        submitted: list[tuple[str, int]] = []
+
+        def record_submission(path: Path, names: tuple[str, ...], *_unused: object) -> runner.TestResult:
+            submitted.append((path.stem, len(names)))
+            return runner.TestResult(True, 0.0, 0.0, "")
+
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            unittest.mock.patch.object(runner, "ISOLATED_MODULES", frozenset({"test_isolated"})),
+            unittest.mock.patch.object(runner, "_run_target", side_effect=record_submission),
+        ):
+            self.assertEqual(0, runner.run(root, jobs=1, coverage=False, modules=None))
+
+        first_seen = list(dict.fromkeys(stem for stem, _ in submitted))
+        self.assertEqual(["test_isolated", "test_chunked", "test_medium", "test_small"], first_seen)
+        self.assertEqual(
+            [("test_isolated", 0), *[("test_chunked", 3)] * 4, ("test_medium", 0), ("test_small", 0)],
+            submitted,
+        )
+
+
+class NativeToolsGuardrailTest(unittest.TestCase):
+    def test_shared_helpers_reuse_one_process_session_and_validate_advertised_results(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        shared = native_support.shared_native_tools()
+        self.assertIs(shared, native_support.shared_native_tools())
+
+        arguments: native_support.JsonObject = {"project_root": str(root), "work_root": None}
+        direct = native_support.call_native_tool(tool_names.ROOT_DISCOVERY_TOOL, arguments)
+        advertised = native_support.call_advertised_tool(tool_names.ROOT_DISCOVERY_TOOL, arguments)
+        reply = native_support.advertised_reply(tool_names.ROOT_DISCOVERY_TOOL, arguments)
+        self.assertEqual("ROOT_DISCOVERY_INVALID", direct["code"])
+        self.assertEqual(direct, advertised)
+        self.assertEqual(advertised, reply.structured_content)
+
+        native_support.validate_advertised_result(tool_names.ROOT_DISCOVERY_TOOL, advertised)
+        native_support.validate_advertised_result(tool_names.ROOT_DISCOVERY_TOOL, reply)
+        with self.assertRaises(RuntimeError):
+            native_support.validate_advertised_result(
+                tool_names.ROOT_DISCOVERY_TOOL, advertised | {"state_changed": True}
+            )
+        with self.assertRaises(RuntimeError):
+            native_support.validate_advertised_result(tool_names.ROOT_DISCOVERY_TOOL, CallToolResult(content=[]))
+
+    def test_isolated_native_tools_requires_explicit_reason_and_owns_distinct_servers(self) -> None:
+        shared = native_support.shared_native_tools()
+        for reason in native_support.IsolationReason:
+            with self.subTest(reason=reason), native_support.native_tools(reason) as isolated:
+                self.assertIsNot(shared, isolated)
+                self.assertIsNot(shared.server, isolated.server)
 
 
 if __name__ == "__main__":

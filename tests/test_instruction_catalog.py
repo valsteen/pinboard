@@ -1,5 +1,6 @@
 """Instruction metadata checks startup composition and implementing-test links."""
 
+import os
 import tempfile
 import unittest
 from fnmatch import fnmatchcase
@@ -850,3 +851,69 @@ class StartupCompositionTest(unittest.TestCase):
                 instruction_catalog.generate()
             self.assertEqual(within_budget, {path: path.read_bytes() for path in within_budget})
             self.assertFalse((output / "documents/stale.md").exists())
+
+    def test_stat_keyed_caches_invalidate_across_patched_roots_and_mutated_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = _startup_tree(root)
+            sources = root / "skills/pinboard/sources"
+            sources.mkdir(parents=True)
+            rule = sources / "rule.md"
+            rule.write_text("Stop the affected operation, report the exact missing input and wait for the owner.")
+            other = sources / "other.md"
+            other.write_text("Keep distinct instruction passages owned by one file.")
+            test_file = root / "tests/test_sample.py"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("class SampleTest:\n    def test_alpha(self) -> None:\n        pass\n")
+
+            with (
+                patch.object(instruction_catalog, "ROOT", root),
+                patch.object(instruction_catalog, "OUTPUT", output),
+                patch.object(instruction_catalog, "SOURCES", sources),
+            ):
+                instruction_catalog.validate_single_owner_prose()
+                initial = instruction_catalog.validate_startup_composition()
+
+                # Same-timestamp size change on hook and server ASTs must invalidate stat-keyed caches.
+                server_path = root / "src/pinboard/mcp/server.py"
+                server_mtime = server_path.stat().st_mtime_ns
+                server_path.write_text("server(instructions='mcp-extended')\n")
+                os.utime(server_path, ns=(server_mtime, server_mtime))
+
+                claude_hook = root / "src/pinboard/claude_hook.py"
+                hook_mtime = claude_hook.stat().st_mtime_ns
+                claude_hook.write_text("def session_start_main():\n    context = 'hook-extended'\n")
+                os.utime(claude_hook, ns=(hook_mtime, hook_mtime))
+
+                updated = instruction_catalog.validate_startup_composition()
+                self.assertEqual(initial["pinboard:codex"] + len("-extended"), updated["pinboard:codex"])
+                self.assertEqual(
+                    initial["pinboard:claude-code"] + 2 * len("-extended"),
+                    updated["pinboard:claude-code"],
+                )
+
+                # Same-length, bumped-mtime edits on prose sources and implementing-test ASTs must invalidate too.
+                other_mtime = other.stat().st_mtime_ns
+                other.write_text(rule.read_text())
+                os.utime(other, ns=(other_mtime + 1_000, other_mtime + 1_000))
+                with self.assertRaisesRegex(ValueError, "Instruction prose is copied"):
+                    instruction_catalog.validate_single_owner_prose()
+
+                table = instruction_catalog.InstructionSources(
+                    schema="pinboard-guidance-classification/v3",
+                    owners={
+                        "tool-returns.sample": instruction_catalog.Owner(
+                            source="skills/pinboard/sources/rule.md",
+                            consumers=(),
+                            kind="tool-returns",
+                            includes=(),
+                            implementing_tests=("tests/test_sample.py::SampleTest.test_alpha",),
+                        )
+                    },
+                )
+                instruction_catalog._validate_test_links(table)
+                test_mtime = test_file.stat().st_mtime_ns
+                test_file.write_text("class SampleTest:\n    def test_bravo(self) -> None:\n        pass\n")
+                os.utime(test_file, ns=(test_mtime + 1_000, test_mtime + 1_000))
+                with self.assertRaisesRegex(ValueError, "Implementing-test selector does not resolve"):
+                    instruction_catalog._validate_test_links(table)

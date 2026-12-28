@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 import msgspec
 from mcp import Client
-from mcp_types import CallToolResult
 
 from pinboard.adapters.files.brief_sources import select_checkout_brief_source
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
@@ -35,7 +34,7 @@ from pinboard.application.brief_sources import (
 )
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import read_operations, server
-from tests.native_support import call_native_tool, native_tools
+from tests.native_support import call_advertised_tool, call_native_tool, validate_advertised_result
 from tests.support import JsonObject, JsonValue
 
 DELIVERY = brief_sources.BriefSourceDelivery(32_000, read_operations._measure_brief_source_batch)
@@ -484,31 +483,30 @@ class BriefSourcesTest(unittest.TestCase):
             self.run_git(project, "init", "--quiet")
             source = project / "source.md"
             manifest = self.manifest_value(BriefSourceRequest("selected", "source.md#Deploymnt", ("contract",)))
-            with native_tools() as native:
-                arguments: JsonObject = {
-                    "request": {
-                        "project_root": str(project),
-                        "work_root": str(project / "absent-state"),
-                        "operation": "plan",
-                        "manifest": manifest,
-                        "max_batch_bytes": "host-profile",
-                    }
+            arguments: JsonObject = {
+                "request": {
+                    "project_root": str(project),
+                    "work_root": str(project / "absent-state"),
+                    "operation": "plan",
+                    "manifest": manifest,
+                    "max_batch_bytes": "host-profile",
                 }
-                source.write_text("# Overview\n## Deployment\nBody text is private.\n", encoding="utf-8")
-                available = native.call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
-                self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", available["code"])
-                self.assertEqual("unchanged", available["effect"])
-                self.assertIn("'Overview', 'Deployment'", str(available["message"]))
-                self.assertNotIn("Body text is private.", str(available["message"]))
+            }
+            source.write_text("# Overview\n## Deployment\nBody text is private.\n", encoding="utf-8")
+            available = call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
+            self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", available["code"])
+            self.assertEqual("unchanged", available["effect"])
+            self.assertIn("'Overview', 'Deployment'", str(available["message"]))
+            self.assertNotIn("Body text is private.", str(available["message"]))
 
-                headings = ["Deployment", *[f"Deployment {index} " + "界" * 100 for index in range(25)]]
-                source.write_text("".join(f"## {heading}\n" for heading in headings), encoding="utf-8")
-                closest = native.call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
-                message = str(closest["message"])
-                self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", closest["code"])
-                self.assertIn("Closest headings: 'Deployment',", message)
-                self.assertLessEqual(message.count("'Deployment "), 4)
-                self.assertLess(len(message.encode()), 500)
+            headings = ["Deployment", *[f"Deployment {index} " + "界" * 100 for index in range(25)]]
+            source.write_text("".join(f"## {heading}\n" for heading in headings), encoding="utf-8")
+            closest = call_advertised_tool(server.BRIEF_SOURCES_TOOL, arguments)
+            message = str(closest["message"])
+            self.assertEqual("BRIEF_SOURCE_SELECTOR_INVALID", closest["code"])
+            self.assertIn("Closest headings: 'Deployment',", message)
+            self.assertLessEqual(message.count("'Deployment "), 4)
+            self.assertLess(len(message.encode()), 500)
 
     def test_native_plans_and_emits_an_empty_selected_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -597,21 +595,11 @@ class BriefSourcesTest(unittest.TestCase):
             self.assertEqual((True, "committed"), (created["created"], created["effect"]))
             self.assertEqual((False, "unchanged"), (repeated["created"], repeated["effect"]))
 
-            async def advertised_plan_output() -> None:
-                async with Client(native.server) as client:
-                    for emitted in (created, repeated):
-                        await client.session.validate_tool_result(
-                            server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL, CallToolResult(content=[], structured_content=emitted)
-                        )
-                    for drift in (created | {"created": False}, repeated | {"created": True}):
-                        with self.subTest(drift=drift), self.assertRaises(RuntimeError):
-                            await client.session.validate_tool_result(
-                                server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL,
-                                CallToolResult(content=[], structured_content=drift),
-                            )
-
-            with native_tools() as native:
-                asyncio.run(advertised_plan_output())
+            for emitted in (created, repeated):
+                validate_advertised_result(server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL, emitted)
+            for drift in (created | {"created": False}, repeated | {"created": True}):
+                with self.subTest(drift=drift), self.assertRaises(RuntimeError):
+                    validate_advertised_result(server.BRIEF_SOURCE_PLAN_OUTPUT_TOOL, drift)
 
     def test_native_selected_output_collision_and_post_visibility_sync_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

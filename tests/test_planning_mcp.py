@@ -3,13 +3,15 @@
 import asyncio
 import sqlite3
 import sys
+import tempfile
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
 import msgspec
-from mcp import ClientSession
+from mcp import Client, ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.server.mcpserver import MCPServer
 from mcp.types import Implementation
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
@@ -23,7 +25,7 @@ from pinboard.domain.identifiers import CheckpointId, WorkItemId
 from pinboard.mcp import host_profiles, query_contracts
 from pinboard.mcp.tool_names import INITIATIVE_TOOL, ORDER_TOOL, QUERY_TOOL
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import IsolationReason, call_advertised_tool, native_tools
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -36,8 +38,11 @@ from tests.support import (
 
 class PlanningQueryTest(CheckpointPackageSupport):
     def board(self, extra: int, *, crowded: bool = False) -> tuple[JsonObject, SQLiteWorkStore]:
-        fixture = self.checkpoint_fixture(local=True)
-        roots = resolve_durable_roots(fixture.project, fixture.project / "planning")
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (project / ".git" / "objects").mkdir(parents=True)
+        (project / ".git" / "refs").mkdir()
+        (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        roots = resolve_durable_roots(project, project / "planning")
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
         state = complete_sqlite_state()
@@ -124,67 +129,65 @@ class PlanningQueryTest(CheckpointPackageSupport):
         if crowded:
             seeded = with_definition_dependencies(seeded, work, extra_ids)
         initialize_store(store, seeded)
-        return {"project_root": str(fixture.project), "work_root": str(roots.work_root)}, store
+        return {"project_root": str(project), "work_root": str(roots.work_root)}, store
 
     def test_installed_filters_return_current_planning_facts(self) -> None:
         roots, store = self.board(0)
         before = store.validated_snapshot()
-        with native_tools() as native:
-            cases: tuple[tuple[JsonObject, list[str]], ...] = (
-                ({}, ["intake-work", "work-a", "work-c", "zz-proposal-a"]),
-                ({"scope": "terminal"}, ["work-b"]),
-                ({"scope": "all"}, ["intake-work", "work-a", "work-b", "work-c", "zz-proposal-a"]),
-                ({"states": ["ready"], "placement": "unassigned"}, ["intake-work", "work-c", "zz-proposal-a"]),
-                ({"states": ["superseded"]}, []),
-                ({"text": "STRASSE"}, ["work-c"]),
-                ({"text": "objectiveneedle"}, ["work-c"]),
-                ({"text": "effectneedle"}, ["work-c"]),
-                ({"text": "unlockneedle"}, ["work-c"]),
-                ({"text": "scopeneedle"}, ["work-c"]),
-                ({"text": "notesneedle"}, ["work-c"]),
-                ({"text": "100%"}, ["work-c"]),
-                ({"text": "%absent"}, []),
-                ({"text": "Work work-c"}, []),
-                ({"depends_on": "work-c"}, ["work-a", "zz-proposal-a"]),
-                ({"dependency_of": "zz-proposal-a"}, ["work-c"]),
-                ({"text": "work-b", "scope": "all"}, ["work-b"]),
-            )
-            for filters, expected in cases:
-                with self.subTest(filters=filters):
-                    result = native.call_advertised_tool(QUERY_TOOL, {"request": roots | filters})
-                    rows = [self.json_object(row) for row in self.json_array(result["items"])]
-                    self.assertEqual(expected, [row["item_id"] for row in rows])
-            live = native.call_advertised_tool(QUERY_TOOL, {"request": roots})
-            intake, active, selected, dependent = [self.json_object(row) for row in self.json_array(live["items"])]
-            self.assertEqual("ready", intake["state"])
-            self.assertEqual("work-a-1", active["attempt_id"])
-            self.assertEqual("Straße planning", selected["title"])
-            self.assertEqual(
-                [
-                    {"item_id": "work-a", "prerequisite_checkpoint": None},
-                    {"item_id": "zz-proposal-a", "prerequisite_checkpoint": "plan-cut"},
-                ],
-                selected["live_dependents"],
-            )
-            self.assertEqual([{"item": "work-c", "checkpoint": "plan-cut"}], dependent["dependencies"])
-            malformed: tuple[JsonObject, ...] = (
-                {"scope": "archived"},
-                {"states": ["intake"]},
-                {"states": ["ready", "ready"]},
-                {"placement": "extra"},
-                {"depends_on": {"item": "work-c"}},
-                {"typo": 1},
-            )
-            for prohibited in malformed:
-                response = native.call_advertised_tool(QUERY_TOOL, {"request": roots | prohibited})
-                self.assertEqual("QUERY_INVALID", response["code"], response)
-                self.assertIs(False, response["state_changed"])
+        cases: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({}, ["intake-work", "work-a", "work-c", "zz-proposal-a"]),
+            ({"scope": "terminal"}, ["work-b"]),
+            ({"scope": "all"}, ["intake-work", "work-a", "work-b", "work-c", "zz-proposal-a"]),
+            ({"states": ["ready"], "placement": "unassigned"}, ["intake-work", "work-c", "zz-proposal-a"]),
+            ({"states": ["superseded"]}, []),
+            ({"text": "STRASSE"}, ["work-c"]),
+            ({"text": "objectiveneedle"}, ["work-c"]),
+            ({"text": "effectneedle"}, ["work-c"]),
+            ({"text": "unlockneedle"}, ["work-c"]),
+            ({"text": "scopeneedle"}, ["work-c"]),
+            ({"text": "notesneedle"}, ["work-c"]),
+            ({"text": "100%"}, ["work-c"]),
+            ({"text": "%absent"}, []),
+            ({"text": "Work work-c"}, []),
+            ({"depends_on": "work-c"}, ["work-a", "zz-proposal-a"]),
+            ({"dependency_of": "zz-proposal-a"}, ["work-c"]),
+            ({"text": "work-b", "scope": "all"}, ["work-b"]),
+        )
+        for filters, expected in cases:
+            with self.subTest(filters=filters):
+                result = call_advertised_tool(QUERY_TOOL, {"request": roots | filters})
+                rows = [self.json_object(row) for row in self.json_array(result["items"])]
+                self.assertEqual(expected, [row["item_id"] for row in rows])
+        live = call_advertised_tool(QUERY_TOOL, {"request": roots})
+        intake, active, selected, dependent = [self.json_object(row) for row in self.json_array(live["items"])]
+        self.assertEqual("ready", intake["state"])
+        self.assertEqual("work-a-1", active["attempt_id"])
+        self.assertEqual("Straße planning", selected["title"])
+        self.assertEqual(
+            [
+                {"item_id": "work-a", "prerequisite_checkpoint": None},
+                {"item_id": "zz-proposal-a", "prerequisite_checkpoint": "plan-cut"},
+            ],
+            selected["live_dependents"],
+        )
+        self.assertEqual([{"item": "work-c", "checkpoint": "plan-cut"}], dependent["dependencies"])
+        malformed: tuple[JsonObject, ...] = (
+            {"scope": "archived"},
+            {"states": ["intake"]},
+            {"states": ["ready", "ready"]},
+            {"placement": "extra"},
+            {"depends_on": {"item": "work-c"}},
+            {"typo": 1},
+        )
+        for prohibited in malformed:
+            response = call_advertised_tool(QUERY_TOOL, {"request": roots | prohibited})
+            self.assertEqual("QUERY_INVALID", response["code"], response)
+            self.assertIs(False, response["state_changed"])
         self.assertEqual(before, store.validated_snapshot())
 
     def test_large_first_row_returns_focused_exact_read_recovery(self) -> None:
         roots, _ = self.board(400, crowded=True)
-        with native_tools() as native:
-            result = native.call_advertised_tool(QUERY_TOOL, {"request": roots | {"text": "STRASSE"}})
+        result = call_advertised_tool(QUERY_TOOL, {"request": roots | {"text": "STRASSE"}})
         self.assertEqual("QUERY_RESULT_TOO_LARGE", result["code"], result)
         self.assertIn("work-c", str(result["message"]))
         self.assertIn("pinboard_item_definition", str(result["message"]))
@@ -210,14 +213,27 @@ class PlanningQueryTest(CheckpointPackageSupport):
 
     def test_stdio_pages_fit_each_profile(self) -> None:
         roots, _ = self.board(45)
-        for client, profile in (
-            ("antigravity-client", host_profiles.HostProfile.ANTIGRAVITY),
-            ("claude-code", host_profiles.HostProfile.CLAUDE_CODE),
-            ("codex-mcp-client", host_profiles.HostProfile.CODEX),
-            ("unmeasured-test-client", host_profiles.HostProfile.UNMEASURED),
-        ):
-            with self.subTest(client=client):
-                asyncio.run(self.sdk_traversal(roots, client, profile))
+        with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
+            for client, profile in (
+                ("antigravity-client", host_profiles.HostProfile.ANTIGRAVITY),
+                ("claude-code", host_profiles.HostProfile.CLAUDE_CODE),
+                ("codex-mcp-client", host_profiles.HostProfile.CODEX),
+                ("unmeasured-test-client", host_profiles.HostProfile.UNMEASURED),
+            ):
+                with self.subTest(transport="in-process", client=client):
+                    asyncio.run(self.in_process_traversal(native.server, roots, client, profile))
+        with self.subTest(transport="stdio", client="codex-mcp-client"):
+            asyncio.run(self.sdk_traversal(roots, "codex-mcp-client", host_profiles.HostProfile.CODEX))
+
+    async def in_process_traversal(
+        self,
+        server: MCPServer,
+        roots: JsonObject,
+        client: str,
+        profile: host_profiles.HostProfile,
+    ) -> None:
+        async with Client(server, client_info=Implementation(name=client, version="test")) as connected:
+            await self._assert_profile_paging(connected.session, roots, profile)
 
     async def sdk_traversal(self, roots: JsonObject, client: str, profile: host_profiles.HostProfile) -> None:
         parameters = StdioServerParameters(command=sys.executable, args=["-m", "pinboard.mcp"], cwd=Path.cwd())
@@ -226,33 +242,41 @@ class PlanningQueryTest(CheckpointPackageSupport):
             ClientSession(*streams, client_info=Implementation(name=client, version="test")) as session,
         ):
             await session.initialize()
-            tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            for name in (QUERY_TOOL, ORDER_TOOL, INITIATIVE_TOOL):
-                self.assertLess(len(msgspec.json.encode(tools[name].input_schema)), 65536)
-            budget = host_profiles.measured_page_bytes(profile)
-            continuation: JsonValue = None
-            expected_revision: JsonValue = None
-            seen: list[JsonValue] = []
-            while True:
-                result = await session.call_tool(QUERY_TOOL, {"request": roots | {"continuation": continuation}})
-                self.assertFalse(result.is_error, result)
-                result_bytes = len(result.model_dump_json(by_alias=True, exclude_none=True).encode())
-                self.assertLessEqual(result_bytes, budget)
-                self.assertEqual(1, len(result.content))
-                assert result.structured_content is not None
-                page = self.json_object(result.structured_content)
-                msgspec.convert(page, type=query_contracts.Page, strict=True)
-                self.assertEqual(budget, page["max_bytes"])
-                if expected_revision is None:
-                    expected_revision = page["revision"]
-                self.assertEqual(expected_revision, page["revision"])
-                seen.extend(self.json_object(row)["item_id"] for row in self.json_array(page["items"]))
-                continuation = page["continuation"]
-                if continuation is None:
-                    break
-            self.assertEqual(
-                ["intake-work", "work-a", "work-c", "zz-proposal-a", *(f"extra-{i:03}" for i in range(45))], seen
-            )
+            await self._assert_profile_paging(session, roots, profile)
+
+    async def _assert_profile_paging(
+        self,
+        session: ClientSession,
+        roots: JsonObject,
+        profile: host_profiles.HostProfile,
+    ) -> None:
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+        for name in (QUERY_TOOL, ORDER_TOOL, INITIATIVE_TOOL):
+            self.assertLess(len(msgspec.json.encode(tools[name].input_schema)), 65536)
+        budget = host_profiles.measured_page_bytes(profile)
+        continuation: JsonValue = None
+        expected_revision: JsonValue = None
+        seen: list[JsonValue] = []
+        while True:
+            result = await session.call_tool(QUERY_TOOL, {"request": roots | {"continuation": continuation}})
+            self.assertFalse(result.is_error, result)
+            result_bytes = len(result.model_dump_json(by_alias=True, exclude_none=True).encode())
+            self.assertLessEqual(result_bytes, budget)
+            self.assertEqual(1, len(result.content))
+            assert result.structured_content is not None
+            page = self.json_object(result.structured_content)
+            msgspec.convert(page, type=query_contracts.Page, strict=True)
+            self.assertEqual(budget, page["max_bytes"])
+            if expected_revision is None:
+                expected_revision = page["revision"]
+            self.assertEqual(expected_revision, page["revision"])
+            seen.extend(self.json_object(row)["item_id"] for row in self.json_array(page["items"]))
+            continuation = page["continuation"]
+            if continuation is None:
+                break
+        self.assertEqual(
+            ["intake-work", "work-a", "work-c", "zz-proposal-a", *(f"extra-{i:03}" for i in range(45))], seen
+        )
 
     def test_stdio_placement_change_invalidates_query_without_moving_queue(self) -> None:
         roots, store = self.board(0)

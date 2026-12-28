@@ -1,6 +1,5 @@
 """Prove the installed design-note leaves, exact SQLite acceptance and local Git freshness."""
 
-import asyncio
 import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -11,8 +10,6 @@ from threading import Barrier, Event
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
-from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import views
@@ -30,7 +27,13 @@ from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import tool_names
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import NativeTools, native_tools
+from tests.native_support import (
+    IsolationReason,
+    NativeTools,
+    native_tools,
+    shared_native_tools,
+    validate_advertised_result,
+)
 from tests.support import JsonObject
 
 
@@ -70,7 +73,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_named_note_published_after_the_brief_is_late_for_both_reviewers(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head", additional_scope=("Design note revision: 1",))
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         brief = native.call_advertised_tool(
             tool_names.BRIEF_LOOKUP_TOOL,
@@ -115,7 +118,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_candidate_review_commissions_exact_note_bytes_without_checking_freshness(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         job_request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
         first_page = fixture.store.read_overview_page(0, 1)
         before = self.review_result(fixture, job_request)
@@ -173,7 +176,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_brief_review_selects_named_history_or_the_note_available_at_acceptance(self) -> None:
         fixture = self.checkpoint_fixture()
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 
         def publish_brief(revision: int, scope: tuple[str, ...]) -> JsonObject:
@@ -284,7 +287,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_published_note_reloads_and_all_freshness_states_match_the_sdk_schema(self) -> None:  # noqa: PLR0915 - one note from publication to every observation
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         note = self.note(fixture)
         before = fixture.store.validated_snapshot()
         self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
@@ -413,7 +416,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_refusals_and_partial_file_effect_preserve_the_last_accepted_ledger(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         note = self.note(fixture)
         before = fixture.store.validated_snapshot()
         invalid = self.design_call(native, self.request(fixture, "publish", note={**note, "extra": "unknown"}))
@@ -440,7 +443,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_publication_reports_unconfirmed_acceptance_separately_from_the_file(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         before = fixture.store.validated_snapshot()
         request = self.request(fixture, "publish", note=self.note(fixture))
         error = SQLiteWriteUnconfirmed(StorageErrorCode.OPERATION_FAILED, "Unable to verify the commit.")
@@ -460,7 +463,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_note_read_reports_wal_recovery_without_an_acceptance_effect(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         database = fixture.work / "state.sqlite3"
         error = SQLiteWalRecoveryRequired(database, database.with_name("state.sqlite3-wal"))
         with patch("pinboard.adapters.sqlite.design_notes.database.open_database", side_effect=error):
@@ -472,7 +475,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_publication_schema_couples_view_warnings_to_the_committed_status(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         warning = ViewWarning("Views unavailable", "Run pinboard views rebuild.")
         fault = StorageError(StorageErrorCode.INVALID_STATE, "Controlled acceptance failure")
         contradictory: list[JsonObject] = []
@@ -508,23 +511,17 @@ class DesignNoteTest(CheckpointPackageSupport):
                 wrong_status = "published" if view_warning else "published-with-warning"
                 contradictory.append({**published, "status": wrong_status})
 
-        async def verify_rejections() -> None:
-            async with Client(native.server) as client:
-                for payload in contradictory:
-                    with (
-                        self.subTest(status=payload["status"], surfaces=payload["changed_surfaces"]),
-                        self.assertRaisesRegex(RuntimeError, "Invalid structured content returned by tool"),
-                    ):
-                        await client.session.validate_tool_result(
-                            tool_names.DESIGN_NOTE_TOOL, CallToolResult(content=[], structured_content=payload)
-                        )
-
-        asyncio.run(verify_rejections())
+        for payload in contradictory:
+            with (
+                self.subTest(status=payload["status"], surfaces=payload["changed_surfaces"]),
+                self.assertRaisesRegex(RuntimeError, "Invalid structured content returned by tool"),
+            ):
+                validate_advertised_result(tool_names.DESIGN_NOTE_TOOL, payload)
 
     def test_two_publishers_allocate_distinct_revisions_under_one_item_pin(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        first = self.enterContext(native_tools())
-        second = self.enterContext(native_tools())
+        first = self.enterContext(native_tools(IsolationReason.CONCURRENT_EXECUTOR))
+        second = self.enterContext(native_tools(IsolationReason.CONCURRENT_EXECUTOR))
         rendezvous = Barrier(2, timeout=10)
 
         def publish(native: NativeTools, target: str) -> JsonObject:
@@ -541,7 +538,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_publication_can_pass_an_unaccepted_file_after_a_definition_change(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         original = self.note(fixture)
         db_error = StorageError(StorageErrorCode.INVALID_STATE, "Controlled acceptance failure")
         with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=db_error):
@@ -566,8 +563,8 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_delayed_item_view_publication_leaves_the_newest_advisory_revision(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        first = self.enterContext(native_tools())
-        second = self.enterContext(native_tools())
+        first = self.enterContext(native_tools(IsolationReason.CONCURRENT_EXECUTOR))
+        second = self.enterContext(native_tools(IsolationReason.CONCURRENT_EXECUTOR))
         note = self.note(fixture)
         older_write = Event()
         allow_older_write = Event()
@@ -612,7 +609,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_revision_selectors_at_the_sqlite_integer_boundary(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
         self.assertEqual("published", published["status"])
         maximum_revision = 2**63 - 1
@@ -635,7 +632,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_malformed_stored_link_names_its_item_and_revision_in_validate_and_export(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
         self.assertEqual("published", published["status"])
         with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
@@ -657,7 +654,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_missing_historical_definition_reports_the_exact_stale_note(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
         self.assertEqual("published", published["status"])
         self.revise(fixture)
@@ -695,7 +692,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         self.assertEqual(published_current["metadata"], status["design_note"])
 
     def test_damaged_bindings_name_the_selected_note_before_general_checks(self) -> None:
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         for damage, sql, use_artifact_id, reason in (
             ("missing item", "DELETE FROM work_items WHERE item_id = ?", False, "owning item"),
             (
@@ -793,7 +790,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_malformed_verified_json_names_the_selected_note_but_history_and_status_use_metadata(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         published = self.design_call(native, self.request(fixture, "publish", note=self.note(fixture)))
         self.assertEqual("published", published["status"], published)
         metadata = self.json_object(published["metadata"])
@@ -820,7 +817,7 @@ class DesignNoteTest(CheckpointPackageSupport):
 
     def test_canonical_note_damage_rejects_read_validate_and_export_but_keeps_status_metadata(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         note = self.note(fixture)
         published = self.design_call(native, self.request(fixture, "publish", note=note))
         meta = self.json_object(published["metadata"])

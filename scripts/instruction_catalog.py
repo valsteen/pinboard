@@ -33,6 +33,7 @@ RECORD_KINDS = ("tool-refuses", "tool-returns")
 type OwnerKind = Literal[
     "host-core", "tool-refuses", "tool-returns", "action-attached", "launched-role", "delete-or-fold"
 ]
+type _FileCacheKey = tuple[Path, int, int]
 
 
 class Owner(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -62,10 +63,42 @@ class Catalog(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     documents: dict[str, Document]
 
 
+def _file_cache_key(path: Path) -> _FileCacheKey:
+    resolved = path.resolve()
+    metadata = resolved.stat()
+    return resolved, metadata.st_mtime_ns, metadata.st_size
+
+
+@cache
+def _cached_bytes(key: _FileCacheKey) -> bytes:
+    return key[0].read_bytes()
+
+
+def _read_bytes(path: Path) -> bytes:
+    return _cached_bytes(_file_cache_key(path))
+
+
+@cache
+def _cached_text(key: _FileCacheKey) -> str:
+    return _cached_bytes(key).decode("utf-8")
+
+
+def _read_text(path: Path) -> str:
+    return _cached_text(_file_cache_key(path))
+
+
+@cache
+def _cached_ast(key: _FileCacheKey) -> ast.Module:
+    return ast.parse(_cached_text(key), filename=str(key[0]))
+
+
+@cache
+def _cached_source(key: _FileCacheKey) -> InstructionSources:
+    return msgspec.json.decode(_cached_bytes(key), type=InstructionSources)
+
+
 def source() -> InstructionSources:
-    return msgspec.json.decode(
-        (ROOT / "docs/pinboard-guidance-classification.json").read_bytes(), type=InstructionSources
-    )
+    return _cached_source(_file_cache_key(ROOT / "docs/pinboard-guidance-classification.json"))
 
 
 def _document_budget(key: str) -> int:
@@ -99,7 +132,7 @@ def _document_consumers() -> dict[str, Callable[[str], bool]]:
 
 def compile_documents(table: InstructionSources) -> dict[str, tuple[bytes, tuple[str, ...]]]:
     """One owner supplies every copy; recorded consumers and includes alone select what each document carries."""
-    texts = {key: (ROOT / owner.source).read_text() for key, owner in table.owners.items()}
+    texts = {key: _read_text(ROOT / owner.source) for key, owner in table.owners.items()}
     selections = {
         document: tuple(
             key
@@ -161,18 +194,16 @@ def expected_files() -> dict[Path, bytes]:
     )
     files[ROOT / "skills/pinboard/references/runtime-adapters.md"] = (
         "# Runtime recovery\n\n## Source-worktree setup recovery\n\n"
-        + (ROOT / table.owners["shared.setup-recovery"].source).read_text()
+        + _read_text(ROOT / table.owners["shared.setup-recovery"].source)
         + "\n"
     ).encode()
     return files
 
 
-def _hook_instruction_bytes(runtime: str) -> int:
-    if runtime == "codex":
-        return 0
-    path = ROOT / "src/pinboard" / ("claude_hook.py" if runtime == "claude-code" else "antigravity_hook.py")
+@cache
+def _cached_hook_instruction_bytes(key: _FileCacheKey) -> int:
     count = 0
-    for function in ast.parse(path.read_text()).body:
+    for function in _cached_ast(key).body:
         if not isinstance(function, ast.FunctionDef) or function.name != "session_start_main":
             continue
         for node in ast.walk(function):
@@ -186,6 +217,13 @@ def _hook_instruction_bytes(runtime: str) -> int:
                     if isinstance(value, ast.Constant) and isinstance(value.value, str)
                 )
     return count
+
+
+def _hook_instruction_bytes(runtime: str) -> int:
+    if runtime == "codex":
+        return 0
+    path = ROOT / "src/pinboard" / ("claude_hook.py" if runtime == "claude-code" else "antigravity_hook.py")
+    return _cached_hook_instruction_bytes(_file_cache_key(path))
 
 
 def _validate_delivery(table: InstructionSources) -> None:
@@ -206,25 +244,30 @@ def _validate_delivery(table: InstructionSources) -> None:
             raise ValueError(f"Instruction owner reaches no document: {key}")
 
 
+@cache
+def _cached_test_methods(key: _FileCacheKey) -> frozenset[str]:
+    return frozenset(
+        f"{node.name}.{method.name}"
+        for node in _cached_ast(key).body
+        if isinstance(node, ast.ClassDef)
+        for method in node.body
+        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+
+
 def _validate_test_links(table: InstructionSources) -> None:
     selectors: set[str] = set()
     for key, owner in table.owners.items():
         if owner.kind in RECORD_KINDS and not owner.implementing_tests:
             raise ValueError(f"Mechanized owner has no implementing-test link: {key}")
         selectors.update(owner.implementing_tests)
-    files: dict[str, set[str]] = {}
+    files: dict[str, frozenset[str]] = {}
     for selector in selectors:
         relative, separator, target = selector.partition("::")
         if not separator or not relative.startswith("tests/") or not relative.endswith(".py"):
             raise ValueError(f"Invalid implementing-test selector: {selector}")
         if relative not in files:
-            files[relative] = {
-                f"{node.name}.{method.name}"
-                for node in ast.parse((ROOT / relative).read_text()).body
-                if isinstance(node, ast.ClassDef)
-                for method in node.body
-                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
-            }
+            files[relative] = _cached_test_methods(_file_cache_key(ROOT / relative))
         if target not in files[relative]:
             raise ValueError(f"Implementing-test selector does not resolve: {selector}")
 
@@ -277,7 +320,18 @@ def check_duplicate_prose(texts: Mapping[str, str]) -> None:
 
 
 def validate_single_owner_prose() -> None:
-    check_duplicate_prose({path.name: path.read_text() for path in SOURCES.glob("*.md")})
+    check_duplicate_prose({path.name: _read_text(path) for path in SOURCES.glob("*.md")})
+
+
+@cache
+def _cached_mcp_tool_calls(key: _FileCacheKey) -> tuple[tuple[str, ast.expr], ...]:
+    calls: list[tuple[str, ast.expr]] = []
+    for node in ast.walk(_cached_ast(key)):
+        if isinstance(node, ast.Call):
+            keywords = {value.arg: value.value for value in node.keywords if value.arg is not None}
+            if "name" in keywords and "description" in keywords:
+                calls.append((TOOL_CONTRACT_PREFIX + ast.unparse(keywords["name"]), keywords["description"]))
+    return tuple(calls)
 
 
 def validate_generated() -> None:
@@ -285,18 +339,11 @@ def validate_generated() -> None:
     _validate_test_links(table)
     _validate_delivery(table)
     for relative in ("server.py", "cancellation_operations.py", "consolidation_operations.py"):
-        for node in ast.walk(ast.parse((ROOT / "src/pinboard/mcp" / relative).read_text())):
-            if isinstance(node, ast.Call):
-                keywords = {value.arg: value.value for value in node.keywords}
-                if "name" in keywords and "description" in keywords:
-                    key = "tool-contract." + ast.unparse(keywords["name"])
-                    if (
-                        key in table.owners
-                        and ast.literal_eval(keywords["description"]) != (ROOT / table.owners[key].source).read_text()
-                    ):
-                        raise ValueError(f"Tool description differs from its canonical owner: {key}")
+        for key, description in _cached_mcp_tool_calls(_file_cache_key(ROOT / "src/pinboard/mcp" / relative)):
+            if key in table.owners and ast.literal_eval(description) != _read_text(ROOT / table.owners[key].source):
+                raise ValueError(f"Tool description differs from its canonical owner: {key}")
     for path, expected in expected_files().items():
-        if not path.is_file() or path.read_bytes() != expected:
+        if not path.is_file() or _read_bytes(path) != expected:
             raise ValueError(f"Generated instruction document is stale: {path}; run scripts/generate-instructions.py")
         if path.suffix == ".md":
             _validate_document_links(path, expected)
@@ -308,7 +355,7 @@ def _startup_reads(path: Path, runtime: str, seen: set[Path], pending: Mapping[P
     if path in seen:
         return 0
     seen.add(path)
-    body = pending[path].decode() if path in pending else path.read_text()
+    body = pending[path].decode() if path in pending else _read_text(path)
     size = len(body.encode())
     # These instruction wrappers use Markdown, not a structured boundary protocol.
     for selected in re.findall(r"\]\(([^)]+\.md)\)|`([^`]+\.md)`", body):
@@ -327,6 +374,22 @@ def validate_startup_composition() -> dict[str, int]:
     return check_startup_budget({})
 
 
+@cache
+def _cached_mcp_startup_bytes(key: _FileCacheKey) -> int:
+    mcp_bytes = 0
+    for node in ast.walk(_cached_ast(key)):
+        if not isinstance(node, ast.Call):
+            continue
+        values = {value.arg: value.value for value in node.keywords if value.arg is not None}
+        if "instructions" in values:
+            mcp_bytes += len(str(ast.literal_eval(values["instructions"])).encode())
+        if isinstance(meta := values.get("meta"), ast.Dict) and ast.literal_eval(meta) == {
+            "anthropic/alwaysLoad": True
+        }:
+            mcp_bytes += len(str(ast.literal_eval(values["description"])).encode())
+    return mcp_bytes
+
+
 def check_startup_budget(files: Mapping[Path, bytes]) -> dict[str, int]:
     """Count actual mandatory source composition, including always-loaded MCP and native hook guidance.
 
@@ -334,18 +397,7 @@ def check_startup_budget(files: Mapping[Path, bytes]) -> dict[str, int]:
     computed output before writing anything.
     """
     pending = {path.resolve(): body for path, body in files.items()}
-    server = ast.parse((ROOT / "src/pinboard/mcp/server.py").read_text())
-    mcp_bytes = 0
-    for node in ast.walk(server):
-        if not isinstance(node, ast.Call):
-            continue
-        values = {value.arg: value.value for value in node.keywords}
-        if "instructions" in values:
-            mcp_bytes += len(str(ast.literal_eval(values["instructions"])).encode())
-        if isinstance(meta := values.get("meta"), ast.Dict) and ast.literal_eval(meta) == {
-            "anthropic/alwaysLoad": True
-        }:
-            mcp_bytes += len(str(ast.literal_eval(values["description"])).encode())
+    mcp_bytes = _cached_mcp_startup_bytes(_file_cache_key(ROOT / "src/pinboard/mcp/server.py"))
     sizes: dict[str, int] = {}
     for entry in COORDINATOR_ENTRIES:
         for runtime in RUNTIMES:

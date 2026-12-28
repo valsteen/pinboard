@@ -1,6 +1,7 @@
 """Contributor trace opt-in at the normal launcher and MCP boundaries."""
 
 import asyncio
+import atexit
 import hashlib
 import io
 import json
@@ -12,17 +13,15 @@ import sys
 import tempfile
 import unittest
 from collections.abc import MutableMapping
-from contextlib import redirect_stderr, redirect_stdout
-from functools import partial
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Never
 from unittest.mock import patch
 
-from mcp import Client
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp_types import CallToolResult
 
 from pinboard.adapters.files import contributor_traces, git_config, setting_resolution
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, ImmutableFilePublishedError
@@ -33,7 +32,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.cli import entrypoint
 from pinboard.mcp import common, contracts, execution, server
 from pinboard.mcp.contracts import JsonValue
-from tests.native_support import native_tools
+from tests.native_support import validate_advertised_result
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,8 +69,13 @@ class ContributorTraceTest(unittest.TestCase):
 
         return asyncio.run(run())
 
-    def project(self, temporary: Path) -> tuple[Path, Path]:
-        primary = temporary / "project"
+    @staticmethod
+    @cache
+    def _project_template() -> tuple[Path, Path]:
+        directory = tempfile.TemporaryDirectory()
+        atexit.register(directory.cleanup)
+        root = Path(directory.name)
+        primary = root / "project"
         primary.mkdir()
         subprocess.run(["git", "init", "-q", str(primary)], check=True)
         (primary / ".pinboard").mkdir()
@@ -94,8 +98,22 @@ class ContributorTraceTest(unittest.TestCase):
             ],
             check=True,
         )
-        worktree = temporary / "worktree"
+        worktree = root / "worktree"
         subprocess.run(["git", "-C", str(primary), "worktree", "add", "-q", str(worktree)], check=True)
+        return primary, worktree
+
+    def temp_dir(self) -> Path:
+        return Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def project(self, temporary: Path) -> tuple[Path, Path]:
+        template_primary, template_worktree = self._project_template()
+        primary = temporary / "project"
+        worktree = temporary / "worktree"
+        shutil.copytree(template_primary, primary, symlinks=True)
+        shutil.copytree(template_worktree, worktree, symlinks=True)
+        worktree_gitdir = (primary / ".git" / "worktrees" / "worktree").resolve()
+        (worktree / ".git").write_text(f"gitdir: {worktree_gitdir}\n", encoding="utf-8")
+        (worktree_gitdir / "gitdir").write_text(f"{(worktree / '.git').resolve()}\n", encoding="utf-8")
         return primary, worktree
 
     def settings(self, project: Path, project_mode: str, overrides: dict[str, str]) -> None:
@@ -1213,473 +1231,467 @@ class ContributorTraceTest(unittest.TestCase):
             self.assertEqual(2, len(tuple(trace_directory.glob("pinboard-auto-cli-*.json"))))
 
     def test_unusable_project_root_reports_the_root_error_instead_of_trace_setup(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, _ = self.project(Path(temporary))
-            selected_root = Path(temporary) / "selected-work-root"
-            selected_root.mkdir()
-            missing = Path(temporary) / "missing"
-            regular = Path(temporary) / "regular-file"
-            regular.write_bytes(b"")
-            entries = {
-                "launcher": ROOT / "scripts" / "pinboard",
-                "console script": Path(sys.executable).parent / "pinboard",
-            }
-            for mode in ("off", "on"):
-                self.settings(primary, mode, {})
-                (selected_root / contributor_traces.SETTINGS_NAME).write_text(
-                    f'[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = {mode}\n', encoding="utf-8"
-                )
-                for project_root in (missing, regular):
-                    for work_arguments in ((), ("--work-root", str(selected_root))):
-                        for route, entry in entries.items():
-                            arguments = ("--project-root", str(project_root), *work_arguments, "init")
-                            with self.subTest(
-                                mode=mode, project_root=project_root.name, route=route, work=work_arguments
+        temporary = self.temp_dir()
+        primary, _ = self.project(temporary)
+        selected_root = temporary / "selected-work-root"
+        selected_root.mkdir()
+        missing = temporary / "missing"
+        regular = temporary / "regular-file"
+        regular.write_bytes(b"")
+        entries = {
+            "launcher": ROOT / "scripts" / "pinboard",
+            "console script": Path(sys.executable).parent / "pinboard",
+        }
+        base_env = {key: value for key, value in os.environ.items() if key != "PINBOARD_LAUNCHER_PATH"}
+        for mode in ("off", "on"):
+            self.settings(primary, mode, {})
+            (selected_root / contributor_traces.SETTINGS_NAME).write_text(
+                f'[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = {mode}\n', encoding="utf-8"
+            )
+            for project_root in (missing, regular):
+                for work_arguments in ((), ("--work-root", str(selected_root))):
+                    for route, entry in entries.items():
+                        arguments = ("--project-root", str(project_root), *work_arguments, "init")
+                        env = dict(base_env)
+                        if route == "launcher":
+                            env["PINBOARD_LAUNCHER_PATH"] = str(entry)
+                        with self.subTest(mode=mode, project_root=project_root.name, route=route, work=work_arguments):
+                            stdout, stderr = io.StringIO(), io.StringIO()
+                            with (
+                                chdir(primary),
+                                patch.dict(os.environ, env, clear=True),
+                                redirect_stdout(stdout),
+                                redirect_stderr(stderr),
                             ):
-                                result = subprocess.run(
-                                    [str(entry), *arguments], capture_output=True, check=False, cwd=primary
-                                )
-                                self.assertEqual(2, result.returncode, result.stderr)
-                                self.assertEqual(b"", result.stdout)
-                                self.assertTrue(result.stderr.startswith(b"PROJECT_GIT_ROOT_UNAVAILABLE: "))
-                                self.assertIn(f"'{project_root}'".encode(), result.stderr)
-                                self.assertIn(b"the command did not run", result.stderr)
-                                self.assertNotIn(b"Contributor trace", result.stderr)
-                                self.assertNotIn(b"CLI_IO_ERROR", result.stderr)
-            self.assertFalse(missing.exists())
-            self.assertEqual(b"", regular.read_bytes())
-            self.assertFalse((selected_root / "state.sqlite3").exists())
-            for directory in (primary / ".pinboard", selected_root):
-                self.assertFalse((directory / contributor_traces.TRACE_DIRECTORY).exists())
+                                code = entrypoint.main(arguments)
+                            err = stderr.getvalue()
+                            self.assertEqual(2, code, err)
+                            self.assertEqual("", stdout.getvalue())
+                            self.assertTrue(err.startswith("PROJECT_GIT_ROOT_UNAVAILABLE: "))
+                            self.assertIn(f"'{project_root}'", err)
+                            self.assertIn("the command did not run", err)
+                            self.assertNotIn("Contributor trace", err)
+                            self.assertNotIn("CLI_IO_ERROR", err)
+        for route, project_root, work_arguments in (
+            ("launcher", missing, ("--work-root", str(selected_root))),
+            ("console script", regular, ()),
+        ):
+            with self.subTest(transport="subprocess", route=route, project_root=project_root.name):
+                result = subprocess.run(
+                    [str(entries[route]), "--project-root", str(project_root), *work_arguments, "init"],
+                    capture_output=True,
+                    check=False,
+                    cwd=primary,
+                )
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual(b"", result.stdout)
+                self.assertTrue(result.stderr.startswith(b"PROJECT_GIT_ROOT_UNAVAILABLE: "))
+                self.assertIn(f"'{project_root}'".encode(), result.stderr)
+                self.assertNotIn(b"Contributor trace", result.stderr)
+        self.assertFalse(missing.exists())
+        self.assertEqual(b"", regular.read_bytes())
+        self.assertFalse((selected_root / "state.sqlite3").exists())
+        for directory in (primary / ".pinboard", selected_root):
+            self.assertFalse((directory / contributor_traces.TRACE_DIRECTORY).exists())
 
     def test_mcp_missing_project_root_outcomes_are_unchanged(self) -> None:
         """A CLI-only project-root preflight leaves the MCP outcomes for a missing project root as they were."""
-        with tempfile.TemporaryDirectory() as temporary:
-            work_root = Path(temporary) / "work-root"
-            work_root.mkdir()
-            capture_directory = Path(temporary) / "captures"
-            capture_directory.mkdir()
-            missing = Path(temporary) / "missing"
+        temporary = self.temp_dir()
+        work_root = temporary / "work-root"
+        work_root.mkdir()
+        capture_directory = temporary / "captures"
+        capture_directory.mkdir()
+        missing = temporary / "missing"
 
-            async def mcp_call(*startup: str) -> dict[str, JsonValue]:
-                parameters = StdioServerParameters(
-                    command=str(ROOT / "scripts" / "pinboard"), args=("--mcp", *startup), cwd=ROOT
-                )
-                async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
-                    await session.initialize()
-                    result = await session.call_tool(
-                        server.ITEM_STATUS_TOOL,
-                        {
-                            "request": {
-                                "project_root": str(missing),
-                                "work_root": str(work_root),
-                                "operation": "item",
-                                "item_id": "one",
-                            }
-                        },
-                    )
-                    self.assertFalse(result.is_error)
-                    assert isinstance(result.structured_content, dict)
-                    return result.structured_content
-
-            automatic = asyncio.run(mcp_call())
-            self.assertEqual("TRACE_PREFLIGHT_FAILED", automatic["code"])
-            self.assertEqual(False, automatic["target_ran"])
-            self.assertEqual(("unchanged", "correct-input"), (automatic["effect"], automatic["retry"]))
-            self.assertIn(str(missing), str(automatic["message"]))
-            manual = asyncio.run(
-                mcp_call("--capture-evidence-dir", str(capture_directory), "--safe-to-persist-exactly")
+        async def mcp_call(*startup: str) -> dict[str, JsonValue]:
+            parameters = StdioServerParameters(
+                command=str(ROOT / "scripts" / "pinboard"), args=("--mcp", *startup), cwd=ROOT
             )
-            self.assertEqual("ITEM_STATUS_INVALID", manual["code"])
-            self.assertEqual(("unchanged", "correct-input"), (manual["effect"], manual["retry"]))
-            self.assertIn(str(missing), str(manual["message"]))
-            self.assertEqual((), tuple(work_root.iterdir()))
+            async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                result = await session.call_tool(
+                    server.ITEM_STATUS_TOOL,
+                    {
+                        "request": {
+                            "project_root": str(missing),
+                            "work_root": str(work_root),
+                            "operation": "item",
+                            "item_id": "one",
+                        }
+                    },
+                )
+                self.assertFalse(result.is_error)
+                assert isinstance(result.structured_content, dict)
+                return result.structured_content
+
+        automatic = asyncio.run(mcp_call())
+        self.assertEqual("TRACE_PREFLIGHT_FAILED", automatic["code"])
+        self.assertEqual(False, automatic["target_ran"])
+        self.assertEqual(("unchanged", "correct-input"), (automatic["effect"], automatic["retry"]))
+        self.assertIn(str(missing), str(automatic["message"]))
+        manual = asyncio.run(mcp_call("--capture-evidence-dir", str(capture_directory), "--safe-to-persist-exactly"))
+        self.assertEqual("ITEM_STATUS_INVALID", manual["code"])
+        self.assertEqual(("unchanged", "correct-input"), (manual["effect"], manual["retry"]))
+        self.assertIn(str(missing), str(manual["message"]))
+        self.assertEqual((), tuple(work_root.iterdir()))
 
     def test_mcp_item_attribution_covers_supported_request_envelopes(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, worktree = self.project(Path(temporary))
-            work_root = primary / ".pinboard"
-            database = work_root / "state.sqlite3"
-            initialize_database(resolve_durable_roots(primary, work_root), SQLITE_NOW)
-            initialize_store(SQLiteWorkStore(database), complete_sqlite_state())
-            self.choose(primary, None)
-            self.settings(primary, "off", {"work-a": "on"})
-            examples: tuple[dict[str, JsonValue], ...] = (
-                {"item_id": "work-a"},
-                {"request": {"operation": "item", "item_id": "work-a"}},
-                {"brief": {"item_id": "work-a"}},
-                {"proposal": {"relation": {"item": "work-a"}}},
-                {"request": {"attempt_id": "work-a-1"}},
-                {"review": {"attempt_id": "work-a-1"}},
-                {"request": {"action_id": {"subject": "work-a-1"}}},
-                {"request": {"receipt": {"action_id": {"subject": "work-a-1"}}}},
-                {"dispatch": {"receipt": {"action_id": {"subject": "work-a-1"}}}},
-            )
-            for arguments in examples:
-                with self.subTest(arguments=arguments):
-                    self.assertEqual("work-a", common.select_capture_item(primary, str(work_root), arguments))
-            self.assertEqual(
-                "unmapped", common.select_capture_item(primary, None, {"action_id": {"subject": "unmapped"}})
-            )
-            capture = execution.AutomaticCapture(common.select_capture_item)
-            selections: tuple[tuple[Path, dict[str, JsonValue], bool], ...] = (
-                (worktree, {"item_id": "work-a"}, False),
-                (worktree, {"work_root": str(work_root), "item_id": "another"}, False),
-                (Path(temporary), {"work_root": str(work_root), "item_id": "work-a"}, False),
-                (worktree, {"work_root": str(work_root), "item_id": "work-a"}, True),
-            )
-            for root, arguments, enabled in selections:
-                selected = capture.resolve(str(root), arguments)
-                assert isinstance(selected, execution.AutomaticCaptureResolution)
-                self.assertEqual(enabled, selected.capture is not None)
-            item_leaf: dict[str, JsonValue] = {
-                "request": {"work_root": str(work_root), "operation": "item", "item_id": "work-a"}
-            }
-            branch_leaf: dict[str, JsonValue] = {
-                "request": {"work_root": str(work_root), "operation": "branch", "branch": "codex/work-a"}
-            }
-            self.assertIsNone(common.select_capture_item(primary, str(work_root), branch_leaf))
-            for leaf, enabled in ((item_leaf, True), (branch_leaf, False)):
-                selected = capture.resolve(str(worktree), leaf)
-                assert isinstance(selected, execution.AutomaticCaptureResolution)
-                self.assertEqual(enabled, selected.capture is not None)
-            self.settings(primary, "off", {"work-a": "invalid"})
-            rejected = capture.resolve(str(worktree), {"work_root": str(work_root), "item_id": "work-a"})
-            assert isinstance(rejected, contracts.TracePreflightResult)
-            self.assertEqual("TRACE_PREFLIGHT_FAILED", rejected.code)
-            emitted = execution.wire_content(rejected)
-            # No producer reports an unconfirmed trace directory, so the advertised schema no longer admits one.
-            unconfirmed_directory = emitted | {"trace_directory_creation": "unconfirmed"}
+        temporary = self.temp_dir()
+        primary, worktree = self.project(temporary)
+        work_root = primary / ".pinboard"
+        database = work_root / "state.sqlite3"
+        initialize_database(resolve_durable_roots(primary, work_root), SQLITE_NOW)
+        initialize_store(SQLiteWorkStore(database), complete_sqlite_state())
+        self.choose(primary, None)
+        self.settings(primary, "off", {"work-a": "on"})
+        examples: tuple[dict[str, JsonValue], ...] = (
+            {"item_id": "work-a"},
+            {"request": {"operation": "item", "item_id": "work-a"}},
+            {"brief": {"item_id": "work-a"}},
+            {"proposal": {"relation": {"item": "work-a"}}},
+            {"request": {"attempt_id": "work-a-1"}},
+            {"review": {"attempt_id": "work-a-1"}},
+            {"request": {"action_id": {"subject": "work-a-1"}}},
+            {"request": {"receipt": {"action_id": {"subject": "work-a-1"}}}},
+            {"dispatch": {"receipt": {"action_id": {"subject": "work-a-1"}}}},
+        )
+        for arguments in examples:
+            with self.subTest(arguments=arguments):
+                self.assertEqual("work-a", common.select_capture_item(primary, str(work_root), arguments))
+        self.assertEqual("unmapped", common.select_capture_item(primary, None, {"action_id": {"subject": "unmapped"}}))
+        capture = execution.AutomaticCapture(common.select_capture_item)
+        selections: tuple[tuple[Path, dict[str, JsonValue], bool], ...] = (
+            (worktree, {"item_id": "work-a"}, False),
+            (worktree, {"work_root": str(work_root), "item_id": "another"}, False),
+            (temporary, {"work_root": str(work_root), "item_id": "work-a"}, False),
+            (worktree, {"work_root": str(work_root), "item_id": "work-a"}, True),
+        )
+        for root, arguments, enabled in selections:
+            selected = capture.resolve(str(root), arguments)
+            assert isinstance(selected, execution.AutomaticCaptureResolution)
+            self.assertEqual(enabled, selected.capture is not None)
+        item_leaf: dict[str, JsonValue] = {
+            "request": {"work_root": str(work_root), "operation": "item", "item_id": "work-a"}
+        }
+        branch_leaf: dict[str, JsonValue] = {
+            "request": {"work_root": str(work_root), "operation": "branch", "branch": "codex/work-a"}
+        }
+        self.assertIsNone(common.select_capture_item(primary, str(work_root), branch_leaf))
+        for leaf, enabled in ((item_leaf, True), (branch_leaf, False)):
+            selected = capture.resolve(str(worktree), leaf)
+            assert isinstance(selected, execution.AutomaticCaptureResolution)
+            self.assertEqual(enabled, selected.capture is not None)
+        self.settings(primary, "off", {"work-a": "invalid"})
+        rejected = capture.resolve(str(worktree), {"work_root": str(work_root), "item_id": "work-a"})
+        assert isinstance(rejected, contracts.TracePreflightResult)
+        self.assertEqual("TRACE_PREFLIGHT_FAILED", rejected.code)
+        emitted = execution.wire_content(rejected)
+        # No producer reports an unconfirmed trace directory, so the advertised schema no longer admits one.
+        unconfirmed_directory = emitted | {"trace_directory_creation": "unconfirmed"}
 
-            async def advertised_preflight() -> None:
-                async with Client(native.server) as client:
-                    await client.session.validate_tool_result(
-                        server.ITEM_STATUS_TOOL, CallToolResult(content=[], structured_content=emitted)
-                    )
-                    with self.assertRaises(RuntimeError):
-                        await client.session.validate_tool_result(
-                            server.ITEM_STATUS_TOOL,
-                            CallToolResult(content=[], structured_content=unconfirmed_directory),
-                        )
-
-            with native_tools() as native:
-                asyncio.run(advertised_preflight())
+        validate_advertised_result(server.ITEM_STATUS_TOOL, emitted)
+        with self.assertRaises(RuntimeError):
+            validate_advertised_result(server.ITEM_STATUS_TOOL, unconfirmed_directory)
 
     def test_mcp_startup_uses_automatic_mode_unless_manual_capture_was_declared(self) -> None:
         async def no_transport() -> None:
             return None
 
-        with tempfile.TemporaryDirectory() as temporary:
-            captures: list[execution.SemanticCapture | execution.AutomaticCapture | None] = []
+        temporary = str(self.temp_dir())
+        captures: list[execution.SemanticCapture | execution.AutomaticCapture | None] = []
 
-            def create_server(
-                _executor: execution.BoundedExecutor,
-                _diagnostics: execution.Diagnostics,
-                capture: execution.SemanticCapture | execution.AutomaticCapture | None,
-            ) -> SimpleNamespace:
-                captures.append(capture)
-                return SimpleNamespace(run_stdio_async=no_transport)
+        def create_server(
+            _executor: execution.BoundedExecutor,
+            _diagnostics: execution.Diagnostics,
+            capture: execution.SemanticCapture | execution.AutomaticCapture | None,
+        ) -> SimpleNamespace:
+            captures.append(capture)
+            return SimpleNamespace(run_stdio_async=no_transport)
 
-            with patch.object(server, "create_server", side_effect=create_server):
-                with patch.object(sys, "argv", ["pinboard-mcp"]):
-                    server.main()
-                self.assertIsInstance(captures[-1], execution.AutomaticCapture)
-                with patch.object(
-                    sys,
-                    "argv",
-                    ["pinboard-mcp", "--capture-evidence-dir", temporary, "--safe-to-persist-exactly"],
-                ):
-                    server.main()
-                self.assertIsInstance(captures[-1], execution.SemanticCapture)
-                with (
-                    patch.object(sys, "argv", ["pinboard-mcp", "--capture-evidence-dir"]),
-                    redirect_stderr(io.StringIO()),
-                    self.assertRaises(SystemExit) as rejected,
-                ):
-                    server.main()
-                self.assertEqual(64, rejected.exception.code)
+        with patch.object(server, "create_server", side_effect=create_server):
+            with patch.object(sys, "argv", ["pinboard-mcp"]):
+                server.main()
+            self.assertIsInstance(captures[-1], execution.AutomaticCapture)
+            with patch.object(
+                sys,
+                "argv",
+                ["pinboard-mcp", "--capture-evidence-dir", temporary, "--safe-to-persist-exactly"],
+            ):
+                server.main()
+            self.assertIsInstance(captures[-1], execution.SemanticCapture)
+            with (
+                patch.object(sys, "argv", ["pinboard-mcp", "--capture-evidence-dir"]),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as rejected,
+            ):
+                server.main()
+            self.assertEqual(64, rejected.exception.code)
 
     def test_automatic_mcp_trace_retention_warning_preserves_published_evidence(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            capture = execution.SemanticCapture(directory, automatic=True)
-            with patch.object(contributor_traces, "prune_traces", side_effect=OSError("retention unavailable")):
-                published = capture.available(
-                    "pinboard_item_status", {"request": {"operation": "item", "item_id": "one"}}, {"status": "ok"}
-                )
-            assert isinstance(published, execution.CapturePublishedWithWarning)
-            self.assertTrue(published.path.is_file())
-            self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
+        directory = self.temp_dir()
+        capture = execution.SemanticCapture(directory, automatic=True)
+        with patch.object(contributor_traces, "prune_traces", side_effect=OSError("retention unavailable")):
+            published = capture.available(
+                "pinboard_item_status", {"request": {"operation": "item", "item_id": "one"}}, {"status": "ok"}
+            )
+        assert isinstance(published, execution.CapturePublishedWithWarning)
+        self.assertTrue(published.path.is_file())
+        self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
 
     def test_mcp_capture_preflight_rejects_missing_unwritable_and_unsynced_destinations(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            with self.assertRaisesRegex(ValueError, "could not be verified"):
-                execution.SemanticCapture(directory / "missing")
-            target = directory / "file"
-            target.write_bytes(b"x")
-            with self.assertRaisesRegex(ValueError, "existing directory"):
-                execution.SemanticCapture(target)
-            with (
-                patch.object(
-                    execution,
-                    "create_immutable",
-                    side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "unwritable"),
-                ),
-                self.assertRaisesRegex(ValueError, "not writable"),
-            ):
-                execution.SemanticCapture(directory)
+        directory = self.temp_dir()
+        with self.assertRaisesRegex(ValueError, "could not be verified"):
+            execution.SemanticCapture(directory / "missing")
+        target = directory / "file"
+        target.write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "existing directory"):
+            execution.SemanticCapture(target)
+        with (
+            patch.object(
+                execution,
+                "create_immutable",
+                side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "unwritable"),
+            ),
+            self.assertRaisesRegex(ValueError, "not writable"),
+        ):
+            execution.SemanticCapture(directory)
 
-            def published_then_sync_failed(path: Path, _content: bytes) -> None:
-                path.write_bytes(b"")
-                raise ImmutableFilePublishedError(
-                    path, FileIOError(FileIOErrorCode.DIRECTORY_SYNC_FAILED, "sync failed")
-                )
+        def published_then_sync_failed(path: Path, _content: bytes) -> None:
+            path.write_bytes(b"")
+            raise ImmutableFilePublishedError(path, FileIOError(FileIOErrorCode.DIRECTORY_SYNC_FAILED, "sync failed"))
 
-            with (
-                patch.object(execution, "create_immutable", side_effect=published_then_sync_failed),
-                self.assertRaisesRegex(ValueError, "could not be synchronized"),
-            ):
-                execution.SemanticCapture(directory)
-            self.assertEqual((), tuple(directory.glob(".pinboard-capture-probe-*")))
-            original_unlink = Path.unlink
+        with (
+            patch.object(execution, "create_immutable", side_effect=published_then_sync_failed),
+            self.assertRaisesRegex(ValueError, "could not be synchronized"),
+        ):
+            execution.SemanticCapture(directory)
+        self.assertEqual((), tuple(directory.glob(".pinboard-capture-probe-*")))
+        original_unlink = Path.unlink
 
-            def blocked_probe_cleanup(path: Path, *, missing_ok: bool = False) -> None:
-                if path.name.startswith(".pinboard-capture-probe-"):
-                    raise OSError("probe cleanup unavailable")
-                original_unlink(path, missing_ok=missing_ok)
+        def blocked_probe_cleanup(path: Path, *, missing_ok: bool = False) -> None:
+            if path.name.startswith(".pinboard-capture-probe-"):
+                raise OSError("probe cleanup unavailable")
+            original_unlink(path, missing_ok=missing_ok)
 
-            with (
-                patch.object(Path, "unlink", blocked_probe_cleanup),
-                self.assertRaisesRegex(ValueError, "preflight could not be removed"),
-            ):
-                execution.SemanticCapture(directory)
+        with (
+            patch.object(Path, "unlink", blocked_probe_cleanup),
+            self.assertRaisesRegex(ValueError, "preflight could not be removed"),
+        ):
+            execution.SemanticCapture(directory)
 
     def test_manual_capture_stays_single_when_project_mode_is_on(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, _ = self.project(Path(temporary))
-            self.choose(primary, None)
-            self.settings(primary, "on", {})
-            manual = primary / ".pinboard" / "manual.json"
-            result = subprocess.run(
-                [
-                    str(ROOT / "scripts" / "pinboard"),
-                    "--capture-evidence",
-                    str(manual),
-                    "--safe-to-persist-exactly",
-                    "--",
-                    "--project-root",
-                    str(primary),
-                    "root",
-                ],
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(0, result.returncode)
-            self.assertTrue(manual.is_file())
-            self.assertFalse((primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY).exists())
+        primary, _ = self.project(self.temp_dir())
+        self.choose(primary, None)
+        self.settings(primary, "on", {})
+        manual = primary / ".pinboard" / "manual.json"
+        result = subprocess.run(
+            [
+                str(ROOT / "scripts" / "pinboard"),
+                "--capture-evidence",
+                str(manual),
+                "--safe-to-persist-exactly",
+                "--",
+                "--project-root",
+                str(primary),
+                "root",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode)
+        self.assertTrue(manual.is_file())
+        self.assertFalse((primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY).exists())
 
     def test_invalid_settings_reject_before_cli_target_and_retention_is_bounded(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, _ = self.project(Path(temporary))
-            self.choose(primary, None)
-            settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
-            settings.write_text("{}", encoding="utf-8")
-            result = subprocess.run(
-                [str(ROOT / "scripts" / "pinboard"), "--project-root", str(primary), "root"],
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(64, result.returncode)
-            self.assertEqual(b"", result.stdout)
-            self.assertIn(b"before Pinboard ran", result.stderr)
-            self.settings(primary, "on", {})
-            directory = self.choose(primary, None)
-            assert directory is not None
-            for index in range(contributor_traces.TRACE_LIMIT + 5):
-                (directory / f"pinboard-auto-cli-{index:04}.json").write_bytes(b"x")
-            contributor_traces.prune_traces(directory)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
+        primary, _ = self.project(self.temp_dir())
+        self.choose(primary, None)
+        settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
+        settings.write_text("{}", encoding="utf-8")
+        result = subprocess.run(
+            [str(ROOT / "scripts" / "pinboard"), "--project-root", str(primary), "root"],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(64, result.returncode)
+        self.assertEqual(b"", result.stdout)
+        self.assertIn(b"before Pinboard ran", result.stderr)
+        self.settings(primary, "on", {})
+        directory = self.choose(primary, None)
+        assert directory is not None
+        for index in range(contributor_traces.TRACE_LIMIT + 5):
+            (directory / f"pinboard-auto-cli-{index:04}.json").write_bytes(b"x")
+        contributor_traces.prune_traces(directory)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
 
     def test_cli_capture_respects_project_and_item_modes(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, worktree = self.project(Path(temporary))
-            directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
-            outside = Path(temporary)
+        outside = self.temp_dir()
+        primary, worktree = self.project(outside)
+        directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
 
-            missing = self.launch("--project-root", str(worktree), "root", cwd=outside)
-            self.assertEqual(0, missing.returncode, missing.stderr)
-            first_settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
-            self.assertIn("mode = off", first_settings.read_text())
-            self.assertEqual(0o600, stat.S_IMODE(first_settings.stat().st_mode))
-            self.assertFalse(directory.exists())
+        missing = self.launch("--project-root", str(worktree), "root", cwd=outside)
+        self.assertEqual(0, missing.returncode, missing.stderr)
+        first_settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
+        self.assertIn("mode = off", first_settings.read_text())
+        self.assertEqual(0o600, stat.S_IMODE(first_settings.stat().st_mode))
+        self.assertFalse(directory.exists())
 
-            self.settings(primary, "off", {})
-            self.assertEqual(0, self.launch("--project-root", str(worktree), "root", cwd=outside).returncode)
-            self.assertFalse(directory.exists())
+        self.settings(primary, "off", {})
+        self.assertEqual(0, self.launch("--project-root", str(worktree), "root", cwd=outside).returncode)
+        self.assertFalse(directory.exists())
 
-            self.settings(primary, "on", {"one": "off"})
-            on = self.launch("--project-root", str(worktree), "root", cwd=outside)
-            self.assertEqual(0, on.returncode)
-            [trace] = tuple(directory.glob("pinboard-auto-cli-*.json"))
-            self.assertEqual(0o700, stat.S_IMODE(directory.stat().st_mode))
-            record = json.loads(trace.read_bytes())
-            self.assertEqual(on.stdout, bytes.fromhex(record["stdout"]["data"]))
-            self.assertEqual(0, record["exit_status"])
+        self.settings(primary, "on", {"one": "off"})
+        on = self.launch("--project-root", str(worktree), "root", cwd=outside)
+        self.assertEqual(0, on.returncode)
+        [trace] = tuple(directory.glob("pinboard-auto-cli-*.json"))
+        self.assertEqual(0o700, stat.S_IMODE(directory.stat().st_mode))
+        record = json.loads(trace.read_bytes())
+        self.assertEqual(on.stdout, bytes.fromhex(record["stdout"]["data"]))
+        self.assertEqual(0, record["exit_status"])
 
-            item_off = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
-            self.assertEqual(2, item_off.returncode)
-            self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
+        item_off = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
+        self.assertEqual(2, item_off.returncode)
+        self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
 
-            self.settings(primary, "off", {"one": "on"})
-            item_on = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
-            self.assertEqual(2, item_on.returncode)
-            self.assertEqual(2, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
+        self.settings(primary, "off", {"one": "on"})
+        item_on = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
+        self.assertEqual(2, item_on.returncode)
+        self.assertEqual(2, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
 
-            old = tuple(directory / f"pinboard-auto-cli-old-{index:04}.json" for index in range(103))
-            for path in old:
-                path.write_bytes(b"x")
-            self.age((*old, *sorted(directory.glob("pinboard-auto-cli-[0-9a-f]*.json"))))
-            retained = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
-            self.assertEqual(2, retained.returncode)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
-            self.assertFalse(old[0].exists())
+        old = tuple(directory / f"pinboard-auto-cli-old-{index:04}.json" for index in range(103))
+        for path in old:
+            path.write_bytes(b"x")
+        self.age((*old, *sorted(directory.glob("pinboard-auto-cli-[0-9a-f]*.json"))))
+        retained = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
+        self.assertEqual(2, retained.returncode)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
+        self.assertFalse(old[0].exists())
 
-            settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
-            settings.write_text(
-                '[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = "off\\nitem.one.mode=on"\n',
-                encoding="utf-8",
-            )
-            malformed = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
-            self.assertEqual(64, malformed.returncode)
-            self.assertEqual(b"", malformed.stdout)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
+        settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
+        settings.write_text(
+            '[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = "off\\nitem.one.mode=on"\n',
+            encoding="utf-8",
+        )
+        malformed = self.launch("--project-root", str(worktree), "close", "one", cwd=outside)
+        self.assertEqual(64, malformed.returncode)
+        self.assertEqual(b"", malformed.stdout)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
 
-            settings.write_text(
-                '[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = on\n[unknown]\n\tmode = on\n'
-            )
-            invalid = self.launch("--project-root", str(worktree), "root", cwd=outside)
-            self.assertEqual(64, invalid.returncode)
-            self.assertEqual(b"", invalid.stdout)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
+        settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = on\n[unknown]\n\tmode = on\n')
+        invalid = self.launch("--project-root", str(worktree), "root", cwd=outside)
+        self.assertEqual(64, invalid.returncode)
+        self.assertEqual(b"", invalid.stdout)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
 
     def test_cli_retention_counts_existing_mcp_traces(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, worktree = self.project(Path(temporary))
-            self.settings(primary, "on", {})
-            directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
-            directory.mkdir(mode=0o700)
-            mcp_traces = tuple(
-                directory / f"pinboard-auto-mcp-{index:04}.json" for index in range(contributor_traces.TRACE_LIMIT)
-            )
-            for trace in mcp_traces:
-                trace.write_bytes(b"x")
-            self.age(mcp_traces)
-            result = self.launch("--project-root", str(worktree), "root", cwd=Path(temporary))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
-            self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
-            self.assertFalse(mcp_traces[0].exists())
+        temporary = self.temp_dir()
+        primary, worktree = self.project(temporary)
+        self.settings(primary, "on", {})
+        directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
+        directory.mkdir(mode=0o700)
+        mcp_traces = tuple(
+            directory / f"pinboard-auto-mcp-{index:04}.json" for index in range(contributor_traces.TRACE_LIMIT)
+        )
+        for trace in mcp_traces:
+            trace.write_bytes(b"x")
+        self.age(mcp_traces)
+        result = self.launch("--project-root", str(worktree), "root", cwd=temporary)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
+        self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-cli-*.json"))))
+        self.assertFalse(mcp_traces[0].exists())
 
     def test_retention_uses_the_selected_destination_after_mode_turns_off(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, _ = self.project(Path(temporary))
-            self.settings(primary, "on", {})
-            directory = self.choose(primary, None)
-            assert directory is not None
-            old = tuple(
-                directory / f"pinboard-auto-cli-{index:04}.json" for index in range(contributor_traces.TRACE_LIMIT)
-            )
-            for path in old:
-                path.write_bytes(b"x")
-            self.age(old)
-            settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
-            result = self.run_injected(
-                "--project-root", str(primary), "root", environment={"PINBOARD_TEST_TARGET": f"settings-off:{settings}"}
-            )
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
-            self.assertFalse(old[0].exists())
-            state = contributor_traces.read_project_trace_settings(primary, None)
-            assert state is not None
-            self.assertEqual("off", state[1].value.unsafe_persist_exact_pinboard_traces)
+        primary, _ = self.project(self.temp_dir())
+        self.settings(primary, "on", {})
+        directory = self.choose(primary, None)
+        assert directory is not None
+        old = tuple(directory / f"pinboard-auto-cli-{index:04}.json" for index in range(contributor_traces.TRACE_LIMIT))
+        for path in old:
+            path.write_bytes(b"x")
+        self.age(old)
+        settings = primary / ".pinboard" / contributor_traces.SETTINGS_NAME
+        result = self.run_injected(
+            "--project-root", str(primary), "root", environment={"PINBOARD_TEST_TARGET": f"settings-off:{settings}"}
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(contributor_traces.TRACE_LIMIT, len(tuple(directory.glob("pinboard-auto-*.json"))))
+        self.assertFalse(old[0].exists())
+        state = contributor_traces.read_project_trace_settings(primary, None)
+        assert state is not None
+        self.assertEqual("off", state[1].value.unsafe_persist_exact_pinboard_traces)
 
     def test_unprivate_destination_rejects_before_cli_and_mcp_callbacks(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, _ = self.project(Path(temporary))
+        primary, _ = self.project(self.temp_dir())
+        self.choose(primary, None)
+        self.settings(primary, "on", {})
+        directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "private directory"):
             self.choose(primary, None)
-            self.settings(primary, "on", {})
-            directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
-            directory.mkdir(mode=0o755)
-            directory.chmod(0o755)
-            with self.assertRaisesRegex(ValueError, "private directory"):
-                self.choose(primary, None)
-            cli = subprocess.run(
-                [str(ROOT / "scripts" / "pinboard"), "--project-root", str(primary), "root"],
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(64, cli.returncode)
-            self.assertEqual(b"", cli.stdout)
+        cli = subprocess.run(
+            [str(ROOT / "scripts" / "pinboard"), "--project-root", str(primary), "root"],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(64, cli.returncode)
+        self.assertEqual(b"", cli.stdout)
 
-            async def mcp_call() -> tuple[bool, dict[str, JsonValue]]:
-                parameters = StdioServerParameters(
-                    command=str(ROOT / "scripts" / "pinboard"), args=("--mcp",), cwd=ROOT
-                )
-                async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
-                    await session.initialize()
-                    result = await session.call_tool(
-                        server.ITEM_STATUS_TOOL,
-                        {
-                            "request": {
-                                "project_root": str(primary),
-                                "work_root": str(primary / ".pinboard"),
-                                "operation": "item",
-                                "item_id": "one",
-                            }
-                        },
-                    )
-                    assert isinstance(result.structured_content, dict)
-                    return result.is_error, result.structured_content
-
-            rejected, response = asyncio.run(mcp_call())
-            self.assertFalse(rejected)
-            self.assertEqual("TRACE_PREFLIGHT_FAILED", response["code"])
-            self.assertEqual(str(directory), response["resource"])
-            self.assertEqual(False, response["target_ran"])
-            self.assertEqual("unchanged", response["effect"])
-            self.assertIn("private directory", str(response["message"]))
-            self.assertEqual((), tuple(directory.glob("pinboard-auto-*.json")))
-
-    def test_long_lived_mcp_process_reloads_item_mode_before_each_call(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            primary, worktree = self.project(Path(temporary))
-            self.choose(primary, None)
-            self.settings(primary, "off", {"one": "on"})
-            directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
-
-            async def scenario() -> None:
-                parameters = StdioServerParameters(command=sys.executable, args=("-m", "pinboard.mcp"), cwd=ROOT)
-                async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
-                    await session.initialize()
-                    arguments = {
+        async def mcp_call() -> tuple[bool, dict[str, JsonValue]]:
+            parameters = StdioServerParameters(command=str(ROOT / "scripts" / "pinboard"), args=("--mcp",), cwd=ROOT)
+            async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                result = await session.call_tool(
+                    server.ITEM_STATUS_TOOL,
+                    {
                         "request": {
-                            "project_root": str(worktree),
+                            "project_root": str(primary),
                             "work_root": str(primary / ".pinboard"),
                             "operation": "item",
                             "item_id": "one",
                         }
-                    }
-                    await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
-                    self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
-                    self.settings(primary, "off", {"one": "off"})
-                    await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
-                    self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
-                    self.settings(primary, "on", {"one": "inherit"})
-                    await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
-                    self.assertEqual(2, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
+                    },
+                )
+                assert isinstance(result.structured_content, dict)
+                return result.is_error, result.structured_content
 
-            asyncio.run(scenario())
+        rejected, response = asyncio.run(mcp_call())
+        self.assertFalse(rejected)
+        self.assertEqual("TRACE_PREFLIGHT_FAILED", response["code"])
+        self.assertEqual(str(directory), response["resource"])
+        self.assertEqual(False, response["target_ran"])
+        self.assertEqual("unchanged", response["effect"])
+        self.assertIn("private directory", str(response["message"]))
+        self.assertEqual((), tuple(directory.glob("pinboard-auto-*.json")))
+
+    def test_long_lived_mcp_process_reloads_item_mode_before_each_call(self) -> None:
+        primary, worktree = self.project(self.temp_dir())
+        self.choose(primary, None)
+        self.settings(primary, "off", {"one": "on"})
+        directory = primary / ".pinboard" / contributor_traces.TRACE_DIRECTORY
+
+        async def scenario() -> None:
+            parameters = StdioServerParameters(command=sys.executable, args=("-m", "pinboard.mcp"), cwd=ROOT)
+            async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                arguments = {
+                    "request": {
+                        "project_root": str(worktree),
+                        "work_root": str(primary / ".pinboard"),
+                        "operation": "item",
+                        "item_id": "one",
+                    }
+                }
+                await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
+                self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
+                self.settings(primary, "off", {"one": "off"})
+                await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
+                self.assertEqual(1, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
+                self.settings(primary, "on", {"one": "inherit"})
+                await session.call_tool(server.ITEM_STATUS_TOOL, arguments)
+                self.assertEqual(2, len(tuple(directory.glob("pinboard-auto-mcp-*.json"))))
+
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

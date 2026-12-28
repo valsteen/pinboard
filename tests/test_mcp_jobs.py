@@ -45,7 +45,7 @@ from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
 from tests import test_correction_source_review, test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import NativeTools, call_advertised_tool, native_tools
+from tests.native_support import NativeTools, call_advertised_tool, shared_native_tools
 from tests.support import JsonObject
 from tests.work_brief_support import (
     CHECKPOINT_ID,
@@ -543,143 +543,139 @@ class McpJobsTest(CheckpointPackageSupport):
         project, work, choice = self.dispatch_fixture()
         roots: dict[str, contracts.JsonValue] = {"project_root": str(project), "work_root": str(work)}
         store = SQLiteWorkStore(work / "state.sqlite3")
-        with native_tools() as native:
-            inspected = native.call_advertised_tool(
-                mcp_server.ATTEMPT_INSPECT_TOOL, roots | {"attempt_id": "work-a-1", "reconciliation": None}
-            )
-            reference = self.json_object(inspected["accepted_brief"])
-            request = roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
-            before = store.validated_snapshot()
-            status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
-            self.assertEqual("pinboard-mcp-brief-review-result/v2", status["schema"])
-            self.assertEqual("no-needs-correction-evidence", status["status"])
-            self.assertNotIn("brief", status)
-            self.assertNotIn("current_definition", status)
-            self.assertNotIn("design_note", status)
-            accepted_ref = self.json_object(status["accepted_brief"])
-            brief_path = work / str(accepted_ref["selector"])
-            brief = self.json_object(json.loads(brief_path.read_text(encoding="utf-8")))
-            checkpoint = self.json_object(brief["checkpoint"])
-            self.assertEqual(brief["item_id"], status["item_id"])
-            accepted_scope = self.json_object(brief["accepted_scope"])
-            self.assertEqual(accepted_scope["revision"], status["definition_revision"])
-            self.assertEqual(accepted_scope["digest"], status["definition_digest"])
-            bindings = {
-                field: status[field]
-                for field in ("accepted_brief_sha256", "checkpoint_sha256", "reviewed_authority_set_sha256")
-            }
-            self.assertEqual(reference["sha256"], bindings["accepted_brief_sha256"])
-            for field, value in (
-                ("checkpoint_sha256", checkpoint),
-                ("reviewed_authority_set_sha256", checkpoint["reviewed_authorities"]),
-            ):
-                canonical = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-                self.assertEqual(sha256(canonical).hexdigest(), bindings[field])
-            self.assertEqual(before, store.validated_snapshot())
-            self.assertEqual(
-                (False, "unchanged", []), (status["state_changed"], status["effect"], status["changed_surfaces"])
-            )
-            ready: dict[str, contracts.JsonValue] = {
-                "schema": "pinboard-work-brief-review/v3",
-                "attempt_id": brief["attempt_id"],
-                "checkpoint_id": checkpoint["checkpoint_id"],
-                **bindings,
-                "reviewer_task_id": "public-contract-reviewer",
-                "status": "complete",
-                "verdict": "ready",
-                "coverage": [
-                    {key: self.json_object(row)[key] for key in ("authority_id", "family", "owner")}
-                    | {"verdict": "covered", "counterexample_result": "Selected counterexample rejected."}
-                    for row in self.json_array(checkpoint["coverage"])
-                ],
-            }
-            # Review conclusions are independently supplied; only subject bindings come from status.
-            negative: dict[str, contracts.JsonValue] = {
-                key: value for key, value in ready.items() if key != "coverage"
-            } | {
-                "schema": "pinboard-work-brief-review-needs-correction/v1",
-                "artifact_revision": 1,
-                "verdict": "needs-correction",
-                "findings": [
-                    {
-                        "finding_id": "missing-owner",
-                        "summary": "Owner is missing.",
-                        "detail": "A selected effect has no owner.",
-                        "correction": "Name the effect owner.",
-                    }
-                ],
-            }
-            for field, value in (
-                ("accepted_brief_sha256", "f" * 64),
-                ("checkpoint_sha256", "f" * 64),
-                ("reviewed_authority_set_sha256", "f" * 64),
-                ("reviewer_task_id", brief["owner_task_id"]),
-            ):
-                with self.subTest(field=field):
-                    rejected = native.call_advertised_tool(
-                        mcp_server.DISPATCH_TOOL,
-                        roots | {"dispatch": choice | {"brief_review": ready | {field: value}}},
-                    )
+        native = shared_native_tools()
+        inspected = native.call_advertised_tool(
+            mcp_server.ATTEMPT_INSPECT_TOOL, roots | {"attempt_id": "work-a-1", "reconciliation": None}
+        )
+        reference = self.json_object(inspected["accepted_brief"])
+        request = roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
+        before = store.validated_snapshot()
+        status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
+        self.assertEqual("pinboard-mcp-brief-review-result/v2", status["schema"])
+        self.assertEqual("no-needs-correction-evidence", status["status"])
+        self.assertNotIn("brief", status)
+        self.assertNotIn("current_definition", status)
+        self.assertNotIn("design_note", status)
+        accepted_ref = self.json_object(status["accepted_brief"])
+        brief_path = work / str(accepted_ref["selector"])
+        brief = self.json_object(json.loads(brief_path.read_text(encoding="utf-8")))
+        checkpoint = self.json_object(brief["checkpoint"])
+        self.assertEqual(brief["item_id"], status["item_id"])
+        accepted_scope = self.json_object(brief["accepted_scope"])
+        self.assertEqual(accepted_scope["revision"], status["definition_revision"])
+        self.assertEqual(accepted_scope["digest"], status["definition_digest"])
+        bindings = {
+            field: status[field]
+            for field in ("accepted_brief_sha256", "checkpoint_sha256", "reviewed_authority_set_sha256")
+        }
+        self.assertEqual(reference["sha256"], bindings["accepted_brief_sha256"])
+        for field, value in (
+            ("checkpoint_sha256", checkpoint),
+            ("reviewed_authority_set_sha256", checkpoint["reviewed_authorities"]),
+        ):
+            canonical = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+            self.assertEqual(sha256(canonical).hexdigest(), bindings[field])
+        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(
+            (False, "unchanged", []), (status["state_changed"], status["effect"], status["changed_surfaces"])
+        )
+        ready: dict[str, contracts.JsonValue] = {
+            "schema": "pinboard-work-brief-review/v3",
+            "attempt_id": brief["attempt_id"],
+            "checkpoint_id": checkpoint["checkpoint_id"],
+            **bindings,
+            "reviewer_task_id": "public-contract-reviewer",
+            "status": "complete",
+            "verdict": "ready",
+            "coverage": [
+                {key: self.json_object(row)[key] for key in ("authority_id", "family", "owner")}
+                | {"verdict": "covered", "counterexample_result": "Selected counterexample rejected."}
+                for row in self.json_array(checkpoint["coverage"])
+            ],
+        }
+        # Review conclusions are independently supplied; only subject bindings come from status.
+        negative: dict[str, contracts.JsonValue] = {key: value for key, value in ready.items() if key != "coverage"} | {
+            "schema": "pinboard-work-brief-review-needs-correction/v1",
+            "artifact_revision": 1,
+            "verdict": "needs-correction",
+            "findings": [
+                {
+                    "finding_id": "missing-owner",
+                    "summary": "Owner is missing.",
+                    "detail": "A selected effect has no owner.",
+                    "correction": "Name the effect owner.",
+                }
+            ],
+        }
+        for field, value in (
+            ("accepted_brief_sha256", "f" * 64),
+            ("checkpoint_sha256", "f" * 64),
+            ("reviewed_authority_set_sha256", "f" * 64),
+            ("reviewer_task_id", brief["owner_task_id"]),
+        ):
+            with self.subTest(field=field):
+                rejected = native.call_advertised_tool(
+                    mcp_server.DISPATCH_TOOL,
+                    roots | {"dispatch": choice | {"brief_review": ready | {field: value}}},
+                )
+                self.assertEqual(
+                    "DISPATCH_BRIEF_REVIEW_NOT_INDEPENDENT"
+                    if field == "reviewer_task_id"
+                    else "DISPATCH_BRIEF_REVIEW_STALE",
+                    rejected["code"],
+                    rejected,
+                )
+                rejected = native.call_advertised_tool(
+                    mcp_server.BRIEF_REVIEW_TOOL,
+                    {"request": request | {"operation": "publish", "review": negative | {field: value}}},
+                )
+                self.assertEqual(
+                    "WORK_BRIEF_REVIEW_NOT_INDEPENDENT" if field == "reviewer_task_id" else "WORK_BRIEF_REVIEW_STALE",
+                    rejected["code"],
+                    rejected,
+                )
+                self.assertEqual(before, store.validated_snapshot())
+        published = native.call_advertised_tool(
+            mcp_server.BRIEF_REVIEW_TOOL, {"request": request | {"operation": "publish", "review": negative}}
+        )
+        self.assertEqual("committed", published["status"], published)
+        status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
+        self.assertEqual("needs-correction", status["status"])
+        self.assertNotIn("design_note", status)
+        self.assertEqual(bindings, {key: status[key] for key in bindings})
+        self.assertEqual(negative, status["review"])
+        dispatched = native.call_advertised_tool(
+            mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice | {"brief_review": ready}}
+        )
+        self.assertEqual("ready", dispatched["status"], dispatched)
+        before = store.validated_snapshot()
+        for selected in (reference, self.json_object(published["reference"])):
+            path = work / str(selected["selector"])
+            accepted_bytes = path.read_bytes()
+            for damaged in (b"corrupt", None):
+                self.assertEqual(accepted_bytes, path.read_bytes())
+                try:
+                    if damaged is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(damaged)
+                    rejected = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
+                    self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"], rejected)
                     self.assertEqual(
-                        "DISPATCH_BRIEF_REVIEW_NOT_INDEPENDENT"
-                        if field == "reviewer_task_id"
-                        else "DISPATCH_BRIEF_REVIEW_STALE",
-                        rejected["code"],
-                        rejected,
+                        (False, "unchanged", "do-not-retry", []),
+                        (
+                            rejected["state_changed"],
+                            rejected["effect"],
+                            rejected["retry"],
+                            rejected["changed_surfaces"],
+                        ),
                     )
-                    rejected = native.call_advertised_tool(
-                        mcp_server.BRIEF_REVIEW_TOOL,
-                        {"request": request | {"operation": "publish", "review": negative | {field: value}}},
-                    )
-                    self.assertEqual(
-                        "WORK_BRIEF_REVIEW_NOT_INDEPENDENT"
-                        if field == "reviewer_task_id"
-                        else "WORK_BRIEF_REVIEW_STALE",
-                        rejected["code"],
-                        rejected,
-                    )
-                    self.assertEqual(before, store.validated_snapshot())
-            published = native.call_advertised_tool(
-                mcp_server.BRIEF_REVIEW_TOOL, {"request": request | {"operation": "publish", "review": negative}}
-            )
-            self.assertEqual("committed", published["status"], published)
-            status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
-            self.assertEqual("needs-correction", status["status"])
-            self.assertNotIn("design_note", status)
-            self.assertEqual(bindings, {key: status[key] for key in bindings})
-            self.assertEqual(negative, status["review"])
-            dispatched = native.call_advertised_tool(
-                mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice | {"brief_review": ready}}
-            )
-            self.assertEqual("ready", dispatched["status"], dispatched)
-            before = store.validated_snapshot()
-            for selected in (reference, self.json_object(published["reference"])):
-                path = work / str(selected["selector"])
-                accepted_bytes = path.read_bytes()
-                for damaged in (b"corrupt", None):
-                    self.assertEqual(accepted_bytes, path.read_bytes())
-                    try:
-                        if damaged is None:
-                            path.unlink()
-                        else:
-                            path.write_bytes(damaged)
-                        rejected = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
-                        self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"], rejected)
-                        self.assertEqual(
-                            (False, "unchanged", "do-not-retry", []),
-                            (
-                                rejected["state_changed"],
-                                rejected["effect"],
-                                rejected["retry"],
-                                rejected["changed_surfaces"],
-                            ),
-                        )
-                        self.assertIn(str(path), str(rejected["message"]))
-                        self.assertNotIn("checkpoint_sha256", rejected)
-                    finally:
-                        path.write_bytes(accepted_bytes)
-                    self.assertEqual(accepted_bytes, path.read_bytes())
-                    self.assertEqual(before, store.validated_snapshot())
+                    self.assertIn(str(path), str(rejected["message"]))
+                    self.assertNotIn("checkpoint_sha256", rejected)
+                finally:
+                    path.write_bytes(accepted_bytes)
+                self.assertEqual(accepted_bytes, path.read_bytes())
+                self.assertEqual(before, store.validated_snapshot())
 
     def test_brief_status_separates_trace_preflight_and_capture_from_callback_effects(self) -> None:
         project, work, _ = self.dispatch_fixture()
@@ -951,7 +947,7 @@ class McpJobsTest(CheckpointPackageSupport):
     def test_review_jobs_select_four_rounds_and_keep_mutable_review_digest_separate(self) -> None:
         fixture, package_id, correction_id = self.review_job_fixture()
         before = fixture.store.validated_snapshot()
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         inspected = native.call_advertised_tool(
             "pinboard_attempt_inspect",
             {
@@ -1391,73 +1387,73 @@ class McpJobsTest(CheckpointPackageSupport):
     def test_public_inspection_and_launch_supply_record_ready_inputs(self) -> None:
         fixture = self.checkpoint_fixture()
         roots: dict[str, contracts.JsonValue] = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        with native_tools() as native:
-            inspected = native.call_advertised_tool(
-                "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
-            )
-            self.assertEqual("review", self.json_object(inspected["continuation"])["state"])
-            snapshot = self.json_object(inspected["candidate_recovery"])
-            brief = self.json_object(inspected["accepted_brief"])
-            for reference in (snapshot, brief):
-                verified = native.call_advertised_tool(
-                    "pinboard_artifact_verify",
-                    roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
-                )
-                self.assertTrue(verified["verified"])
-            invocation = self.json_object(self.json_object(inspected["review_launch"])["initial"])
-            arguments = self.json_object(invocation["arguments"])
-            choice = self.json_object(arguments["review"])
-            self.assertEqual({"runtime", "background"}, {key for key, value in choice.items() if value is None})
-            choice.update(runtime="codex", background=False)
-            launched = native.call_advertised_tool(str(invocation["tool"]), arguments)
-            self.assertEqual("ready", launched["status"], launched)
-            invocation = self.json_object(launched["record_ready"])
-            arguments = self.json_object(invocation["arguments"])
-            choice = self.json_object(arguments["review"])
-            self.assertEqual(launched["result_sha256"], choice["result_sha256"])
-            self.assertEqual(
-                {"review_sha256", "reviewer_task_id", "verdict", "acceptance_evidence"},
-                {key for key, value in choice.items() if value is None},
-            )
-            # Deterministic judgments exercise bindings, not independent reviewer execution.
-            choice.update(
-                review_sha256=sha256((fixture.work / "attempts/work-a-1/review.md").read_bytes()).hexdigest(),
-                reviewer_task_id="public-contract-reviewer",
-                verdict="ready",
-                acceptance_evidence="Fixture judgment covers the accepted criteria.",
-            )
-            before = fixture.store.validated_snapshot()
-            invalid: tuple[tuple[str, contracts.JsonValue], ...] = (
-                ("candidate_revision", "wrong-candidate"),
-                ("candidate_snapshot_sha256", "0" * 64),
-                ("accepted_brief_sha256", "0" * 64),
-                ("result_sha256", "0" * 64),
-                ("review_sha256", "0" * 64),
-                ("reviewer_prompt_sha256", "0" * 64),
-                ("reviewer_task_id", fixture.brief.owner_task_id),
-            )
-            for field, value in invalid:
-                with self.subTest(field=field):
-                    refused = native.call_advertised_tool(
-                        str(invocation["tool"]), arguments | {"review": choice | {field: value}}
-                    )
-                    self.assertEqual("rejected", refused["status"], refused)
-                    self.assertEqual([], refused["changed_surfaces"])
-                    self.assertEqual(before, fixture.store.validated_snapshot())
-            recorded = native.call_advertised_tool(str(invocation["tool"]), arguments)
-            self.assertEqual(("recorded", "committed"), (recorded["status"], recorded["effect"]), recorded)
-            reference = self.json_object(recorded["candidate_review"])
+        native = shared_native_tools()
+        inspected = native.call_advertised_tool(
+            "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
+        )
+        self.assertEqual("review", self.json_object(inspected["continuation"])["state"])
+        snapshot = self.json_object(inspected["candidate_recovery"])
+        brief = self.json_object(inspected["accepted_brief"])
+        for reference in (snapshot, brief):
             verified = native.call_advertised_tool(
                 "pinboard_artifact_verify",
                 roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
             )
             self.assertTrue(verified["verified"])
-            fresh = native.call_advertised_tool(
-                "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
-            )
-            self.assertEqual("present", self.json_object(fresh["candidate_review"])["kind"])
-            self.assertEqual(reference["sha256"], self.json_object(fresh["candidate_review"])["sha256"])
-            self.assertIsNone(fresh["review_launch"])
+        invocation = self.json_object(self.json_object(inspected["review_launch"])["initial"])
+        arguments = self.json_object(invocation["arguments"])
+        choice = self.json_object(arguments["review"])
+        self.assertEqual({"runtime", "background"}, {key for key, value in choice.items() if value is None})
+        choice.update(runtime="codex", background=False)
+        launched = native.call_advertised_tool(str(invocation["tool"]), arguments)
+        self.assertEqual("ready", launched["status"], launched)
+        invocation = self.json_object(launched["record_ready"])
+        arguments = self.json_object(invocation["arguments"])
+        choice = self.json_object(arguments["review"])
+        self.assertEqual(launched["result_sha256"], choice["result_sha256"])
+        self.assertEqual(
+            {"review_sha256", "reviewer_task_id", "verdict", "acceptance_evidence"},
+            {key for key, value in choice.items() if value is None},
+        )
+        # Deterministic judgments exercise bindings, not independent reviewer execution.
+        choice.update(
+            review_sha256=sha256((fixture.work / "attempts/work-a-1/review.md").read_bytes()).hexdigest(),
+            reviewer_task_id="public-contract-reviewer",
+            verdict="ready",
+            acceptance_evidence="Fixture judgment covers the accepted criteria.",
+        )
+        before = fixture.store.validated_snapshot()
+        invalid: tuple[tuple[str, contracts.JsonValue], ...] = (
+            ("candidate_revision", "wrong-candidate"),
+            ("candidate_snapshot_sha256", "0" * 64),
+            ("accepted_brief_sha256", "0" * 64),
+            ("result_sha256", "0" * 64),
+            ("review_sha256", "0" * 64),
+            ("reviewer_prompt_sha256", "0" * 64),
+            ("reviewer_task_id", fixture.brief.owner_task_id),
+        )
+        for field, value in invalid:
+            with self.subTest(field=field):
+                refused = native.call_advertised_tool(
+                    str(invocation["tool"]), arguments | {"review": choice | {field: value}}
+                )
+                self.assertEqual("rejected", refused["status"], refused)
+                self.assertEqual([], refused["changed_surfaces"])
+                self.assertEqual(before, fixture.store.validated_snapshot())
+        recorded = native.call_advertised_tool(str(invocation["tool"]), arguments)
+        self.assertEqual(("recorded", "committed"), (recorded["status"], recorded["effect"]), recorded)
+        reference = self.json_object(recorded["candidate_review"])
+        verified = native.call_advertised_tool(
+            "pinboard_artifact_verify",
+            roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
+        )
+        self.assertTrue(verified["verified"])
+        fresh = native.call_advertised_tool(
+            "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
+        )
+        self.assertEqual("present", self.json_object(fresh["candidate_review"])["kind"])
+        self.assertEqual(reference["sha256"], self.json_object(fresh["candidate_review"])["sha256"])
+        self.assertIsNone(fresh["review_launch"])
 
     def test_stdio_dispatch_and_historical_review_publish_verifiable_prompts(self) -> None:
         project, work, choice = self.dispatch_fixture()

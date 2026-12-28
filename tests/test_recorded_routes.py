@@ -17,7 +17,7 @@ from pinboard.application import dispatch_models, project_export, stored_state, 
 from pinboard.domain import history, work_models
 from pinboard.mcp import instruction_models, tool_names
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import IsolationReason, native_tools
 from tests.support import JsonObject, complete_sqlite_state
 from tests.test_proposals import proposal
 from tests.work_brief_support import CHECKPOINT_ID, work_a_brief
@@ -116,7 +116,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
         before = fixture.store.validated_snapshot()
 
         async def scenario() -> None:
-            with native_tools() as native:
+            with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
                 async with Client(
                     native.server, client_info=Implementation(name="codex-mcp-client", version="test")
                 ) as client:
@@ -243,7 +243,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
                 ("claude-code", "claude-code"),
                 ("antigravity-client", "antigravity"),
             ):
-                with native_tools() as native:
+                with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
                     async with Client(
                         native.server, client_info=Implementation(name=client_name, version="test")
                     ) as client:

@@ -54,7 +54,7 @@ from pinboard.cli.entrypoint import main
 from pinboard.domain import work_models
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server
-from tests.native_support import call_native_tool, native_tools
+from tests.native_support import call_advertised_tool, call_native_tool
 from tests.support import JsonObject
 
 
@@ -217,17 +217,14 @@ class RootResolutionTest(unittest.TestCase):
             json.loads(stdout),
         )
 
-        with (
-            native_tools() as native,
-            patch.object(mcp_common, "compose_store", side_effect=AssertionError("Root discovery opened a store")),
-        ):
+        with patch.object(mcp_common, "compose_store", side_effect=AssertionError("Root discovery opened a store")):
             for checkout, selected, choice in (
                 (repository, None, "default"),
                 (linked, None, "default"),
                 (linked, temporary / "custom-board", "explicit"),
             ):
                 with self.subTest(checkout=checkout, work_root=selected):
-                    discovered = native.call_advertised_tool(
+                    discovered = call_advertised_tool(
                         "pinboard_root_discovery",
                         {"project_root": str(checkout), "work_root": None if selected is None else str(selected)},
                     )
@@ -239,7 +236,7 @@ class RootResolutionTest(unittest.TestCase):
                     self.assertEqual(choice, discovered["selection"])
                     self.assertEqual("unchanged", discovered["effect"])
                     self.assertFalse(default.exists())
-            rejected = native.call_advertised_tool(
+            rejected = call_advertised_tool(
                 "pinboard_root_discovery", {"project_root": str(temporary), "work_root": None}
             )
             self.assertEqual("ROOT_DISCOVERY_INVALID", rejected["code"])
@@ -252,18 +249,17 @@ class RootResolutionTest(unittest.TestCase):
         self.assertEqual(0, main(("--project-root", str(linked), "init")))
         self.assertTrue((repository / ".pinboard" / "state.sqlite3").is_file())
         self.assertFalse((linked / ".pinboard").exists())
-        with native_tools() as native:
-            rejected = native.call_advertised_tool(
-                "pinboard_overview",
-                {
-                    "project_root": str(linked),
-                    "work_root": str(linked / ".pinboard"),
-                    "max_items": 10,
-                    "continuation": None,
-                },
-            )
-            self.assertEqual("OVERVIEW_INVALID", rejected["code"])
-            self.assertIn(str(repository.resolve() / ".pinboard"), str(rejected["message"]))
+        rejected = call_advertised_tool(
+            "pinboard_overview",
+            {
+                "project_root": str(linked),
+                "work_root": str(linked / ".pinboard"),
+                "max_items": 10,
+                "continuation": None,
+            },
+        )
+        self.assertEqual("OVERVIEW_INVALID", rejected["code"])
+        self.assertIn(str(repository.resolve() / ".pinboard"), str(rejected["message"]))
         self.assertEqual(
             original_exclude + b"/.pinboard/\n",
             exclude.read_bytes(),

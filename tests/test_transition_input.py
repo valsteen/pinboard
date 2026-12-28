@@ -25,7 +25,7 @@ from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId, ProposalId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.domain_support import action
-from tests.native_support import native_tools
+from tests.native_support import call_advertised_tool
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 
 
@@ -621,7 +621,7 @@ class RecordTextInputTest(unittest.TestCase):
                 self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
 
     def test_advertised_transition_receipt_shape_diagnostic(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, native_tools() as native:
+        with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
             subprocess.run(["git", "init", "-q"], cwd=project, check=True)
             roots = resolve_durable_roots(project)
@@ -629,7 +629,7 @@ class RecordTextInputTest(unittest.TestCase):
             store = SQLiteWorkStore(roots.database_path)
             initialize_store(store, complete_sqlite_state())
 
-            discovered = native.call_advertised_tool(
+            discovered = call_advertised_tool(
                 mcp_server.ACTIONS_TOOL,
                 {
                     "request": {
@@ -691,7 +691,7 @@ class RecordTextInputTest(unittest.TestCase):
             )
             for label, request_body, misplaced_key in misplaced_cases:
                 with self.subTest(case=label):
-                    rejected = native.call_advertised_tool(
+                    rejected = call_advertised_tool(
                         mcp_server.TRANSITION_TOOL,
                         {"request": request_body},
                     )
@@ -727,7 +727,7 @@ class RecordTextInputTest(unittest.TestCase):
                     self.assertIn("no action identity was decoded", message)
                     self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
-            close_rejected = native.call_advertised_tool(
+            close_rejected = call_advertised_tool(
                 mcp_server.TRANSITION_TOOL,
                 {
                     "request": {
@@ -754,7 +754,7 @@ class RecordTextInputTest(unittest.TestCase):
             self.assertEqual([], close_rejected["mismatches"])
             self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
-            committed = native.call_advertised_tool(
+            committed = call_advertised_tool(
                 mcp_server.TRANSITION_TOOL,
                 {
                     "request": {

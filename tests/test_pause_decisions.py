@@ -20,7 +20,7 @@ from pinboard.application import query_models, stored_state
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import call_advertised_tool
 from tests.sqlite_support import downgrade_to_v12, downgrade_to_v18
 from tests.support import HOLD_UNBLOCKER, JsonObject
 
@@ -52,12 +52,7 @@ def pause_payload() -> JsonObject:
 
 class PauseDecisionsTest(CheckpointPackageSupport):
     def test_pending_batch_rejects_partial_duplicate_unknown_and_dependency_bypasses(self) -> None:
-        native = self.enterContext(native_tools())
-        fixture = replace(
-            self.active_fixture(),
-            call_native_tool=native.call_advertised_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
+        fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         self.assertEqual(
             "committed",
             self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause_payload())["status"],
@@ -392,12 +387,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
 
     def test_native_pause_reload_refusal_and_attributed_resolution(self) -> None:  # noqa: PLR0915 - one persisted two-batch journey
-        native = self.enterContext(native_tools())
-        fixture = replace(
-            self.active_fixture(),
-            call_native_tool=native.call_advertised_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
+        fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         closed, stdout, stderr = self.run_cli(
             *fixture.common,
             "close",
@@ -509,12 +499,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIn("Reject", history_text)
 
     def test_strict_batches_and_own_worker_pause_preserve_independent_inputs(self) -> None:
-        native = self.enterContext(native_tools())
-        fixture = replace(
-            self.active_fixture(),
-            call_native_tool=native.call_advertised_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
+        fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         action = self.project_action(fixture, "pause:work-a-1")
         before = fixture.store.validated_snapshot()
         for condition in ("missing", "duplicate-id", "invalid-id", "duplicate-option", "recommendation", "unknown"):

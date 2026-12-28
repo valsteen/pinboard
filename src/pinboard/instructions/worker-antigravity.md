@@ -63,7 +63,7 @@ A falsified exploratory mechanism carries zero independent authority even if pre
 
 Distinguish a newly exposed pre-existing external platform ceiling (verified read-only at the owning boundary) from an introduced or widened limitation. A pre-authorized fallback may document and close the verified ceiling without a pause. Introduced or widened limitations, unsupported guarantees and blocked required goals stop affected work for an explicit human goal-vs-scope fork.
 
-Before accepting or recording a technical limit, even one stated in scope prose, try to disprove it read-only across fences at the owning layer and its consumers. Escalate conflicts with evidence.
+Before accepting or recording a technical limit, even in scope prose, try to disprove it read-only across fences at the owning layer and its consumers. Escalate conflicts with evidence.
 
 Coordinator write fences never prove human scope, even after compaction. Fenced edits need human approval and a revised brief.
 

@@ -465,7 +465,8 @@ class GuidanceMetadataTest(unittest.TestCase):
             "Integrate what they bypass, not just conflicts",
             "Pause for the human on genuine product conflicts or missing authority or access",
             "A sibling PR's exclusion is an unverified choice unless Pinboard records the human's decision",
-            "ask if it changes the promised outcome",
+            "If unrecorded, check its feasibility and independent reason",
+            "ask if it changes the promised outcome or would introduce or widen a material limitation",
             "Before any human or host pause, check touched paths in local main past the recorded base",
             "without fetching",
         ):
@@ -486,6 +487,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                         self.assertIn("each touched builder or constructor for a silent default", text)
                         self.assertIn("One site with no silent default stays local", text)
                         self.assertIn("consolidate or explicitly bound them before dispatch", text)
+                        self.assertIn("After a committed failure inspect current state, never replay", text)
 
     def test_preparation_routes_declare_operating_envelopes_and_require_recorded_exclusions(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
@@ -523,6 +525,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                     "count each changed behavior's producers, harnesses and streams in source",
                     "Return needs-correction when an uncounted parallel producer or silent default",
                     "a single site without one stays local",
+                    "Also return needs-correction when work on a syntactic source scanner",
                     "lacks an operating envelope or its module-docstring requirement",
                     "only when a Pinboard definition, amendment, recorded decision or product_decision_and_provenance "
                     "carries the human's words or decision",

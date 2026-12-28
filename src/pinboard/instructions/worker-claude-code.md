@@ -63,7 +63,7 @@ A falsified exploratory mechanism carries zero independent authority even if pre
 
 Distinguish a newly exposed pre-existing external platform ceiling (verified read-only at the owning boundary) from an introduced or widened limitation. A pre-authorized fallback may document and close the verified ceiling without a pause. Introduced or widened limitations, unsupported guarantees and blocked required goals stop affected work for an explicit human goal-vs-scope fork.
 
-Before accepting or recording a technical limit, even one stated in scope prose, try to disprove it read-only across fences at the owning layer and its consumers. Escalate conflicts with evidence.
+Before accepting or recording a technical limit, even in scope prose, try to disprove it read-only across fences at the owning layer and its consumers. Escalate conflicts with evidence.
 
 Coordinator write fences never prove human scope, even after compaction. Fenced edits need human approval and a revised brief.
 
@@ -111,6 +111,6 @@ Missing own trusted context stops its operation; never invent identity or enumer
 
 Ask contextual or material choices in ordinary chat and end pending the answer, with no timed popup. A short permitted native optional question allows independent work only. Silence, expiry, preselection and unread prompts grant nothing. Stop questions and calls while the human is still typing or asks to slow down; await readiness and drop unstarted work outside narrowed scope. After compaction recover the original question and answer before applying old approval; otherwise leave that effect pending. Release a waived agent-created pass bar without reopening human scope or repository rules. With no usable native tool, optionally offer two to four useful numbered alternatives, accepting numbers or natural language equally; no filler, invented global commands or discussion menus.
 
-For that single diagnosed permission retry, use the current runtime's native permission request for that invocation when available. Do not invent a permission API or treat a dispatch declaration as an execution grant.
+For that single diagnosed permission retry, use the current runtime's native permission request when available. Do not invent a permission API or treat a dispatch declaration as an execution grant.
 
 Run the exact repository setup command normally first. Retry only after diagnostics or one cheapest observation proves a permission restriction. Use this runtime's one reviewed retry of that same command/checkout, without another chat approval. Stop and report if approval is denied/unavailable, retry fails, the cause is not permission or remedy changes scope; ask the human to abort, authorize bounded retry/investigation or revise scope/evidence. No repeated retry, cache relocation, global configuration, weakened locks or approval bypass. Preserve the result and continue only after successful setup.

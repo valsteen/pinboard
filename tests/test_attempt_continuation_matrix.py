@@ -33,7 +33,7 @@ import unittest
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import ClassVar, override
+from functools import cache
 from unittest import mock
 
 import msgspec
@@ -441,16 +441,14 @@ def _always_review_subagent(
     return query_models.ReviewContinuation(attempt_id, candidate_revision, "runtime-subagent")
 
 
+@cache
+def _shared_matrix() -> MatrixRun:
+    return run_matrix()
+
+
 class AttemptContinuationMatrixTests(unittest.TestCase):
-    matrix: ClassVar[MatrixRun]
-
-    @classmethod
-    @override
-    def setUpClass(cls) -> None:
-        cls.matrix = run_matrix()
-
     def test_every_reachable_continuation_validates_against_the_advertised_inspect_schema(self) -> None:
-        run = self.matrix
+        run = _shared_matrix()
 
         self.assertEqual([], run.crashes[:5], f"{len(run.crashes)} cases crashed")
         self.assertEqual([], run.unexpected_failures[:5], f"{len(run.unexpected_failures)} unexpected failures")
@@ -460,7 +458,7 @@ class AttemptContinuationMatrixTests(unittest.TestCase):
         self.assertEqual([], rejected[:5], f"{len(rejected)} distinct payloads failed the advertised schema")
 
     def test_every_reachable_continuation_holds_its_field_relations(self) -> None:
-        run = self.matrix
+        run = _shared_matrix()
         kinds = {json.loads(encoded)["continuation"]["next_operation"]["kind"] for encoded in run.payloads}
 
         self.assertEqual([], run.violations[:5], f"{len(run.violations)} relation violations")

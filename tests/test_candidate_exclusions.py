@@ -50,27 +50,26 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
         return call_advertised_tool(server.TRANSITION_TOOL, request)
 
     def test_native_declared_candidates_reload_qualify_and_restore_without_touching_local_files(self) -> None:
-        for abbreviation, committed in product(("7", "8", "40"), (False, True)):
-            with self.subTest(abbreviation=abbreviation, committed=committed):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
                 fixture = self.active_candidate()
-                with historical_candidate_diffs(abbreviation):
-                    working = root.read_working_tree_candidate(fixture.project)
-                    if committed:
-                        self.git(fixture.project, "add", "tracked.txt")
-                        self.git(
-                            fixture.project,
-                            "-c",
-                            "user.name=Test",
-                            "-c",
-                            "user.email=test@example.invalid",
-                            "commit",
-                            "-m",
-                            "candidate",
-                        )
-                    candidate = self.git(fixture.project, "rev-parse", "HEAD") if committed else working.identity
-                    local = fixture.project / ".DS_Store"
-                    local.write_bytes(b"private local bytes")
-                    result = self.submit_declared(fixture, candidate, [".DS_Store"])
+                working = root.read_working_tree_candidate(fixture.project)
+                if committed:
+                    self.git(fixture.project, "add", "tracked.txt")
+                    self.git(
+                        fixture.project,
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-m",
+                        "candidate",
+                    )
+                candidate = self.git(fixture.project, "rev-parse", "HEAD") if committed else working.identity
+                local = fixture.project / ".DS_Store"
+                local.write_bytes(b"private local bytes")
+                result = self.submit_declared(fixture, candidate, [".DS_Store"])
                 self.assertEqual("committed", result["status"], result)
                 store = SQLiteWorkStore(fixture.work / "state.sqlite3")
                 evidence = candidate_evidence.read_candidate_evidence(
@@ -225,9 +224,140 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
         self.assertEqual(before, self.git(target, "status", "--porcelain"))
         self.assertEqual(b"preserve on collision", excluded.read_bytes())
 
+    def test_historical_candidate_diff_abbreviations_match_and_restore_at_git_boundary(self) -> None:
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source = scratch / "source"
+        target = scratch / "target"
+        source.mkdir()
+        target.mkdir()
+        branch = "feature/work-a"
+        self.git(source, "init", "--quiet", "-b", branch)
+        (source / "tracked.txt").write_text("base\n", encoding="utf-8")
+        self.git(source, "add", "tracked.txt")
+        self.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+        preimage = self.git(source, "rev-parse", "HEAD")
+
+        (source / "tracked.txt").write_text("declared candidate\n", encoding="utf-8")
+        (source / ".DS_Store").write_bytes(b"private local bytes")
+        working_by_abbreviation: dict[str, root.WorkingTreeCandidate] = {}
+        for abbreviation in ("7", "8", "40"):
+            with historical_candidate_diffs(abbreviation):
+                working_by_abbreviation[abbreviation] = root.read_working_tree_candidate(source)
+            working = working_by_abbreviation[abbreviation]
+            self.assertEqual(
+                (branch, preimage, True),
+                root.observe_checkout_candidate_match(
+                    source,
+                    expected_branch=branch,
+                    candidate=working.identity,
+                    preimage_revision=preimage,
+                    diff=working.diff,
+                    excluded_untracked_paths=(".DS_Store",),
+                ),
+            )
+
+        self.git(source, "add", "tracked.txt")
+        self.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+        committed = self.git(source, "rev-parse", "HEAD")
+        commit_diff_by_abbreviation: dict[str, bytes] = {}
+        for abbreviation in ("7", "8", "40"):
+            with historical_candidate_diffs(abbreviation):
+                commit_diff_by_abbreviation[abbreviation] = root.read_commit_patch(source, preimage, committed)
+            self.assertEqual(
+                (branch, committed, True),
+                root.observe_checkout_candidate_match(
+                    source,
+                    expected_branch=branch,
+                    candidate=committed,
+                    preimage_revision=preimage,
+                    diff=commit_diff_by_abbreviation[abbreviation],
+                    excluded_untracked_paths=(".DS_Store",),
+                ),
+            )
+
+        self.git(target, "clone", "--quiet", str(source), ".")
+        excluded = target / ".DS_Store"
+        excluded.write_bytes(b"recovery local bytes")
+        for abbreviation in ("7", "8", "40"):
+            with self.subTest(abbreviation=abbreviation):
+                working = working_by_abbreviation[abbreviation]
+                self.git(target, "reset", "--hard", preimage)
+                self.assertEqual(
+                    root.CandidateRestoreSuccess(True, working.identity),
+                    root.restore_working_tree_candidate(
+                        target,
+                        expected_branch=branch,
+                        preimage_revision=preimage,
+                        candidate=working.identity,
+                        diff=working.diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+                self.assertEqual(
+                    (branch, preimage, True),
+                    root.observe_checkout_candidate_match(
+                        target,
+                        expected_branch=branch,
+                        candidate=working.identity,
+                        preimage_revision=preimage,
+                        diff=working.diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+                self.assertEqual(
+                    root.CandidateRestoreSuccess(False, working.identity),
+                    root.restore_working_tree_candidate(
+                        target,
+                        expected_branch=branch,
+                        preimage_revision=preimage,
+                        candidate=working.identity,
+                        diff=working.diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+
+                self.git(target, "reset", "--hard", preimage)
+                commit_diff = commit_diff_by_abbreviation[abbreviation]
+                self.assertEqual(
+                    root.CandidateRestoreSuccess(True, committed),
+                    root.restore_commit_candidate(
+                        target,
+                        expected_branch=branch,
+                        preimage_revision=preimage,
+                        accepted_base_revision=preimage,
+                        candidate=committed,
+                        diff=commit_diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+                self.assertEqual(
+                    (branch, committed, True),
+                    root.observe_checkout_candidate_match(
+                        target,
+                        expected_branch=branch,
+                        candidate=committed,
+                        preimage_revision=preimage,
+                        diff=commit_diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+                self.assertEqual(
+                    root.CandidateRestoreSuccess(False, committed),
+                    root.restore_commit_candidate(
+                        target,
+                        expected_branch=branch,
+                        preimage_revision=preimage,
+                        accepted_base_revision=preimage,
+                        candidate=committed,
+                        diff=commit_diff,
+                        excluded_untracked_paths=(".DS_Store",),
+                    ),
+                )
+                self.assertEqual(b"recovery local bytes", excluded.read_bytes())
+
     def test_correction_start_preserves_reloaded_current_snapshot_formats(self) -> None:
-        for abbreviation, committed, declared in product(("7", "8", "40"), (False, True), (False, True)):
-            with self.subTest(abbreviation=abbreviation, committed=committed, declared=declared):
+        for committed, declared in product((False, True), (False, True)):
+            with self.subTest(committed=committed, declared=declared):
                 fixture = self.active_candidate()
                 if committed:
                     self.git(fixture.project, "add", "tracked.txt")
@@ -241,20 +371,19 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                         "-m",
                         "candidate",
                     )
-                with historical_candidate_diffs(abbreviation):
-                    candidate = (
-                        self.git(fixture.project, "rev-parse", "HEAD")
-                        if committed
-                        else root.read_working_tree_candidate(fixture.project).identity
-                    )
-                    if declared or not committed:
-                        (fixture.project / "local.txt").write_bytes(b"local")
-                    if declared:
-                        submitted = self.submit_declared(fixture, candidate, ["local.txt"])
-                    else:
-                        lease = self.native_attempt_acquire(fixture, "candidate-only-worker")
-                        selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
-                        submitted = self.transition_result(fixture, selected, {"candidate": candidate})
+                candidate = (
+                    self.git(fixture.project, "rev-parse", "HEAD")
+                    if committed
+                    else root.read_working_tree_candidate(fixture.project).identity
+                )
+                if declared or not committed:
+                    (fixture.project / "local.txt").write_bytes(b"local")
+                if declared:
+                    submitted = self.submit_declared(fixture, candidate, ["local.txt"])
+                else:
+                    lease = self.native_attempt_acquire(fixture, "candidate-only-worker")
+                    selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
+                    submitted = self.transition_result(fixture, selected, {"candidate": candidate})
                 self.assertEqual("committed", submitted["status"], submitted)
                 store = SQLiteWorkStore(fixture.work / "state.sqlite3")
                 evidence = candidate_evidence.read_candidate_evidence(

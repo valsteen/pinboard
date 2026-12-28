@@ -10,6 +10,7 @@ import tomllib
 import unittest
 from collections.abc import Generator
 from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
+from functools import cache
 from importlib.metadata import distribution
 from importlib.util import resolve_name
 from pathlib import Path
@@ -21,6 +22,22 @@ FORBIDDEN_DEPENDENCIES = {
     "application": ("pinboard.adapters", "pinboard.cli", "pinboard.mcp"),
     "adapters": ("pinboard.cli", "pinboard.mcp"),
 }
+type _FileCacheKey = tuple[Path, int, int]
+
+
+def _file_cache_key(path: Path) -> _FileCacheKey:
+    resolved = path.resolve()
+    metadata = resolved.stat()
+    return resolved, metadata.st_mtime_ns, metadata.st_size
+
+
+@cache
+def _cached_ast(key: _FileCacheKey) -> ast.Module:
+    return ast.parse(key[0].read_text(encoding="utf-8"), filename=str(key[0]))
+
+
+def _parse_module(path: Path) -> ast.Module:
+    return _cached_ast(_file_cache_key(path))
 
 
 def _package(path: Path, source_root: Path) -> str:
@@ -28,9 +45,13 @@ def _package(path: Path, source_root: Path) -> str:
     return ".".join(("pinboard", *relative.parent.parts))
 
 
+@cache
+def _cached_imports(key: _FileCacheKey, resolved_source_root: Path) -> tuple[str, ...]:
+    return _imported_modules(_cached_ast(key), key[0], resolved_source_root)
+
+
 def _imports(path: Path, source_root: Path = SOURCE_ROOT) -> tuple[str, ...]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    return _imported_modules(tree, path, source_root)
+    return _cached_imports(_file_cache_key(path), source_root.resolve())
 
 
 def _imported_modules(tree: ast.AST, path: Path, source_root: Path) -> tuple[str, ...]:
@@ -118,7 +139,7 @@ def _package_cycles(package: str, source_root: Path = SOURCE_ROOT) -> tuple[tupl
 def _sqlite_store_constructors(source_root: Path = SOURCE_ROOT) -> tuple[Path, ...]:
     constructors: list[Path] = []
     for path in sorted(source_root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_module(path)
         constructors.extend(
             path.relative_to(source_root)
             for node in ast.walk(tree)
@@ -139,7 +160,7 @@ def _sqlite_store_importers(source_root: Path = SOURCE_ROOT) -> tuple[Path, ...]
 def _database_location_literals(source_root: Path = SOURCE_ROOT) -> tuple[Path, ...]:
     owners: list[Path] = []
     for path in sorted(source_root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_module(path)
         owners.extend(
             path.relative_to(source_root)
             for node in ast.walk(tree)
@@ -298,7 +319,7 @@ class ArchitectureDependencyTest(unittest.TestCase):
         }
         self.assertEqual({entrypoint.relative_to(SOURCE_ROOT)}, importers)
 
-        tree = ast.parse(entrypoint.read_text(encoding="utf-8"), filename=str(entrypoint))
+        tree = _parse_module(entrypoint)
         lazy_imports = [
             node
             for node in tree.body
@@ -306,12 +327,16 @@ class ArchitectureDependencyTest(unittest.TestCase):
         ]
         self.assertEqual(1, len(lazy_imports), "expected a top-level PEP 810 lazy import of pinboard.cli.migration")
         self.assertEqual(["schema_migration"], [alias.name for alias in lazy_imports[0].names])
-        tree.body.remove(lazy_imports[0])
+        without_lazy_migration = ast.Module(
+            body=[node for node in tree.body if node is not lazy_imports[0]],
+            type_ignores=list(tree.type_ignores),
+        )
+        self.assertIn(lazy_imports[0], _parse_module(entrypoint).body)
         self.assertEqual(
             (),
             tuple(
                 imported
-                for imported in _imported_modules(tree, entrypoint, SOURCE_ROOT)
+                for imported in _imported_modules(without_lazy_migration, entrypoint, SOURCE_ROOT)
                 if f"{imported}.".startswith(prefixes)
             ),
         )

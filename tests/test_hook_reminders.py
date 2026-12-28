@@ -105,20 +105,37 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         self.assertIn("already marked ready to draft", context)
         self.assertNotIn("independent review covers this head", context)
 
+    def _assert_sync_cue_output(self, code: int, stdout: str, stderr: str, operation: str | None) -> None:
+        self.assertEqual((0, ""), (code, stderr))
+        if operation is None:
+            self.assertEqual("", stdout)
+            return
+        decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
+        context = decoded.hook_specific_output
+        self.assertEqual("PostToolUse", context.hook_event_name)
+        self.assertTrue(context.additional_context.endswith(f"Visible Git commands: {operation}."))
+
     def assert_registered_sync_cue(self, cwd: Path, command: str, operation: str | None, *, bash_status: int) -> None:
         bash = subprocess.run(["/bin/bash", "-c", command], cwd=cwd, check=False, capture_output=True)
         self.assertEqual(bash_status, bash.returncode, bash.stderr)
         for host in ("claude", "codex"):
             with self.subTest(host=host, cwd=cwd, command=command):
                 result = _run_registered_hook(host, "PostToolUse", cwd, _post_tool_use_payload(cwd, command))
-                self.assertEqual((0, b""), (result.returncode, result.stderr))
-                if operation is None:
-                    self.assertEqual(b"", result.stdout)
-                else:
-                    decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
-                    context = decoded.hook_specific_output
-                    self.assertEqual("PostToolUse", context.hook_event_name)
-                    self.assertTrue(context.additional_context.endswith(f"Visible Git commands: {operation}."))
+                self._assert_sync_cue_output(
+                    result.returncode,
+                    result.stdout.decode("utf-8"),
+                    result.stderr.decode("utf-8"),
+                    operation,
+                )
+
+    def assert_sync_cue(self, cwd: Path, command: str, operation: str | None, *, bash_status: int) -> None:
+        bash = subprocess.run(["/bin/bash", "-c", command], cwd=cwd, check=False, capture_output=True)
+        self.assertEqual(bash_status, bash.returncode, bash.stderr)
+        payload = _post_tool_use_payload(cwd, command)
+        for host in ("claude", "codex"):
+            with self.subTest(host=host, cwd=cwd, command=command):
+                code, stdout, stderr = _run_post_tool_use(payload, argv=[f"pinboard-{host}-post-tool-use"])
+                self._assert_sync_cue_output(code, stdout, stderr, operation)
 
     def test_git_sync_commands_use_read_only_checkout_discovery_on_both_hosts(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
@@ -175,6 +192,10 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         foreign_tree = shlex.quote(str(foreign))
         foreign_gitdir = shlex.quote(str(foreign / ".git"))
         linked_tree = shlex.quote(str(linked))
+        self.assert_registered_sync_cue(fixture.project, "git merge-tree HEAD HEAD", "merge-tree", bash_status=0)
+        self.assert_registered_sync_cue(
+            fixture.project, "printf '%s\\n' '(git merge-tree HEAD HEAD)'", None, bash_status=0
+        )
         for command, should_cue in (
             ("(git merge-tree HEAD HEAD)", True),
             ("{ git merge-tree HEAD HEAD; }", True),
@@ -210,9 +231,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             ("cat <<'FIRST' <<'SECOND'\ngit merge-tree HEAD HEAD\nFIRST\n(git merge-tree HEAD HEAD)\nSECOND", False),
             ("cat <<'EOF'\ngit merge-tree HEAD HEAD\nEOF\ncommand git merge-tree HEAD HEAD", True),
         ):
-            self.assert_registered_sync_cue(
-                fixture.project, command, "merge-tree" if should_cue else None, bash_status=0
-            )
+            self.assert_sync_cue(fixture.project, command, "merge-tree" if should_cue else None, bash_status=0)
 
         # A redirect-only stage ends the pipeline here. A bare pipe continues into the group.
         owned_tree = shlex.quote(str(fixture.project))
@@ -223,7 +242,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             (foreign, owned_tree, "printf '' |", None),
         ):
             command = f"{pipeline}\n{{ cd {destination}; }}\ngit merge-tree --trivial-merge HEAD HEAD HEAD"
-            self.assert_registered_sync_cue(cwd, command, operation, bash_status=0)
+            self.assert_sync_cue(cwd, command, operation, bash_status=0)
 
         owned_gitdir = shlex.quote(str(fixture.project / ".git"))
         for cwd, command, operation in (
@@ -232,7 +251,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             (fixture.project, f"GIT_DIR={owned_gitdir} git merge --ff-only HEAD", "merge"),
             (fixture.project, f"git --git-dir={owned_gitdir} merge --ff-only HEAD", "merge"),
         ):
-            self.assert_registered_sync_cue(cwd, command, operation, bash_status=0)
+            self.assert_sync_cue(cwd, command, operation, bash_status=0)
 
     def test_registered_hooks_preserve_trailing_spaces_in_selected_checkout_paths(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
@@ -247,13 +266,13 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             check=True,
             capture_output=True,
         )
-        self.assert_registered_sync_cue(
+        self.assert_sync_cue(
             fixture.project,
             f"GIT_WORK_TREE={shlex.quote(str(foreign))} git merge-tree HEAD HEAD",
             None,
             bash_status=0,
         )
-        self.assert_registered_sync_cue(
+        self.assert_sync_cue(
             fixture.project, f"git -C {shlex.quote(str(linked))} merge-tree HEAD HEAD", "merge-tree", bash_status=0
         )
 
@@ -273,7 +292,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                     check=True,
                     capture_output=True,
                 )
-                self.assert_registered_sync_cue(
+                self.assert_sync_cue(
                     scratch, f"git -C {shlex.quote(str(linked))} merge-tree HEAD HEAD", "merge-tree", bash_status=0
                 )
 
@@ -285,9 +304,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             ("GIT_DIR='.git'", "merge-tree", 0),
             ("env 'GIT_DIR=.git'", "merge-tree", 0),
         ):
-            self.assert_registered_sync_cue(
-                fixture.project, f"{prefix} git merge-tree HEAD HEAD", operation, bash_status=status
-            )
+            self.assert_sync_cue(fixture.project, f"{prefix} git merge-tree HEAD HEAD", operation, bash_status=status)
 
     def test_conflict_stopped_rebase_cues_while_head_is_detached(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
@@ -414,6 +431,21 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         elsewhere = shlex.quote(str(foreign))
         for cwd, command, should_cue in (
             (foreign, f"cd {owned} && gh pr create --draft", True),
+            (fixture.project, f"git status; git -C {elsewhere} push", False),
+        ):
+            for host in ("claude", "codex"):
+                with self.subTest(transport="registered", host=host, command=command):
+                    result = _run_registered_hook(host, "PostToolUse", cwd, _post_tool_use_payload(cwd, command))
+                    self.assertEqual((0, b""), (result.returncode, result.stderr))
+                    if should_cue:
+                        decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
+                        self._assert_stays_draft_only(
+                            decoded.hook_specific_output.additional_context, fixture.candidate_revision
+                        )
+                    else:
+                        self.assertEqual(b"", result.stdout)
+        for cwd, command, should_cue in (
+            (foreign, f"cd {owned} && gh pr create --draft", True),
             (foreign, f"env git -C {elsewhere} -C {owned} push", True),
             (foreign, f'printf "%s" "$(git -C {owned} push)"', True),
             (foreign, f"env GIT_DIR={owned}/.git GIT_WORK_TREE={owned} git push", True),
@@ -437,18 +469,18 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             (fixture.project, "printf '%s' 'gh pr create' 'git push'", False),
             (fixture.project, "cat <<'EOF'\ngh pr create\ngit push\nEOF", False),
         ):
+            payload = _post_tool_use_payload(cwd, command)
             for host in ("claude", "codex"):
                 with self.subTest(host=host, command=command):
-                    payload = _post_tool_use_payload(cwd, command)
-                    result = _run_registered_hook(host, "PostToolUse", cwd, payload)
-                    self.assertEqual((0, b""), (result.returncode, result.stderr))
+                    code, stdout, stderr = _run_post_tool_use(payload, argv=[f"pinboard-{host}-post-tool-use"])
+                    self.assertEqual((0, ""), (code, stderr))
                     if should_cue:
-                        decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
+                        decoded = msgspec.json.decode(stdout.encode("utf-8"), type=hook_reminders.PostToolUseHookOutput)
                         self._assert_stays_draft_only(
                             decoded.hook_specific_output.additional_context, fixture.candidate_revision
                         )
                     else:
-                        self.assertEqual(b"", result.stdout)
+                        self.assertEqual("", stdout)
 
     def test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line(self) -> None:
         for disposition in (

@@ -132,7 +132,10 @@
       "kind": "launched-role",
       "includes": [],
       "source": "skills/pinboard/sources/procedure.reviewer.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance",
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_enumerate_the_whole_seam_in_every_candidate_review"
+      ]
     },
     "procedure.campaign": {
       "consumers": [
@@ -251,6 +254,7 @@
       "includes": [],
       "source": "skills/pinboard/sources/shared.consolidation-pause.md",
       "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_architect_audit_reaches_return_and_dispatch_with_inputs_ordered_output_and_launch_failure",
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_escalation_briefing_is_delivered_on_demand_within_startup_budgets",
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
       ]

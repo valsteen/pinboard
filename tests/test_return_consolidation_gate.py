@@ -745,8 +745,19 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         architect, section, process = message.partition("\n**Process metadata**\n")
         self.assertTrue(section)
         self.assertNotIn(section, process)
-        for requirement in ("one line per round", "what already passed", "three neutral options"):
+        ordered = (
+            "one fresh read-only Architect Audit subagent",
+            "user or product consequence in 1 to 2 plain sentences",
+            "exact file:line of the current finding",
+            "count of remaining matching siblings (0, or N with each location)",
+            "three options, their consequences and the audit's recommendation",
+            "one line per round",
+            "what already passed",
+        )
+        for requirement in ordered:
             self.assertIn(requirement, architect)
+        positions = [architect.index(requirement) for requirement in ordered]
+        self.assertEqual(sorted(positions), positions)
         for detail in (
             "checkpoint ceiling starts at return #4",
             "checkpoint return #4",

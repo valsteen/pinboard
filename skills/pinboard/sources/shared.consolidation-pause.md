@@ -2,13 +2,27 @@ Returns count within the current checkpoint. Accepting a checkpoint, or continui
 
 The 4th and each later proposed return in the checkpoint requires a human decision. An earlier return also requires one when the same path changed in both latest correction comparisons or consecutive returns choose `consolidate` for the same `target_owner`. Rewording the seam leaves its owner unchanged. Before a preemptive pause, call `pinboard_return_context` with `selection.kind` set to `proposed`, the fresh return action's `subject_revision` and your intended `consolidation_decision` (or null). Use its `observed` facts when `requires_human_continue` is true. After an escalation refusal, use its `observed` facts. If the read rejects a stale selection, rediscover the exact return action before reading again. If a ready-reviewed candidate only needs a new base, use `refresh-base` where legal or a base-sync `rebind-attempt` from review.
 
-On either escalation path, leave the review protected. Present the four briefing parts in the following two sections.
+Commission one fresh read-only Architect Audit subagent, with no drafting history from this loop, before either of these events. One audit covers both for the same protected candidate.
+
+- A human is asked to decide an escalation, after a proposed read with `requires_human_continue` true or after a refusal.
+- A second consecutive `consolidate` for the same `target_owner` is dispatched.
+
+Give the audit the protected candidate, current independent review, result, accepted brief and definition, `observed` return facts and the recommendation rubric text from your own startup document. Do not give it your draft assessment or preferred option. Require this output in order:
+
+1. The user or product consequence in 1 to 2 plain sentences.
+2. The exact file:line of the current finding and, from the audit's own sweep of the seam, the count of remaining matching siblings (0, or N with each location).
+3. One recommended option among continue, descope or bound or waive, and redesign, ranked by the supplied rubric. Reopening already-reviewed code is not a permitted reason against redesign.
+
+If a fresh subagent cannot be launched, do not audit in its place, and do not dispatch the repeated consolidation before the human decides. Say in the briefing that the audit did not run and why, and give the options without a recommendation.
+
+On either escalation path, leave the review protected. Present the briefing in the following two sections. The audit result replaces your own factual assessment.
 
 **Architect**
 
+- State the audit's user or product consequence.
+- Give its exact file:line and remaining-sibling count, with each location.
+- Give three options, the consequence of each and the audit's recommendation. Continue with this one bounded return, descope, bound or waive the remaining finding, or redesign.
 - Give one line per round through the current review. Use the committed return headlines and receipt IDs, the current independent review and verified evidence. Identify unavailable historical reasons. Separate the current blocker from what already passed.
-- If you give a brief factual assessment, include the caveat that an agent inside the loop may overestimate the need for another safeguard, especially on Git, Bash or filesystem edge cases.
-- Give three neutral options and explain each consequence. Continue with this one bounded return, descope, bound or waive the remaining finding, or redesign.
 
 **Process metadata**
 

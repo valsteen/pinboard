@@ -56,6 +56,13 @@ def _as_int(value: JsonValue) -> int:
     return value
 
 
+_ENUMERATION_RULE = (
+    "enumerate every matching site on the touched seam across the diff and the owning module in this one verdict, "
+    "with file and symbol for each"
+)
+_DELTA_SEAM_SWEEP = "is itself a demonstrated coverage gap that permits a sweep of that seam only"
+
+
 def _read_bound_prompt(fixture: CheckpointFixture, candidate: str, job: JsonObject) -> str:
     wire = msgspec.json.encode(job)
     if job["schema"] == "pinboard-mcp-review-job-result/v5":
@@ -730,6 +737,8 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(("amendment-delta", candidate), (round_view["kind"], round_view["reviewed_candidate"]))
         self.assertNotIn("base_context", delta)
         prompt = _read_bound_prompt(fixture, amended_head, delta)
+        self.assertIn(_ENUMERATION_RULE, prompt)
+        self.assertIn(_DELTA_SEAM_SWEEP, prompt)
         self.assertIn("recorded amendment classes and actual diff", prompt)
         self.assertNotIn("Product-Gap and No-Op Exclusion Audit", prompt)
 
@@ -833,6 +842,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertIn("Run the full suite when that breadth is needed", prompt_text)
         self.assertIn("Report fresh checks, reused evidence and unknowns distinctly", prompt_text)
         self.assertIn("Apply accepted non_scope and each declared best-effort heuristic's boundary.", prompt_text)
+        self.assertIn(_ENUMERATION_RULE, prompt_text)
         self.assertNotIn("Next-Sibling Memory-Site Check", prompt_text)
 
     def test_first_working_tree_review_has_unavailable_history(self) -> None:
@@ -1023,9 +1033,11 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             r"use retouch hotspots or scattered files",
         )
         self.assertIn(
-            "pick at least one sibling lacking a new test rather than an already-tested sibling",
+            "Only when no such finding exists, search for a plausible next sibling.",
             sibling_check,
         )
+        self.assertIn("enumerate that seam and skip the sibling search", sibling_check)
+        self.assertIn(_ENUMERATION_RULE, prompt)
         self.assertIn(
             "Inspect the touched subsystem for parallel hand-synced inventories or formatters.",
             sibling_check,
@@ -1254,6 +1266,8 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             {"kind": "quiet"}, _as_dict(_as_dict(delta_job["verification_packet"])["diff_shape"])["signal"]
         )
         self.assertNotIn("Next-Sibling Memory-Site Check", delta_prompt)
+        self.assertIn(_ENUMERATION_RULE, delta_prompt)
+        self.assertIn(_DELTA_SEAM_SWEEP, delta_prompt)
         for requirement in (
             "Establish test execution on the current commit separately",
             "independent review and fresh checks on the target commits",

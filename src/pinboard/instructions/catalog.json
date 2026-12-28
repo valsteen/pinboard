@@ -108,8 +108,8 @@
     },
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "e946eedac31bcac372b64cd9860af44c9d62e475a04c5b28f537f0c134dcb6d7",
-      "size_bytes": 30620,
+      "sha256": "b67eff87f6352e7dc8b3a1da7249f612a48529f26c356b9cc500c21bf7ea179b",
+      "size_bytes": 31874,
       "owners": [
         "role.worker",
         "shared.decision-roles",
@@ -142,8 +142,8 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "dcd4012d8a6af6f5cf8a868534881860fc139cd977cf967f2e7f05cac5e0cc39",
-      "size_bytes": 32433,
+      "sha256": "5ce34f89d778a743a662af2ba02d924c0c022b982b0a66c6c38601638ce179a1",
+      "size_bytes": 33687,
       "owners": [
         "role.worker",
         "shared.decision-roles",
@@ -176,8 +176,8 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "6a89d8323ac46e19e6b47ceddd1f363b1079955bc30920d2b163a6ef03a25244",
-      "size_bytes": 31742,
+      "sha256": "c9ef923215715008c1f4c0a3b8dc209673ee4cd819a41a40f1877b7393e8ab46",
+      "size_bytes": 32996,
       "owners": [
         "role.worker",
         "shared.decision-roles",
@@ -209,8 +209,8 @@
     },
     "reviewer-codex": {
       "path": "reviewer-codex.md",
-      "sha256": "8914db7aae0dcc34332b221541fc0b386245439a4e019d403f8923726660f1b8",
-      "size_bytes": 15879,
+      "sha256": "2b61ca9635e0b4a7d9c9b638c415f89c4bea6038f9adb4e243449d0007a5c084",
+      "size_bytes": 15886,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",
@@ -231,8 +231,8 @@
     },
     "reviewer-claude-code": {
       "path": "reviewer-claude-code.md",
-      "sha256": "df9e46086dee7b5e7092c4d6ae8e54f8f1b330c2616e908968e2724eed8e2a43",
-      "size_bytes": 16584,
+      "sha256": "ee83f25f850f7a6e656f16c10e6190f75b4cbbf6cbbcf385ef16738da4a61968",
+      "size_bytes": 16591,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",
@@ -254,8 +254,8 @@
     },
     "reviewer-antigravity": {
       "path": "reviewer-antigravity.md",
-      "sha256": "ad89799dd89f2ca7e1d34372c270f7c2437be7136131007fcbf3aefc144b5229",
-      "size_bytes": 17993,
+      "sha256": "f124eafb3e6042d8b865da14d1d8f6098a73562568e1cf8ffcf2d1b2a685ea6e",
+      "size_bytes": 18000,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",

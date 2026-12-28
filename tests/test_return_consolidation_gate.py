@@ -163,6 +163,26 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             review_prompts.diff_shape_prompt(delta_summary, correction_round=True).startswith(delta_formatted)
         )
 
+    def test_only_initial_review_rounds_carry_the_seam_sweep(self) -> None:
+        fixture, package_history_id, correction_history_id = self.review_job_fixture()
+        package: JsonObject = {"checkpoint_history_id": package_history_id}
+        correction: JsonObject = {"correction_history_id": correction_history_id}
+        cases: tuple[tuple[JsonObject, bool], ...] = (
+            ({"kind": "initial"}, True),
+            ({"kind": "package-initial", **package}, True),
+            ({"kind": "correction", **correction}, False),
+            ({"kind": "package-correction", **package, **correction}, False),
+        )
+        for review, carries_sweep in cases:
+            with self.subTest(kind=review["kind"]):
+                job = self.review_result(fixture, review)
+                self.assertEqual("ready", job["status"], job)
+                reference = self.json_object(job["prompt_reference"])
+                prompt = (fixture.work / str(reference["selector"])).read_text(encoding="utf-8")
+                self.assertEqual(int(carries_sweep), prompt.count(review_prompts.INITIAL_SEAM_SWEEP))
+                self.assertEqual(carries_sweep, "First-Round Seam Sweep" in prompt)
+                self.assertNotIn("First-Round Seam Sweep", str(job["return_contract"]))
+
     def test_reason_input_payload_remains_unchanged_and_rejects_consolidation_decision(self) -> None:
         self.assertIs(
             action_models.ReturnForCorrectionInputPayload,

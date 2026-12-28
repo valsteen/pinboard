@@ -138,6 +138,7 @@
       "implementing_tests": [
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance",
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_reviewers_enumerate_the_whole_seam_in_every_candidate_review",
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_initial_reviewers_sweep_the_same_four_seam_points",
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_brief_reviewers_check_producers_envelopes_exclusions_and_local_main"
       ]
     },
@@ -290,7 +291,9 @@
       ],
       "includes": [],
       "source": "skills/pinboard/sources/role.worker.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_workers_audit_four_seam_points_only_on_the_trigger"
+      ]
     },
     "shared.decision-roles": {
       "consumers": [

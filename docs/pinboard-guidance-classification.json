@@ -87,7 +87,10 @@
         "shared.claim-basis"
       ],
       "source": "skills/pinboard/sources/procedure.brief.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_work_brief_contract.py::WorkBriefContractTest.test_checkpoint_phasing_starter_builds_a_current_brief_with_exact_remaining_work",
+        "tests/test_checkpoint_obligation_phasing.py::CheckpointObligationPhasingTest.test_two_forbidden_deferral_obligations_progress_through_continue_to_terminal_completion"
+      ]
     },
     "procedure.dispatch": {
       "consumers": [
@@ -184,7 +187,9 @@
         "shared.atomic-landing"
       ],
       "source": "skills/pinboard/sources/procedure.integrate.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_checkpoint_obligation_phasing.py::CheckpointObligationPhasingTest.test_early_completion_requires_separate_evidence_for_phased_and_deferred_rows"
+      ]
     },
     "procedure.parallel": {
       "consumers": [
@@ -729,6 +734,7 @@
       "implementing_tests": [
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_large_pretty_brief_file_publishes_same_canonical_bytes_and_reloads",
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_v5_file_publication_and_draft_export_require_a_fresh_current_brief",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_publish_file_binds_verified_source_plan_and_rejects_invalid_cases"
       ]
     },
@@ -741,6 +747,7 @@
       "source": "skills/pinboard/sources/tool-contract.BRIEF_DRAFT_EXPORT_TOOL.md",
       "implementing_tests": [
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_revision_plan_reads_commit_and_binds_only_the_effective_base",
+        "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_v5_file_publication_and_draft_export_require_a_fresh_current_brief",
         "tests/test_mcp_file_inputs.py::McpFileInputsTest.test_brief_draft_export_projects_editable_rev_next_and_reports_authority_changes"
       ]
     },

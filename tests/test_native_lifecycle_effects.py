@@ -400,11 +400,18 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual((before.next_action, before.notes), (after.next_action, after.notes))
 
-    def test_v4_protected_review_recovers_by_return_and_rebind_without_changing_old_bytes(self) -> None:
+    def test_read_only_protected_reviews_recover_by_return_and_rebind_without_changing_old_bytes(self) -> None:
+        for schema in ("pinboard-work-brief/v4", "pinboard-work-brief/v5"):
+            with self.subTest(schema=schema):
+                self.assert_recovery_from_read_only_brief(schema)
+
+    def assert_recovery_from_read_only_brief(self, schema: str) -> None:
         def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
             raw = self.json_object(msgspec.to_builtins(brief))
-            del raw["edit_boundaries"], raw["exclusions"]
-            raw.update(schema="pinboard-work-brief/v4", non_goals=["Old note"])
+            raw["schema"] = schema
+            if schema == "pinboard-work-brief/v4":
+                del raw["edit_boundaries"], raw["exclusions"]
+                raw["non_goals"] = ["Old note"]
             return msgspec.json.encode(raw, order="sorted") + b"\n"
 
         with patch("tests.checkpoint_support.canonical_work_brief_bytes", side_effect=old_bytes):
@@ -431,7 +438,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         ):
             rejected = fixture.call_native_tool(tool, arguments)
             self.assertEqual("rejected", rejected["status"], rejected)
-            self.assertIn("pinboard-work-brief/v5", str(rejected["message"]))
+            self.assertIn("pinboard-work-brief/v6", str(rejected["message"]))
         withheld = self.actions_result(
             fixture, {"role": "project", "action_id": {"kind": "refresh-base", "subject": "work-a-1"}}
         )
@@ -447,7 +454,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         refused = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
         self.assertEqual("rejected", refused["status"], refused)
         self.assertFalse(refused["state_changed"])
-        self.assertIn("pinboard-work-brief/v4", str(refused["message"]))
+        self.assertIn(schema, str(refused["message"]))
         returned = self.transition_result(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),

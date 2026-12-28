@@ -39568,6 +39568,1385 @@
         }
       ]
     },
+    "pinboard-work-brief/v6": {
+      "$defs": {
+        "AcceptanceCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "criterion": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "disposition": {
+              "enum": [
+                "acceptance"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "criterion"
+          ],
+          "title": "AcceptanceCoverageOwner",
+          "type": "object"
+        },
+        "AcceptanceCriterion": {
+          "additionalProperties": false,
+          "properties": {
+            "number": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "requirement": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "number",
+            "requirement"
+          ],
+          "title": "AcceptanceCriterion",
+          "type": "object"
+        },
+        "AcceptedScope": {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision",
+            "digest"
+          ],
+          "title": "AcceptedScope",
+          "type": "object"
+        },
+        "AcceptedScopeAuthorization": {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "accepted-scope"
+              ]
+            },
+            "scope_revision": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "item_id",
+            "scope_revision"
+          ],
+          "title": "AcceptedScopeAuthorization",
+          "type": "object"
+        },
+        "AuthorityAuthorization": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "family": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "authority"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "authority_id",
+            "family"
+          ],
+          "title": "AuthorityAuthorization",
+          "type": "object"
+        },
+        "CheckoutSelection": {
+          "enum": [
+            "isolated",
+            "main"
+          ],
+          "title": "CheckoutSelection"
+        },
+        "CheckpointPhasing": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "checkpoint-phasing"
+              ]
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RemainingWork"
+                },
+                {
+                  "$ref": "#/$defs/OwningItem"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "owning-item": "#/$defs/OwningItem",
+                  "remaining-work": "#/$defs/RemainingWork"
+                },
+                "propertyName": "source"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "owner"
+          ],
+          "title": "CheckpointPhasing",
+          "type": "object"
+        },
+        "CheckpointPhasingObligationTarget": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "checkpoint-phasing"
+              ]
+            },
+            "remaining_work": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "remaining_work"
+          ],
+          "title": "CheckpointPhasingObligationTarget",
+          "type": "object"
+        },
+        "CompatibilityInvariantCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "contract_invariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "disposition": {
+              "enum": [
+                "contract"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "contract_invariant"
+          ],
+          "title": "CompatibilityInvariantCoverageOwner",
+          "type": "object"
+        },
+        "ContinueCheckpointDisposition": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "continue"
+              ]
+            },
+            "remaining_work": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "remaining_work"
+          ],
+          "title": "ContinueCheckpointDisposition",
+          "type": "object"
+        },
+        "ContractRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "authority": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "authorization_basis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AcceptedScopeAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/AuthorityAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/RepositoryPolicyAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/ExistingConsumerAuthorization"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "accepted-scope": "#/$defs/AcceptedScopeAuthorization",
+                  "authority": "#/$defs/AuthorityAuthorization",
+                  "existing-consumer": "#/$defs/ExistingConsumerAuthorization",
+                  "repository-policy": "#/$defs/RepositoryPolicyAuthorization"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "consumer": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "failure": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "invariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "revalidation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "verification": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "invariant",
+            "authority",
+            "consumer",
+            "failure",
+            "verification",
+            "revalidation",
+            "authorization_basis"
+          ],
+          "title": "ContractRecord",
+          "type": "object"
+        },
+        "ContractRefCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "contract": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "disposition": {
+              "enum": [
+                "contract-ref"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "contract"
+          ],
+          "title": "ContractRefCoverageOwner",
+          "type": "object"
+        },
+        "ContractRefObligationTarget": {
+          "additionalProperties": false,
+          "properties": {
+            "contract": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "enum": [
+                "contract-ref"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "contract"
+          ],
+          "title": "ContractRefObligationTarget",
+          "type": "object"
+        },
+        "CoverageRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "consumer": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "counterexample": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "distinction": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "family": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContractRefCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/AcceptanceCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/DeferredCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/NotApplicableCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/CompatibilityInvariantCoverageOwner"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "acceptance": "#/$defs/AcceptanceCoverageOwner",
+                  "contract": "#/$defs/CompatibilityInvariantCoverageOwner",
+                  "contract-ref": "#/$defs/ContractRefCoverageOwner",
+                  "deferred": "#/$defs/DeferredCoverageOwner",
+                  "not-applicable": "#/$defs/NotApplicableCoverageOwner"
+                },
+                "propertyName": "disposition"
+              }
+            }
+          },
+          "required": [
+            "authority_id",
+            "family",
+            "distinction",
+            "consumer",
+            "owner",
+            "counterexample"
+          ],
+          "title": "CoverageRecord",
+          "type": "object"
+        },
+        "CriterionObligationTarget": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "criterion"
+              ]
+            },
+            "number": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "title": "CriterionObligationTarget",
+          "type": "object"
+        },
+        "CrossBoundaryCheckpoint": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "$ref": "#/$defs/AcceptanceCriterion"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "architecture_impact": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoArchitectureImpact"
+                },
+                {
+                  "$ref": "#/$defs/ReadOnlyArchitecture"
+                },
+                {
+                  "$ref": "#/$defs/UpdateRequiredArchitecture"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "none": "#/$defs/NoArchitectureImpact",
+                  "read-only": "#/$defs/ReadOnlyArchitecture",
+                  "update-required": "#/$defs/UpdateRequiredArchitecture"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "boundary": {
+              "enum": [
+                "cross-boundary"
+              ]
+            },
+            "checkpoint_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "contracts": {
+              "items": {
+                "$ref": "#/$defs/ContractRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "coverage": {
+              "items": {
+                "$ref": "#/$defs/CoverageRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "deferrals": {
+              "items": {
+                "$ref": "#/$defs/Deferral"
+              },
+              "type": "array"
+            },
+            "disposition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContinueCheckpointDisposition"
+                },
+                {
+                  "$ref": "#/$defs/TerminalCheckpointDisposition"
+                },
+                {
+                  "$ref": "#/$defs/FinalHumanStepsDisposition"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "continue": "#/$defs/ContinueCheckpointDisposition",
+                  "final-human-steps": "#/$defs/FinalHumanStepsDisposition",
+                  "terminal": "#/$defs/TerminalCheckpointDisposition"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "lifecycle_partition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoLifecyclePartition"
+                },
+                {
+                  "$ref": "#/$defs/RequiredLifecyclePartition"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "not-applicable": "#/$defs/NoLifecyclePartition",
+                  "required": "#/$defs/RequiredLifecyclePartition"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "outcome": {
+              "enum": [
+                "independently-buildable"
+              ]
+            },
+            "outcome_description": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "reviewed_authorities": {
+              "items": {
+                "$ref": "#/$defs/ReviewedAuthority"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "title": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "verification": {
+              "items": {
+                "$ref": "#/$defs/VerificationRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "boundary",
+            "checkpoint_id",
+            "title",
+            "architecture_impact",
+            "outcome",
+            "outcome_description",
+            "disposition",
+            "contracts",
+            "acceptance_criteria",
+            "reviewed_authorities",
+            "coverage",
+            "lifecycle_partition",
+            "verification",
+            "deferrals"
+          ],
+          "title": "CrossBoundaryCheckpoint",
+          "type": "object"
+        },
+        "CurrentObligationCorrespondence": {
+          "additionalProperties": false,
+          "properties": {
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContractRefObligationTarget"
+                },
+                {
+                  "$ref": "#/$defs/CriterionObligationTarget"
+                },
+                {
+                  "$ref": "#/$defs/DeferralObligationTarget"
+                },
+                {
+                  "$ref": "#/$defs/CheckpointPhasingObligationTarget"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "checkpoint-phasing": "#/$defs/CheckpointPhasingObligationTarget",
+                  "contract-ref": "#/$defs/ContractRefObligationTarget",
+                  "criterion": "#/$defs/CriterionObligationTarget",
+                  "deferral": "#/$defs/DeferralObligationTarget"
+                },
+                "propertyName": "kind"
+              }
+            }
+          },
+          "required": [
+            "obligation_id",
+            "target"
+          ],
+          "title": "CurrentObligationCorrespondence",
+          "type": "object"
+        },
+        "Deferral": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "reopen_when": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "deferral_id",
+            "reason",
+            "reopen_when"
+          ],
+          "title": "Deferral",
+          "type": "object"
+        },
+        "DeferralObligationTarget": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "deferral"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "deferral_id"
+          ],
+          "title": "DeferralObligationTarget",
+          "type": "object"
+        },
+        "DeferredCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "disposition": {
+              "enum": [
+                "deferred"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "deferral_id"
+          ],
+          "title": "DeferredCoverageOwner",
+          "type": "object"
+        },
+        "EditBoundary": {
+          "additionalProperties": false,
+          "properties": {
+            "inspection": {
+              "enum": [
+                "bounded-read-only"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "surface": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "surface",
+            "reason",
+            "inspection"
+          ],
+          "title": "EditBoundary",
+          "type": "object"
+        },
+        "ExistingConsumerAuthorization": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "family": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "existing-consumer"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "authority_id",
+            "family"
+          ],
+          "title": "ExistingConsumerAuthorization",
+          "type": "object"
+        },
+        "FinalHumanStep": {
+          "additionalProperties": false,
+          "properties": {
+            "step_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step_id",
+            "description"
+          ],
+          "title": "FinalHumanStep",
+          "type": "object"
+        },
+        "FinalHumanStepsDisposition": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "final-human-steps"
+              ]
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/FinalHumanStep"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "steps"
+          ],
+          "title": "FinalHumanStepsDisposition",
+          "type": "object"
+        },
+        "ItemNonScope": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "item-non-scope"
+              ]
+            },
+            "position": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "text": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "position",
+            "text"
+          ],
+          "title": "ItemNonScope",
+          "type": "object"
+        },
+        "LifecycleRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "authority": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "effects": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "evidence": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "illegal_sibling": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "operation": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "source_state": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation",
+            "source_state",
+            "authority",
+            "evidence",
+            "effects",
+            "illegal_sibling"
+          ],
+          "title": "LifecycleRecord",
+          "type": "object"
+        },
+        "LocalCheckpoint": {
+          "additionalProperties": false,
+          "properties": {
+            "acceptance_criteria": {
+              "items": {
+                "$ref": "#/$defs/AcceptanceCriterion"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "architecture_impact": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoArchitectureImpact"
+                },
+                {
+                  "$ref": "#/$defs/ReadOnlyArchitecture"
+                },
+                {
+                  "$ref": "#/$defs/UpdateRequiredArchitecture"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "none": "#/$defs/NoArchitectureImpact",
+                  "read-only": "#/$defs/ReadOnlyArchitecture",
+                  "update-required": "#/$defs/UpdateRequiredArchitecture"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "boundary": {
+              "enum": [
+                "local"
+              ]
+            },
+            "checkpoint_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "deferrals": {
+              "items": {
+                "$ref": "#/$defs/Deferral"
+              },
+              "type": "array"
+            },
+            "disposition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContinueCheckpointDisposition"
+                },
+                {
+                  "$ref": "#/$defs/TerminalCheckpointDisposition"
+                },
+                {
+                  "$ref": "#/$defs/FinalHumanStepsDisposition"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "continue": "#/$defs/ContinueCheckpointDisposition",
+                  "final-human-steps": "#/$defs/FinalHumanStepsDisposition",
+                  "terminal": "#/$defs/TerminalCheckpointDisposition"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "outcome_description": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "verification": {
+              "items": {
+                "$ref": "#/$defs/VerificationRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "boundary",
+            "checkpoint_id",
+            "title",
+            "architecture_impact",
+            "outcome_description",
+            "disposition",
+            "acceptance_criteria",
+            "verification",
+            "deferrals"
+          ],
+          "title": "LocalCheckpoint",
+          "type": "object"
+        },
+        "NoArchitectureImpact": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "none"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "title": "NoArchitectureImpact",
+          "type": "object"
+        },
+        "NoLifecyclePartition": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "not-applicable"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "title": "NoLifecyclePartition",
+          "type": "object"
+        },
+        "NotApplicableCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "disposition": {
+              "enum": [
+                "not-applicable"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "disposition",
+            "reason"
+          ],
+          "title": "NotApplicableCoverageOwner",
+          "type": "object"
+        },
+        "OwningItem": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_scope": {
+              "$ref": "#/$defs/AcceptedScope"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "obligation_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "owning-item"
+              ]
+            },
+            "statement": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "item_id",
+            "accepted_scope",
+            "obligation_id",
+            "statement"
+          ],
+          "title": "OwningItem",
+          "type": "object"
+        },
+        "ReadOnlyArchitecture": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "read-only"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "selector": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "selector",
+            "reason"
+          ],
+          "title": "ReadOnlyArchitecture",
+          "type": "object"
+        },
+        "RemainingWork": {
+          "additionalProperties": false,
+          "properties": {
+            "remaining_work": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "remaining-work"
+              ]
+            }
+          },
+          "required": [
+            "source",
+            "remaining_work"
+          ],
+          "title": "RemainingWork",
+          "type": "object"
+        },
+        "RepositoryPolicyAuthorization": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "family": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "repository-policy"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "authority_id",
+            "family"
+          ],
+          "title": "RepositoryPolicyAuthorization",
+          "type": "object"
+        },
+        "RequiredLifecyclePartition": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "required"
+              ]
+            },
+            "operations": {
+              "items": {
+                "$ref": "#/$defs/LifecycleRecord"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "operations"
+          ],
+          "title": "RequiredLifecyclePartition",
+          "type": "object"
+        },
+        "ReviewedAuthority": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "families": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "reviewed_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "selector": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "authority_id",
+            "selector",
+            "reviewed_sha256",
+            "families"
+          ],
+          "title": "ReviewedAuthority",
+          "type": "object"
+        },
+        "TerminalCheckpointDisposition": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "terminal"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "TerminalCheckpointDisposition",
+          "type": "object"
+        },
+        "UpdateRequiredArchitecture": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "update-required"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "selector": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "selector",
+            "reason"
+          ],
+          "title": "UpdateRequiredArchitecture",
+          "type": "object"
+        },
+        "VerificationRecord": {
+          "additionalProperties": false,
+          "properties": {
+            "authorization_basis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AcceptedScopeAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/AuthorityAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/RepositoryPolicyAuthorization"
+                },
+                {
+                  "$ref": "#/$defs/ExistingConsumerAuthorization"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "accepted-scope": "#/$defs/AcceptedScopeAuthorization",
+                  "authority": "#/$defs/AuthorityAuthorization",
+                  "existing-consumer": "#/$defs/ExistingConsumerAuthorization",
+                  "repository-policy": "#/$defs/RepositoryPolicyAuthorization"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "obligation": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "authorization_basis",
+            "obligation"
+          ],
+          "title": "VerificationRecord",
+          "type": "object"
+        },
+        "WorkBrief": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_scope": {
+              "$ref": "#/$defs/AcceptedScope"
+            },
+            "artifact_revision": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "base_revision": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "bootstrap": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "branch": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "checkout_selection": {
+              "$ref": "#/$defs/CheckoutSelection"
+            },
+            "checkpoint": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LocalCheckpoint"
+                },
+                {
+                  "$ref": "#/$defs/CrossBoundaryCheckpoint"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "cross-boundary": "#/$defs/CrossBoundaryCheckpoint",
+                  "local": "#/$defs/LocalCheckpoint"
+                },
+                "propertyName": "boundary"
+              }
+            },
+            "compatibility": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "edit_boundaries": {
+              "items": {
+                "$ref": "#/$defs/EditBoundary"
+              },
+              "type": "array"
+            },
+            "exclusions": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ItemNonScope"
+                  },
+                  {
+                    "$ref": "#/$defs/CheckpointPhasing"
+                  }
+                ],
+                "discriminator": {
+                  "mapping": {
+                    "checkpoint-phasing": "#/$defs/CheckpointPhasing",
+                    "item-non-scope": "#/$defs/ItemNonScope"
+                  },
+                  "propertyName": "kind"
+                }
+              },
+              "type": "array"
+            },
+            "item_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "obligation_correspondence": {
+              "items": {
+                "$ref": "#/$defs/CurrentObligationCorrespondence"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "outcome": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "owner_task_id": {
+              "minLength": 1,
+              "pattern": "\\A(?!\\s)(?!\\.{1,2}\\z)[^/\\r\\n\\x00]*[^\\s/\\r\\n\\x00]\\z",
+              "type": "string"
+            },
+            "product_decision_and_provenance": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-brief/v6"
+              ]
+            },
+            "scope": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "supported_production_roots": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "testing_strategy": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_revision",
+            "attempt_id",
+            "item_id",
+            "branch",
+            "base_revision",
+            "owner_task_id",
+            "accepted_scope",
+            "title",
+            "outcome",
+            "supported_production_roots",
+            "product_decision_and_provenance",
+            "testing_strategy",
+            "scope",
+            "bootstrap",
+            "compatibility",
+            "checkpoint",
+            "checkout_selection",
+            "obligation_correspondence",
+            "schema",
+            "exclusions",
+            "edit_boundaries"
+          ],
+          "title": "WorkBrief",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.work_brief_models.WorkBrief"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/WorkBrief"
+        }
+      ]
+    },
     "pinboard-work-item-definition/v1": {
       "$defs": {
         "HistoricalDefinitionV1": {

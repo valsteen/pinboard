@@ -67,7 +67,8 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-work-brief/v2": (work_brief_compatibility_models.HistoricalWorkBriefV2,),
     "pinboard-work-brief/v3": (work_brief_compatibility_models.HistoricalWorkBriefV3,),
     "pinboard-work-brief/v4": (work_brief_models.CompatibilityWorkBriefV4,),
-    "pinboard-work-brief/v5": (work_brief_models.WorkBrief,),
+    "pinboard-work-brief/v5": (work_brief_models.CompatibilityWorkBriefV5,),
+    "pinboard-work-brief/v6": (work_brief_models.WorkBrief,),
     "pinboard-small-work-brief/v1": (work_brief_models.SmallWorkBrief,),
     "pinboard-work-brief-review/v2": (work_brief_compatibility_models.HistoricalWorkBriefReviewV2,),
     "pinboard-work-brief-review/v3": (work_brief_models.WorkBriefReview,),
@@ -375,8 +376,16 @@ def _strip_descriptions(value: SchemaJsonValue) -> SchemaJsonValue:
 def schema_entry_for_models(structs: StructTuple) -> dict[str, SchemaJsonValue]:
     """Build the canonical transitive JSON-schema snapshot for one persisted schema tag."""
     schemas, components = msgspec.json.schema_components(structs, ref_template="#/$defs/{name}")
+    model_names: list[SchemaJsonValue] = [f"{cls.__module__}.{cls.__qualname__}" for cls in structs]
+    if structs == (work_brief_models.CompatibilityWorkBriefV5,):
+        # The released v5 root kept this public manifest identity when its Python class was renamed.
+        released = components.pop("CompatibilityWorkBriefV5")
+        released["title"] = "WorkBrief"
+        components["WorkBrief"] = released
+        schemas[0]["$ref"] = schemas[0]["$ref"].replace("CompatibilityWorkBriefV5", "WorkBrief")
+        model_names = ["pinboard.application.work_brief_models.WorkBrief"]
     raw_entry: SchemaJsonValue = {
-        "models": [f"{cls.__module__}.{cls.__qualname__}" for cls in structs],
+        "models": model_names,
         "schemas": list(schemas),
         "$defs": components,
     }

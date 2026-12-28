@@ -129,7 +129,7 @@ def _impact(value: models.ArchitectureImpact) -> str:
             assert_never(unreachable)
 
 
-def _target(value: models.ObligationTarget) -> str:
+def _target(value: models.ObligationTarget | models.CurrentObligationTarget) -> str:
     match value:
         case models.ContractRefObligationTarget():
             return f"contract-ref:{value.contract}"
@@ -139,6 +139,8 @@ def _target(value: models.ObligationTarget) -> str:
             return f"criterion:{value.number}"
         case models.DeferralObligationTarget():
             return f"deferral:{value.deferral_id}"
+        case models.CheckpointPhasingObligationTarget():
+            return f"checkpoint-phasing:{value.remaining_work}"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -148,7 +150,7 @@ def _section(name: str, values: tuple[str, ...]) -> str:
 
 
 def _limits(brief: work_briefs.CheckpointWorkBriefValue) -> str:
-    if not isinstance(brief, models.WorkBrief):
+    if not isinstance(brief, (models.WorkBrief, models.CompatibilityWorkBriefV5)):
         return _section("Non-goals", brief.non_goals)
     accepted: list[str] = []
     phased: list[str] = []
@@ -222,7 +224,7 @@ def _ending(brief: work_briefs.CheckpointWorkBriefValue) -> str:
     match brief:
         case historical.HistoricalWorkBriefV2() | historical.HistoricalWorkBriefV3():
             return f"## Remaining work\n\n{brief.remaining_work}\n"
-        case models.WorkBrief() | models.CompatibilityWorkBriefV4():
+        case models.WorkBrief() | models.CompatibilityWorkBriefV4() | models.CompatibilityWorkBriefV5():
             match brief.checkpoint.disposition:
                 case models.TerminalCheckpointDisposition():
                     return "## Checkpoint disposition\n\nTerminal\n"

@@ -145,7 +145,7 @@ class _ProposalInputSchema(Projection, frozen=True):
     definitions: _ProposalDefinitions = msgspec.field(name="$defs")
 
 
-type StandardSchema = Literal["pinboard-work-brief/v4", "pinboard-work-brief/v5"]
+type StandardSchema = Literal["pinboard-work-brief/v4", "pinboard-work-brief/v5", "pinboard-work-brief/v6"]
 
 
 class _BriefTag(Projection, frozen=True):

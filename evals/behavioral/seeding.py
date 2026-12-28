@@ -533,8 +533,8 @@ def local_brief(
         compatibility=[],
         item_id=item,
         non_goals=() if schema == "pinboard-work-brief/v4" else msgspec.UNSET,
-        exclusions=() if schema == "pinboard-work-brief/v5" else msgspec.UNSET,
-        edit_boundaries=() if schema == "pinboard-work-brief/v5" else msgspec.UNSET,
+        exclusions=() if schema != "pinboard-work-brief/v4" else msgspec.UNSET,
+        edit_boundaries=() if schema != "pinboard-work-brief/v4" else msgspec.UNSET,
         obligation_correspondence=[
             Correspondence(obligation_id="outcome", target=CorrespondenceTarget(kind="criterion", number=1))
         ],

@@ -43,7 +43,9 @@ def changed_agreed_work(
             (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
             | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
             | (work_brief_models.CompatibilityWorkBriefV4(), _)
+            | (work_brief_models.CompatibilityWorkBriefV5(), _)
             | (_, work_brief_models.CompatibilityWorkBriefV4())
+            | (_, work_brief_models.CompatibilityWorkBriefV5())
         ):
             return ("brief kind",)
         case _ as unreachable:

@@ -196,7 +196,7 @@ BRIEF_PUBLISH_FILE: execution.ToolContract[
     contracts.BriefPublishFileRequest, contracts.BriefPublicationResult, Callable[[], mutation_operations.SelectedBrief]
 ] = execution.ToolContract(
     name=BRIEF_PUBLISH_FILE_TOOL,
-    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path, brief_sha256 and optional source_plan (no request wrapper). Verify the bytes once, optionally bind checkpoint.reviewed_authorities for a cross-boundary v5 brief from verified source_plan {path, sha256} without re-hashing live files, decode the strict current brief, then canonicalize and publish. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported. A Git plan must match the decoded brief base_revision.",
+    description="Publish one complete work brief from the exact selected file and its raw SHA-256. Arguments are top-level project_root, work_root, brief_path, brief_sha256 and optional source_plan (no request wrapper). Verify the bytes once, optionally bind checkpoint.reviewed_authorities for a cross-boundary v6 brief from verified source_plan {path, sha256} without re-hashing live files, decode the strict current brief, then canonicalize and publish. Publication is not readiness, activation or authenticated authorship. Existing inline publication remains supported. A Git plan must match the decoded brief base_revision.",
     request=contracts.BriefPublishFileRequest,
     results=contracts.BriefPublicationResult,
     operate=mutation_operations._brief_published_file,
@@ -206,7 +206,7 @@ BRIEF_PUBLISH_FILE: execution.ToolContract[
 BRIEF_DRAFT_EXPORT: execution.ToolContract[contracts.BriefDraftExportEnvelope, contracts.BriefDraftExportResult] = (
     execution.ToolContract(
         name=BRIEF_DRAFT_EXPORT_TOOL,
-        description="Export one accepted Pinboard brief (revision N) as deterministic 2-space-indented sorted JSON for revision N+1 at an explicit destination without overwriting differing bytes. Put all fields inside request (project_root, work_root, brief_artifact_ref_id, destination, base_revision or null, source_plan or null). Supports v5 cross-boundary, v5 local and small briefs; optional verified source_plan {path, sha256} refreshes cross-boundary reviewed_authorities and reports exact changed_authorities (digest-changed, metadata-changed, added, removed). Never publishes or mutates ledger state; edit the draft and publish via pinboard_brief_publish_file. A Git plan must match the effective base_revision including any override.",
+        description="Export one accepted Pinboard brief (revision N) as deterministic 2-space-indented sorted JSON for revision N+1 at an explicit destination without overwriting differing bytes. Put all fields inside request (project_root, work_root, brief_artifact_ref_id, destination, base_revision or null, source_plan or null). Supports v6 cross-boundary, v6 local and small briefs; optional verified source_plan {path, sha256} refreshes cross-boundary reviewed_authorities and reports exact changed_authorities (digest-changed, metadata-changed, added, removed). Never publishes or mutates ledger state; edit the draft and publish via pinboard_brief_publish_file. A Git plan must match the effective base_revision including any override.",
         request=contracts.BriefDraftExportEnvelope,
         results=contracts.BriefDraftExportResult,
         operate=read_operations._brief_draft_export,

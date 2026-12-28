@@ -499,7 +499,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
                 ),
             ),
             obligation_correspondence=(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     "sqlite-persistence", work_brief_models.CriterionObligationTarget(1)
                 ),
             ),

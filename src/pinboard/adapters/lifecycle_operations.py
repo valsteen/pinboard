@@ -34,7 +34,7 @@ from pinboard.application.artifacts import WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
-    V4_RECOVERY,
+    READ_ONLY_BRIEF_RECOVERY,
     decode_canonical_accepted_brief,
     read_selected_work_brief_identity,
     validate_executable_work_brief,
@@ -377,8 +377,8 @@ def _validate_bound_schema(
     data: bytes,
 ) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
     original = decode_canonical_accepted_brief(data)
-    if isinstance(original, work_brief_models.CompatibilityWorkBriefV4):
-        return _input_failure(V4_RECOVERY, ())
+    if isinstance(original, work_brief_models.ReadOnlyWorkBrief):
+        return _input_failure(READ_ONLY_BRIEF_RECOVERY, ())
     if isinstance(original, work_brief_models.WorkBriefFailure):
         return _input_failure(original.message, ())
     return None

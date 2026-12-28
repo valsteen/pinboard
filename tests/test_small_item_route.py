@@ -445,12 +445,12 @@ class SmallItemRouteTest(CheckpointPackageSupport):
 
 
 def replace_small_with_standard(brief: JsonDict) -> JsonDict:
-    """A v5 local brief carrying the same identity, which a qualifying small item must refuse."""
+    """A v6 local brief carrying the same identity, which a qualifying small item must refuse."""
     scope = brief["accepted_scope"]
     assert isinstance(scope, dict)
     revision = scope["revision"]
     return {
-        "schema": "pinboard-work-brief/v5",
+        "schema": "pinboard-work-brief/v6",
         **{
             key: brief[key]
             for key in (
@@ -672,7 +672,7 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
                 self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (result["status"], result["code"]), result)
                 self.assertTrue(unchanged)
                 expected = (
-                    "pinboard-work-brief/v5"
+                    "pinboard-work-brief/v6"
                     if isinstance(brief, work_brief_models.SmallWorkBrief)
                     else "pinboard-small-work-brief/v1"
                 )

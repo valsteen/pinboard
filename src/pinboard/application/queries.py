@@ -264,7 +264,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
     """Select a live continuation from the verified brief, lifecycle state and recorded pause conditions."""
     item = context.work_item
     requires_brief_review = (
-        isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV4))
+        isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief))
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         and (item.route_facts is None or item.route_facts.size_class.requires_cross_boundary_brief_review)
     )
@@ -449,8 +449,8 @@ def _lineage_correction_condition(brief: work_brief_models.AcceptedBrief) -> str
         "correction with the lineage evidence as the reason, preserve its history_id, "
     )
     match brief:
-        case work_brief_models.CompatibilityWorkBriefV4():
-            return work_briefs.V4_RECOVERY
+        case work_brief_models.CompatibilityWorkBriefV4() | work_brief_models.CompatibilityWorkBriefV5():
+            return work_briefs.READ_ONLY_BRIEF_RECOVERY
         case work_brief_models.WorkBrief():
             return (
                 f"{returned}obtain correction-source review, then dispatch correction work that submits a current "
@@ -611,10 +611,10 @@ def _select_review_operation(
 ) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if context.candidate_revision is None:
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
-    if isinstance(brief, work_brief_models.CompatibilityWorkBriefV4):
+    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
         for action in actions:
             if isinstance(action, decision_models.ReturnForCorrectionAction):
-                return query_models.ReviewActionContinuation(action, work_briefs.V4_RECOVERY)
+                return query_models.ReviewActionContinuation(action, work_briefs.READ_ONLY_BRIEF_RECOVERY)
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,

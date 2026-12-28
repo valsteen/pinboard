@@ -75,12 +75,20 @@ class McpFileInputsTest(CheckpointPackageSupport):
 
     def test_large_pretty_brief_file_publishes_same_canonical_bytes_and_reloads(self) -> None:
         fixture = self.checkpoint_fixture()
+        disposition = fixture.brief.checkpoint.disposition
+        assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
         brief = msgspec.structs.replace(
             fixture.brief,
             artifact_revision=fixture.brief.artifact_revision + 1,
             product_decision_and_provenance="Exact complete selected input. " * 6000,
             edit_boundaries=(
                 work_brief_models.EditBoundary("storage", "Existing events may suffice.", "bounded-read-only"),
+            ),
+            obligation_correspondence=(
+                msgspec.structs.replace(
+                    fixture.brief.obligation_correspondence[0],
+                    target=work_brief_models.CheckpointPhasingObligationTarget(disposition.remaining_work),
+                ),
             ),
         )
         selected = fixture.work / "selected-brief.json"
@@ -113,10 +121,79 @@ class McpFileInputsTest(CheckpointPackageSupport):
         inline = call_advertised_tool(server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)})
         self.assertEqual("unchanged", inline["status"])
         self.assertEqual(reference, inline["reference"])
+        draft = fixture.work / "next-draft.json"
+        export = call_advertised_tool(
+            server.BRIEF_DRAFT_EXPORT_TOOL,
+            {
+                "request": roots
+                | {
+                    "brief_artifact_ref_id": reference["artifact_ref_id"],
+                    "destination": str(draft),
+                    "base_revision": None,
+                    "source_plan": None,
+                }
+            },
+        )
+        self.assertEqual("exported", export["status"], export)
+        next_raw = draft.read_bytes()
+        self.assertEqual(
+            brief.obligation_correspondence,
+            msgspec.json.decode(next_raw, type=work_brief_models.WorkBrief).obligation_correspondence,
+        )
+        republished = call_advertised_tool(
+            server.BRIEF_PUBLISH_FILE_TOOL,
+            roots
+            | {
+                "brief_path": str(draft),
+                "brief_sha256": hashlib.sha256(next_raw).hexdigest(),
+            },
+        )
+        self.assertEqual("committed", republished["status"], republished)
         self.assertLess(
             len(msgspec.json.encode(arguments)),
             len(msgspec.json.encode(roots | {"brief": msgspec.to_builtins(brief)})) // 20,
         )
+
+    def test_v5_file_publication_and_draft_export_require_a_fresh_current_brief(self) -> None:
+        fixture = self.checkpoint_fixture()
+        reference = fixture.store.read_artifact_reference(
+            work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id, fixture.brief.artifact_revision
+        )
+        assert reference is not None
+        source = fixture.work / reference.selector
+        legacy = source.read_bytes().replace(b'"schema":"pinboard-work-brief/v6"', b'"schema":"pinboard-work-brief/v5"')
+        self.replace_artifact_bytes(fixture, reference, legacy)
+        before = fixture.store.validated_snapshot()
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        draft = fixture.work / "draft.json"
+        requests: tuple[tuple[str, JsonObject], ...] = (
+            (
+                server.BRIEF_PUBLISH_FILE_TOOL,
+                roots
+                | {
+                    "brief_path": str(source),
+                    "brief_sha256": hashlib.sha256(legacy).hexdigest(),
+                },
+            ),
+            (
+                server.BRIEF_DRAFT_EXPORT_TOOL,
+                {
+                    "request": roots
+                    | {
+                        "brief_artifact_ref_id": int(reference.artifact_ref_id),
+                        "destination": str(draft),
+                        "base_revision": None,
+                        "source_plan": None,
+                    }
+                },
+            ),
+        )
+        for tool, arguments in requests:
+            refused = call_advertised_tool(tool, arguments)
+            self.assertEqual(("WORK_BRIEF_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
+            self.assertIn("pinboard-work-brief/v6 starter", str(refused["message"]))
+        self.assertFalse(draft.exists())
+        self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_brief_selected_input_rejects_before_publication(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -1326,7 +1403,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 (),
             ),
             obligation_correspondence=tuple(
-                work_brief_models.ObligationCorrespondence(
+                work_brief_models.CurrentObligationCorrespondence(
                     row.obligation_id, work_brief_models.CriterionObligationTarget(1)
                 )
                 for row in fixture.brief.obligation_correspondence

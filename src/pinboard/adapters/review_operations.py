@@ -190,6 +190,16 @@ def _review_base_context(
             assert_never(unreachable)
 
 
+def _seam_sweep_prompt(round_view: ReviewRound) -> str:
+    match round_view:
+        case InitialReviewRound():
+            return f"{review_prompts.INITIAL_SEAM_SWEEP}\n\n"
+        case CorrectionReviewRound() | AmendmentDeltaReviewRound() | MergeDeltaReviewRound():
+            return ""
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True, slots=True)
 class InitialReviewSelection:
     """Review the candidate with no prior checkpoint package and no correction receipt."""
@@ -2072,6 +2082,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         f"{_amendments_prompt(attempt.amendments.current)}\n\n{package_prompt}\n\n"
         f"{correction_prompt}\n\n"
         f"{_returned_snapshot_prompt(returned)}"
+        f"{_seam_sweep_prompt(review_round)}"
         f"{review_prompts.CANDIDATE_REVIEW_RETURN}"
     )
     try:

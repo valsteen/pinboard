@@ -26,6 +26,24 @@ CANDIDATE_REVIEW_RETURN = (
     "invoking outcome task owns acceptance and preserves your review."
 )
 
+INITIAL_SEAM_SWEEP = (
+    "First-Round Seam Sweep\n"
+    "Run this sweep when the candidate introduces or reshapes a shared state, lifecycle or projection owner, changes "
+    "what an existing helper or snapshot signature means, or consolidates 2 or more callers. Otherwise skip it. "
+    "Check all 4 points on every owner, signature or consolidation that met the trigger, and report all findings in "
+    "this one verdict:\n"
+    "1. One closed transition owner returns outcomes that callers must handle (for example a Rust #[must_use] enum), "
+    "with no parallel shadow flags.\n"
+    "2. No optional identity or boolean is overloaded to carry policy (for example an Option<Id> whose absence means "
+    "'skip the check').\n"
+    "3. A changed meaning behind an existing helper or snapshot signature breaks that signature, or every production "
+    "and test caller is audited.\n"
+    "4. Tests cover orthogonal interleavings: partial or timed-out reads, consecutive quiet and fault lifecycle "
+    "transitions, and mid-flight mutations.\n"
+    "Accepted non_scope, declared best-effort limits and the supported-path requirement for blocking findings still "
+    "bound this sweep."
+)
+
 
 def diff_shape_prompt(summary: DiffShapeSummary, *, correction_round: bool) -> str:
     """Format the diff-shape, round-delta, and elevated next-sibling prompt lines."""

@@ -577,6 +577,46 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertIn("Accepted `non_scope` and declared best-effort limits bound the sweep", text)
                 self.assertIn("coverage gap permitting a sweep of that seam only", text)
 
+    def test_workers_audit_four_seam_points_only_on_the_trigger(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            with self.subTest(runtime=runtime):
+                text = compiled[f"worker-{runtime}"][0].decode()
+                for element in (
+                    "only when the candidate adds or reshapes an owner of shared state, lifecycle or projections",
+                    "changes what an existing helper or snapshot signature means",
+                    "or consolidates 2 or more callers",
+                    "for each candidate, including correction rounds",
+                    "Any other candidate skips the audit",
+                    "no separate review agent is required",
+                    "one closed owner decides each transition and returns outcomes its callers must handle",
+                    "No parallel flag shadows its state",
+                    "no optional identity or boolean is overloaded to carry policy",
+                    "breaks that signature. Otherwise audit every production and test caller",
+                    "partial or timed-out reads, consecutive quiet and fault lifecycle transitions, "
+                    "and mid-flight mutations",
+                    "Fix what the audit finds within accepted scope before submitting",
+                ):
+                    self.assertIn(element, text)
+
+    def test_initial_reviewers_sweep_the_same_four_seam_points(self) -> None:
+        compiled = instruction_catalog.compile_documents(instruction_catalog.source())
+        for runtime in ALL_RUNTIMES:
+            with self.subTest(runtime=runtime):
+                text = compiled[f"reviewer-{runtime}"][0].decode()
+                for element in (
+                    "In an initial candidate review, when the change",
+                    "adds or reshapes a shared state, lifecycle or projection owner",
+                    "changes an existing helper or snapshot signature's meaning",
+                    "or consolidates 2+ callers",
+                    "check 4 points on each such site in one verdict",
+                    "one closed transition owner, outcomes callers must handle, no shadow flags",
+                    "no optional identity or boolean carrying policy",
+                    "changed meaning breaks the signature or all production and test callers are audited",
+                    "tests for orthogonal interleavings",
+                ):
+                    self.assertIn(element, text)
+
     def test_reviewers_block_avoidable_closed_type_sites_and_keep_the_open_boundary_allowance(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
         for runtime in instruction_catalog.RUNTIMES:

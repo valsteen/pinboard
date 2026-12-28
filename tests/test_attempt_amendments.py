@@ -155,6 +155,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertIn("Widen checks for affected shared behavior or a demonstrated coverage gap", prompt)
         self.assertIn("Credit the earlier ready review for verified unchanged scope", prompt)
         self.assertIn("Establish test execution on the current commit separately", prompt)
+        self.assertNotIn("First-Round Seam Sweep", prompt)
         prompt_digest = self.json_object(job["prompt_reference"])["sha256"]
         assert isinstance(prompt_digest, str)
         recorded = fixture.call_advertised_tool(

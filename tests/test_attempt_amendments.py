@@ -19,7 +19,6 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture
-from tests.native_support import native_tools
 from tests.sqlite_support import (
     advance_v19_to_current,
     advanced_v14_copy,
@@ -100,16 +99,10 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertEqual(before, path.read_bytes())
         return result
 
-    def native[T: CheckpointFixture](self, fixture: T) -> T:
-        tools = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture, call_native_tool=tools.call_native_tool, call_advertised_tool=tools.call_advertised_tool
-        )
-
     def reviewed_fixture(self) -> tuple[CheckpointFixture, str]:
         """Return a native review-state fixture whose submitted candidate has a commissioned ready review."""
 
-        fixture = self.native(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture, "Rework the candidate.")
         reviewed = self.resubmit(fixture, "reviewed")
         self.record_commissioned_review(fixture, reviewed, "reviewer-one")
@@ -192,7 +185,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertEqual(before, (fixture.work / "state.sqlite3").read_bytes())
 
     def test_active_amendment_keeps_the_return_condition_and_full_review_carries_it(self) -> None:
-        fixture = self.native(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         reason = "Tighten the route validation."
         self.return_for_review(fixture, reason)
         self.assertEqual(("Returned for correction", reason), self.condition(fixture))
@@ -317,7 +310,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assert_valid(fixture)
 
     def test_rebind_refuses_an_approval_owned_by_another_attempt(self) -> None:
-        fixture = self.native(self.active_fixture())
+        fixture = self.active_fixture()
         branch = fixture.brief.branch
         brief = msgspec.structs.replace(
             work_c_brief(), branch=branch, base_revision=fixture.brief.base_revision, owner_task_id="coordinator-task"
@@ -613,7 +606,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             self.assertEqual(1, connection.execute("SELECT count(*) FROM attempt_amendments").fetchone()[0])
 
     def test_v15_advance_preserves_effective_membership_and_exact_old_approval_and_receipts(self) -> None:
-        fixture = self.native(self.active_fixture())
+        fixture = self.active_fixture()
         path = fixture.work / "state.sqlite3"
         historical = self.amend(fixture)["history_id"]
         self.transition(fixture, "rebind-attempt:work-a-1", self.replacement(fixture, 2))
@@ -717,7 +710,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assert_valid(fixture)
 
     def test_v16_advance_preserves_existing_amendments_and_ends_under_foreign_keys_and_reverses_cleanly(self) -> None:
-        fixture = self.native(self.active_fixture())
+        fixture = self.active_fixture()
         path = fixture.work / "state.sqlite3"
         ended_id = self.amend(fixture)["history_id"]
         self.transition(

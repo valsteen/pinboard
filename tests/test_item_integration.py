@@ -1,6 +1,5 @@
 """Reviewed candidates record their diff from the accepted base, and integration finds that diff at a named target."""
 
-import asyncio
 import contextlib
 import dataclasses
 import hashlib
@@ -19,8 +18,6 @@ from typing import override
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
-from mcp_types import CallToolResult
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files import contributor_traces, root
@@ -40,7 +37,7 @@ from pinboard.mcp import server as mcp_server
 from pinboard.mcp.transition_presentation import local_cleanup_steps
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_advertised_tool, native_tools
+from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.support import JsonObject
 
 FIXED_GIT_DATE = "2030-01-01T00:00:00+00:00"
@@ -203,14 +200,6 @@ class TargetContentReadTest(FixedGitIdentity):
 
 
 class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
-    def native_fixture[T: CheckpointFixture](self, fixture: T) -> T:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def roots(self, fixture: CheckpointFixture) -> JsonObject:
         return {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 
@@ -293,7 +282,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def multiline_candidate(self) -> tuple[CheckpointFixture, str, str]:
         """Retain a working-tree snapshot that edits line 2 of a twelve-line file on a committed preimage."""
 
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture)
         (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
         (fixture.project / "notes.txt").write_text(NOTES, encoding="utf-8")
@@ -425,22 +414,15 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual("landing-difference-recorded", accepted["status"], accepted)
         # Each landing record now ties its effect to its publication surfaces.
-        drifts = (
-            job | {"changed_surfaces": ["ledger"]},
-            job | {"state_changed": False, "effect": "unchanged", "retry": "safe-to-repeat"},
-            accepted | {"state_changed": False},
+        drifts: tuple[JsonObject, ...] = (
+            {**job, "changed_surfaces": ["ledger"]},
+            {**job, "state_changed": False, "effect": "unchanged", "retry": "safe-to-repeat"},
+            {**accepted, "state_changed": False},
         )
 
-        async def advertised_landing() -> None:
-            async with Client(native.server) as client:
-                for drift in drifts:
-                    with self.assertRaises(RuntimeError):
-                        await client.session.validate_tool_result(
-                            mcp_server.REVIEW_JOB_TOOL, CallToolResult(content=[], structured_content=drift)
-                        )
-
-        with native_tools() as native:
-            asyncio.run(advertised_landing())
+        for drift in drifts:
+            with self.assertRaises(RuntimeError):
+                validate_advertised_result(mcp_server.REVIEW_JOB_TOOL, drift)
         return accepted
 
     def test_protected_working_tree_candidate_is_found_after_squash_merge(self) -> None:
@@ -485,7 +467,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.presence(fixture, "origin/main", "content-present")
 
     def test_protected_commit_candidate_is_found_by_every_integration_style(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
         base = fixture.brief.base_revision
         candidate = fixture.candidate_revision
         target = self.target_worktree(fixture, base)
@@ -520,7 +502,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
 
     def test_accepted_checkpoint_source_survives_resume_rebind_and_return(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture())
+        fixture = self.accepted_package_fixture()
         checkpoint = fixture.brief.checkpoint.checkpoint_id
         target = self.target_worktree(fixture, fixture.brief.base_revision)
         (target / "tracked.txt").write_text("candidate\n", encoding="utf-8")
@@ -554,7 +536,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(expected, self.source(self.presence(fixture, "main", "content-present")))
 
     def test_completion_source_is_the_closing_candidate(self) -> None:
-        fixture, payload = self.prepare_completion(self.native_fixture(self.checkpoint_fixture()))
+        fixture, payload = self.prepare_completion(self.checkpoint_fixture())
         result = self.complete(fixture, payload)
         self.assertEqual("committed", result["status"], result)
         self.assertNotIn("local_cleanup", result)
@@ -631,9 +613,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         }
         for name, failure in failures.items():
             with self.subTest(warning=name):
-                fixture, payload = self.prepare_completion(
-                    self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
-                )
+                fixture, payload = self.prepare_completion(self.checkpoint_fixture(candidate_form="current-head"))
                 target = self.target_worktree(fixture, fixture.brief.base_revision)
                 git(target, "merge", "--quiet", "--squash", fixture.brief.branch)
                 payload["landed"] = {
@@ -653,9 +633,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assert_cleanup_steps(fixture, str(result["continuation"]))
 
     def test_stale_completion_after_publication_never_invites_reselection(self) -> None:
-        fixture, payload = self.prepare_completion(
-            self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
-        )
+        fixture, payload = self.prepare_completion(self.checkpoint_fixture(candidate_form="current-head"))
         before = fixture.store.validated_snapshot()
         with patch(
             "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
@@ -674,9 +652,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def test_landed_completion_returns_local_disposition_after_squash_and_fresh_reload(self) -> None:
         for retain in (False, True):
             with self.subTest(retain=retain):
-                fixture, payload = self.prepare_completion(
-                    self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
-                )
+                fixture, payload = self.prepare_completion(self.checkpoint_fixture(candidate_form="current-head"))
                 target = self.target_worktree(fixture, fixture.brief.base_revision)
                 (target / "baseline.txt").write_text("already on the landing target\n", encoding="utf-8")
                 pre_landing = commit(target, "target-only work before landing")
@@ -721,7 +697,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_landed_completion_verifies_work_committed_on_the_attempt_branch(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         base = fixture.brief.base_revision
         self.return_for_review(fixture)
         (fixture.project / "feature.txt").write_text("committed feature\n", encoding="utf-8")
@@ -759,7 +735,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(result["history_id"], int(fresh.transition_receipts[-1].history_id))
 
     def test_working_tree_identity_past_the_accepted_base_is_flagged_and_refused(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         base = fixture.brief.base_revision
         self.return_for_review(fixture)
         head = commit(fixture.project, "commit the reviewed work")
@@ -809,7 +785,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def test_working_tree_identity_on_the_accepted_base_stays_submittable(self) -> None:
         for name, contents in (("non-empty", None), ("zero-byte", "base\n")):
             with self.subTest(diff=name):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 self.return_for_review(fixture)
                 if contents is not None:
                     (fixture.project / "tracked.txt").write_text(contents, encoding="utf-8")
@@ -827,9 +803,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 )
 
     def test_isolated_review_requires_clean_head_even_on_the_accepted_base(self) -> None:
-        fixture = self.native_fixture(
-            self.checkpoint_fixture(submitted=False, checkout_selection=work_models.CheckoutSelection.ISOLATED)
-        )
+        fixture = self.checkpoint_fixture(submitted=False, checkout_selection=work_models.CheckoutSelection.ISOLATED)
         base = fixture.brief.base_revision
         lease = self.native_attempt_acquire(fixture, "worker-isolated-at-base")
         for contents, step in (("candidate\n", "commit-tracked-changes"), ("base\n", "submit-head-commit")):
@@ -871,7 +845,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
 
     def test_no_change_checkpoint_after_an_accepted_commit_submits_that_head_commit(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture(candidate_form="current-head"))
+        fixture = self.accepted_package_fixture(candidate_form="current-head")
         base = fixture.brief.base_revision
         accepted = fixture.candidate_revision
         self.close_prerequisite(fixture)
@@ -894,7 +868,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertNotEqual(b"", snapshot.diff)
 
     def test_landed_completion_refuses_wrong_candidate_or_target_and_reports_recovery(self) -> None:
-        fixture, payload = self.prepare_completion(self.native_fixture(self.checkpoint_fixture()))
+        fixture, payload = self.prepare_completion(self.checkpoint_fixture())
         target = self.target_worktree(fixture, fixture.brief.base_revision)
         (target / "target.txt").write_text("Unrelated target change.\n", encoding="utf-8")
         unrelated = commit(target, "unrelated target change")
@@ -942,7 +916,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual({"branch": fixture.brief.branch, "disposition": "remove"}, result["local_cleanup"])
 
     def test_v4_landing_observation_cannot_publish_a_commission_or_verdict(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
 
         def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
             raw = self.json_object(msgspec.to_builtins(brief))
@@ -992,7 +966,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertEqual(original, artifacts())
 
     def test_landed_completion_requires_a_nonempty_reviewed_diff(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture)
         (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
         candidate = self.submit_working_tree(fixture, "worker-empty")
@@ -1020,7 +994,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
 
     def test_landing_with_extra_change_requires_exact_independent_range_review(self) -> None:  # noqa: PLR0915 - one range through all native leaves, completion and reload
-        fixture, payload = self.prepare_completion(self.native_fixture(self.checkpoint_fixture()))
+        fixture, payload = self.prepare_completion(self.checkpoint_fixture())
         base = fixture.brief.base_revision
         target = self.target_worktree(fixture, base)
         git(target, "switch", "--quiet", "-c", "unreviewed-side")
@@ -1161,7 +1135,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
 
     def test_landing_review_qualifies_the_exact_same_brief_decisions_after_resume(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.close_prerequisite(fixture)
         self.record_ready(fixture)
         payload = self.completion_payload(fixture)
@@ -1264,7 +1238,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(decision_basis, self.json_object(package["landing"])["decisions"])
 
     def test_empty_recorded_diff_is_no_change_without_a_content_check(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture)
         (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
         candidate = self.submit_working_tree(fixture, "worker-empty")
@@ -1278,7 +1252,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
 
     def test_candidates_without_accepted_snapshot_bytes_are_unavailable(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         git(fixture.project, "branch", "main", fixture.brief.base_revision)
         ready = self.rejection(self.integration(fixture, "main", "work-c"), "INTEGRATION_CANDIDATE_UNAVAILABLE")
         self.assertEqual(
@@ -1308,7 +1282,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(("unchanged", "correct-input"), (continued["effect"], continued["retry"]))
         self.assertIn("operation item", str(continued["recovery"]))
 
-        returned = self.native_fixture(self.checkpoint_fixture())
+        returned = self.checkpoint_fixture()
         self.return_for_review(returned)
         git(returned.project, "branch", "main", returned.brief.base_revision)
         self.assertEqual(
@@ -1352,7 +1326,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_target_and_request_rejections_are_typed(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         unresolved = self.integration(fixture, "never-created")
         self.assertEqual(
             {"target": "never-created", "project_root": str(fixture.project)},
@@ -1426,7 +1400,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual(("unchanged", "do-not-retry"), (result["effect"], result["retry"]))
         self.assertIn("pinboard validate", str(result["recovery"]))
 
-        accepted = self.native_fixture(self.accepted_package_fixture())
+        accepted = self.accepted_package_fixture()
         git(accepted.project, "branch", "main", accepted.brief.base_revision)
         package_artifact = accepted.work / accepted.package_reference.selector
         package_bytes = package_artifact.read_bytes()
@@ -1465,7 +1439,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.record_commissioned_review(fixture, fixture.candidate_revision, "independent-reviewer")
 
     def test_attempt_inspection_reconciliation_runs_no_integration_read(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
         self.record_ready(fixture)
         git(fixture.project, "branch", "main", fixture.candidate_revision)
         integrated = self.presence(fixture, "main", "content-present")
@@ -1506,7 +1480,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertNotIn("presence", json.dumps(overview))
 
     def test_integration_reads_stay_keyed_as_retained_history_grows(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture())
+        fixture = self.accepted_package_fixture()
         git(fixture.project, "branch", "main", fixture.brief.base_revision)
         statements: list[str] = []
         original_open = sqlite_store.open_database

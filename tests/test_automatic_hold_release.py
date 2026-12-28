@@ -44,7 +44,6 @@ from tests.checkpoint_support import (
     predecessor_checkpoint_fixture,
 )
 from tests.domain_support import action, attempt_record, expect_success
-from tests.native_support import native_tools
 from tests.support import SQLITE_DIGEST as DIGEST
 from tests.support import JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -369,14 +368,6 @@ class AutomaticHoldReleaseDomainTest(unittest.TestCase):
 
 
 class _HoldReleaseSupport(CheckpointPackageSupport):
-    def native_fixture[T: CheckpointFixture](self, fixture: T) -> T:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def roots(self, fixture: CheckpointFixture) -> JsonObject:
         return {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 
@@ -763,7 +754,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
 
 class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
     def _submitted_review_fixture(self) -> tuple[AcceptedPackageFixture, str]:
-        fixture = self.native_fixture(self.accepted_package_fixture(local=True, candidate_form="current-head"))
+        fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
         fixture = self.rebind_after_checkpoint(fixture)
         attempt_root = fixture.work / "attempts" / fixture.brief.attempt_id
         (attempt_root / "result.md").write_bytes(b"terminal result\n")
@@ -920,14 +911,14 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             self.assert_map_delivery_receipt(fixture, "work-a", history_id)
 
         with self.subTest(trigger="close-done"):
-            fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+            fixture = self.checkpoint_fixture(local=True)
             self.create_item(fixture, "prereq")
             self.setup_sibling_dependents(fixture, "prereq")
             closed = self.close_done(fixture, "prereq")
             self.assert_mixed_sibling_release(fixture, int(str(closed["history_id"])), ("prereq",))
 
         with self.subTest(trigger="pr-review-accepted"):
-            fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+            fixture = self.checkpoint_fixture(local=True)
             self.create_item(fixture, "pr-prereq")
             self.setup_sibling_dependents(fixture, "pr-prereq")
             history_id = self._run_pr_review_close(fixture, "pr-prereq", "accepted")
@@ -935,7 +926,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             self.assert_map_delivery_receipt(fixture, "pr-prereq", history_id)
 
         with self.subTest(trigger="pr-review-stopped-and-cancel-do-not-release"):
-            fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+            fixture = self.checkpoint_fixture(local=True)
             self.create_item(fixture, "stopped-pr")
             self.create_item(fixture, "cancelled-work")
             self.create_item(fixture, "waits-on-stopped", follow_up="stopped-pr")
@@ -971,7 +962,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
                 )
 
         with self.subTest(trigger="accept-checkpoint"):
-            fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+            fixture = self.checkpoint_fixture(local=True)
             checkpoint = fixture.brief.checkpoint.checkpoint_id
             with predecessor_checkpoint_fixture():
                 self.create_item(fixture, "cp-unstarted", follow_up={"item": "work-a", "checkpoint": checkpoint})
@@ -1004,7 +995,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
     def test_merge_proposal_revise_item_and_replacement_resolutions_release_unstarted_holds_in_same_transaction(
         self,
     ) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         self.create_item(fixture, "done-target")
         self.close_done(fixture, "done-target")
         refused_block = self.block_unstarted(
@@ -1131,7 +1122,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
     def test_consolidate_v3_previews_and_releases_unstarted_holds_and_retains_v1_and_v2_receipt_compatibility(  # noqa: PLR0915 - one persisted consolidation v3 and historical v1/v2 compatibility journey
         self,
     ) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         self.create_item(fixture, "source-a")
         self.create_item(fixture, "held-consumer", follow_up="source-a")
         self.assertEqual(
@@ -1302,7 +1293,7 @@ class UnclassifiedUnstartedResumeTest(_HoldReleaseSupport):
     def test_unclassified_unstarted_hold_resumes_to_ready_while_prepare_and_started_resume_require_classification(
         self,
     ) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         self.create_item(fixture, "unclassified-unstarted")
         self.assertEqual(
             "committed",
@@ -1383,7 +1374,7 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
     def test_board_ready_to_resume_group_and_overview_v10_resume_needed_across_all_live_states_and_paging(  # noqa: PLR0915 - one complete board group and paged overview v10 journey
         self,
     ) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         self.create_item(fixture, "done-dep")
         self.close_done(fixture, "done-dep")
         self.create_item(fixture, "live-dep")
@@ -1504,7 +1495,7 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
 
 class AutomaticHoldReleaseValidationTest(_HoldReleaseSupport):
     def test_validate_and_export_reject_stuck_releasable_unstarted_holds_and_malformed_release_rows(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         self.create_item(fixture, "done-dep")
         self.close_done(fixture, "done-dep")
         self.create_item(fixture, "stuck-unstarted", follow_up="done-dep")

@@ -77,9 +77,15 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
-from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.checkpoint_support import CheckpointPackageSupport
 from tests.domain_support import action
-from tests.native_support import NativeTools, call_native_tool, native_tools
+from tests.native_support import (
+    NativeTools,
+    call_advertised_tool,
+    call_native_tool,
+    shared_native_tools,
+    validate_advertised_result,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, complete_sqlite_state, initialize_store, status_artifacts
 from tests.test_proposals import proposal as proposal_input
 from tests.work_brief_support import example_work_brief, needs_correction_review, work_a_brief, work_c_brief
@@ -3180,31 +3186,27 @@ class McpTransportTest(unittest.TestCase):
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
         common = {"project_root": str(project), "work_root": str(roots.work_root)}
-        with native_tools() as native:
-            preparation = native.call_native_tool(
-                mcp_server.PREPARATION_AUTHORITY_TOOL,
-                {
-                    "request": {
-                        **common,
-                        "operation": "start",
-                        "item_id": "work-c",
-                        "task_id": "preparer",
-                        "host_id": "local",
-                        "ttl_seconds": 3600,
-                    }
-                },
-            )
-            self.assertEqual("committed", preparation["status"], preparation)
-            queries: tuple[dict[str, contracts.JsonValue], ...] = (
-                {"role": "project"},
-                {"role": "observer"},
-                {"role": "worker", "lease_id": "attempt-lease-a", "generation": 3},
-                {"role": "preparer", "lease_id": preparation["lease_id"], "generation": preparation["generation"]},
-            )
-            results = [
-                native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": {**common, **query}})
-                for query in queries
-            ]
+        preparation = call_native_tool(
+            mcp_server.PREPARATION_AUTHORITY_TOOL,
+            {
+                "request": {
+                    **common,
+                    "operation": "start",
+                    "item_id": "work-c",
+                    "task_id": "preparer",
+                    "host_id": "local",
+                    "ttl_seconds": 3600,
+                }
+            },
+        )
+        self.assertEqual("committed", preparation["status"], preparation)
+        queries: tuple[dict[str, contracts.JsonValue], ...] = (
+            {"role": "project"},
+            {"role": "observer"},
+            {"role": "worker", "lease_id": "attempt-lease-a", "generation": 3},
+            {"role": "preparer", "lease_id": preparation["lease_id"], "generation": preparation["generation"]},
+        )
+        results = [call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": {**common, **query}}) for query in queries]
         result = results[0]
         rows = result["actions"]
         assert isinstance(rows, list)
@@ -3296,20 +3298,11 @@ class McpTransportTest(unittest.TestCase):
             assert isinstance(row, dict)
             self.assertIsNone(row["invocation"])
 
-        async def advertised_schema_scenario() -> None:
-            async with Client(native.server) as client:
-                for valid in results:
-                    await client.session.validate_tool_result(
-                        mcp_server.ACTIONS_TOOL, CallToolResult(content=[], structured_content=valid)
-                    )
-                for label, invalid in invalid_results:
-                    with self.subTest(advertised_rejection=label), self.assertRaises(RuntimeError):
-                        await client.session.validate_tool_result(
-                            mcp_server.ACTIONS_TOOL, CallToolResult(content=[], structured_content=invalid)
-                        )
-
-        with native_tools() as native:
-            _run_async(advertised_schema_scenario())
+        for valid in results:
+            validate_advertised_result(mcp_server.ACTIONS_TOOL, valid)
+        for label, invalid in invalid_results:
+            with self.subTest(advertised_rejection=label), self.assertRaises(RuntimeError):
+                validate_advertised_result(mcp_server.ACTIONS_TOOL, invalid)
 
     def test_actions_subject_selects_only_legal_identities_from_focused_facts(self) -> None:
         temporary, project, roots = self._project()
@@ -3328,124 +3321,118 @@ class McpTransportTest(unittest.TestCase):
             scopes.append(scope)
             return original(store, scope, now)
 
-        with native_tools() as native:
-            broad = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": common})
-            rows = broad["actions"]
-            assert isinstance(rows, list)
-            broad_identities = []
-            for row in rows:
-                assert isinstance(row, dict)
-                broad_identities.append(msgspec.convert(row["action_id"], type=contracts.ActionIdentity, strict=True))
-            subjects: tuple[tuple[dict[str, contracts.JsonValue], str, decision_models.ActionSubjectKind], ...] = (
-                ({"kind": "item", "item_id": "work-c"}, "work-c", decision_models.ActionSubjectKind.ITEM),
-                ({"kind": "attempt", "attempt_id": "work-a-1"}, "work-a-1", decision_models.ActionSubjectKind.ATTEMPT),
-            )
-            for subject, key, kind in subjects:
-                with (
-                    self.subTest(subject=subject),
-                    patch.object(
-                        SQLiteWorkStore, "read_current_action_snapshot", side_effect=AssertionError("broad read")
-                    ),
-                    patch.object(SQLiteWorkStore, "read_decision_facts", observe),
-                ):
-                    result = native.call_advertised_tool(
-                        mcp_server.ACTIONS_TOOL, {"request": common | {"subject": subject}}
-                    )
-                    self.assertEqual(subject, result["subject"])
-                    focused = msgspec.convert(result, type=contracts.SubjectActionsSuccess, strict=True)
-                    self.assertTrue(focused.actions)
-                    expected = {
-                        identity.kind
-                        for identity in broad_identities
-                        if identity.subject == key
-                        and decision_models.action_semantics(identity.kind).subject_kind == kind
-                    }
-                    actual = {value.kind for value in focused.actions}
-                    self.assertEqual(expected, actual)
-                    self.assertTrue(all(value.subject == key for value in focused.actions))
+        native = shared_native_tools()
+        broad = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": common})
+        rows = broad["actions"]
+        assert isinstance(rows, list)
+        broad_identities = []
+        for row in rows:
+            assert isinstance(row, dict)
+            broad_identities.append(msgspec.convert(row["action_id"], type=contracts.ActionIdentity, strict=True))
+        subjects: tuple[tuple[dict[str, contracts.JsonValue], str, decision_models.ActionSubjectKind], ...] = (
+            ({"kind": "item", "item_id": "work-c"}, "work-c", decision_models.ActionSubjectKind.ITEM),
+            ({"kind": "attempt", "attempt_id": "work-a-1"}, "work-a-1", decision_models.ActionSubjectKind.ATTEMPT),
+        )
+        for subject, key, kind in subjects:
+            with (
+                self.subTest(subject=subject),
+                patch.object(SQLiteWorkStore, "read_current_action_snapshot", side_effect=AssertionError("broad read")),
+                patch.object(SQLiteWorkStore, "read_decision_facts", observe),
+            ):
+                result = native.call_advertised_tool(
+                    mcp_server.ACTIONS_TOOL, {"request": common | {"subject": subject}}
+                )
+                self.assertEqual(subject, result["subject"])
+                focused = msgspec.convert(result, type=contracts.SubjectActionsSuccess, strict=True)
+                self.assertTrue(focused.actions)
+                expected = {
+                    identity.kind
+                    for identity in broad_identities
+                    if identity.subject == key and decision_models.action_semantics(identity.kind).subject_kind == kind
+                }
+                actual = {value.kind for value in focused.actions}
+                self.assertEqual(expected, actual)
+                self.assertTrue(all(value.subject == key for value in focused.actions))
 
-            self.assertEqual((WorkItemId("work-c"),), scopes[0].work_item_ids)
-            self.assertEqual((AttemptId("work-a-1"),), scopes[1].attempt_ids)
-            self.assertFalse(any(scope.live_dependent_roots or scope.related_work_item_ids for scope in scopes))
-            exact_identity: dict[str, contracts.JsonValue] = {"kind": "continue", "subject": "work-a-1"}
-            exact = native.call_advertised_tool(
-                mcp_server.ACTIONS_TOOL, {"request": common | {"action_id": exact_identity}}
-            )
-            self.assertEqual("ok", exact["status"])
-            completion = native.call_advertised_tool(
-                mcp_server.ACTIONS_TOOL,
-                {"request": common | {"action_id": {"kind": "complete", "subject": "work-a-1"}}},
-            )
-            self.assertEqual("ACTION_NOT_AVAILABLE", completion["code"])
-            self.assertEqual("unchanged", completion["effect"])
-            subject_request: dict[str, contracts.JsonValue] = common | {
-                "subject": {"kind": "item", "item_id": "missing"}
-            }
-            absent = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": subject_request})
-            self.assertEqual([], absent["actions"])
-            mixed = native.call_native_tool(
-                mcp_server.ACTIONS_TOOL, {"request": subject_request | {"action_id": exact_identity}}
-            )
-            self.assertEqual("ACTIONS_INVALID", mixed["code"])
-            wrong_lease = native.call_advertised_tool(
-                mcp_server.ACTIONS_TOOL,
-                {
-                    "request": common
-                    | {
-                        "role": "worker",
-                        "lease_id": "not-current",
-                        "generation": 1,
-                        "subject": {"kind": "attempt", "attempt_id": "work-a-1"},
-                    }
-                },
-            )
-            self.assertEqual("ATTEMPT_LEASE_REQUIRED", wrong_lease["code"])
-            recovery_rows = wrong_lease["observed"]
-            assert isinstance(recovery_rows, list)
-            observed = {}
-            for row in recovery_rows:
-                assert isinstance(row, dict)
-                observed[str(row["field"])] = row["value"]
-            self.assertEqual("pinboard_attempt_authority", observed["next_step_tool"])
-            next_input = observed["next_step_input"]
-            assert isinstance(next_input, str)
-            status = native.call_advertised_tool("pinboard_attempt_authority", json.loads(next_input))
-            self.assertEqual("work-a-1", status["attempt_id"])
+        self.assertEqual((WorkItemId("work-c"),), scopes[0].work_item_ids)
+        self.assertEqual((AttemptId("work-a-1"),), scopes[1].attempt_ids)
+        self.assertFalse(any(scope.live_dependent_roots or scope.related_work_item_ids for scope in scopes))
+        exact_identity: dict[str, contracts.JsonValue] = {"kind": "continue", "subject": "work-a-1"}
+        exact = native.call_advertised_tool(
+            mcp_server.ACTIONS_TOOL, {"request": common | {"action_id": exact_identity}}
+        )
+        self.assertEqual("ok", exact["status"])
+        completion = native.call_advertised_tool(
+            mcp_server.ACTIONS_TOOL,
+            {"request": common | {"action_id": {"kind": "complete", "subject": "work-a-1"}}},
+        )
+        self.assertEqual("ACTION_NOT_AVAILABLE", completion["code"])
+        self.assertEqual("unchanged", completion["effect"])
+        subject_request: dict[str, contracts.JsonValue] = common | {"subject": {"kind": "item", "item_id": "missing"}}
+        absent = native.call_advertised_tool(mcp_server.ACTIONS_TOOL, {"request": subject_request})
+        self.assertEqual([], absent["actions"])
+        mixed = native.call_native_tool(
+            mcp_server.ACTIONS_TOOL, {"request": subject_request | {"action_id": exact_identity}}
+        )
+        self.assertEqual("ACTIONS_INVALID", mixed["code"])
+        wrong_lease = native.call_advertised_tool(
+            mcp_server.ACTIONS_TOOL,
+            {
+                "request": common
+                | {
+                    "role": "worker",
+                    "lease_id": "not-current",
+                    "generation": 1,
+                    "subject": {"kind": "attempt", "attempt_id": "work-a-1"},
+                }
+            },
+        )
+        self.assertEqual("ATTEMPT_LEASE_REQUIRED", wrong_lease["code"])
+        recovery_rows = wrong_lease["observed"]
+        assert isinstance(recovery_rows, list)
+        observed = {}
+        for row in recovery_rows:
+            assert isinstance(row, dict)
+            observed[str(row["field"])] = row["value"]
+        self.assertEqual("pinboard_attempt_authority", observed["next_step_tool"])
+        next_input = observed["next_step_input"]
+        assert isinstance(next_input, str)
+        status = native.call_advertised_tool("pinboard_attempt_authority", json.loads(next_input))
+        self.assertEqual("work-a-1", status["attempt_id"])
 
     def test_close_starter_preserves_top_level_call_and_required_human_values(self) -> None:
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
         common = {"project_root": str(project), "work_root": str(roots.work_root)}
-        with native_tools() as native:
-            result = native.call_advertised_tool(
-                mcp_server.ACTIONS_TOOL,
-                {"request": {**common, "role": "project", "action_id": {"kind": "close", "subject": "work-c"}}},
-            )
-            rows = result["actions"]
-            assert isinstance(rows, list) and isinstance(rows[0], dict)
-            self.assertIn("replacement_coverage", rows[0])
-            invocation = rows[0]["invocation"]
-            assert isinstance(invocation, dict)
-            tool, arguments = invocation["tool"], invocation["arguments"]
-            assert isinstance(tool, str) and isinstance(arguments, dict)
-            self.assertIsNone(arguments["actor_task_id"])
-            self.assertIsNone(arguments["actor_host_id"])
-            self.assertIsNone(arguments["payload"])
-            arguments.update({"actor_task_id": "coordinator", "actor_host_id": "local"})
-            arguments["payload"] = {"outcome": "done", "reason": "Finished externally."}
-            before = SQLiteWorkStore(roots.database_path).validated_snapshot()
-            rejected = native.call_advertised_tool(tool, arguments)
-            self.assertEqual("rejected", rejected["status"])
-            self.assertEqual("unchanged", rejected["effect"])
-            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
-            arguments["payload"]["human_decision"] = "Close work-c as done."
-            closed = native.call_advertised_tool(tool, arguments)
-            self.assertEqual("committed", closed["status"], closed)
-            after = SQLiteWorkStore(roots.database_path).validated_snapshot()
-            stale = native.call_advertised_tool(tool, arguments)
-            self.assertEqual("rejected", stale["status"])
-            self.assertEqual("unchanged", stale["effect"])
-            self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        result = call_advertised_tool(
+            mcp_server.ACTIONS_TOOL,
+            {"request": {**common, "role": "project", "action_id": {"kind": "close", "subject": "work-c"}}},
+        )
+        rows = result["actions"]
+        assert isinstance(rows, list) and isinstance(rows[0], dict)
+        self.assertIn("replacement_coverage", rows[0])
+        invocation = rows[0]["invocation"]
+        assert isinstance(invocation, dict)
+        tool, arguments = invocation["tool"], invocation["arguments"]
+        assert isinstance(tool, str) and isinstance(arguments, dict)
+        self.assertIsNone(arguments["actor_task_id"])
+        self.assertIsNone(arguments["actor_host_id"])
+        self.assertIsNone(arguments["payload"])
+        arguments.update({"actor_task_id": "coordinator", "actor_host_id": "local"})
+        arguments["payload"] = {"outcome": "done", "reason": "Finished externally."}
+        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        rejected = call_advertised_tool(tool, arguments)
+        self.assertEqual("rejected", rejected["status"])
+        self.assertEqual("unchanged", rejected["effect"])
+        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        arguments["payload"]["human_decision"] = "Close work-c as done."
+        closed = call_advertised_tool(tool, arguments)
+        self.assertEqual("committed", closed["status"], closed)
+        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        stale = call_advertised_tool(tool, arguments)
+        self.assertEqual("rejected", stale["status"])
+        self.assertEqual("unchanged", stale["effect"])
+        self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
     def test_action_and_continuation_results_reject_cross_correlated_content(self) -> None:  # noqa: PLR0915 - one correlated contract matrix
         temporary, _project, roots = self._project()
@@ -3631,29 +3618,23 @@ class McpTransportTest(unittest.TestCase):
         with self.assertRaisesRegex(msgspec.ValidationError, "review continuation requires its explicit launch"):
             msgspec.convert(review_without_launch, type=contracts.NonterminalAttemptInspectionSuccess, strict=True)
 
-        with native_tools() as native:
-
-            async def advertised_schema_scenario() -> None:
-                async with Client(native.server) as client:
-                    await client.session.validate_tool_result(
-                        mcp_server.ATTEMPT_INSPECT_TOOL,
-                        CallToolResult(content=[], structured_content=resumed_review_result),
-                    )
-                    for tool_name, invalid in (
-                        (mcp_server.ACTIONS_TOOL, wrong_payload),
-                        (mcp_server.ACTIONS_TOOL, wrong_identity),
-                        (mcp_server.ATTEMPT_INSPECT_TOOL, missing_forbidden),
-                        (mcp_server.ATTEMPT_INSPECT_TOOL, state_incompatible_legal),
-                        *((mcp_server.ATTEMPT_INSPECT_TOOL, invalid) for invalid in changed_inspections),
-                        (mcp_server.ATTEMPT_INSPECT_TOOL, review_without_launch),
-                    ):
-                        with self.assertRaises(RuntimeError):
-                            await client.session.validate_tool_result(
-                                tool_name,
-                                CallToolResult(content=[], structured_content=invalid),
-                            )
-
-            _run_async(advertised_schema_scenario())
+        validate_advertised_result(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            CallToolResult(content=[], structured_content=resumed_review_result),
+        )
+        for tool_name, invalid in (
+            (mcp_server.ACTIONS_TOOL, wrong_payload),
+            (mcp_server.ACTIONS_TOOL, wrong_identity),
+            (mcp_server.ATTEMPT_INSPECT_TOOL, missing_forbidden),
+            (mcp_server.ATTEMPT_INSPECT_TOOL, state_incompatible_legal),
+            *((mcp_server.ATTEMPT_INSPECT_TOOL, invalid) for invalid in changed_inspections),
+            (mcp_server.ATTEMPT_INSPECT_TOOL, review_without_launch),
+        ):
+            with self.assertRaises(RuntimeError):
+                validate_advertised_result(
+                    tool_name,
+                    CallToolResult(content=[], structured_content=invalid),
+                )
 
     def test_committed_transition_results_correlate_mutating_actions_and_exact_surfaces(self) -> None:
         temporary, project, roots = self._project()
@@ -3728,21 +3709,11 @@ class McpTransportTest(unittest.TestCase):
             dict[str, contracts.JsonValue](unavailable, status="committed", warning=None),
         )
 
-        with native_tools() as native:
-
-            async def advertised_schema_scenario() -> None:
-                async with Client(native.server) as client:
-                    for content in valid:
-                        await client.session.validate_tool_result(
-                            mcp_server.TRANSITION_TOOL, CallToolResult(content=[], structured_content=content)
-                        )
-                    for content in invalid:
-                        with self.subTest(content=content), self.assertRaises(RuntimeError):
-                            await client.session.validate_tool_result(
-                                mcp_server.TRANSITION_TOOL, CallToolResult(content=[], structured_content=content)
-                            )
-
-            _run_async(advertised_schema_scenario())
+        for content in valid:
+            validate_advertised_result(mcp_server.TRANSITION_TOOL, content)
+        for content in invalid:
+            with self.subTest(content=content), self.assertRaises(RuntimeError):
+                validate_advertised_result(mcp_server.TRANSITION_TOOL, content)
 
     def test_negotiated_numeric_inputs_reach_strict_request_records_without_coercion(self) -> None:
         temporary, project, roots = self._project()
@@ -3907,30 +3878,24 @@ class McpTransportTest(unittest.TestCase):
         assert isinstance(legal_action, dict)
         legal_action["attempt_id"] = "work-a-2"
 
-        with native_tools() as native:
-
-            async def scenario() -> None:
-                async with Client(native.server) as client:
-                    await client.session.validate_tool_result(
-                        mcp_server.ACTIONS_TOOL,
-                        CallToolResult(content=[], structured_content=action_result),
-                    )
-                    await client.session.validate_tool_result(
-                        mcp_server.ATTEMPT_INSPECT_TOOL,
-                        CallToolResult(content=[], structured_content=attempt_result),
-                    )
-                    for tool_name, invalid in (
-                        (mcp_server.ACTIONS_TOOL, wrong_action_subject),
-                        (mcp_server.ATTEMPT_INSPECT_TOOL, wrong_next_operation),
-                        (mcp_server.ATTEMPT_INSPECT_TOOL, wrong_legal_action),
-                    ):
-                        with self.assertRaises(RuntimeError):
-                            await client.session.validate_tool_result(
-                                tool_name,
-                                CallToolResult(content=[], structured_content=invalid),
-                            )
-
-            _run_async(scenario())
+        validate_advertised_result(
+            mcp_server.ACTIONS_TOOL,
+            CallToolResult(content=[], structured_content=action_result),
+        )
+        validate_advertised_result(
+            mcp_server.ATTEMPT_INSPECT_TOOL,
+            CallToolResult(content=[], structured_content=attempt_result),
+        )
+        for tool_name, invalid in (
+            (mcp_server.ACTIONS_TOOL, wrong_action_subject),
+            (mcp_server.ATTEMPT_INSPECT_TOOL, wrong_next_operation),
+            (mcp_server.ATTEMPT_INSPECT_TOOL, wrong_legal_action),
+        ):
+            with self.assertRaises(RuntimeError):
+                validate_advertised_result(
+                    tool_name,
+                    CallToolResult(content=[], structured_content=invalid),
+                )
 
     def test_attempt_projection_preserves_every_closed_continuation_without_parent_duplicates(self) -> None:
         forbidden = query_models.FORBIDDEN_ROUTES
@@ -4364,19 +4329,9 @@ class McpTransportTest(unittest.TestCase):
             ),
         )
 
-        async def validate() -> None:
-            with native_tools() as native:
-                async with Client(native.server) as client:
-                    for tool_name, result in results:
-                        with self.subTest(tool_name=tool_name, classification=result.classification):
-                            await client.session.validate_tool_result(
-                                tool_name,
-                                CallToolResult(
-                                    content=[], structured_content=mcp_execution.wire_content(result.record)
-                                ),
-                            )
-
-        _run_async(validate())
+        for tool_name, result in results:
+            with self.subTest(tool_name=tool_name, classification=result.classification):
+                validate_advertised_result(tool_name, mcp_execution.wire_content(result.record))
 
         artifact_path = roots.work_root / reference.selector
         artifact_path.write_bytes(b"corrupt")
@@ -5123,19 +5078,14 @@ class McpTransportTest(unittest.TestCase):
         assert isinstance(local_recovery, dict)
         local_recovery["recovery"]["arguments"]["request"]["boundary"] = "local"
 
-        async def advertised_recovery() -> None:
-            async with Client(native.server) as client:
-                await client.session.validate_tool_result(
-                    mcp_server.BRIEF_PUBLISH_TOOL,
-                    CallToolResult(content=[], structured_content=content),
-                )
-                with self.assertRaises(RuntimeError):
-                    await client.session.validate_tool_result(
-                        mcp_server.BRIEF_PUBLISH_TOOL, CallToolResult(content=[], structured_content=local_recovery)
-                    )
-
-        with native_tools() as native:
-            _run_async(advertised_recovery())
+        validate_advertised_result(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            CallToolResult(content=[], structured_content=content),
+        )
+        with self.assertRaises(RuntimeError):
+            validate_advertised_result(
+                mcp_server.BRIEF_PUBLISH_TOOL, CallToolResult(content=[], structured_content=local_recovery)
+            )
 
     def test_invalid_roots_are_rejected_before_durable_state_resolution(self) -> None:
         executor = mcp_execution.BoundedExecutor(worker_count=2, unfinished_limit=4)
@@ -6096,16 +6046,8 @@ class McpTransportTest(unittest.TestCase):
 
 
 class ResumedReviewReconciliationTest(CheckpointPackageSupport):
-    def native_fixture(self, fixture: CheckpointFixture) -> CheckpointFixture:
-        native = self.enterContext(native_tools())
-        return replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def test_malformed_verifier_digest_recovers_from_original_review_response(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(review_condition="missing"))
+        fixture = self.checkpoint_fixture(review_condition="missing")
         job = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
         self.assertEqual("ready", job["status"], job)
         reference = self.json_object(job["prompt_reference"])
@@ -6151,7 +6093,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         self.assertEqual(prompt_bytes, prompt_path.read_bytes())
 
     def test_equivalent_commit_reuses_review_only_while_review_identity_is_current(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="working-tree", committed_context=True))
+        fixture = self.checkpoint_fixture(candidate_form="working-tree", committed_context=True)
         snapshot = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         attempt = fixture.store.read_attempt_context(AttemptId("work-a-1"))
         assert snapshot is not None and isinstance(attempt, query_models.NonterminalAttemptContextFacts)
@@ -6247,7 +6189,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         self.assertEqual(original_snapshot, (fixture.work / snapshot.reference.selector).read_bytes())
 
     def test_recorded_ready_review_resumes_at_git_metadata_recovery_without_launch(self) -> None:  # noqa: PLR0915 - exercises the complete resumed-review sequence
-        fixture = self.native_fixture(self.terminalize_brief(self.checkpoint_fixture(candidate_form="current-head")))
+        fixture = self.terminalize_brief(self.checkpoint_fixture(candidate_form="current-head"))
         snapshot = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         attempt = fixture.store.read_attempt_context(AttemptId("work-a-1"))
         assert snapshot is not None and isinstance(attempt, query_models.NonterminalAttemptContextFacts)

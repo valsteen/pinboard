@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import dataclasses
 import hashlib
@@ -16,8 +15,6 @@ from typing import Literal
 from unittest.mock import patch
 
 import msgspec
-from mcp import Client
-from mcp_types import CallToolResult
 
 from pinboard.adapters import dispatch_operations
 from pinboard.adapters.files import brief_sources, root
@@ -59,7 +56,7 @@ from pinboard.mcp.contracts import JsonValue
 from tests import test_dispatch
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
-from tests.native_support import native_tools
+from tests.native_support import advertised_reply, call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import block_sqlite_commit
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 from tests.work_brief_support import (
@@ -297,14 +294,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 assert not isinstance(reloaded, dispatch_operations.CorrectionReadFailure)
                 self.assertEqual(snapshot, reloaded.snapshot)
 
-    def native_fixture(self, fixture: CheckpointFixture) -> CheckpointFixture:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def correction_fixture(
         self,
         *,
@@ -319,11 +308,9 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         """
 
         drift = () if base_authority is None else (("architecture.md", base_authority),)
-        fixture = self.native_fixture(
-            self.checkpoint_fixture(
-                review_condition=review_condition,
-                base_files=(("tests/test_only.py", test_baseline), *drift),
-            )
+        fixture = self.checkpoint_fixture(
+            review_condition=review_condition,
+            base_files=(("tests/test_only.py", test_baseline), *drift),
         )
         payload = fixture.work / "bootstrap-return.json"
         payload.write_text('{"reason":"Prepare the real correction scenario."}', encoding="utf-8")
@@ -868,7 +855,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("ready", full["status"], full)
 
     def test_historical_return_in_shallow_clone_cannot_reuse_an_unavailable_base(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(committed_context=True))
+        fixture = self.checkpoint_fixture(committed_context=True)
         snapshot = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert snapshot is not None
         reason = "Repair the historical working tree."
@@ -1085,7 +1072,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertIn("outside the tracked candidate removals", str(rejected["message"]))
 
     def test_local_return_dispatches_and_corrected_commit_reaches_disposition(self) -> None:  # noqa: PLR0915 - one native recovery journey
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert context is not None
         reason = "Submit a clean commit for repository disposition."
@@ -2245,58 +2232,52 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         expected_diff = root.read_working_tree_candidate(fixture.project).diff
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         common = roots | {"attempt_id": "work-a-1"}
-        routes = (
-            (server.CORRECTION_CONTEXT_TOOL, common | {"correction_history_id": history_id}),
+        routes: tuple[tuple[str, JsonObject], ...] = (
+            (server.CORRECTION_CONTEXT_TOOL, {**common, "correction_history_id": history_id}),
             (
                 server.RETURN_CONTEXT_TOOL,
-                common | {"selection": {"kind": "historical", "return_history_id": history_id}},
+                {**common, "selection": {"kind": "historical", "return_history_id": history_id}},
             ),
             (
                 server.RETURN_CONTEXT_TOOL,
-                common | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+                {**common, "selection": {"kind": "current-candidate", "return_history_id": history_id}},
             ),
         )
-        with native_tools() as native:
-
-            async def read() -> list[CallToolResult]:
-                async with Client(native.server) as client:
-                    return [await client.call_tool(tool, arguments) for tool, arguments in routes]
-
-            replies = asyncio.run(read())
-            for (tool, arguments), reply in zip(routes, replies, strict=True):
-                with self.subTest(tool=tool, arguments=arguments):
-                    self.assertFalse(reply.is_error)
-                    serialized = reply.model_dump_json(by_alias=True, exclude_none=True).encode()
-                    self.assertLess(len(serialized), 16 * 1024 * 1024)
-            for index, reply in enumerate(replies):
-                content = reply.structured_content
-                assert isinstance(content, dict)
-                self.assertEqual("ready", content["status"], content)
-                companion = reply.content[0]
-                assert companion.type == "text"
-                self.assertEqual(content, json.loads(companion.text))
-                self.assertEqual(1, len(reply.content))
-                selected = content if index == 0 else self.json_object(content["context"])
-                evidence = self.json_object(selected["review_context"]) if index == 2 else selected
-                self.assertFalse("starting_snapshot" in evidence, "Bulk snapshot must stay in its accepted file.")
-                metadata = self.json_object(evidence["starting_snapshot_metadata"])
-                self.assertNotIn("diff_base64", metadata)
-                identity = self.json_object(evidence["starting_candidate"])
-                reference = self.json_object(evidence["starting_candidate_reference"])
-                verification = self.json_object(evidence["starting_candidate_verification"])
-                verified = native.call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)
-                self.assertTrue(verified["verified"])
-                self.assertEqual(reference["artifact_ref_id"], verified["artifact_ref_id"])
-                snapshot_bytes = (fixture.work / str(reference["selector"])).read_bytes()
-                self.assertGreaterEqual(len(snapshot_bytes), 9_256_373)
-                self.assertEqual(len(snapshot_bytes), reference["size_bytes"])
-                self.assertEqual(hashlib.sha256(snapshot_bytes).hexdigest(), reference["sha256"])
-                self.assertEqual(identity["content_sha256"], reference["sha256"])
-                snapshot = candidate_snapshots.decode_candidate_snapshot(snapshot_bytes)
-                self.assertEqual(expected_diff, snapshot.diff)
-                self.assertEqual(snapshot.candidate, metadata["candidate"])
-                self.assertEqual(len(expected_diff), metadata["diff_size_bytes"])
-                self.assertEqual(hashlib.sha256(expected_diff).hexdigest(), metadata["diff_sha256"])
+        replies = [advertised_reply(tool, arguments) for tool, arguments in routes]
+        for (tool, arguments), reply in zip(routes, replies, strict=True):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertFalse(reply.is_error)
+                serialized = reply.model_dump_json(by_alias=True, exclude_none=True).encode()
+                self.assertLess(len(serialized), 16 * 1024 * 1024)
+        for index, reply in enumerate(replies):
+            content = reply.structured_content
+            assert isinstance(content, dict)
+            self.assertEqual("ready", content["status"], content)
+            companion = reply.content[0]
+            assert companion.type == "text"
+            self.assertEqual(content, json.loads(companion.text))
+            self.assertEqual(1, len(reply.content))
+            selected = content if index == 0 else self.json_object(content["context"])
+            evidence = self.json_object(selected["review_context"]) if index == 2 else selected
+            self.assertFalse("starting_snapshot" in evidence, "Bulk snapshot must stay in its accepted file.")
+            metadata = self.json_object(evidence["starting_snapshot_metadata"])
+            self.assertNotIn("diff_base64", metadata)
+            identity = self.json_object(evidence["starting_candidate"])
+            reference = self.json_object(evidence["starting_candidate_reference"])
+            verification = self.json_object(evidence["starting_candidate_verification"])
+            verified = call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)
+            self.assertTrue(verified["verified"])
+            self.assertEqual(reference["artifact_ref_id"], verified["artifact_ref_id"])
+            snapshot_bytes = (fixture.work / str(reference["selector"])).read_bytes()
+            self.assertGreaterEqual(len(snapshot_bytes), 9_256_373)
+            self.assertEqual(len(snapshot_bytes), reference["size_bytes"])
+            self.assertEqual(hashlib.sha256(snapshot_bytes).hexdigest(), reference["sha256"])
+            self.assertEqual(identity["content_sha256"], reference["sha256"])
+            snapshot = candidate_snapshots.decode_candidate_snapshot(snapshot_bytes)
+            self.assertEqual(expected_diff, snapshot.diff)
+            self.assertEqual(snapshot.candidate, metadata["candidate"])
+            self.assertEqual(len(expected_diff), metadata["diff_size_bytes"])
+            self.assertEqual(hashlib.sha256(expected_diff).hexdigest(), metadata["diff_sha256"])
         context = replies[0].structured_content
         assert isinstance(context, dict)
         review = self.json_object(choice["brief_review"])
@@ -2317,65 +2298,55 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             "work_root": str(fixture.work),
             "attempt_id": "work-a-1",
         }
-        routes = (
-            (server.CORRECTION_CONTEXT_TOOL, common | {"correction_history_id": history_id}),
+        routes: tuple[tuple[str, JsonObject], ...] = (
+            (server.CORRECTION_CONTEXT_TOOL, {**common, "correction_history_id": history_id}),
             (
                 server.RETURN_CONTEXT_TOOL,
-                common | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
+                {**common, "selection": {"kind": "current-candidate", "return_history_id": history_id}},
             ),
         )
-        with native_tools() as native:
-
-            async def scenario() -> None:
-                async with Client(native.server) as client:
-                    for tool, arguments in routes:
-                        reply = await client.call_tool(tool, arguments)
-                        assert isinstance(reply.structured_content, dict)
-                        result_type = (
-                            (
-                                contracts.CorrectionContextReusable
-                                if reply.structured_content["reuse_eligible"]
-                                else contracts.CorrectionContextNotReusable
-                            )
-                            if tool == server.CORRECTION_CONTEXT_TOOL
-                            else contracts.ReturnContextReady
-                        )
-                        changes: tuple[JsonObject, ...] = (
-                            {"reuse_eligible": True, "reuse_blockers": ["Cannot reuse coverage."]},
-                            {"reuse_eligible": False, "reuse_blockers": []},
-                            {"starting_snapshot": {"diff_base64": ""}},
-                        )
-                        for change in changes:
-                            invalid = deepcopy(reply.structured_content)
-                            evidence = (
-                                invalid
-                                if tool == server.CORRECTION_CONTEXT_TOOL
-                                else self.json_object(self.json_object(invalid["context"])["review_context"])
-                            )
-                            evidence.update(change)
-                            with self.subTest(tool=tool, change=change), self.assertRaises(RuntimeError):
-                                await client.session.validate_tool_result(
-                                    tool, CallToolResult(content=[], structured_content=invalid)
-                                )
-                            if tool == server.RETURN_CONTEXT_TOOL and "reuse_eligible" in change:
-                                # The nested reuse correlation is declared only on its field's schema.
-                                msgspec.convert(invalid, type=result_type, strict=True)
-                                continue
-                            with self.assertRaises(msgspec.ValidationError):
-                                msgspec.convert(invalid, type=result_type, strict=True)
-                        predecessor = reply.structured_content | {
-                            "schema": "pinboard-correction-context/v1"
-                            if tool == server.CORRECTION_CONTEXT_TOOL
-                            else "pinboard-return-context/v1"
-                        }
-                        with self.assertRaises(RuntimeError):
-                            await client.session.validate_tool_result(
-                                tool, CallToolResult(content=[], structured_content=predecessor)
-                            )
-                        with self.assertRaises(msgspec.ValidationError):
-                            msgspec.convert(predecessor, type=result_type, strict=True)
-
-            asyncio.run(scenario())
+        for tool, arguments in routes:
+            reply = advertised_reply(tool, arguments)
+            assert isinstance(reply.structured_content, dict)
+            result_type = (
+                (
+                    contracts.CorrectionContextReusable
+                    if reply.structured_content["reuse_eligible"]
+                    else contracts.CorrectionContextNotReusable
+                )
+                if tool == server.CORRECTION_CONTEXT_TOOL
+                else contracts.ReturnContextReady
+            )
+            changes: tuple[JsonObject, ...] = (
+                {"reuse_eligible": True, "reuse_blockers": ["Cannot reuse coverage."]},
+                {"reuse_eligible": False, "reuse_blockers": []},
+                {"starting_snapshot": {"diff_base64": ""}},
+            )
+            for change in changes:
+                invalid = deepcopy(reply.structured_content)
+                evidence = (
+                    invalid
+                    if tool == server.CORRECTION_CONTEXT_TOOL
+                    else self.json_object(self.json_object(invalid["context"])["review_context"])
+                )
+                evidence.update(change)
+                with self.subTest(tool=tool, change=change), self.assertRaises(RuntimeError):
+                    validate_advertised_result(tool, invalid)
+                if tool == server.RETURN_CONTEXT_TOOL and "reuse_eligible" in change:
+                    # The nested reuse correlation is declared only on its field's schema.
+                    msgspec.convert(invalid, type=result_type, strict=True)
+                    continue
+                with self.assertRaises(msgspec.ValidationError):
+                    msgspec.convert(invalid, type=result_type, strict=True)
+            predecessor = reply.structured_content | {
+                "schema": "pinboard-correction-context/v1"
+                if tool == server.CORRECTION_CONTEXT_TOOL
+                else "pinboard-return-context/v1"
+            }
+            with self.assertRaises(RuntimeError):
+                validate_advertised_result(tool, predecessor)
+            with self.assertRaises(msgspec.ValidationError):
+                msgspec.convert(predecessor, type=result_type, strict=True)
 
     def test_native_correction_context_binds_fresh_review_before_dispatch(self) -> None:
         fixture = self.correction_fixture(base_authority=EXTERNAL_AUTHORITY)
@@ -3207,7 +3178,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
     def test_advertised_local_correction_binding_mismatch_diagnostic(self) -> None:
         self.fixed_native_time()
-        local_fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        local_fixture = self.checkpoint_fixture(local=True)
         local_snapshot_ctx = local_fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert local_snapshot_ctx is not None
         local_reason = "Submit a clean local commit."
@@ -3475,7 +3446,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
     def test_rebound_standard_local_checkpoint_dispatches_via_ordinary_and_reviews(self) -> None:  # noqa: PLR0915 - one full rebound local recovery journey
         self.fixed_native_time()
-        fixture = self.native_fixture(self.checkpoint_fixture(local=True))
+        fixture = self.checkpoint_fixture(local=True)
         roots = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         old_base = fixture.brief.base_revision
         original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))

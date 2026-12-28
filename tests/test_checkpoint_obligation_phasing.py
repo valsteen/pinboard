@@ -57,9 +57,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
                 )
             return replace_struct(brief, checkpoint=checkpoint, obligation_correspondence=tuple(correspondence))
 
-        fixture = self.native_fixture(
-            self.checkpoint_fixture(local=True, submitted=False, definition=definition, configure_brief=configure)
-        )
+        fixture = self.checkpoint_fixture(local=True, submitted=False, definition=definition, configure_brief=configure)
         self.run_json_cli(
             *fixture.common,
             "close",
@@ -218,7 +216,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_early_completion_accepts_reviewed_discharge_backed_by_a_contract(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
         obligation = fixture.brief.obligation_correspondence[0]
         self.assertIsInstance(obligation.target, work_brief_models.ContractRefObligationTarget)
         candidate = fixture.candidate_revision
@@ -242,7 +240,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_terminal_v6_completion_verifies_v5_checkpoint_and_bound_review(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture(candidate_form="current-head"))
+        fixture = self.accepted_package_fixture(candidate_form="current-head")
         package = self.package(fixture)
         basis = package.review_basis
         assert isinstance(basis, work_brief_models.CrossBoundaryReviewBasis)

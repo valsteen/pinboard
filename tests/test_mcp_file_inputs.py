@@ -29,7 +29,7 @@ from pinboard.mcp import (
 from pinboard.mcp.contracts import JsonValue
 from tests import test_correction_source_review, test_dispatch, test_pr_reviews
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import NativeTools, call_advertised_tool, native_tools
+from tests.native_support import NativeTools, call_advertised_tool, shared_native_tools
 from tests.support import JsonObject
 from tests.work_brief_support import needs_correction_review, ready_review
 
@@ -693,7 +693,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
 
     def test_pr_record_files_preserve_two_head_review_and_rejection_contracts(self) -> None:  # noqa: PLR0915 - one persisted PR journey
-        native = self.enterContext(native_tools())
+        native = shared_native_tools()
         observed: set[str] = set()
         exercised_failures: set[str] = set()
 

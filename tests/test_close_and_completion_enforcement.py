@@ -39,7 +39,7 @@ from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import IsolationReason, native_tools
 from tests.sqlite_support import _insert_lifecycle
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -56,14 +56,6 @@ class NativeFixtureSupport(CheckpointPackageSupport):
         result = self.transition_result(fixture, self.project_action(fixture, action_id), payload)
         self.assertEqual("committed", result["status"], result)
         return result
-
-    def native_fixture[T: CheckpointFixture](self, fixture: T) -> T:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
 
 
 class HumanConfirmedCloseTest(NativeFixtureSupport):
@@ -92,7 +84,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         }
 
     def test_close_without_the_human_decision_is_refused_unchanged_and_with_it_persists_the_exact_words(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         before = fixture.store.validated_snapshot()
         refusals: tuple[tuple[str, JsonObject], ...] = (
             ("missing", {"outcome": "done", "reason": "Covered elsewhere."}),
@@ -152,7 +144,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual(stored, msgspec.json.encode(msgspec.json.decode(bytes(exported_close.input)), order="sorted"))
 
     def test_validate_accepts_new_and_retained_close_inputs_and_rejects_a_malformed_decision(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         for item_id, reason in (("work-c", "Covered elsewhere."), ("zz-proposal-a", "No longer needed.")):
             committed = fixture.call_native_tool(
                 mcp_server.CLOSE_TOOL,
@@ -220,7 +212,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
                         )
 
     def test_validate_and_export_keep_a_retained_dropped_close_decision_byte_identical(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         committed = fixture.call_native_tool(
             mcp_server.CLOSE_TOOL,
             self.close_arguments(
@@ -251,7 +243,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         )
 
     def test_human_decision_relaxes_no_close_condition_for_a_paused_item_with_an_accepted_attempt(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         returned = self.transition_result(
             fixture, self.project_action(fixture, "return-for-correction:work-a-1"), {"reason": "Continue it."}
         )
@@ -282,7 +274,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_transition_refuses_a_close_leaf_naming_the_close_tool_and_never_for_an_undecodable_identity(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         action = self.project_action(fixture, "close:work-c")
         before = fixture.store.validated_snapshot()
         refused = fixture.call_advertised_tool(
@@ -309,7 +301,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_discovered_close_contract_requires_the_decision_without_naming_a_tool(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         discovered = fixture.call_advertised_tool(
             mcp_server.ACTIONS_TOOL,
             {
@@ -358,7 +350,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_retained_cli_accepts_superseded_after_a_planned_replacement(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         relation = self.transition_result(
             fixture,
             self.project_action(fixture, "record-replacement:zz-proposal-a"),
@@ -401,9 +393,7 @@ class SubmittedCandidateSupport(NativeFixtureSupport):
         }
 
     def review_fixture(self, *, checkpoint_id: str | None = None) -> tuple[AcceptedPackageFixture, str]:
-        fixture = self.native_fixture(
-            self.accepted_package_fixture(local=True, candidate_form="current-head", checkpoint_id=checkpoint_id)
-        )
+        fixture = self.accepted_package_fixture(local=True, candidate_form="current-head", checkpoint_id=checkpoint_id)
         return self.submitted_checkpoint_fixture(fixture)
 
     def submitted_checkpoint_fixture(self, fixture: AcceptedPackageFixture) -> tuple[AcceptedPackageFixture, str]:
@@ -865,8 +855,8 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
 
         with (
             patch.object(lifecycle_artifacts.service, "preflight_covered_completion", side_effect=controlled_preflight),
-            native_tools() as delayed_client,
-            native_tools() as winning_client,
+            native_tools(IsolationReason.CONCURRENT_EXECUTOR) as delayed_client,
+            native_tools(IsolationReason.CONCURRENT_EXECUTOR) as winning_client,
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
             delayed = pool.submit(delayed_client.call_advertised_tool, mcp_server.TRANSITION_TOOL, delayed_request)
@@ -930,7 +920,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertEqual("pinboard-reviewed-completion/v3", receipt.input_schema)
 
     def test_unchanged_reviewed_work_keeps_review_after_private_settlement_note_and_commit(self) -> None:
-        fixture = self.terminalize_brief(self.native_fixture(self.checkpoint_fixture()))
+        fixture = self.terminalize_brief(self.checkpoint_fixture())
         candidate = fixture.candidate_revision
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
         before = fixture.store.validated_snapshot()
@@ -1052,7 +1042,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_final_human_steps_complete_after_published_brief_and_one_review(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture(local=True, candidate_form="current-head"))
+        fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
         disposition = work_brief_models.FinalHumanStepsDisposition(
             (
                 work_brief_models.FinalHumanStep("owner-check", "Run the owner check."),
@@ -1340,7 +1330,7 @@ class RecordReadyCommissionTest(SubmittedCandidateSupport):
         return published.reference.sha256
 
     def test_record_ready_requires_the_prompt_the_review_job_published_for_the_exact_subject(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture(candidate_form="current-head"))
+        fixture = self.checkpoint_fixture(candidate_form="current-head")
         candidate = fixture.candidate_revision
         store = SQLiteWorkStore(fixture.work / "state.sqlite3")
         snapshot = store.read_candidate_snapshot_context(AttemptId("work-a-1"))

@@ -27,7 +27,7 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import IsolationReason, native_tools
 from tests.sqlite_support import block_sqlite_commit
 from tests.support import JsonObject
 
@@ -576,7 +576,10 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
                 relation_state.append(SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
             return publication
 
-        with native_tools() as replacement_client, patch.object(ArtifactRepository, "publish", publish_then_record):
+        with (
+            native_tools(IsolationReason.CONCURRENT_EXECUTOR) as replacement_client,
+            patch.object(ArtifactRepository, "publish", publish_then_record),
+        ):
             failure = self.transition_result(fixture, checkpoint_action, payload)
         self.assertEqual("failed-after-publication", failure["status"])
         self.assertEqual("ACTION_NOT_AVAILABLE", failure["code"])

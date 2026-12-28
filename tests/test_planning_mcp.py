@@ -23,7 +23,7 @@ from pinboard.domain.identifiers import CheckpointId, WorkItemId
 from pinboard.mcp import host_profiles, query_contracts
 from pinboard.mcp.tool_names import INITIATIVE_TOOL, ORDER_TOOL, QUERY_TOOL
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import call_advertised_tool
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -129,62 +129,60 @@ class PlanningQueryTest(CheckpointPackageSupport):
     def test_installed_filters_return_current_planning_facts(self) -> None:
         roots, store = self.board(0)
         before = store.validated_snapshot()
-        with native_tools() as native:
-            cases: tuple[tuple[JsonObject, list[str]], ...] = (
-                ({}, ["intake-work", "work-a", "work-c", "zz-proposal-a"]),
-                ({"scope": "terminal"}, ["work-b"]),
-                ({"scope": "all"}, ["intake-work", "work-a", "work-b", "work-c", "zz-proposal-a"]),
-                ({"states": ["ready"], "placement": "unassigned"}, ["intake-work", "work-c", "zz-proposal-a"]),
-                ({"states": ["superseded"]}, []),
-                ({"text": "STRASSE"}, ["work-c"]),
-                ({"text": "objectiveneedle"}, ["work-c"]),
-                ({"text": "effectneedle"}, ["work-c"]),
-                ({"text": "unlockneedle"}, ["work-c"]),
-                ({"text": "scopeneedle"}, ["work-c"]),
-                ({"text": "notesneedle"}, ["work-c"]),
-                ({"text": "100%"}, ["work-c"]),
-                ({"text": "%absent"}, []),
-                ({"text": "Work work-c"}, []),
-                ({"depends_on": "work-c"}, ["work-a", "zz-proposal-a"]),
-                ({"dependency_of": "zz-proposal-a"}, ["work-c"]),
-                ({"text": "work-b", "scope": "all"}, ["work-b"]),
-            )
-            for filters, expected in cases:
-                with self.subTest(filters=filters):
-                    result = native.call_advertised_tool(QUERY_TOOL, {"request": roots | filters})
-                    rows = [self.json_object(row) for row in self.json_array(result["items"])]
-                    self.assertEqual(expected, [row["item_id"] for row in rows])
-            live = native.call_advertised_tool(QUERY_TOOL, {"request": roots})
-            intake, active, selected, dependent = [self.json_object(row) for row in self.json_array(live["items"])]
-            self.assertEqual("ready", intake["state"])
-            self.assertEqual("work-a-1", active["attempt_id"])
-            self.assertEqual("Straße planning", selected["title"])
-            self.assertEqual(
-                [
-                    {"item_id": "work-a", "prerequisite_checkpoint": None},
-                    {"item_id": "zz-proposal-a", "prerequisite_checkpoint": "plan-cut"},
-                ],
-                selected["live_dependents"],
-            )
-            self.assertEqual([{"item": "work-c", "checkpoint": "plan-cut"}], dependent["dependencies"])
-            malformed: tuple[JsonObject, ...] = (
-                {"scope": "archived"},
-                {"states": ["intake"]},
-                {"states": ["ready", "ready"]},
-                {"placement": "extra"},
-                {"depends_on": {"item": "work-c"}},
-                {"typo": 1},
-            )
-            for prohibited in malformed:
-                response = native.call_advertised_tool(QUERY_TOOL, {"request": roots | prohibited})
-                self.assertEqual("QUERY_INVALID", response["code"], response)
-                self.assertIs(False, response["state_changed"])
+        cases: tuple[tuple[JsonObject, list[str]], ...] = (
+            ({}, ["intake-work", "work-a", "work-c", "zz-proposal-a"]),
+            ({"scope": "terminal"}, ["work-b"]),
+            ({"scope": "all"}, ["intake-work", "work-a", "work-b", "work-c", "zz-proposal-a"]),
+            ({"states": ["ready"], "placement": "unassigned"}, ["intake-work", "work-c", "zz-proposal-a"]),
+            ({"states": ["superseded"]}, []),
+            ({"text": "STRASSE"}, ["work-c"]),
+            ({"text": "objectiveneedle"}, ["work-c"]),
+            ({"text": "effectneedle"}, ["work-c"]),
+            ({"text": "unlockneedle"}, ["work-c"]),
+            ({"text": "scopeneedle"}, ["work-c"]),
+            ({"text": "notesneedle"}, ["work-c"]),
+            ({"text": "100%"}, ["work-c"]),
+            ({"text": "%absent"}, []),
+            ({"text": "Work work-c"}, []),
+            ({"depends_on": "work-c"}, ["work-a", "zz-proposal-a"]),
+            ({"dependency_of": "zz-proposal-a"}, ["work-c"]),
+            ({"text": "work-b", "scope": "all"}, ["work-b"]),
+        )
+        for filters, expected in cases:
+            with self.subTest(filters=filters):
+                result = call_advertised_tool(QUERY_TOOL, {"request": roots | filters})
+                rows = [self.json_object(row) for row in self.json_array(result["items"])]
+                self.assertEqual(expected, [row["item_id"] for row in rows])
+        live = call_advertised_tool(QUERY_TOOL, {"request": roots})
+        intake, active, selected, dependent = [self.json_object(row) for row in self.json_array(live["items"])]
+        self.assertEqual("ready", intake["state"])
+        self.assertEqual("work-a-1", active["attempt_id"])
+        self.assertEqual("Straße planning", selected["title"])
+        self.assertEqual(
+            [
+                {"item_id": "work-a", "prerequisite_checkpoint": None},
+                {"item_id": "zz-proposal-a", "prerequisite_checkpoint": "plan-cut"},
+            ],
+            selected["live_dependents"],
+        )
+        self.assertEqual([{"item": "work-c", "checkpoint": "plan-cut"}], dependent["dependencies"])
+        malformed: tuple[JsonObject, ...] = (
+            {"scope": "archived"},
+            {"states": ["intake"]},
+            {"states": ["ready", "ready"]},
+            {"placement": "extra"},
+            {"depends_on": {"item": "work-c"}},
+            {"typo": 1},
+        )
+        for prohibited in malformed:
+            response = call_advertised_tool(QUERY_TOOL, {"request": roots | prohibited})
+            self.assertEqual("QUERY_INVALID", response["code"], response)
+            self.assertIs(False, response["state_changed"])
         self.assertEqual(before, store.validated_snapshot())
 
     def test_large_first_row_returns_focused_exact_read_recovery(self) -> None:
         roots, _ = self.board(400, crowded=True)
-        with native_tools() as native:
-            result = native.call_advertised_tool(QUERY_TOOL, {"request": roots | {"text": "STRASSE"}})
+        result = call_advertised_tool(QUERY_TOOL, {"request": roots | {"text": "STRASSE"}})
         self.assertEqual("QUERY_RESULT_TOO_LARGE", result["code"], result)
         self.assertIn("work-c", str(result["message"]))
         self.assertIn("pinboard_item_definition", str(result["message"]))

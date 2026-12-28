@@ -1784,6 +1784,7 @@ class McpTransportTest(unittest.TestCase):
             for raw in invalid:
                 with (
                     self.subTest(raw=raw),
+                    patch.object(mcp_common, "resolve_mcp_roots") as resolve_roots,
                     patch.object(mcp_common, "_resolve_durable") as resolve,
                     patch.object(mcp_reads, "resolve_source_checkout_root") as read_source,
                     patch.object(mcp_mutations, "resolve_source_checkout_root") as mutation_source,
@@ -1794,6 +1795,7 @@ class McpTransportTest(unittest.TestCase):
                     self.assertEqual("rejected", content["status"])
                     self.assertFalse(content["state_changed"])
                     self.assertEqual([], content["changed_surfaces"])
+                    resolve_roots.assert_not_called()
                     resolve.assert_not_called()
                     read_source.assert_not_called()
                     mutation_source.assert_not_called()
@@ -3459,6 +3461,7 @@ class McpTransportTest(unittest.TestCase):
                             SQLiteWorkStore(roots.database_path),
                             str(_project),
                             str(roots.work_root),
+                            source_checkout=_project,
                             focused=False,
                             snapshot=SQLiteWorkStore(roots.database_path).read_current_action_snapshot(SQLITE_NOW),
                             profile=host_profiles.HostProfile.UNMEASURED,
@@ -5184,8 +5187,12 @@ class McpTransportTest(unittest.TestCase):
                         self.assertFalse(content["state_changed"])
 
         try:
-            with patch.object(mcp_common, "_resolve_durable") as resolve_durable:
+            with (
+                patch.object(mcp_common, "resolve_mcp_roots") as resolve_roots,
+                patch.object(mcp_common, "_resolve_durable") as resolve_durable,
+            ):
                 _run_async(scenario())
+            resolve_roots.assert_not_called()
             resolve_durable.assert_not_called()
         finally:
             executor.shutdown()
@@ -6346,6 +6353,11 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         self.assertEqual(fixture.candidate_revision, reconcile["candidate_revision"])
         self.assertTrue(reconcile["condition"])
 
+        inspect_base: dict[str, contracts.JsonValue] = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": "work-a-1",
+        }
         reconciliation: dict[str, contracts.JsonValue] = {
             "target_revision": "squash-equivalent-head",
             "relation": "candidate-pending-on-squash-equivalent-base",
@@ -6356,13 +6368,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
             },
         }
         inspected = fixture.call_native_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": reconciliation,
-            },
+            mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": reconciliation}
         )
         continuation = self.json_object(inspected["continuation"])
         operation = self.json_object(continuation["next_operation"])
@@ -6383,13 +6389,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
             side_effect=RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, "git unavailable"),
         ):
             permission_first = fixture.call_native_tool(
-                mcp_server.ATTEMPT_INSPECT_TOOL,
-                {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "attempt_id": "work-a-1",
-                    "reconciliation": reconciliation,
-                },
+                mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": reconciliation}
             )
         permission_operation = self.json_object(self.json_object(permission_first["continuation"])["next_operation"])
         self.assertEqual("permission-recovery", permission_operation["kind"])
@@ -6403,13 +6403,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
             side_effect=RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, "git unavailable"),
         ):
             refresh_first = fixture.call_native_tool(
-                mcp_server.ATTEMPT_INSPECT_TOOL,
-                {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "attempt_id": "work-a-1",
-                    "reconciliation": refresh_reconciliation,
-                },
+                mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": refresh_reconciliation}
             )
         refresh_operation = self.json_object(self.json_object(refresh_first["continuation"])["next_operation"])
         self.assertEqual("refresh-target", refresh_operation["kind"])
@@ -6423,15 +6417,19 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
                 "git-metadata": "allowed",
             },
         }
-        ready_inspected = fixture.call_native_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": ready_reconciliation,
-            },
-        )
+        with (
+            patch.object(mcp_common, "resolve_mcp_roots", wraps=mcp_common.resolve_mcp_roots) as resolve_roots,
+            patch.object(
+                mcp_reads, "resolve_source_checkout_root", wraps=mcp_reads.resolve_source_checkout_root
+            ) as read_source,
+            patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as inspect_git,
+        ):
+            ready_inspected = fixture.call_native_tool(
+                mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": ready_reconciliation}
+            )
+        self.assertEqual(1, resolve_roots.call_count)
+        read_source.assert_not_called()
+        self.assertEqual(5, inspect_git.call_count)
         ready_operation = self.json_object(self.json_object(ready_inspected["continuation"])["next_operation"])
         self.assertEqual("repository-disposition", ready_operation["kind"])
 
@@ -6440,26 +6438,14 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
             side_effect=RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, "git unavailable"),
         ):
             failed = fixture.call_native_tool(
-                mcp_server.ATTEMPT_INSPECT_TOOL,
-                {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "attempt_id": "work-a-1",
-                    "reconciliation": ready_reconciliation,
-                },
+                mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": ready_reconciliation}
             )
         self.assertEqual("rejected", failed["status"])
         self.assertEqual("ATTEMPT_BRIEF_INVALID", failed["code"])
 
         subprocess.run(["git", "switch", "--detach", "HEAD"], cwd=fixture.project, check=True, capture_output=True)
         detached = fixture.call_native_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": ready_reconciliation,
-            },
+            mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": ready_reconciliation}
         )
         self.assertEqual("ok", detached["status"])
         detached_operation = self.json_object(self.json_object(detached["continuation"])["next_operation"])
@@ -6469,13 +6455,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         tracked = fixture.project / "tracked.txt"
         tracked.write_text("changed after review\n", encoding="utf-8")
         drifted = fixture.call_native_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": ready_reconciliation,
-            },
+            mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": ready_reconciliation}
         )
         drifted_operation = self.json_object(self.json_object(drifted["continuation"])["next_operation"])
         self.assertEqual("action", drifted_operation["kind"])
@@ -6507,13 +6487,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
 
         (attempt_root / "review.md").write_text("changed review bytes\n", encoding="utf-8")
         changed = fixture.call_native_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": reconciliation,
-            },
+            mcp_server.ATTEMPT_INSPECT_TOOL, {**inspect_base, "reconciliation": reconciliation}
         )
         changed_operation = self.json_object(self.json_object(changed["continuation"])["next_operation"])
         self.assertEqual("review-subagent", changed_operation["kind"])
@@ -6607,43 +6581,50 @@ class ContinuationCueTest(CheckpointPackageSupport):
         self,
     ) -> None:
         fixture = self.checkpoint_fixture()
-        # In review state with decision_batch=None -> populated.
-        review_inspect = fixture.call_advertised_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": None,
-            },
-        )
+        inspect_args: dict[str, contracts.JsonValue] = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": "work-a-1",
+            "reconciliation": None,
+        }
+        review_inspect = fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_args)
         review_cue = review_inspect["turn_continuation"]
         self.assertIsInstance(review_cue, str)
         assert isinstance(review_cue, str)
         self.assertIn("in review", review_cue)
 
-        # Active state with decision_batch=None -> populated.
         returned = self.transition_result(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),
             {"reason": "Return to active."},
         )
         self.assertEqual("committed", returned["status"], returned)
-        active_inspect = fixture.call_advertised_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": None,
-            },
-        )
+        return_id = int(str(returned["history_id"]))
+        roots: dict[str, contracts.JsonValue] = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        for run_call in (
+            lambda: self.project_action(fixture, "dispatch:work-a-1"),
+            lambda: fixture.call_advertised_tool(
+                mcp_server.CORRECTION_CONTEXT_TOOL,
+                {**roots, "attempt_id": "work-a-1", "correction_history_id": return_id},
+            ),
+        ):
+            with (
+                patch.object(mcp_common, "resolve_mcp_roots", wraps=mcp_common.resolve_mcp_roots) as mcp_roots,
+                patch.object(
+                    mcp_reads, "resolve_source_checkout_root", wraps=mcp_reads.resolve_source_checkout_root
+                ) as source_root,
+            ):
+                response = run_call()
+            self.assertIn(response.get("status", "ok"), {"ok", "ready"}, response)
+            self.assertEqual(1, mcp_roots.call_count)
+            source_root.assert_not_called()
+
+        active_inspect = fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_args)
         active_cue = active_inspect["turn_continuation"]
         self.assertIsInstance(active_cue, str)
         assert isinstance(active_cue, str)
         self.assertIn("is active", active_cue)
 
-        # Paused with decision_batch -> None.
         paused = self.transition_result(
             fixture,
             self.project_action(fixture, "pause:work-a-1"),
@@ -6663,18 +6644,10 @@ class ContinuationCueTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", paused["status"], paused)
-        paused_inspect = fixture.call_advertised_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": None,
-            },
+        self.assertIsNone(
+            fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_args)["turn_continuation"]
         )
-        self.assertIsNone(paused_inspect["turn_continuation"])
 
-        # Blocked -> None (use a fresh fixture in active state).
         blocked_fixture = self.checkpoint_fixture()
         returned_for_block = self.transition_result(
             blocked_fixture,
@@ -6701,12 +6674,14 @@ class ContinuationCueTest(CheckpointPackageSupport):
 
     def test_proposal_create_appends_nested_attempt_cue_for_checkout_and_actor_task_id_only(self) -> None:
         fixture = self.checkpoint_fixture()
-        # Nested in calling checkout on active/review branch -> appends cue.
+        roots: dict[str, contracts.JsonValue] = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+        }
         nested_checkout = fixture.call_advertised_tool(
             mcp_server.PROPOSAL_CREATE_TOOL,
             {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
+                **roots,
                 "proposal": {**proposal_input(), "proposal_id": "follow-up-checkout"},
                 "actor_task_id": "other-task",
                 "actor_host_id": "host-1",
@@ -6715,7 +6690,6 @@ class ContinuationCueTest(CheckpointPackageSupport):
         self.assertEqual("committed", nested_checkout["status"], nested_checkout)
         self.assertIn("Return to live attempt 'work-a-1'", str(nested_checkout["continuation"]))
 
-        # Switch checkout to a different branch so checkout branch no longer matches:
         subprocess.run(
             ["git", "checkout", "-b", "other-branch"],
             cwd=fixture.project,
@@ -6723,13 +6697,10 @@ class ContinuationCueTest(CheckpointPackageSupport):
             capture_output=True,
             text=True,
         )
-
-        # Standalone caller with different actor_task_id on main -> no nested attempt cue.
         standalone = fixture.call_advertised_tool(
             mcp_server.PROPOSAL_CREATE_TOOL,
             {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
+                **roots,
                 "proposal": {**proposal_input(), "proposal_id": "follow-up-standalone"},
                 "actor_task_id": "unrelated-task",
                 "actor_host_id": "host-1",
@@ -6738,12 +6709,10 @@ class ContinuationCueTest(CheckpointPackageSupport):
         self.assertEqual("committed", standalone["status"], standalone)
         self.assertNotIn("Return to live attempt", str(standalone["continuation"]))
 
-        # Same owner_task_id as the live review attempt on another branch -> appends cue.
         nested_owner = fixture.call_advertised_tool(
             mcp_server.PROPOSAL_CREATE_TOOL,
             {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
+                **roots,
                 "proposal": {**proposal_input(), "proposal_id": "follow-up-owner"},
                 "actor_task_id": fixture.brief.owner_task_id,
                 "actor_host_id": "host-1",

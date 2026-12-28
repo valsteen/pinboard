@@ -26,6 +26,8 @@ _DATE_SINCE = "--since=2000-01-01T00:00:00Z"
 _DATE_UNTIL = "--until=2000-01-01T00:00:00Z"
 _MAX_AGE_LINE = "\n--max-age=946684800\n"
 _MIN_AGE_LINE = "\n--min-age=946684800\n"
+_COMMIT_OID_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_UNBATCHABLE_REV_RE = re.compile(r"(?:^[-^]|\.\.|\^[@!]|:/|[\r\n])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,34 +564,45 @@ def read_tracked_candidate_file(cwd: Path, base_revision: str, relative_path: st
     return _git_bytes(cwd, "cat-file", "blob", object_id.decode(), unavailable_message=unavailable)
 
 
+def _resolve_batched_commits(cwd: Path, env: dict[str, str] | None, *revisions: str) -> tuple[str, ...] | None:
+    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    if any(not rev or _UNBATCHABLE_REV_RE.search(rev) is not None for rev in revisions):
+        return None
+    cmd = ["git", "--no-optional-locks", "rev-parse", "--revs-only", "--end-of-options"]
+    cmd.extend(f"{rev}^{{commit}}" for rev in revisions)
+    result = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True, check=False)
+    lines = tuple(result.stdout.splitlines())
+    if result.returncode != 0 or len(lines) != len(revisions):
+        return None
+    return lines if all(_COMMIT_OID_RE.fullmatch(line) is not None for line in lines) else None
+
+
+def _observe_checkout_identity(cwd: Path) -> tuple[str | None, str]:
+    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
+    unavailable = f"Cannot observe Git checkout at '{cwd}'."
+    cmd = ["git", "--no-optional-locks", "rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"]
+    result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=False)
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) != 2 or _COMMIT_OID_RE.fullmatch(lines[0]) is None:
+        raise RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, result.stderr.strip() or unavailable)
+    if lines[1] == "HEAD":
+        return None, lines[0]
+    if lines[1].startswith("refs/heads/") and (branch := lines[1].removeprefix("refs/heads/")):
+        return branch, lines[0]
+    raise RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, result.stderr.strip() or unavailable)
+
+
 def observe_checkout_identity(cwd: Path) -> tuple[str, str]:
     """Return the exact current branch and HEAD revision for one selected checkout."""
-
-    branch = _git_text(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
-    revision = _git_text(cwd, "rev-parse", "--verify", "HEAD")
+    branch, revision = _observe_checkout_identity(cwd)
+    if branch is None:
+        raise RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, f"Cannot observe Git checkout at '{cwd}'.")
     return branch, revision
 
 
 def observe_candidate_checkout_identity(cwd: Path) -> tuple[str | None, str]:
     """Treat a readable detached HEAD as drift while preserving Git read failures."""
-
-    revision = _git_text(cwd, "rev-parse", "--verify", "HEAD")
-    result = subprocess.run(
-        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-        cwd=cwd,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode == 1:
-        return None, revision
-    branch = result.stdout.strip()
-    if result.returncode != 0 or not branch:
-        raise RootError(
-            RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE,
-            result.stderr.strip() or f"Cannot observe Git checkout at '{cwd}'.",
-        )
-    return branch, revision
+    return _observe_checkout_identity(cwd)
 
 
 def resolve_local_ref_revision(cwd: Path, ref: str) -> str | None:
@@ -780,14 +793,17 @@ def _read_candidate_diff(cwd: Path, *revisions: str, unavailable_message: str) -
     return _git_bytes(cwd, *binary_diff_arguments(*revisions), unavailable_message=unavailable_message)
 
 
+def read_working_tree_candidate_at_head(cwd: Path, head_revision: str) -> WorkingTreeCandidate:
+    """Read the working-tree binary diff against an already-resolved full HEAD commit."""
+    diff = _read_candidate_diff(
+        cwd, head_revision, unavailable_message=f"Cannot read the working-tree diff at '{cwd}'."
+    )
+    return WorkingTreeCandidate(working_tree_identity(head_revision, diff), head_revision, diff)
+
+
 def read_working_tree_candidate(cwd: Path) -> WorkingTreeCandidate:
     """Read actual full HEAD and its exact binary diff without changing Git state."""
-
-    diff = _read_candidate_diff(
-        cwd,
-        "HEAD",
-        unavailable_message=f"Cannot read the working-tree diff at '{cwd}'.",
-    )
+    diff = _read_candidate_diff(cwd, "HEAD", unavailable_message=f"Cannot read the working-tree diff at '{cwd}'.")
     head = _git_text(cwd, "rev-parse", "--verify", "HEAD")
     return WorkingTreeCandidate(working_tree_identity(head, diff), head, diff)
 
@@ -873,15 +889,26 @@ def read_landing_range(
     target_depths: work_models.LandingTargetDepths | None,
 ) -> LandingRange | LandingRangeUnavailable:
     """Read one exact local landing range, leaving all Git state unchanged."""
-    target_revision = resolve_target_commit(cwd, target)
-    if isinstance(target_revision, TargetUnresolved):
-        return LandingRangeUnavailable(f"Cannot resolve local landing target '{target}'.")
     depths = work_models.LandingTargetDepths(1, 0) if target_depths is None else target_depths
-    if (
-        depths.pre_landing <= depths.landed
-        or resolve_target_commit(cwd, f"{target_revision}~{depths.pre_landing}") != pre_landing_revision
-        or resolve_target_commit(cwd, f"{target_revision}~{depths.landed}") != landed_revision
-    ):
+    batched_revs = (
+        _resolve_batched_commits(cwd, None, target, f"{target}~{depths.pre_landing}", f"{target}~{depths.landed}")
+        if depths.pre_landing > depths.landed
+        else None
+    )
+    if batched_revs is not None:
+        target_revision, resolved_pre, resolved_landed = batched_revs
+        depths_match = (resolved_pre, resolved_landed) == (pre_landing_revision, landed_revision)
+    else:
+        resolved_target = resolve_target_commit(cwd, target)
+        if isinstance(resolved_target, TargetUnresolved):
+            return LandingRangeUnavailable(f"Cannot resolve local landing target '{target}'.")
+        target_revision = resolved_target
+        depths_match = (
+            depths.pre_landing > depths.landed
+            and resolve_target_commit(cwd, f"{target_revision}~{depths.pre_landing}") == pre_landing_revision
+            and resolve_target_commit(cwd, f"{target_revision}~{depths.landed}") == landed_revision
+        )
+    if not depths_match:
         return LandingRangeUnavailable(
             f"First-parent depths {depths.pre_landing} and {depths.landed} do not select "
             f"'{pre_landing_revision}' and '{landed_revision}' from local target '{target}' at '{target_revision}'. "
@@ -981,26 +1008,25 @@ def _diff_name_only(cwd: Path, env: dict[str, str] | None, left: str, right: str
 
 
 def _resolve_merge_delta_revisions(
-    cwd: Path,
-    *,
-    old_base: str,
-    new_base: str,
-    old_candidate: str,
-    new_candidate: str,
+    cwd: Path, *, old_base: str, new_base: str, old_candidate: str, new_candidate: str
 ) -> tuple[str, str, str, str] | MergeDeltaUnavailable:
-    _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
-    resolved: list[str] = []
-    for label, rev in (
-        ("prior base", old_base),
-        ("new base", new_base),
-        ("prior candidate", old_candidate),
-        ("new candidate", new_candidate),
-    ):
-        commit = resolve_local_ref_revision(cwd, rev)
-        if commit is None:
-            return MergeDeltaUnavailable("unresolvable-revision", f"Cannot resolve local commit for {label} '{rev}'.")
-        resolved.append(commit)
-    resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = resolved
+    batched_revs = _resolve_batched_commits(cwd, None, old_base, new_base, old_candidate, new_candidate)
+    if batched_revs is not None:
+        resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = batched_revs
+    else:
+        resolved: list[str] = []
+        for label, rev in (
+            ("prior base", old_base),
+            ("new base", new_base),
+            ("prior candidate", old_candidate),
+            ("new candidate", new_candidate),
+        ):
+            if (commit := resolve_local_ref_revision(cwd, rev)) is None:
+                return MergeDeltaUnavailable(
+                    "unresolvable-revision", f"Cannot resolve local commit for {label} '{rev}'."
+                )
+            resolved.append(commit)
+        resolved_old_base, resolved_new_base, resolved_old_candidate, resolved_new_candidate = resolved
     if (resolved_old_base, resolved_new_base) != (old_base, new_base):
         return MergeDeltaUnavailable("unresolvable-revision", "Merge-delta requires the exact full base commit IDs.")
     if resolved_old_base == resolved_new_base:
@@ -1156,7 +1182,7 @@ def observe_checkout_candidate_match(
         if candidate.startswith("working-tree-state-sha256:"):
             if head != preimage_revision:
                 return branch, head, False
-            current = read_working_tree_candidate(cwd)
+            current = read_working_tree_candidate_at_head(cwd, head)
             matches = (
                 working_tree_identity(current.preimage_revision, diff) == candidate
                 and candidate_diffs_match(diff, current.diff)
@@ -1418,20 +1444,24 @@ def observe_design_anchors(cwd: Path, base: str, target: str, paths: tuple[str, 
     if ref_name.returncode == 1:
         return DesignAnchorTargetUnresolved(target)
     _checked_git_bytes(ref_name, f"Cannot check local ref name '{target}'.")
-    resolved_target = _run_git_bytes(
-        cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{target}^{{commit}}"
-    )
-    if resolved_target.returncode == 1:
-        return DesignAnchorTargetUnresolved(target)
-    target_revision = (
-        _checked_git_bytes(resolved_target, f"Cannot resolve local target '{target}'.").decode("ascii").strip()
-    )
-    resolved_base = _run_git_bytes(
-        cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}"
-    )
-    if resolved_base.returncode == 1:
-        return DesignAnchorBaseUnreachable(target_revision)
-    _checked_git_bytes(resolved_base, f"Cannot resolve design-note base '{base}'.")
+    batched_revs = _resolve_batched_commits(cwd, env, target, base)
+    if batched_revs is not None:
+        target_revision, _ = batched_revs
+    else:
+        resolved_target = _run_git_bytes(
+            cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{target}^{{commit}}"
+        )
+        if resolved_target.returncode == 1:
+            return DesignAnchorTargetUnresolved(target)
+        target_revision = (
+            _checked_git_bytes(resolved_target, f"Cannot resolve local target '{target}'.").decode("ascii").strip()
+        )
+        resolved_base = _run_git_bytes(
+            cwd, env, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}"
+        )
+        if resolved_base.returncode == 1:
+            return DesignAnchorBaseUnreachable(target_revision)
+        _checked_git_bytes(resolved_base, f"Cannot resolve design-note base '{base}'.")
     ancestry = _run_git_bytes(cwd, env, "merge-base", "--is-ancestor", base, target_revision)
     if ancestry.returncode == 1:
         return DesignAnchorBaseUnreachable(target_revision)

@@ -21,19 +21,30 @@ from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
+    DesignAnchorBaseUnreachable,
+    DesignAnchorComparison,
+    DesignAnchorTargetUnresolved,
+    LandingRange,
+    LandingRangeUnavailable,
     MergeDeltaFacts,
     MergeDeltaUnavailable,
     TargetBaseCurrent,
     TargetBaseDiverged,
     TargetBaseLinearAdvance,
     TargetBaseUnknown,
+    _resolve_merge_delta_revisions,
     classify_checkout,
     classify_rebind_checkout,
     ensure_git_exclude,
+    observe_candidate_checkout_identity,
     observe_checkout_identity,
+    observe_design_anchors,
     observe_merge_delta,
     observe_target_base_freshness,
     read_current_head_candidate,
+    read_landing_range,
+    read_working_tree_candidate,
+    read_working_tree_candidate_at_head,
     resolve_checkout_roots,
     resolve_command_checkout_roots,
     resolve_shared_repository_root,
@@ -433,8 +444,155 @@ class RootResolutionTest(unittest.TestCase):
             resolve_source_checkout_root(directory)
         with self.assertRaisesRegex(RootError, "PROJECT_GIT_ROOT_UNAVAILABLE"):
             resolve_shared_repository_root(directory)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+                observe_checkout_identity(directory)
+            self.assertEqual(1, git.call_count)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+                observe_candidate_checkout_identity(directory)
+            self.assertEqual(1, git.call_count)
+
+    def test_single_pass_checkout_identity_and_working_tree_candidate_at_head(self) -> None:
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        unborn = base / "unborn"
+        unborn.mkdir()
+        self.run_git(unborn, "init", "-b", "main")
+        (unborn / "HEAD^{commit}").write_text("decoy\n", encoding="utf-8")
+        for observer in (observe_checkout_identity, observe_candidate_checkout_identity):
+            with (
+                self.subTest(state="unborn", observer=observer.__name__),
+                patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git,
+            ):
+                with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+                    observer(unborn)
+                self.assertEqual(1, git.call_count)
+
+        dangling = base / "dangling-checkout"
+        dangling.symlink_to(base / "missing-target", target_is_directory=True)
+        for observer in (observe_checkout_identity, observe_candidate_checkout_identity):
+            with (
+                self.subTest(state="broken-symlink", observer=observer.__name__),
+                patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git,
+            ):
+                with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+                    observer(dangling)
+                git.assert_not_called()
+
+        repo = base / "repo"
+        repo.mkdir()
+        self.run_git(repo, "init", "-b", "feature/sub")
+        tracked = repo / "tracked.txt"
+        tracked.write_text("v1\n", encoding="utf-8")
+        self.run_git(repo, "add", "tracked.txt")
+        head = self.commit_marker(repo, "v1")
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            self.assertEqual(("feature/sub", head), observe_checkout_identity(repo))
+            self.assertEqual(1, git.call_count)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            self.assertEqual(("feature/sub", head), observe_candidate_checkout_identity(repo))
+            self.assertEqual(1, git.call_count)
+
+        tracked.write_text("v2\n", encoding="utf-8")
+        index_path = repo / ".git" / "index"
+        before_index = index_path.read_bytes()
+        os.utime(tracked, (1, 1))
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            at_head = read_working_tree_candidate_at_head(repo, head)
+            self.assertEqual(1, git.call_count)
+        self.assertEqual(before_index, index_path.read_bytes())
+        self.assertEqual(read_working_tree_candidate(repo), at_head)
+
+        self.run_git(repo, "checkout", "--", "tracked.txt")
+        self.run_git(repo, "switch", "--detach", head)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            self.assertEqual((None, head), observe_candidate_checkout_identity(repo))
+            self.assertEqual(1, git.call_count)
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+                observe_checkout_identity(repo)
+            self.assertEqual(1, git.call_count)
+
+    def _make_three_commit_repo(self) -> tuple[Path, Path, str, str, str]:
+        base_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        non_git = base_dir / "non-git"
+        non_git.mkdir()
+        repo = base_dir / "repo"
+        repo.mkdir()
+        self.run_git(repo, "init", "-b", "main")
+        tracked = repo / "tracked.txt"
+        commits: list[str] = []
+        for label in ("c1", "c2", "c3"):
+            tracked.write_text(f"{label}\n", encoding="utf-8")
+            self.run_git(repo, "add", "tracked.txt")
+            commits.append(self.commit_marker(repo, label))
+        return non_git, repo, commits[0], commits[1], commits[2]
+
+    def test_batched_merge_delta_revisions_use_one_rev_parse_and_preserve_label_fallbacks(self) -> None:
+        _non_git, repo, c1, c2, c3 = self._make_three_commit_repo()
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            resolved = _resolve_merge_delta_revisions(
+                repo, old_base=c1, new_base=c2, old_candidate=c2, new_candidate=c3
+            )
+            self.assertEqual((c1, c2, c2, c3), resolved)
+            rev_parses = [call.args[0] for call in git.call_args_list if "rev-parse" in call.args[0]]
+            self.assertEqual(1, len(rev_parses), rev_parses)
+        for kwargs, expected_label in (
+            ({"old_base": "deadbeef" * 5, "new_base": c2, "old_candidate": c2, "new_candidate": c3}, "prior base"),
+            ({"old_base": c1, "new_base": "deadbeef" * 5, "old_candidate": c2, "new_candidate": c3}, "new base"),
+            ({"old_base": c1, "new_base": c2, "old_candidate": "deadbeef" * 5, "new_candidate": c3}, "prior candidate"),
+            ({"old_base": c1, "new_base": c2, "old_candidate": c2, "new_candidate": "deadbeef" * 5}, "new candidate"),
+        ):
+            with self.subTest(merge_delta_missing=expected_label):
+                missing = _resolve_merge_delta_revisions(repo, **kwargs)
+                self.assertIsInstance(missing, MergeDeltaUnavailable)
+                assert isinstance(missing, MergeDeltaUnavailable)
+                self.assertIn(f"for {expected_label} ", missing.message)
+        non_full = _resolve_merge_delta_revisions(
+            repo, old_base="main~2", new_base=c2, old_candidate=c2, new_candidate=c3
+        )
+        self.assertEqual(
+            MergeDeltaUnavailable("unresolvable-revision", "Merge-delta requires the exact full base commit IDs."),
+            non_full,
+        )
+
+    def test_batched_landing_range_and_design_anchors_use_one_rev_parse_and_preserve_fallbacks(self) -> None:
+        non_git, repo, c1, c2, c3 = self._make_three_commit_repo()
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            landing = read_landing_range(repo, "main", c2, c3, None)
+            self.assertIsInstance(landing, LandingRange)
+            assert isinstance(landing, LandingRange)
+            self.assertEqual(c3, landing.target_revision)
+            rev_parses = [call.args[0] for call in git.call_args_list if "rev-parse" in call.args[0]]
+            self.assertEqual(1, len(rev_parses), rev_parses)
+        missing_target = read_landing_range(repo, "missing-branch", c2, c3, None)
+        self.assertEqual(
+            LandingRangeUnavailable("Cannot resolve local landing target 'missing-branch'."), missing_target
+        )
+        for depths, label in (
+            (None, "First-parent depths 1 and 0"),
+            (work_models.LandingTargetDepths(9, 0), "First-parent depths 9 and 0"),
+        ):
+            mismatch = read_landing_range(repo, "main", c1, c3, depths)
+            self.assertIsInstance(mismatch, LandingRangeUnavailable)
+            assert isinstance(mismatch, LandingRangeUnavailable)
+            self.assertIn(label, mismatch.message)
         with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
-            observe_checkout_identity(directory)
+            read_landing_range(non_git, "main", c2, c3, None)
+
+        with patch("pinboard.adapters.files.root.subprocess.run", wraps=subprocess.run) as git:
+            anchors = observe_design_anchors(repo, c1, "main", ("tracked.txt",))
+            self.assertEqual(DesignAnchorComparison(c3, ("tracked.txt",), 2), anchors)
+            rev_parse_calls = [call for call in git.call_args_list if "rev-parse" in call.args[0]]
+            self.assertEqual(1, len(rev_parse_calls))
+            env = rev_parse_calls[0].kwargs["env"]
+            self.assertEqual(("1", ""), (env["GIT_NO_LAZY_FETCH"], env["GIT_ALLOW_PROTOCOL"]))
+        for bad_target in ("-flag", "a..b", "missing"):
+            self.assertEqual(DesignAnchorTargetUnresolved(bad_target), observe_design_anchors(repo, c1, bad_target, ()))
+        self.assertEqual(DesignAnchorBaseUnreachable(c3), observe_design_anchors(repo, "a" * 40, "main", ()))
+        self.assertEqual(DesignAnchorBaseUnreachable(c1), observe_design_anchors(repo, c3, c1, ()))
+        with self.assertRaisesRegex(RootError, "PROJECT_GIT_CHECKOUT_UNAVAILABLE"):
+            observe_design_anchors(non_git, c1, "main", ())
 
     def test_current_head_candidate_reads_the_exact_base_diff(self) -> None:
         repository = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

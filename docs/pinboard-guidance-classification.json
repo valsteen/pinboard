@@ -1817,6 +1817,17 @@
       "source": "skills/pinboard/sources/core.discussion.md",
       "implementing_tests": []
     },
+    "core.design-note-authoring": {
+      "consumers": [
+        "coordinator"
+      ],
+      "kind": "host-core",
+      "includes": [],
+      "source": "skills/pinboard/sources/core.design-note-authoring.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_design_note_authoring_rule_reaches_coordinators_and_tool_contract"
+      ]
+    },
     "core.status": {
       "consumers": [
         "coordinator"

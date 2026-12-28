@@ -9,6 +9,8 @@ from unittest.mock import patch
 from msgspec.structs import replace
 from scripts import instruction_catalog
 
+from pinboard.mcp import design_note_operations
+
 ALL_RUNTIMES = instruction_catalog.RUNTIMES
 CHILD_HANDLE_RUNTIMES = ("claude-code", "antigravity")
 BRIEF_ROUTES = (
@@ -580,6 +582,23 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertIn("silent abandonment of a required product goal", text)
                 self.assertIn("newly exposed pre-existing external platform ceiling", text)
                 self.assertIn("introduced or widened limitation", text)
+
+    def test_design_note_authoring_rule_reaches_coordinators_and_tool_contract(self) -> None:
+        table = instruction_catalog.source()
+        rule = (instruction_catalog.ROOT / table.owners["core.design-note-authoring"].source).read_text()
+        compiled = instruction_catalog.compile_documents(table)
+        for runtime in instruction_catalog.RUNTIMES:
+            with self.subTest(runtime=runtime):
+                coordinator_body, coordinator_owners = compiled[f"coordinator-{runtime}"]
+                self.assertIn("core.design-note-authoring", coordinator_owners)
+                self.assertEqual(1, coordinator_body.decode().count(rule))
+                for role in ("worker", "reviewer"):
+                    _body, role_owners = compiled[f"{role}-{runtime}"]
+                    self.assertNotIn("core.design-note-authoring", role_owners)
+        contract_text = (instruction_catalog.SOURCES / "tool-contract.DESIGN_NOTE_TOOL.md").read_text().strip()
+        self.assertEqual(design_note_operations.DESIGN_NOTE.description, contract_text)
+        self.assertIn("verify each item obligation end-to-end at its owning boundary", contract_text)
+        self.assertIn("start-blocking contradictions or missing prerequisites", contract_text)
 
 
 class DuplicateProseTest(unittest.TestCase):

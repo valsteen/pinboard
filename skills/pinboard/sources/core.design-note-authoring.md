@@ -1,0 +1,1 @@
+Authoring or refreshing a DesignNote is a read-only warmup via investigate-and-plan, not an anchor resync: audit each obligation across downstream owners and surface start-blocking gaps first.

@@ -12,17 +12,9 @@ from pathlib import Path
 
 from pinboard.adapters.files.errors import ArtifactError, RootError, RootErrorCode, ViewRefreshErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
-from pinboard.adapters.files.root import resolve_checkout_roots
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import ports, stored_state, work_brief_models
-from pinboard.cli import cli_commands, work_views
+from pinboard.cli import cli_commands
 from pinboard.cli.cli_output import write_json
 from pinboard.cli.errors import CliEffectFailure, CliResult, InitializationAfterCommittedEffects, ViewRefreshFailure
-from pinboard.cli.work_state import (
-    initialize_work_state,
-    read_state_for_validation,
-    validate_loaded_work_state,
-)
 from pinboard.cli.work_state_models import (
     Diagnostic,
     DiagnosticView,
@@ -33,6 +25,15 @@ from pinboard.cli.work_state_models import (
     ValidationView,
 )
 from pinboard.domain.identifiers import AttemptId
+lazy from pinboard.adapters.files.root import resolve_checkout_roots
+lazy from pinboard.adapters.sqlite.store import SQLiteWorkStore
+lazy from pinboard.application import ports, stored_state, work_brief_models
+lazy from pinboard.cli import work_views
+lazy from pinboard.cli.work_state import (
+    initialize_work_state,
+    read_state_for_validation,
+    validate_loaded_work_state,
+)
 
 
 def require_project_root_directory(project_root: Path) -> None:

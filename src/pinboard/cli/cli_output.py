@@ -5,7 +5,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.application import work_brief_models
+from pinboard.application.errors import ReviewEvidenceFailure, WorkBriefFailure
 from pinboard.cli.errors import CliErrorCode, CommandFailure
 from pinboard.domain.errors import EffectDisposition, FailureDetails, FailureFact, FailureFactValue, RetryDisposition
 
@@ -84,14 +84,14 @@ def write_json[T](value: T) -> None:
 
 def write_rejected_operation(
     operation: str,
-    failure: CommandFailure | work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure,
+    failure: CommandFailure | WorkBriefFailure | ReviewEvidenceFailure,
 ) -> None:
     """Present one expected failure without reconstructing facts from its prose message."""
     match failure:
         case CommandFailure():
             details = failure.details
             default_retry = RetryDisposition.DO_NOT_RETRY
-        case work_brief_models.WorkBriefFailure() | work_brief_models.ReviewEvidenceFailure():
+        case WorkBriefFailure() | ReviewEvidenceFailure():
             details = None
             default_retry = RetryDisposition.CORRECT_INPUT
         case _ as unreachable:

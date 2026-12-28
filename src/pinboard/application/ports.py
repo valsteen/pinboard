@@ -18,6 +18,7 @@ from pinboard.application import (
     work_brief_models,
 )
 from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
+from pinboard.application.errors import WorkStoreError as WorkStoreError
 from pinboard.application.mutation_models import (
     CheckpointMutationAllocation,
     CommittedEffect,
@@ -38,14 +39,6 @@ type StaleWriteCode = Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]
 type CommitFailureCode = (
     StaleWriteCode | Literal[DecisionFailureCode.ITEM_DEFINITION_INVALID, DecisionFailureCode.ITEM_DEFINITION_STALE]
 )
-
-
-class WorkStoreError(RuntimeError):
-    """Infrastructure failure owned by the work-store port."""
-
-    retryable = False
-    invariant_violation = False
-    write_unconfirmed = False
 
 
 @dataclass(frozen=True, slots=True)

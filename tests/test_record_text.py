@@ -1,6 +1,5 @@
 """Human-read record text keeps its line breaks from input through storage, reload and every projection."""
 
-import dataclasses
 import hashlib
 import json
 import re
@@ -25,7 +24,6 @@ from pinboard.domain import history
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture
-from tests.native_support import native_tools
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
 
@@ -63,14 +61,6 @@ MARKDOWN_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 class RecordTextSupport(ItemLifecycleSupport):
-    def native_fixture[T: CheckpointFixture](self, fixture: T) -> T:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def publish_brief(self, fixture: CheckpointFixture, brief: work_brief_models.WorkBrief) -> int:
         published = fixture.call_native_tool(
             mcp_server.BRIEF_PUBLISH_TOOL,
@@ -124,7 +114,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertTrue(all(line == "" or line.startswith("  ") for line in bullet.split("\n")[1:]))
 
     def test_multiline_records_travel_from_input_through_reload_to_every_projection(self) -> None:  # noqa: PLR0915 - one ordered lifecycle journey
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         checkpoint_id = fixture.brief.checkpoint.checkpoint_id
 
         returned = self.return_for_review(fixture, RETURN_REASON)
@@ -374,7 +364,7 @@ class RecordTextProjectionTest(RecordTextSupport):
     def test_reviewer_prompt_keeps_a_multiline_correction_reason_inside_its_sentence(self) -> None:
         for reason in (RETURN_REASON, *CR_AND_CRLF_REASONS):
             with self.subTest(reason=reason):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 returned = self.return_for_review(fixture, reason)
                 candidate = self.submit_candidate(fixture, "corrected")
                 job = self.review_result(
@@ -392,7 +382,7 @@ class RecordTextProjectionTest(RecordTextSupport):
     def test_item_view_keeps_a_cr_or_crlf_pause_reason_inside_its_bullet(self) -> None:
         for reason in CR_AND_CRLF_REASONS:
             with self.subTest(reason=reason):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 self.return_for_review(fixture, "Rework the candidate.")
                 self.transition(fixture, "pause:work-a-1", {"reason": reason, "unblocker": HOLD_UNBLOCKER})
                 attempts = self.json_array(self.item_leaf(fixture)["attempts"])
@@ -403,7 +393,7 @@ class RecordTextProjectionTest(RecordTextSupport):
 
     def test_continuing_completion_refusal_carries_remaining_work_as_written(self) -> None:
         remaining = "Two pieces of work remain.\n\n1. Render the board.\n2. Update the guidance.\n\nReferences: a.md"
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture, "Continue the accepted work.")
         checkpoint = fixture.brief.checkpoint
         rebound = replace_struct(

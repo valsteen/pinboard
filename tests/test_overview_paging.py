@@ -26,7 +26,7 @@ from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
 from pinboard.mcp import host_profiles
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import CheckpointPackageSupport
-from tests.native_support import native_tools
+from tests.native_support import IsolationReason, call_advertised_tool, native_tools
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -40,7 +40,7 @@ from tests.support import (
 class OverviewPagingTest(CheckpointPackageSupport):
     def test_sdk_traversal_bounds_unicode_growth_and_restarts_after_order_change(self) -> None:  # noqa: PLR0915 - one SDK traversal and stale-order journey
         fixture = self.checkpoint_fixture()
-        with native_tools() as native:
+        with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
             roots = resolve_durable_roots(fixture.project, fixture.project / "discovery")
             initialize_database(roots, SQLITE_NOW)
             store = SQLiteWorkStore(roots.database_path)
@@ -223,7 +223,7 @@ class OverviewPagingTest(CheckpointPackageSupport):
                 ),
             ),
         )
-        with native_tools() as native:
+        with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
             for name, profile, minimum in (
                 ("antigravity-client", host_profiles.HostProfile.ANTIGRAVITY, 100),
                 ("claude-code", host_profiles.HostProfile.CLAUDE_CODE, 35),
@@ -265,45 +265,44 @@ class OverviewPagingTest(CheckpointPackageSupport):
         fixture = self.active_fixture()
         lease = self.native_attempt_acquire(fixture, "cursor-worker")
         common: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        with native_tools() as native:
-            request = common | {"max_items": 1, "continuation": None}
-            first = native.call_advertised_tool("pinboard_overview", request)
-            continuation = self.json_object(first["continuation"])
-            renewed = native.call_advertised_tool(
-                "pinboard_attempt_authority",
-                {
-                    "request": common
-                    | {
-                        "operation": "renew",
-                        "attempt_id": fixture.brief.attempt_id,
-                        "lease_id": lease["lease_id"],
-                        "generation": lease["generation"],
-                        "ttl_seconds": 3600,
-                    }
-                },
-            )
-            self.assertEqual("committed", renewed["status"])
-            after_renewal = native.call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
-            self.assertNotEqual(first["revision"], after_renewal["revision"])
-            self.assertEqual(first["queue_revision"], after_renewal["queue_revision"])
-            published = write_revision(
-                resolve_durable_roots(fixture.project),
-                NewArtifact(work_models.ArtifactKind.EVIDENCE, "overview-proof", 1, ".txt", b"sample"),
-            )
-            fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-            accepted = fresh.accept_artifact_reference(
-                fixture.work,
-                published,
-                SQLITE_NOW,
-                ownership=artifact_identity.AttemptMembership(
-                    AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
-                ),
-            )
-            self.assertNotIsInstance(accepted, DecisionFailure)
-            page = native.call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
-            self.assertNotEqual(after_renewal["revision"], page["revision"])
-            self.assertEqual(first["queue_revision"], page["queue_revision"])
-            self.assertEqual(after_renewal["items"], page["items"])
+        request = common | {"max_items": 1, "continuation": None}
+        first = call_advertised_tool("pinboard_overview", request)
+        continuation = self.json_object(first["continuation"])
+        renewed = call_advertised_tool(
+            "pinboard_attempt_authority",
+            {
+                "request": common
+                | {
+                    "operation": "renew",
+                    "attempt_id": fixture.brief.attempt_id,
+                    "lease_id": lease["lease_id"],
+                    "generation": lease["generation"],
+                    "ttl_seconds": 3600,
+                }
+            },
+        )
+        self.assertEqual("committed", renewed["status"])
+        after_renewal = call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
+        self.assertNotEqual(first["revision"], after_renewal["revision"])
+        self.assertEqual(first["queue_revision"], after_renewal["queue_revision"])
+        published = write_revision(
+            resolve_durable_roots(fixture.project),
+            NewArtifact(work_models.ArtifactKind.EVIDENCE, "overview-proof", 1, ".txt", b"sample"),
+        )
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        accepted = fresh.accept_artifact_reference(
+            fixture.work,
+            published,
+            SQLITE_NOW,
+            ownership=artifact_identity.AttemptMembership(
+                AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ),
+        )
+        self.assertNotIsInstance(accepted, DecisionFailure)
+        page = call_advertised_tool("pinboard_overview", request | {"continuation": continuation})
+        self.assertNotEqual(after_renewal["revision"], page["revision"])
+        self.assertEqual(first["queue_revision"], page["queue_revision"])
+        self.assertEqual(after_renewal["items"], page["items"])
 
     def test_page_storage_reads_only_selected_compact_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -362,36 +361,35 @@ class OverviewPagingTest(CheckpointPackageSupport):
         )
         initialize_store(store, replace(state, replacements=stored_state.ReplacementRecords((relation,), ())))
         common: JsonObject = {"project_root": str(fixture.project), "work_root": str(roots.work_root)}
-        with native_tools() as native:
-            page = native.call_advertised_tool("pinboard_overview", common | {"max_items": 1, "continuation": None})
-            self.assertNotIn(cost, str(page))
-            replacement = native.call_advertised_tool(
-                "pinboard_item_status",
-                {
-                    "request": common
-                    | {
-                        "operation": "item",
-                        "item_id": "work-c",
-                    }
-                },
-            )
-            self.assertEqual(cost, self.json_object(replacement["planned_replacement"])["replacement_cost"])
-            proposal = native.call_advertised_tool(
-                "pinboard_item_status",
-                {
-                    "request": common
-                    | {
-                        "operation": "item",
-                        "item_id": "zz-proposal-a",
-                    }
-                },
-            )
-            origin = self.json_object(proposal["proposal_origin"])
-            self.assertEqual(state.proposals.proposals[0].why_it_matters, origin["why_it_matters"])
-            reason = self.json_object(self.json_array(proposal["dependency_reasons"])[0])
-            self.assertIn(state.proposals.proposals[0].why_it_matters, str(reason["reason"]))
-            self.assertEqual("work-c", self.json_object(self.json_array(proposal["dependencies"])[0])["target"])
-            self.assertEqual("pinboard-item-status/v7", proposal["schema"])
+        page = call_advertised_tool("pinboard_overview", common | {"max_items": 1, "continuation": None})
+        self.assertNotIn(cost, str(page))
+        replacement = call_advertised_tool(
+            "pinboard_item_status",
+            {
+                "request": common
+                | {
+                    "operation": "item",
+                    "item_id": "work-c",
+                }
+            },
+        )
+        self.assertEqual(cost, self.json_object(replacement["planned_replacement"])["replacement_cost"])
+        proposal = call_advertised_tool(
+            "pinboard_item_status",
+            {
+                "request": common
+                | {
+                    "operation": "item",
+                    "item_id": "zz-proposal-a",
+                }
+            },
+        )
+        origin = self.json_object(proposal["proposal_origin"])
+        self.assertEqual(state.proposals.proposals[0].why_it_matters, origin["why_it_matters"])
+        reason = self.json_object(self.json_array(proposal["dependency_reasons"])[0])
+        self.assertIn(state.proposals.proposals[0].why_it_matters, str(reason["reason"]))
+        self.assertEqual("work-c", self.json_object(self.json_array(proposal["dependencies"])[0])["target"])
+        self.assertEqual("pinboard-item-status/v7", proposal["schema"])
 
     def test_invalid_continuations_and_oversized_identity_reject_without_echoing_input(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -401,44 +399,41 @@ class OverviewPagingTest(CheckpointPackageSupport):
             "max_items": 1,
             "continuation": None,
         }
-        with native_tools() as native:
-            first = native.call_advertised_tool("pinboard_overview", common)
-            continuation = self.json_object(first["continuation"])
-            for invalid in (
-                continuation | {"after_position": 999},
-                continuation | {"work_root": "/another-board"},
-                continuation | {"extra": True},
-            ):
-                with self.subTest(continuation=invalid):
-                    rejected = native.call_advertised_tool("pinboard_overview", common | {"continuation": invalid})
-                    self.assertEqual("unchanged", rejected["effect"])
-            roots = resolve_durable_roots(fixture.project, fixture.project / "oversized")
-            initialize_database(roots, SQLITE_NOW)
-            store = SQLiteWorkStore(roots.database_path)
-            state = complete_sqlite_state()
-            original = next(value for value in state.lifecycle.work_items if value.item_id == WorkItemId("intake-work"))
-            definition = next(
-                value for value in state.lifecycle.definition_revisions if value.item_id == original.item_id
-            )
-            oversized = WorkItemId("x" * 10000)
-            initialize_store(
-                store,
-                replace(
-                    state,
-                    lifecycle=replace(
-                        state.lifecycle,
-                        work_items=tuple(
-                            replace(value, item_id=oversized) if value.item_id == original.item_id else value
-                            for value in state.lifecycle.work_items
-                        ),
-                        definition_revisions=tuple(
-                            replace(value, item_id=oversized) if value == definition else value
-                            for value in state.lifecycle.definition_revisions
-                        ),
+        first = call_advertised_tool("pinboard_overview", common)
+        continuation = self.json_object(first["continuation"])
+        for invalid in (
+            continuation | {"after_position": 999},
+            continuation | {"work_root": "/another-board"},
+            continuation | {"extra": True},
+        ):
+            with self.subTest(continuation=invalid):
+                rejected = call_advertised_tool("pinboard_overview", common | {"continuation": invalid})
+                self.assertEqual("unchanged", rejected["effect"])
+        roots = resolve_durable_roots(fixture.project, fixture.project / "oversized")
+        initialize_database(roots, SQLITE_NOW)
+        store = SQLiteWorkStore(roots.database_path)
+        state = complete_sqlite_state()
+        original = next(value for value in state.lifecycle.work_items if value.item_id == WorkItemId("intake-work"))
+        definition = next(value for value in state.lifecycle.definition_revisions if value.item_id == original.item_id)
+        oversized = WorkItemId("x" * 10000)
+        initialize_store(
+            store,
+            replace(
+                state,
+                lifecycle=replace(
+                    state.lifecycle,
+                    work_items=tuple(
+                        replace(value, item_id=oversized) if value.item_id == original.item_id else value
+                        for value in state.lifecycle.work_items
+                    ),
+                    definition_revisions=tuple(
+                        replace(value, item_id=oversized) if value == definition else value
+                        for value in state.lifecycle.definition_revisions
                     ),
                 ),
-            )
-            rejected = native.call_advertised_tool("pinboard_overview", common | {"work_root": str(roots.work_root)})
-            self.assertEqual("unchanged", rejected["effect"])
-            self.assertNotIn(str(oversized), str(rejected))
-            self.assertIn("human", str(rejected["message"]))
+            ),
+        )
+        rejected = call_advertised_tool("pinboard_overview", common | {"work_root": str(roots.work_root)})
+        self.assertEqual("unchanged", rejected["effect"])
+        self.assertNotIn(str(oversized), str(rejected))
+        self.assertIn("human", str(rejected["message"]))

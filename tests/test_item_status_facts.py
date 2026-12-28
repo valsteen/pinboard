@@ -1,7 +1,6 @@
 """Item-status leaves report review verdicts, branch owners, closure facts, and damaged receipts."""
 
 import contextlib
-import dataclasses
 import hashlib
 import json
 import sqlite3
@@ -27,7 +26,6 @@ from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import native_tools
 from tests.support import HOLD_UNBLOCKER, JsonObject, status_artifacts
 
 CLOSED_AT = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -245,18 +243,10 @@ class ItemLifecycleSupport(CheckpointPackageSupport):
 
 
 class ItemStatusFactsTest(ItemLifecycleSupport):
-    def native_fixture[T: CheckpointFixture](self, fixture: T) -> T:
-        native = self.enterContext(native_tools())
-        return dataclasses.replace(
-            fixture,
-            call_native_tool=native.call_native_tool,
-            call_advertised_tool=native.call_advertised_tool,
-        )
-
     def test_committed_transitions_return_current_subject_status(self) -> None:
         for subject in ("attempt", "item"):
             with self.subTest(subject=subject):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 if subject == "attempt":
                     committed = self.transition(
                         fixture, "return-for-correction:work-a-1", {"reason": "Rework the candidate."}
@@ -276,7 +266,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
                 )
 
     def test_status_read_failure_after_transition_preserves_commit_and_names_recovery(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         with patch.object(
             SQLiteWorkStore, "read_item_status", side_effect=StorageError(StorageErrorCode.IO_ERROR, "read unavailable")
         ):
@@ -298,7 +288,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         reason = "Criterion 2 lacks behavior evidence."
         for route in ("pause", "block", "rebind"):
             with self.subTest(route=route):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 history_id = self.return_for_review(fixture, reason)
                 returned = {
                     "kind": "returned-for-correction",
@@ -341,7 +331,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
                 self.assert_valid(fixture)
 
     def test_ready_verdict_follows_the_current_record_ready_review(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture, "Rework the candidate.")
         candidate = self.submit_candidate(fixture, "reviewed")
         self.assertEqual({"kind": "none"}, self.verdict(fixture))
@@ -363,7 +353,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual({"kind": "none"}, self.verdict(fixture))
 
     def test_acceptance_verdicts_carry_their_evidence_and_checkpoint(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.transition(
             fixture,
             "accept-review-and-continue:work-a-1",
@@ -372,7 +362,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual(
             {"kind": "accepted-and-continued", "evidence": "Accepted; continue the attempt."}, self.verdict(fixture)
         )
-        fixture = self.native_fixture(self.accepted_package_fixture())
+        fixture = self.accepted_package_fixture()
         self.assertEqual(
             {"kind": "checkpoint-accepted", "checkpoint": fixture.brief.checkpoint.checkpoint_id},
             self.verdict(fixture),
@@ -387,7 +377,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assert_valid(fixture)
 
     def test_attempt_inspection_preserves_whitespace_only_pause_reason(self) -> None:
-        fixture = self.native_fixture(self.active_fixture())
+        fixture = self.active_fixture()
         reason = " \t"
         action = self.project_action(fixture, "pause:work-a-1")
         paused = fixture.call_advertised_tool(
@@ -406,7 +396,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual(reason, continuation["pause_reason"])
 
     def test_current_checkpoint_reports_the_current_brief_and_its_exact_remaining_work(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         checkpoint = fixture.brief.checkpoint
         assert isinstance(checkpoint.disposition, work_brief_models.ContinueCheckpointDisposition)
         self.assertEqual(
@@ -425,7 +415,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         )
 
     def test_unreadable_current_brief_is_named_and_withholds_the_ready_verdict(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.return_for_review(fixture, "Rework the candidate.")
         self.record_ready(fixture, self.submit_candidate(fixture, "reviewed"))
         self.assertEqual("ready", self.verdict(fixture)["kind"])
@@ -445,7 +435,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual({"kind": "none"}, self.verdict(fixture))
 
     def test_rebind_after_checkpoint_acceptance_names_both_checkpoints(self) -> None:
-        fixture = self.native_fixture(self.accepted_package_fixture())
+        fixture = self.accepted_package_fixture()
         accepted = fixture.brief.checkpoint.checkpoint_id
         accepted_disposition = fixture.brief.checkpoint.disposition
         assert isinstance(accepted_disposition, work_brief_models.ContinueCheckpointDisposition)
@@ -498,7 +488,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
     def test_retained_decision_v1_return_reports_its_evidence_without_failure(self) -> None:
         for evidence in ("Retained reason.", None):
             with self.subTest(evidence=evidence):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 history_id = self.return_for_review(fixture, "Current reason.")
                 outcome = {"evidence": evidence, "outcome": "return-for-correction"}
                 self.update_receipt(
@@ -525,9 +515,9 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
 
         match receipt:
             case decision_models.ActionKind.ACCEPT_CHECKPOINT:
-                return self.native_fixture(self.accepted_package_fixture())
+                return self.accepted_package_fixture()
             case decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE:
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 self.transition(
                     fixture,
                     "accept-review-and-continue:work-a-1",
@@ -535,7 +525,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
                 )
                 return fixture
             case decision_models.ActionKind.RETURN_FOR_CORRECTION:
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 self.return_for_review(fixture, "Rework the candidate.")
                 return fixture
             case decision_models.ActionKind.PAUSE:
@@ -682,7 +672,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
             ("outcome-json", {"outcome_json": "not json"}),
         ):
             with self.subTest(damage=label):
-                fixture = self.native_fixture(self.checkpoint_fixture())
+                fixture = self.checkpoint_fixture()
                 self.return_for_review(fixture, "Rework the candidate.")
                 self.transition(
                     fixture, "pause:work-a-1", {"reason": "Wait for the maintainer.", "unblocker": HOLD_UNBLOCKER}
@@ -720,7 +710,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
                 self.assertIn(f"Transition receipt {history_id} ", f"{stdout}{stderr}")
 
     def test_item_leaf_reports_closure_by_completion_and_direct_close(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         with patch("pinboard.cli.transitions.datetime") as clock:
             clock.now.return_value = CLOSED_AT
             self.close_prerequisite(fixture)
@@ -776,7 +766,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertIsNone(self.item_leaf(fixture, "work-c")["closure"])
 
     def test_branch_leaf_maps_live_kept_reused_and_rebound_branches(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         branch = fixture.brief.branch
         owners = self.branch_leaf(fixture, branch)
         self.assertEqual("pinboard-branch-owners/v1", owners["schema"], owners)
@@ -824,7 +814,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         )
 
     def test_scratch_board_location_is_found_from_the_kept_branch(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         scratch = fixture.project.parent / "experiment-scratch" / ".pinboard"
         self.complete(fixture, f"Kept the experiment's changes; its scratch board is at {scratch}.")
         owners = self.json_array(self.branch_leaf(fixture, fixture.brief.branch)["owners"])
@@ -835,7 +825,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual("complete", self.json_object(status["closure"])["action"])
 
     def test_intake_text_is_labeled_original_context_after_revision_and_start(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         self.revise_title(fixture, "Revised work")
         status = self.item_leaf(fixture)
         self.assertNotIn("next_action", status)
@@ -857,7 +847,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertIn(stored.notes or "none", intake_sections[0])
 
     def test_old_flat_item_status_arguments_are_rejected(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         with self.assertRaises(ToolError):
             fixture.call_native_tool(mcp_server.ITEM_STATUS_TOOL, {**self.roots(fixture), "item_id": "work-a"})
 
@@ -870,7 +860,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertIn("target has not moved", guidance[: guidance.index(reviewed)])
 
     def test_merge_readiness_guidance_tracks_unreviewed_and_ready_states_across_tools(self) -> None:
-        fixture = self.native_fixture(self.checkpoint_fixture())
+        fixture = self.checkpoint_fixture()
         base = fixture.brief.base_revision
 
         # return-for-correction invalidates prior review state and warns in continuation + item_status.
@@ -965,7 +955,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
 
     def test_record_ready_closeout_guidance_for_terminal_checkpoint(self) -> None:
         # A terminal (final) checkpoint surfaces closeout guidance (target currency, draft PR, permitted direct merge).
-        terminal_fixture = self.native_fixture(self.terminalize_brief(self.checkpoint_fixture()))
+        terminal_fixture = self.terminalize_brief(self.checkpoint_fixture())
         terminal_base = terminal_fixture.brief.base_revision
         self.transition(terminal_fixture, "return-for-correction:work-a-1", {"reason": "Submit under terminal brief."})
         (terminal_fixture.project / "tracked.txt").write_text("terminal-reviewed-head\n", encoding="utf-8")

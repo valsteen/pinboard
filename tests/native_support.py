@@ -5,7 +5,9 @@ import atexit
 import io
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from enum import Enum
 from functools import cache
+from typing import assert_never
 
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 from mcp import Client
@@ -15,6 +17,11 @@ from mcp_types import CallToolResult
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from tests.support import JsonObject
+
+
+class IsolationReason(Enum):
+    CONCURRENT_EXECUTOR = "concurrent-executor"
+    CLIENT_NEGOTIATION = "client-negotiation"
 
 
 class NativeTools:
@@ -46,6 +53,15 @@ class NativeTools:
     def call_advertised_tool(self, tool: str, arguments: JsonObject) -> JsonObject:
         return _structured_result(self.advertised_reply(tool, arguments))
 
+    def validate_advertised_result(self, tool: str, result: CallToolResult | JsonObject) -> None:
+        """Validate a tool result or structured content payload against the negotiated output schema."""
+
+        portal, client = self._advertised_session()
+        envelope = (
+            result if isinstance(result, CallToolResult) else CallToolResult(content=[], structured_content=result)
+        )
+        portal.call(client.session.validate_tool_result, tool, envelope)
+
     def call_native_tool(self, tool: str, arguments: JsonObject) -> JsonObject:
         result = asyncio.run(self.server.call_tool(tool, arguments))
         assert isinstance(result, CallToolResult)
@@ -60,9 +76,7 @@ def _structured_result(result: CallToolResult) -> JsonObject:
 
 
 @contextmanager
-def native_tools() -> Generator[NativeTools]:
-    """Own a fixture's server, lazy SDK session and executor."""
-
+def _open_native_tools() -> Generator[NativeTools]:
     with ExitStack() as resources:
         executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
         resources.callback(executor.shutdown)
@@ -73,18 +87,48 @@ def native_tools() -> Generator[NativeTools]:
         yield native
 
 
+@contextmanager
+def native_tools(reason: IsolationReason) -> Generator[NativeTools]:
+    """Own an isolated server, single-worker executor, and lazy SDK client session."""
+
+    match reason:
+        case IsolationReason.CONCURRENT_EXECUTOR | IsolationReason.CLIENT_NEGOTIATION:
+            with _open_native_tools() as native:
+                yield native
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @cache
 def _process_native_tools() -> NativeTools:
     resources = ExitStack()
-    native = resources.enter_context(native_tools())
+    native = resources.enter_context(_open_native_tools())
     atexit.register(resources.close)
     return native
+
+
+def shared_native_tools() -> NativeTools:
+    """Return the shared process server and SDK client session."""
+
+    return _process_native_tools()
+
+
+def advertised_reply(tool: str, arguments: JsonObject) -> CallToolResult:
+    """Call through the shared process SDK client and return the raw validated CallToolResult."""
+
+    return _process_native_tools().advertised_reply(tool, arguments)
 
 
 def call_advertised_tool(tool: str, arguments: JsonObject) -> JsonObject:
     """Reuse the unconfigured process SDK session for independent tool payloads."""
 
     return _process_native_tools().call_advertised_tool(tool, arguments)
+
+
+def validate_advertised_result(tool: str, result: CallToolResult | JsonObject) -> None:
+    """Validate a synthetic or captured result against the shared session's advertised output schema."""
+
+    _process_native_tools().validate_advertised_result(tool, result)
 
 
 def call_native_tool(tool: str, arguments: JsonObject) -> JsonObject:

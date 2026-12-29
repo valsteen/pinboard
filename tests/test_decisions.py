@@ -173,6 +173,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                 (),
                 (
                     "return-for-correction:target-1",
+                    "pause:target-1",
                     "review-candidate:target-1",
                     "refresh-base:target-1",
                     "rebind-attempt:target-1",
@@ -189,7 +190,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                 work_models.AttemptState.REVIEW,
                 DIGEST_B,
                 (),
-                ("return-for-correction:target-1", "revise-item:target"),
+                ("return-for-correction:target-1", "pause:target-1", "revise-item:target"),
             ),
             (
                 "paused-live-dependencies",
@@ -1254,14 +1255,28 @@ class LifecycleDecisionTest(unittest.TestCase):
             (
                 LedgerSnapshot(
                     "r",
-                    (review,),
-                    attempts=(attempt_review,),
+                    (paused,),
+                    attempts=(replace(attempt_active, state=work_models.AttemptState.PAUSED),),
                     accepted_checkpoints=frozenset(),
                     dependency_facts=(),
                     dropped_item_ids=frozenset(),
                 ),
                 decision_models.PauseCommand(
                     action(decision_models.PauseAction, AttemptId("target-1")), plain_pause("pause")
+                ),
+                "ACTION_NOT_AVAILABLE",
+            ),
+            (
+                LedgerSnapshot(
+                    "r",
+                    (review,),
+                    attempts=(attempt_review,),
+                    accepted_checkpoints=frozenset(),
+                    dependency_facts=(),
+                    dropped_item_ids=frozenset(),
+                ),
+                decision_models.BlockCommand(
+                    action(decision_models.BlockAttemptAction, AttemptId("target-1")), work_models.BlockInput(TEST_HOLD)
                 ),
                 "ACTION_NOT_AVAILABLE",
             ),

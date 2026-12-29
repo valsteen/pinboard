@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn, override
 
 import msgspec
 
@@ -32,6 +33,39 @@ class InstalledCommand:
         return self.command_type.operation_id
 
 
+AGENT_WORKFLOW_NOTICE = (
+    "This CLI is for human and maintenance commands only. "
+    "Coding agents should read the Pinboard skill (pinboard or pinboard-deliver) "
+    "and use the connected pinboard MCP tools."
+)
+ROOT_OPTIONS_NOTICE = "Pass --project-root and --work-root before the subcommand."
+
+
+def _command_epilog(*, rooted: bool) -> str:
+    return f"{ROOT_OPTIONS_NOTICE} {AGENT_WORKFLOW_NOTICE}" if rooted else AGENT_WORKFLOW_NOTICE
+
+
+class _PinboardArgumentParser(argparse.ArgumentParser):
+    @override
+    def error(self, message: str) -> NoReturn:
+        super().error(f"{message}\n{AGENT_WORKFLOW_NOTICE}")
+
+
+def _add_command_parser(
+    subparsers: argparse._SubParsersAction[_PinboardArgumentParser],
+    name: str,
+    *,
+    summary: str,
+    rooted: bool,
+) -> _PinboardArgumentParser:
+    return subparsers.add_parser(
+        name,
+        help=summary,
+        description=summary,
+        epilog=_command_epilog(rooted=rooted),
+    )
+
+
 def _select_command(parser: argparse.ArgumentParser, command_type: type[cli_commands.CliCommand]) -> None:
     parser.set_defaults(command_selection=command_type, selected_parser=parser)
 
@@ -42,24 +76,51 @@ def _add_root_selection(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pinboard", description="Inspect and maintain one pinboard.")
+    parser = _PinboardArgumentParser(
+        prog="pinboard",
+        description="Inspect and maintain one pinboard (human and maintenance CLI).",
+        epilog=AGENT_WORKFLOW_NOTICE,
+    )
     parser.add_argument("--version", action="version", version=__version__)
     _add_root_selection(parser)
-    commands = parser.add_subparsers(required=True)
-    root = commands.add_parser("root", help="Resolve source checkout, shared repository, and work roots.")
+    commands = parser.add_subparsers(required=True, parser_class=_PinboardArgumentParser)
+    root = _add_command_parser(
+        commands,
+        "root",
+        summary="Resolve source checkout, shared repository, and work roots.",
+        rooted=True,
+    )
     _select_command(root, cli_commands.RootCommand)
-    validate = commands.add_parser("validate", help="Validate work state without modifying it.")
+    validate = _add_command_parser(
+        commands,
+        "validate",
+        summary="Validate work state without modifying it.",
+        rooted=True,
+    )
     validate.add_argument("--json", action="store_true")
     _select_command(validate, cli_commands.ValidateCommand)
-    status = commands.add_parser("status", help="Show bounded current work facts.")
+    status = _add_command_parser(
+        commands,
+        "status",
+        summary="Show bounded current work facts.",
+        rooted=True,
+    )
     status.add_argument("--json", action="store_true")
     _select_command(status, cli_commands.StatusCommand)
-    diagnose = commands.add_parser(
-        "diagnose", help="Read selected roots, unfinished work, recent receipts, and full validation health."
+    diagnose = _add_command_parser(
+        commands,
+        "diagnose",
+        summary="Read selected roots, unfinished work, recent receipts, and full validation health.",
+        rooted=True,
     )
     diagnose.add_argument("--json", action="store_true", required=True)
     _select_command(diagnose, cli_commands.DiagnoseCommand)
-    close = commands.add_parser("close", help="Record a terminal decision for live work without an accepted attempt.")
+    close = _add_command_parser(
+        commands,
+        "close",
+        summary="Record a terminal decision for live work without an accepted attempt.",
+        rooted=True,
+    )
     close.add_argument("item_id")
     close.add_argument(
         "--outcome", choices=tuple(outcome.value for outcome in work_models.DirectCloseOutcome), required=True
@@ -69,24 +130,45 @@ def build_parser() -> argparse.ArgumentParser:
     close.add_argument("--host-id", required=True)
     close.add_argument("--json", action="store_true")
     _select_command(close, cli_commands.CloseCommand)
-    tool_contract = commands.add_parser("tool-contract", help="Discover installed CLI grammar without project state.")
+    tool_contract = _add_command_parser(
+        commands,
+        "tool-contract",
+        summary="Discover installed CLI grammar without project state.",
+        rooted=False,
+    )
     tool_contract.add_argument("--operation", help="One operation selector returned by the installed index.")
     tool_contract.add_argument("--json", action="store_true")
     _select_command(tool_contract, cli_commands.ToolContractCommand)
-    code_catalog = commands.add_parser(
-        "code-catalog", help="Look up installed failure and event codes without project state."
+    code_catalog = _add_command_parser(
+        commands,
+        "code-catalog",
+        summary="Look up installed failure and event codes without project state.",
+        rooted=False,
     )
     code_catalog.add_argument("--code", help="One exact code returned by the installed catalog.")
     code_catalog.add_argument("--json", action="store_true", required=True)
     _select_command(code_catalog, cli_commands.CodeCatalogCommand)
-    export = commands.add_parser("export", help="Export one complete tool-neutral project package.")
+    export = _add_command_parser(
+        commands,
+        "export",
+        summary="Export one complete tool-neutral project package.",
+        rooted=True,
+    )
     export.add_argument("--json", action="store_true", required=True)
     _select_command(export, cli_commands.ExportCommand)
-    initialize = commands.add_parser("init", help="Create an empty current SQLite work state.")
+    initialize = _add_command_parser(
+        commands,
+        "init",
+        summary="Create an empty current SQLite work state.",
+        rooted=True,
+    )
     initialize.add_argument("--json", action="store_true")
     _select_command(initialize, cli_commands.InitializeCommand)
-    migrate_schema = commands.add_parser(
-        "migrate-schema", help="Advance a verified predecessor ledger explicitly; retained v6 plans still produce v7."
+    migrate_schema = _add_command_parser(
+        commands,
+        "migrate-schema",
+        summary="Advance a verified predecessor ledger explicitly; retained v6 plans still produce v7.",
+        rooted=True,
     )
     migrate_schema.add_argument("--json", action="store_true")
     schema_action = migrate_schema.add_mutually_exclusive_group()
@@ -94,8 +176,19 @@ def build_parser() -> argparse.ArgumentParser:
     schema_action.add_argument("--reverse", metavar="FORWARD_PLAN_ID")
     migrate_schema.add_argument("--labels", metavar="LABEL_FILE")
     _select_command(migrate_schema, cli_commands.MigrateSchemaPreviewCommand)
-    views = commands.add_parser("views", help="Repair generated human-readable views.")
-    rebuild = views.add_subparsers(required=True).add_parser("rebuild")
+    views = _add_command_parser(
+        commands,
+        "views",
+        summary="Repair generated human-readable views.",
+        rooted=True,
+    )
+    views_commands = views.add_subparsers(required=True, parser_class=_PinboardArgumentParser)
+    rebuild = _add_command_parser(
+        views_commands,
+        "rebuild",
+        summary="Rebuild generated Markdown and HTML views from current work state.",
+        rooted=True,
+    )
     _select_command(rebuild, cli_commands.RebuildViewsCommand)
     return parser
 

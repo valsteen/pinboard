@@ -1,5 +1,6 @@
 """Installed human-maintenance CLI behavior and exact recovery diagnostics."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -32,7 +33,7 @@ from pinboard.application.artifacts import NewArtifact
 from pinboard.application.work_briefs import (
     canonical_work_brief_bytes,
 )
-from pinboard.cli import work_state_commands
+from pinboard.cli import cli_parser, work_state_commands
 from pinboard.cli.entrypoint import main
 from pinboard.domain import authority_models, work_models
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
@@ -777,6 +778,70 @@ class CliTest(unittest.TestCase):
             ):
                 main(arguments)
             self.assertEqual(0, raised.exception.code)
+
+    def test_top_level_and_subcommand_help_redirect_and_show_root_placement(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit) as raised:
+            main(("--help",))
+        self.assertEqual(0, raised.exception.code)
+        top_help = " ".join(stdout.getvalue().split())
+        self.assertIn("human and maintenance CLI", top_help)
+        self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, top_help)
+
+        visited: list[tuple[str, ...]] = []
+        static_paths = {("tool-contract",), ("code-catalog",)}
+
+        def walk(parser: argparse.ArgumentParser, prefix: tuple[str, ...]) -> None:
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for name, child in action.choices.items():
+                        if isinstance(child, argparse.ArgumentParser):
+                            path = (*prefix, name)
+                            visited.append(path)
+                            walk(child, path)
+
+        walk(cli_parser.build_parser(), ())
+        self.assertIn(("views",), visited)
+        self.assertIn(("views", "rebuild"), visited)
+        for path in visited:
+            with self.subTest(command=" ".join(path)):
+                help_out = io.StringIO()
+                with contextlib.redirect_stdout(help_out), self.assertRaises(SystemExit) as exited:
+                    main((*path, "--help"))
+                self.assertEqual(0, exited.exception.code)
+                rendered = " ".join(help_out.getvalue().split())
+                self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, rendered)
+                parser_node = cli_parser.build_parser()
+                for segment in path:
+                    subparser_action = next(
+                        action for action in parser_node._actions if isinstance(action, argparse._SubParsersAction)
+                    )
+                    next_node = subparser_action.choices[segment]
+                    assert isinstance(next_node, argparse.ArgumentParser)
+                    parser_node = next_node
+                assert parser_node.description is not None and parser_node.description.strip()
+                self.assertIn(" ".join(parser_node.description.split()), rendered)
+                if path in static_paths:
+                    self.assertNotIn(cli_parser.ROOT_OPTIONS_NOTICE, rendered)
+                    self.assertNotIn("--project-root", rendered)
+                    self.assertNotIn("--work-root", rendered)
+                else:
+                    self.assertIn(cli_parser.ROOT_OPTIONS_NOTICE, rendered)
+
+    def test_bare_pinboard_redirects_in_text_and_json_errors(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+            main(())
+        self.assertEqual(2, exited.exception.code)
+        self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, stderr.getvalue())
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = main(("--json",))
+        self.assertEqual(2, code)
+        rejection = json.loads(stdout.getvalue())
+        self.assertEqual("CLI_ARGUMENT_INVALID", rejection["code"])
+        self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, rejection["message"])
 
 
 if __name__ == "__main__":

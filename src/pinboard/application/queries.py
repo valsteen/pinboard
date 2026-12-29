@@ -659,6 +659,13 @@ def _select_held_operation(
                 "use the human's explicit decision to close it as superseded.",
             )
         if isinstance(action, decision_models.ResumeAction):
+            if context.candidate_revision is not None:
+                return query_models.HeldActionContinuation(
+                    action,
+                    "Resolve the recorded pause condition and resume back to review with the protected candidate "
+                    "intact (do not supply a revised brief on resume; revise the item definition and rebind if scope "
+                    "changed).",
+                )
             return query_models.HeldActionContinuation(
                 action,
                 "Resolve the recorded pause or dependency condition and provide the matching current accepted brief.",
@@ -1626,7 +1633,7 @@ def _review_verdict(
         return query_models.NoReviewVerdict(), None
     match event.action_kind:
         case decision_models.ActionKind.SUBMIT_REVIEW | decision_models.ActionKind.REFRESH_BASE:
-            if attempt.state != work_models.AttemptState.REVIEW or isinstance(
+            if attempt.state not in {work_models.AttemptState.REVIEW, work_models.AttemptState.PAUSED} or isinstance(
                 brief, work_brief_models.WorkBriefFailure
             ):
                 return query_models.NoReviewVerdict(), None

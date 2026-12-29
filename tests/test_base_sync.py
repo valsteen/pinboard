@@ -446,7 +446,10 @@ class BaseSyncTest(CheckpointPackageSupport):
 
     def test_ledger_facts_that_block_a_base_sync_are_named(self) -> None:
         blocked: tuple[tuple[str, Callable[[CheckpointFixture], JsonObject]], ...] = (
-            ("item definition changed", lambda fixture: self._revise(fixture, {"hypothesis": "A revised hypothesis."})),
+            (
+                "does not name the exact current accepted definition",
+                lambda fixture: self._revise(fixture, {"hypothesis": "A revised hypothesis."}),
+            ),
             (
                 "unresolved planned replacement by 'work-b'",
                 lambda fixture: self.transition_result(

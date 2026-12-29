@@ -61,9 +61,12 @@ def observe_base_sync(
     work_models.BaseSyncProof | None,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
-    """Prove current ready review and unchanged agreed work; a rebind outside review needs no proof."""
+    """Prove current ready review and unchanged agreed work; stale-definition or non-review rebinds need no proof."""
 
-    if attempt.state != work_models.AttemptState.REVIEW:
+    if attempt.state != work_models.AttemptState.REVIEW or (
+        attempt.work_item.current_definition_revision,
+        attempt.work_item.current_definition_digest,
+    ) != (attempt.accepted_scope_revision, attempt.accepted_scope_digest):
         return None
     ready = review_operations.observe_commissioned_ready_review(store, artifacts, attempt.attempt_id)
     if isinstance(ready, DecisionFailure):

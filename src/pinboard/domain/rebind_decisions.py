@@ -194,6 +194,86 @@ def _base_sync_refusal(
     )
 
 
+def _definition_stale(snapshot: LedgerSnapshot, item: work_models.WorkItem, attempt: work_models.AttemptRecord) -> bool:
+    definition = snapshot.definition(item.work_item_id)
+    return definition is not None and (definition.revision, definition.digest) != (
+        attempt.accepted_scope_revision,
+        attempt.accepted_scope_digest,
+    )
+
+
+def _unresolved_replacement_failure(
+    snapshot: LedgerSnapshot, item: work_models.WorkItem
+) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
+    replacement = snapshot.unresolved_replacement(item.work_item_id)
+    if replacement is None:
+        return None
+    return DecisionFailure(
+        DecisionFailureCode.ACTION_NOT_AVAILABLE,
+        f"Item '{item.work_item_id}' has an unresolved planned replacement by '{replacement.replacement_item}'; "
+        "resolve it before rebinding.",
+        None,
+    )
+
+
+def _select_paused_rebind_source(
+    snapshot: LedgerSnapshot, item: work_models.WorkItem, attempt: work_models.AttemptRecord
+) -> DecisionResult[_RebindSource, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    if attempt.protected_candidate_revision is None:
+        return _RebindSource(work_models.AttemptState.PAUSED, work_models.AttemptState.PAUSED, None)
+    if attempt.pending_decision_batch is not None:
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE,
+            "A paused attempt with an unresolved decision batch cannot be rebound; resolve the batch via resume first.",
+            None,
+        )
+    if not _definition_stale(snapshot, item, attempt):
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE,
+            "A paused attempt with a protected candidate cannot be rebound while the item definition is current; "
+            "resume back to review first.",
+            None,
+        )
+    if (failure := _unresolved_replacement_failure(snapshot, item)) is not None:
+        return failure
+    return _RebindSource(
+        work_models.AttemptState.PAUSED,
+        work_models.AttemptState.PAUSED,
+        attempt.protected_candidate_revision,
+    )
+
+
+def _select_review_rebind_source(
+    snapshot: LedgerSnapshot,
+    command: decision_models.RebindAttemptCommand,
+    item: work_models.WorkItem,
+    attempt: work_models.AttemptRecord,
+) -> DecisionResult[_RebindSource, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    if _definition_stale(snapshot, item, attempt):
+        if attempt.protected_candidate_revision is None:
+            return DecisionFailure(
+                DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                "Rebinding from review requires the exact protected candidate.",
+                None,
+            )
+        if (failure := _unresolved_replacement_failure(snapshot, item)) is not None:
+            return failure
+        return _RebindSource(
+            work_models.AttemptState.REVIEW,
+            work_models.AttemptState.ACTIVE,
+            attempt.protected_candidate_revision,
+        )
+    if (failure := base_sync_unavailable(snapshot, attempt.attempt)) is not None:
+        return failure
+    if (failure := _validate_base_sync(command, attempt)) is not None:
+        return failure
+    return _RebindSource(
+        work_models.AttemptState.REVIEW,
+        work_models.AttemptState.ACTIVE,
+        attempt.protected_candidate_revision,
+    )
+
+
 def _select_rebind_source(
     snapshot: LedgerSnapshot,
     command: decision_models.RebindAttemptCommand,
@@ -202,23 +282,19 @@ def _select_rebind_source(
 ) -> DecisionResult[_RebindSource, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     match item.state:
         case work_models.WorkState.ACTIVE:
-            source = _RebindSource(work_models.AttemptState.ACTIVE, work_models.AttemptState.ACTIVE, None)
-        case work_models.WorkState.PAUSED:
-            if attempt.protected_candidate_revision is not None:
-                return DecisionFailure(
-                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
-                    "A paused attempt with a protected candidate cannot be rebound; resume back to review first.",
-                    None,
-                )
-            source = _RebindSource(work_models.AttemptState.PAUSED, work_models.AttemptState.PAUSED, None)
-        case work_models.WorkState.REVIEW:
-            if (failure := base_sync_unavailable(snapshot, attempt.attempt)) is not None:
-                return failure
-            if (failure := _validate_base_sync(command, attempt)) is not None:
-                return failure
-            source = _RebindSource(
-                work_models.AttemptState.REVIEW, work_models.AttemptState.ACTIVE, attempt.protected_candidate_revision
+            source: _RebindSource | None = _RebindSource(
+                work_models.AttemptState.ACTIVE, work_models.AttemptState.ACTIVE, None
             )
+        case work_models.WorkState.PAUSED:
+            selected = _select_paused_rebind_source(snapshot, item, attempt)
+            if isinstance(selected, DecisionFailure):
+                return selected
+            source = selected
+        case work_models.WorkState.REVIEW:
+            selected = _select_review_rebind_source(snapshot, command, item, attempt)
+            if isinstance(selected, DecisionFailure):
+                return selected
+            source = selected
         case work_models.WorkState.READY | work_models.WorkState.BLOCKED:
             source = None
         case _ as unreachable:

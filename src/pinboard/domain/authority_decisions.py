@@ -501,10 +501,20 @@ def decide_preparation_authority(  # noqa: C901, PLR0912
             item_value = snapshot.work_item(retained.work_item_id)
             definition = snapshot.definition(retained.work_item_id)
             if item_value is not None and item_value.state == work_models.WorkState.PAUSED:
+                paused_attempt = None if item_value.attempt is None else snapshot.attempt(item_value.attempt)
+                if paused_attempt is not None and paused_attempt.protected_candidate_revision is not None:
+                    guidance = (
+                        "Continue its existing attempt: resolve the pause condition and resume back to review with "
+                        "its protected candidate intact (or revise the item definition and rebind if scope changed)."
+                    )
+                else:
+                    guidance = (
+                        "Continue its existing attempt: replace and rebind the brief first if scope or Git lineage "
+                        "changed, then resume when available."
+                    )
                 return DecisionFailure(
                     DecisionFailureCode.ACTION_NOT_AVAILABLE,
-                    f"Item '{retained.work_item_id}' is paused, not ready for preparation. Continue its existing attempt: "
-                    "replace and rebind the brief first if scope or Git lineage changed, then resume when available.",
+                    f"Item '{retained.work_item_id}' is paused, not ready for preparation. {guidance}",
                     None,
                 )
             if item_value is not None and item_value.state == work_models.WorkState.ACTIVE:

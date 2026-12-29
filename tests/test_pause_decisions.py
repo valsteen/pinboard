@@ -913,6 +913,39 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIn(
             "complete", {self.json_object(entry)["kind"] for entry in self.json_array(listed_review["actions"])}
         )
+        resumed_reloaded = SQLiteWorkStore(db).read_attempt_context(AttemptId("work-a-1"))
+        assert isinstance(resumed_reloaded, query_models.NonterminalAttemptContextFacts)
+        review_snapshot = SQLiteWorkStore(db).read_current_action_snapshot(now)
+        review_complete_action = decision_models.CompleteAction(
+            decision_models.MutationActionCapability(
+                AttemptId("work-a-1"),
+                "Complete work-a",
+                resumed_reloaded.subject_revision,
+                decision_models.AuthorizationKind.PROJECT,
+                None,
+            )
+        )
+        wrong_review_complete = decisions._complete(
+            review_snapshot,
+            decision_models.CoveredCompleteCommand(
+                review_complete_action,
+                work_models.CoveredCompleteInput(
+                    "Human approved wrong candidate.",
+                    CandidateId("0" * 40),
+                    "Evidence.",
+                    TaskId("reviewer-1"),
+                    "a" * 64,
+                    "b" * 64,
+                    (),
+                    None,
+                    None,
+                ),
+            ),
+            now,
+        )
+        self.assertIsInstance(wrong_review_complete, DecisionFailure)
+        assert isinstance(wrong_review_complete, DecisionFailure)
+        self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, wrong_review_complete.code)
         self.record_commissioned_review(fixture, original_candidate, "reviewer-one")
         attempt_root = fixture.work / "attempts" / "work-a-1"
         completed = self.transition_result(
@@ -1142,3 +1175,35 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         assert item_state is not None and unblocker is not None
         self.assertEqual("paused", item_state[0])
         self.assertIsNotNone(unblocker[0])
+
+        # Path 3: REVIEW + stale definition + unresolved planned replacement reports replacement, not definition change.
+        fixture_rep, _, _, _ = self._review_pause_setup()
+        self._revise_item(fixture_rep, objective="Revised with unresolved planned replacement.")
+        replacement_recorded = self.transition_result(
+            fixture_rep,
+            self.project_action(fixture_rep, "record-replacement:work-a"),
+            {
+                "schema": "pinboard-planned-replacement/v1",
+                "expected_relation_revision": 0,
+                "replacement_item": "work-b",
+                "replacement_cost": "One owner.",
+                "status": "current",
+                "recorded_by": "review-owner",
+            },
+        )
+        self.assertEqual("committed", replacement_recorded["status"], replacement_recorded)
+        refused_rep = fixture_rep.call_advertised_tool(
+            server.ACTIONS_TOOL,
+            {
+                "request": {
+                    "role": "project",
+                    "project_root": str(fixture_rep.project),
+                    "work_root": str(fixture_rep.work),
+                    "action_id": {"kind": "rebind-attempt", "subject": "work-a-1"},
+                }
+            },
+        )
+        self.assertEqual("rejected", refused_rep["status"], refused_rep)
+        self.assertIn("unresolved planned replacement by 'work-b'", str(refused_rep["message"]))
+        self.assertNotIn("item definition changed", str(refused_rep["message"]))
+        self.assertNotIn("return-for-correction", str(refused_rep["message"]))

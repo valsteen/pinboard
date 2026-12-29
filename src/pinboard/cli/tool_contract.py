@@ -353,6 +353,7 @@ def show_tool_contract(command: cli_commands.ToolContractCommand) -> CommandResu
             case ToolContractIndex():
                 print(f"OK TOOL_CONTRACT operations={len(selected.operations)}")
                 print("Use --json for the CLI-only index and a returned selector for exact execution facts.")
+                print(cli_parser.AGENT_WORKFLOW_NOTICE)
             case PresentationContract():
                 print(f"OK TOOL_CONTRACT_PRESENTATION presentation={selected.presentation}")
                 print(f"postcondition={selected.success_postcondition}")

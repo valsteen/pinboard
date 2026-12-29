@@ -25,7 +25,10 @@ class ToolContractTest(unittest.TestCase):
                 arguments = ("tool-contract",) if selector is None else ("tool-contract", "--operation", selector)
                 with contextlib.redirect_stdout(stdout):
                     self.assertEqual(0, main(arguments))
-                self.assertIn(expected, stdout.getvalue())
+                rendered = stdout.getvalue()
+                self.assertIn(expected, rendered)
+                if selector is None:
+                    self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, rendered)
 
     def test_each_installed_operation_id_is_its_parser_path(self) -> None:
         parser_paths: dict[type[cli_commands.CliCommand], str] = {}

@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from pinboard.cli import cli_parser
 from pinboard.cli.entrypoint import main
 
 
@@ -45,3 +46,17 @@ class CliRetirementTest(unittest.TestCase):
                     [{"kind": "command", "command": "pinboard tool-contract --json"}],
                     rejection["next_actions"],
                 )
+                self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, rejection["message"])
+
+    def test_retired_agent_routes_redirect_in_plain_text_stderr(self) -> None:
+        for arguments in (("actions",), ("transition",), ("overview",)):
+            with (
+                self.subTest(arguments=arguments),
+                patch("pinboard.cli.entrypoint.work_state_commands.resolve_roots") as roots,
+            ):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+                    main(arguments)
+                self.assertEqual(2, exited.exception.code)
+                roots.assert_not_called()
+                self.assertIn(cli_parser.AGENT_WORKFLOW_NOTICE, stderr.getvalue())

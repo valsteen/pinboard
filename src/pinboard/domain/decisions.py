@@ -447,6 +447,15 @@ def _review_attempt_actions(
                 f"Record a human-approved amendment for {item} and return it to active",
             )
         )
+    elif _context_definition_stale(context) and context.replacement_resolved:
+        actions.append(
+            _attempt_action(
+                decision_models.RebindAttemptAction,
+                context,
+                factory,
+                f"Rebind the accepted scope and Git baseline for {item}",
+            )
+        )
     return (*actions, *_completion_actions(context, factory, current=current))
 
 
@@ -473,10 +482,14 @@ def project_attempt_action_groups(
             has_protected_candidate = (
                 context.attempt_record is not None and context.attempt_record.protected_candidate_revision is not None
             )
+            stale_rebindable = (
+                _context_definition_stale(context)
+                and context.replacement_resolved
+                and context.attempt_record is not None
+                and context.attempt_record.pending_decision_batch is None
+            )
             rebind_actions: tuple[decision_models.PausedAttemptLegalAction, ...] = (
-                ()
-                if has_protected_candidate
-                else (
+                (
                     _attempt_action(
                         decision_models.RebindAttemptAction,
                         context,
@@ -484,9 +497,14 @@ def project_attempt_action_groups(
                         f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
                     ),
                 )
+                if not has_protected_candidate or stale_rebindable
+                else ()
+            )
+            completion_actions = (
+                () if has_protected_candidate else _completion_actions(context, factory, current=current)
             )
             return PausedAttemptActionGroups(
-                _completion_actions(context, factory, current=current),
+                completion_actions,
                 (
                     record_replacement,
                     *_supersede_actions(context, factory),
@@ -1269,6 +1287,17 @@ def _complete(
     if item.state not in {work_models.WorkState.ACTIVE, work_models.WorkState.PAUSED, work_models.WorkState.REVIEW}:
         return DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE, "The named attempt is neither active, paused nor in review.", None
+        )
+    attempt_record = snapshot.attempt(attempt_id)
+    if (
+        attempt_record is not None
+        and attempt_record.state == work_models.AttemptState.PAUSED
+        and attempt_record.protected_candidate_revision is not None
+    ):
+        return DecisionFailure(
+            DecisionFailureCode.ACTION_NOT_AVAILABLE,
+            "A paused attempt with a protected candidate cannot be completed directly; resume it back to review first.",
+            None,
         )
     if item.state == work_models.WorkState.PAUSED and isinstance(command, decision_models.CompleteCommand):
         return DecisionFailure(

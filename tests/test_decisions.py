@@ -190,7 +190,7 @@ class LifecycleDecisionTest(unittest.TestCase):
                 work_models.AttemptState.REVIEW,
                 DIGEST_B,
                 (),
-                ("return-for-correction:target-1", "pause:target-1", "revise-item:target"),
+                ("return-for-correction:target-1", "pause:target-1", "rebind-attempt:target-1", "revise-item:target"),
             ),
             (
                 "paused-live-dependencies",
@@ -894,7 +894,8 @@ class LifecycleDecisionTest(unittest.TestCase):
             "Return blocked-unstarted to ready", actions[ActionId("resume:blocked-unstarted")].capability.label
         )
         self.assertEqual(
-            "Return paused or blocked work to active when an attempt exists, otherwise ready.",
+            "Return paused work to review when the paused attempt holds a protected candidate, active when another "
+            "attempt exists, otherwise ready.",
             decision_models.action_semantics(decision_models.ActionKind.RESUME).practical_result,
         )
 

@@ -56,6 +56,7 @@ class ActionLifecyclePrecondition(Enum):
     ACTIVE_ATTEMPT_CURRENT_SCOPE = "active-attempt-current-scope"
     ACTIVE_PAUSED_OR_READY_REVIEWED_ATTEMPT = "active-paused-or-ready-reviewed-attempt"
     ACTIVE_OR_PAUSED_ATTEMPT_CURRENT_SCOPE = "active-or-paused-attempt-current-scope"
+    ACTIVE_OR_REVIEW_ATTEMPT = "active-or-review-attempt"
     ACTIVE_OR_REVIEW_ATTEMPT_CURRENT_SCOPE = "active-or-review-attempt-current-scope"
     COMPLETABLE_REVIEWED_ATTEMPT = "completable-reviewed-attempt"
     CLOSABLE_ITEM = "closable-item"
@@ -377,13 +378,14 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
             )
         case ActionKind.PAUSE:
             return ActionSemantics(
-                "Preserve an active attempt with a reason and what it waits for, or with a decision batch "
+                "Preserve an active or review attempt with a reason and what it waits for, or with a decision batch "
                 "that waits for a human decision.",
                 LifecycleEffect.CHANGES_LIFECYCLE,
                 (Role.PROJECT, Role.WORKER),
                 ActionSubjectKind.ATTEMPT,
-                ActionLifecyclePrecondition.ACTIVE_ATTEMPT,
-                "Move the item and attempt to paused with exactly one unblocker for later resume.",
+                ActionLifecyclePrecondition.ACTIVE_OR_REVIEW_ATTEMPT,
+                "Move the item and attempt to paused with exactly one unblocker for later resume, preserving a "
+                "protected candidate when paused from review.",
                 requires_recorded_route=False,
             )
         case ActionKind.REJECT_PROPOSAL:
@@ -419,16 +421,19 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
             )
         case ActionKind.REBIND_ATTEMPT:
             return ActionSemantics(
-                "Accept current scope and correct an active or paused attempt's Git lineage without restarting it, or "
-                "sync a ready-reviewed candidate onto a moved base.",
+                "Accept current scope and correct an active or paused attempt's Git lineage without restarting it, "
+                "sync a ready-reviewed candidate onto a moved base, or clear a superseded protected candidate after a "
+                "definition revision.",
                 LifecycleEffect.CHANGES_LIFECYCLE,
                 (Role.PROJECT,),
                 ActionSubjectKind.ATTEMPT,
                 ActionLifecyclePrecondition.ACTIVE_PAUSED_OR_READY_REVIEWED_ATTEMPT,
-                "Replace the accepted scope, branch, base revision, and brief while preserving an active or paused state; "
-                "a base sync moves ready-reviewed work to active, clears its candidate and records no correction return; "
-                "fences prior worker authority when present and leaves absent worker authority absent until normal "
-                "acquisition.",
+                "Replace the accepted scope, branch, base revision, and brief while preserving an active or paused "
+                "state; a base sync or stale-definition rebind from review moves to active and clears its protected "
+                "candidate without recording a correction return; a stale-definition rebind from paused clears a "
+                "superseded protected candidate when no decision batch is pending and keeps the item paused with its "
+                "unblocker; fences prior worker authority when present and leaves absent worker authority absent until "
+                "normal acquisition.",
                 requires_recorded_route=True,
             )
         case ActionKind.REFRESH_BASE:
@@ -451,7 +456,8 @@ def action_semantics(kind: ActionKind) -> ActionSemantics:  # noqa: C901, PLR091
                 (Role.PROJECT,),
                 ActionSubjectKind.ITEM,
                 ActionLifecyclePrecondition.PAUSED_OR_BLOCKED_ITEM_WITHOUT_LIVE_DEPENDENCIES,
-                "Return paused or blocked work to active when an attempt exists, otherwise ready.",
+                "Return paused work to review when the paused attempt holds a protected candidate, active when "
+                "another attempt exists, otherwise ready.",
                 requires_recorded_route=True,
             )
         case ActionKind.RETURN_FOR_CORRECTION:

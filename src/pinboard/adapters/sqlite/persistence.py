@@ -651,11 +651,11 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
-        case decision_models.RebindAttemptChange(work_item_id=item, attempt=attempt, cleared_candidate=cleared):
+        case decision_models.RebindAttemptChange(work_item_id=item, attempt=attempt):
             failure = (
-                advance_item_revision(item)
-                if cleared is None
-                else reopen_reviewed_item(connection, facts.work_item(item), revision, now)
+                reopen_reviewed_item(connection, facts.work_item(item), revision, now)
+                if change.attempt_before == work_models.AttemptState.REVIEW
+                else advance_item_revision(item)
             )
             if failure is not None:
                 return failure

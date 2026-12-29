@@ -38,7 +38,7 @@ def persist_rebind(
     revision: int,
     now: datetime,
 ) -> DecisionFailure[StaleWriteCode] | None:
-    """Write the attempt side of a rebind; only a review-state attempt holds a candidate to clear."""
+    """Write the attempt side of a rebind, clearing any protected candidate held in review or paused state."""
 
     if (
         failure := require_one_changed_row(

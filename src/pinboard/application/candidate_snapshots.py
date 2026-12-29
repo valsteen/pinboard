@@ -282,6 +282,12 @@ def _snapshot_base_context(
             assert_never(unreachable)
 
 
+def _has_live_protected_candidate(state: work_models.AttemptState, candidate_revision: str | None) -> bool:
+    return state == work_models.AttemptState.REVIEW or (
+        state == work_models.AttemptState.PAUSED and candidate_revision is not None
+    )
+
+
 def verify_candidate_snapshot_context(
     context: query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts,
     candidate: str | None,
@@ -326,7 +332,7 @@ def verify_candidate_snapshot_context(
         raise ValueError("The candidate snapshot does not match its attempt and receipt.")
     if (
         isinstance(context, query_models.CandidateSnapshotContextFacts)
-        and context.state == work_models.AttemptState.REVIEW
+        and _has_live_protected_candidate(context.state, context.candidate_revision)
         and (
             context.candidate_revision != snapshot.candidate
             or context.candidate_recorded_at != receipt.committed_at
@@ -410,7 +416,7 @@ def validate_candidate_snapshot_history(
         )
         verified.append(verify_candidate_snapshot_context(context, None, encoded))
     for attempt in state.lifecycle.attempts:
-        if attempt.state == work_models.AttemptState.REVIEW and not any(
+        if _has_live_protected_candidate(attempt.state, attempt.candidate_revision) and not any(
             evidence.snapshot.attempt_id == str(attempt.attempt_id)
             and evidence.receipt.committed_at == attempt.candidate_recorded_at
             and evidence.snapshot.candidate == attempt.candidate_revision

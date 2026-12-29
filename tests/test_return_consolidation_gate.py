@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters import lifecycle_operations, review_diff_shape, review_prompts
+from pinboard import codex_hook, hook_reminders
+from pinboard.adapters import lifecycle_operations, review_diff_shape, review_operations, review_prompts
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
     CurrentCandidateCorrectionDispatch,
@@ -23,6 +24,7 @@ from pinboard.adapters.dispatch_operations import (
     _BriefReviewBindingSource,
     _render_dispatch_prompt,
 )
+from pinboard.adapters.files import file_io, views
 from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError
@@ -46,7 +48,16 @@ from pinboard.application.dispatch_models import (
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
-from pinboard.domain.identifiers import ActionId, AttemptId, HistoryId, HistorySubjectId, HostId, ReviewId, TaskId
+from pinboard.domain.identifiers import (
+    ActionId,
+    AttemptId,
+    HistoryId,
+    HistorySubjectId,
+    HostId,
+    ReviewId,
+    TaskId,
+    WorkItemId,
+)
 from pinboard.mcp import contracts, host_profiles, read_operations, server
 from pinboard.mcp import execution as mcp_execution
 from tests import test_correction_source_review
@@ -561,6 +572,100 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         )
         self.assertTrue(reloaded.read_project_export_batches())
 
+    def test_review_loop_pause_resume_and_continue_uses_post_resume_revision(self) -> None:
+        fixture = self.checkpoint_fixture(base_files=(("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")))
+        attempt_id = AttemptId(fixture.brief.attempt_id)
+        self._prepare_dispersed_returns(fixture)
+        (fixture.project / "c.txt").write_text("fourth\n", encoding="utf-8")
+        candidate_4 = self.submit_review(fixture, "candidate", "dispersed-4")
+        action_4 = self.project_action(fixture, f"return-for-correction:{attempt_id}")
+        payload: JsonObject = {
+            "reason": "Repair a separate documentation issue.",
+            "consolidation_decision": {"kind": "patch-forward", "reason": "Independent correction."},
+        }
+        rejected_4 = self._assert_return_rejected(fixture, action_4, payload)
+        self.assertIn("decision_batch", str(rejected_4["message"]))
+        self.assertIn("post-resume return-for-correction", str(rejected_4["message"]))
+
+        paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"pause:{attempt_id}"),
+            {
+                "schema": "pinboard-pause-decisions/v1",
+                "reason": "Escalating review loop to human.",
+                "decisions": [
+                    {
+                        "decision_id": "loop-choice",
+                        "question": "Continue bounded return or redesign?",
+                        "options": ["Continue", "Redesign"],
+                        "recommendation": "Continue",
+                        "unblocks": "Review loop",
+                        "deferral_cost": "Correction waits.",
+                    }
+                ],
+            },
+        )
+        self.assertEqual("committed", paused["status"], paused)
+
+        durable = file_io.resolve_durable_roots(fixture.project, fixture.work)
+        paused_status = queries.project_item_status(
+            fixture.store,
+            review_operations.AttemptStatusArtifactReader(durable, fixture.store),
+            WorkItemId(fixture.brief.item_id),
+            SQLITE_NOW,
+            views.board_pages(fixture.work),
+        )
+        assert isinstance(paused_status, query_models.ItemStatus)
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason(
+                fixture.brief.item_id,
+                paused_status.attempts[0].branch,
+                candidate_4,
+                fixture.project,
+                paused_status.attempts[0],
+                hook_reminders.ReviewPhase.PENDING,
+                None,
+                True,
+                False,
+            )
+        )
+
+        self.run_cli(
+            *fixture.common,
+            "close",
+            "work-c",
+            "--outcome",
+            "done",
+            "--reason",
+            "Prerequisite done.",
+            "--task-id",
+            "review-owner",
+            "--host-id",
+            "local",
+        )
+        resumed = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"resume:{fixture.brief.item_id}"),
+            {
+                "schema": "pinboard-resolve-pause-decisions/v1",
+                "brief_artifact_ref_id": None,
+                "resolutions": [{"kind": "answer", "decision_id": "loop-choice", "human_decision": "Continue."}],
+            },
+        )
+        self.assertEqual("committed", resumed["status"], resumed)
+
+        fresh_action_4 = self.project_action(fixture, f"return-for-correction:{attempt_id}")
+        self.assertNotEqual(action_4["subject_revision"], fresh_action_4["subject_revision"])
+        stale_approval = self.correction_approval(fixture, action_4, candidate_4, "Continue.")
+        stale_rejected = self._assert_return_rejected(
+            fixture, fresh_action_4, {**payload, "human_continue": stale_approval}
+        )
+        self.assertIn("must match", str(stale_rejected["message"]))
+
+        fresh_approval = self.correction_approval(fixture, fresh_action_4, candidate_4, "Continue.")
+        accepted = self.transition_result(fixture, fresh_action_4, {**payload, "human_continue": fresh_approval})
+        self.assertEqual("committed", accepted["status"], accepted)
+
     def _accept_current_checkpoint(self, fixture: CheckpointFixture, candidate: str) -> None:
         self.record_commissioned_review(fixture, candidate, "checkpoint-reviewer")
         accepted = self.transition_result(
@@ -610,7 +715,8 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             ["Second checkpoint finding.", "Another checkpoint 2 finding."],
             self._fact_values(rejected, "round_reason_headline"),
         )
-        self.assertNotIn("rebind-attempt", str(rejected["message"]))
+        self.assertIn("stale-definition rebind-attempt", str(rejected["message"]))
+        self.assertIn("decision_batch", str(rejected["message"]))
 
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
         historical = reloaded.read_diff_shape_context(attempt_id, HistoryId(first_return))

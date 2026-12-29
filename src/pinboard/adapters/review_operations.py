@@ -694,7 +694,10 @@ class AttemptStatusArtifactReader:
     def read_ready_candidate_review(
         self, attempt: query_models.ItemStatusAttemptFacts, brief: work_brief_models.AcceptedBrief
     ) -> query_models.ReadyCandidateReview | None:
-        if attempt.state != work_models.AttemptState.REVIEW or attempt.candidate_revision is None:
+        if (
+            attempt.state not in {work_models.AttemptState.REVIEW, work_models.AttemptState.PAUSED}
+            or attempt.candidate_revision is None
+        ):
             return None
         artifacts = ArtifactRepository(self.durable)
         try:

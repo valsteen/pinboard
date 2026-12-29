@@ -94,8 +94,12 @@ def _validate_return_decisions(
             f"Protected candidate `{candidate}`, `subject_revision` `{review.subject_revision}`. "
             "Link the current review and result. State this block once immediately before asking the human to decide. "
             "State the triggers and governing rule only here. Keep process metadata out of the technical findings. "
-            "Leave the review protected pending the decision. Supply human_continue only for approval of this exact "
-            "protected review. Follow existing scope authority for any scope change.",
+            "Leave the review protected pending the decision. Pause this review attempt with a structured "
+            "decision_batch so ledger state and hooks reflect the human wait. After the human answers, resume back to "
+            "review and rediscover the fresh post-resume return-for-correction action (subject_revision advances on "
+            "pause and resume) before supplying human_continue for approval of this exact protected review. If the "
+            "human chose descope or redesign, revise the item definition and use stale-definition rebind-attempt "
+            "instead. Follow existing scope authority for any scope change.",
             assessment.return_facts + assessment.loop_facts,
         )
     if approval is not None and (

@@ -49,7 +49,7 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.domain.ledger import LedgerSnapshot
 from tests.decision_support import project_decision_snapshot
-from tests.domain_support import expect_success, plain_pause
+from tests.domain_support import TEST_HOLD, expect_success, plain_pause
 from tests.domain_support import replace as replace_dataclass
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store, mutation_allocation
 
@@ -882,7 +882,7 @@ class SQLiteStoreTest(unittest.TestCase):
 
         for item_state, attempt_state, candidate, accepted in (
             (stored_state.StoredWorkItemState.ACTIVE, work_models.AttemptState.ACTIVE, "candidate-a", False),
-            (stored_state.StoredWorkItemState.PAUSED, work_models.AttemptState.PAUSED, "candidate-a", False),
+            (stored_state.StoredWorkItemState.PAUSED, work_models.AttemptState.PAUSED, "candidate-a", True),
             (stored_state.StoredWorkItemState.BLOCKED, work_models.AttemptState.BLOCKED, "candidate-a", False),
             (stored_state.StoredWorkItemState.REVIEW, work_models.AttemptState.REVIEW, None, False),
             (stored_state.StoredWorkItemState.REVIEW, work_models.AttemptState.REVIEW, "candidate-a", True),
@@ -909,9 +909,14 @@ class SQLiteStoreTest(unittest.TestCase):
                 candidate_revision=candidate,
                 candidate_recorded_at=None if candidate is None else SQLITE_NOW,
             )
+            unblockers = (
+                (*state.lifecycle.unblockers, stored_state.StoredUnblocker(items[1].item_id, TEST_HOLD))
+                if item_state == stored_state.StoredWorkItemState.PAUSED
+                else state.lifecycle.unblockers
+            )
             candidate_state = replace(
                 state,
-                lifecycle=replace(state.lifecycle, work_items=tuple(items), attempts=(attempt,)),
+                lifecycle=replace(state.lifecycle, work_items=tuple(items), attempts=(attempt,), unblockers=unblockers),
             )
             with self.subTest(item_state=item_state, candidate=candidate, accepted=accepted):
                 if accepted:

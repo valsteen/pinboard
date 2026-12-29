@@ -785,11 +785,13 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             "src/parser.py",
             f"`{candidate}`",
             f"`subject_revision` `{action['subject_revision']}`",
-            "**Pending decisions**",
+            "immediately before asking the human to decide",
         ):
             with self.subTest(process_detail=detail):
                 self.assertNotIn(detail, architect)
                 self.assertEqual(1, process.count(detail))
+        for section in (architect, process):
+            self.assertNotIn("**Pending decisions**", section)
         self.assertEqual(
             ["checkpoint-ceiling", "repeated-paths", "same-consolidation-owner"],
             self._fact_values(preview, "escalation_trigger"),

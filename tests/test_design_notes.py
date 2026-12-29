@@ -22,7 +22,7 @@ from pinboard.adapters.sqlite.errors import (
 )
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import design_notes
-from pinboard.application.project_export import ProjectExportV11
+from pinboard.application.project_export import ProjectExportV12
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import tool_names
@@ -371,7 +371,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        portable = msgspec.json.decode(exported, type=ProjectExportV11)
+        portable = msgspec.json.decode(exported, type=ProjectExportV12)
         self.assertEqual(fresh_store.validated_snapshot().design_notes, portable.design_notes)
         contents = next(
             value for value in portable.artifact_contents if value.artifact_ref_id == reference.artifact_ref_id

@@ -15,11 +15,11 @@ def _upgrade_v20_connection(connection: sqlite3.Connection, expected_postimage: 
     try:
         with database.write_transaction(connection):
             if database._read_pinboard_schema_version(connection) == 21:
-                database._verify_current_schema(connection)
+                database._verify_v21_schema(connection)
                 return False
             database._verify_v20_schema(connection)
             database.verify_database_integrity(connection)
-            statements = {name: sql for _, name, _, sql in database._build_expected_schema_signature()}
+            statements = {name: sql for _, name, _, sql in database._build_v21_schema_signature()}
             connection.execute("CREATE TEMP TABLE saved_artifact_refs AS SELECT * FROM artifact_refs")
             connection.execute("DROP TABLE artifact_refs")
             connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v20")
@@ -35,7 +35,7 @@ def _upgrade_v20_connection(connection: sqlite3.Connection, expected_postimage: 
                    FROM project_meta_v20"""
             )
             connection.execute("DROP TABLE project_meta_v20")
-            database._verify_current_schema(connection)
+            database._verify_v21_schema(connection)
             database.verify_database_integrity(connection)
             if (
                 expected_postimage is not None

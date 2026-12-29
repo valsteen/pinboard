@@ -16,7 +16,9 @@ import msgspec
 
 from pinboard import codex_hook, hook_reminders
 from pinboard.application import decision_batches, query_models
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
+from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
+from pinboard.mcp import read_operations
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 
@@ -168,6 +170,103 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 False,
             )
         )
+
+        # REVIEW with a pending decision_batch stays silent.
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason(
+                "work-a",
+                "feature/work-a",
+                head,
+                checkout,
+                _sample_attempt(
+                    work_models.AttemptState.REVIEW,
+                    candidate_revision=head,
+                    decision_batch=_sample_decision_batch(),
+                ),
+                review_pending,
+                None,
+                True,
+                False,
+            )
+        )
+
+        # Resolved decision_batch must NOT silence ACTIVE or REVIEW reminders.
+        resolved_batch = msgspec.structs.replace(
+            _sample_decision_batch(),
+            resolution=decision_batches.ResolutionView(
+                2,
+                datetime(2026, 9, 6, 13, 0, tzinfo=UTC),
+                "task-1",
+                "Mac",
+                (decision_batches.DecisionAnswer("d1", "Option A"),),
+            ),
+        )
+        for state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
+            with self.subTest(resolved_state=state):
+                reason = codex_hook._attempt_stop_reason(
+                    "work-a",
+                    "feature/work-a",
+                    head,
+                    checkout,
+                    _sample_attempt(
+                        state,
+                        candidate_revision=head if state == work_models.AttemptState.REVIEW else None,
+                        decision_batch=resolved_batch,
+                    ),
+                    review_pending,
+                    None,
+                    True,
+                    False,
+                )
+                self.assertIsNotNone(reason)
+                assert reason is not None
+                self.assertIn(state.value, reason)
+
+        # MCP _attempt_turn_continuation honors decision_batches.is_pending in both ACTIVE and REVIEW.
+        active_cont = query_models.ActiveAttemptContinuation(
+            "pinboard-attempt-continuation/v2",
+            AttemptId("work-a-1"),
+            WorkItemId("work-a"),
+            1,
+            TaskId("task-1"),
+            False,
+            False,
+            query_models.ActiveActionContinuation(
+                decision_models.ContinueAction(
+                    decision_models.MutationActionCapability(
+                        AttemptId("work-a-1"),
+                        "Continue work-a",
+                        "1",
+                        decision_models.AuthorizationKind.PROJECT,
+                        None,
+                    )
+                ),
+                "continue",
+            ),
+            (),
+            query_models.FORBIDDEN_ROUTES,
+            _sample_decision_batch(),
+        )
+        review_cont = query_models.ReviewAttemptContinuation(
+            "pinboard-attempt-continuation/v2",
+            AttemptId("work-a-1"),
+            WorkItemId("work-a"),
+            1,
+            TaskId("task-1"),
+            False,
+            False,
+            query_models.ReviewContinuation(AttemptId("work-a-1"), head, "runtime-subagent"),
+            (),
+            query_models.FORBIDDEN_ROUTES,
+            _sample_decision_batch(),
+        )
+        for pending_cont in (active_cont, review_cont):
+            resolved_cont = replace(pending_cont, decision_batch=resolved_batch)
+            self.assertIsNone(read_operations._attempt_turn_continuation(pending_cont))
+            reminded = read_operations._attempt_turn_continuation(resolved_cont)
+            self.assertIsNotNone(reminded)
+            assert reminded is not None
+            self.assertIn("no pending user decision", reminded)
 
     def test_every_review_verdict_branch_is_exhaustively_handled(self) -> None:
         head = "a" * 40

@@ -269,7 +269,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v21",
+                "sqlite-v22",
                 "12",
                 "work-a",
                 "Work work-a",
@@ -310,7 +310,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v21",
+                "sqlite-v22",
                 "12",
                 "work-b",
                 "Work work-b",

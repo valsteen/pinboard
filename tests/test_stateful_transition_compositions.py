@@ -129,8 +129,8 @@ def _assert_closure(test: CheckpointPackageSupport, fixture: CheckpointFixture) 
     validated = test.run_json_cli(*fixture.common, "validate")
     test.assertTrue(validated["valid"], validated)
     exported = test.run_json_cli(*fixture.common, "export")
-    test.assertEqual("pinboard-project-export/v11", exported["schema"])
-    test.assertEqual("sqlite-v21", exported["authority"])
+    test.assertEqual("pinboard-project-export/v12", exported["schema"])
+    test.assertEqual("sqlite-v22", exported["authority"])
 
 
 def _complete_attempt(

@@ -31,6 +31,13 @@ class ContentEncoding(Enum):
     BASE64 = "base64"
 
 
+class ProjectExportProjectV12(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    application: Literal["pinboard"]
+    schema_version: Literal[22]
+    created_at: str
+    updated_at: str
+
+
 class ProjectExportProjectV11(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     application: Literal["pinboard"]
     schema_version: Literal[21]
@@ -562,6 +569,21 @@ class _ProjectExport[
     off_roadmap_episodes: tuple[initiative_records.OffRoadmapEpisodeRecord, ...]
 
 
+class ProjectExportV12(
+    _ProjectExport[
+        Literal["pinboard-project-export/v12"],
+        Literal["sqlite-v22"],
+        ProjectExportProjectV12,
+        ProjectExportItemArtifactLinkV11,
+        ProjectExportArtifactReferenceV11,
+    ],
+    frozen=True,
+):
+    schema: Literal["pinboard-project-export/v12"]
+    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
+    design_notes: tuple[note_models.DesignNoteLink, ...]
+
+
 class ProjectExportV11(
     _ProjectExport[
         Literal["pinboard-project-export/v11"],
@@ -782,7 +804,7 @@ def project_export_from_state(
     artifact_contents: tuple[ProjectExportArtifactContent, ...],
     checkpoint_packages: tuple[ProjectExportCheckpointPackageV3, ...],
     completion_packages: tuple[ProjectExportCompletionReviewPackage, ...],
-) -> ProjectExportV11:
+) -> ProjectExportV12:
     """Project one already-loaded export selection without outer effects."""
 
     pending_proposals = tuple(value for value in state.proposals.proposals if value.disposition is None)
@@ -799,13 +821,13 @@ def project_export_from_state(
     proposal_freshness = {
         proposal_id: tuple(assumptions) for proposal_id, assumptions in proposal_freshness_groups.items()
     }
-    return ProjectExportV11(
-        "pinboard-project-export/v11",
-        "sqlite-v21",
+    return ProjectExportV12(
+        "pinboard-project-export/v12",
+        "sqlite-v22",
         state.lifecycle.project.revision,
-        ProjectExportProjectV11(
+        ProjectExportProjectV12(
             state.lifecycle.project.application,
-            21,
+            22,
             state.lifecycle.project.created_at.isoformat(),
             state.lifecycle.project.updated_at.isoformat(),
         ),

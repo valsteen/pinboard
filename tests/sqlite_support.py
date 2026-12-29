@@ -22,6 +22,7 @@ from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgra
 from pinboard.adapters.sqlite.migration.schema_design_notes_v20 import _upgrade_v20_connection
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
 from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrade_v19_connection
+from pinboard.adapters.sqlite.migration.schema_review_pause_v21 import _upgrade_v21_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
 from pinboard.application import stored_state, unblockers
@@ -29,7 +30,36 @@ from pinboard.domain import work_models
 from tests.domain_support import TEST_HOLD
 
 
+def downgrade_to_v21(path: Path) -> None:
+    statements = {name: sql for _, name, _, sql in sqlite_database._build_v21_schema_signature()}
+    with migration_database.migration_connection(path) as connection:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with sqlite_database.write_transaction(connection):
+                if connection.execute(
+                    "SELECT count(*) FROM attempts WHERE state = 'paused' AND candidate_revision IS NOT NULL"
+                ).fetchone()[0]:
+                    raise AssertionError("Only a ledger without paused review candidates can downgrade to v21.")
+                connection.execute("CREATE TEMP TABLE saved_attempts AS SELECT * FROM attempts")
+                connection.execute("DROP TABLE attempts")
+                connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v22")
+                for name in ("project_meta", "attempts", "one_live_attempt_per_item"):
+                    connection.execute(str(statements[name]))
+                connection.execute("INSERT INTO attempts SELECT * FROM saved_attempts")
+                connection.execute("DROP TABLE saved_attempts")
+                connection.execute(
+                    """INSERT INTO project_meta
+                       SELECT singleton, application, 21, revision, queue_revision, host_epoch, created_at, updated_at
+                       FROM project_meta_v22"""
+                )
+                connection.execute("DROP TABLE project_meta_v22")
+                sqlite_database._verify_v21_schema(connection)
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
+
+
 def downgrade_to_v19(path: Path) -> None:
+    downgrade_to_v21(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v19_schema_signature()}
     with migration_database.migration_connection(path) as connection:
         connection.execute("PRAGMA foreign_keys = OFF")
@@ -56,6 +86,7 @@ def advance_v19_to_current(path: Path) -> None:
     with migration_database.migration_connection(path) as connection:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
 
 
 @contextlib.contextmanager
@@ -196,20 +227,21 @@ def downgrade_to_v14(path: Path) -> None:
 def advanced_v17_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v17 facts."""
 
-    copy = path.with_name("state-v21-from-v17-check.sqlite3")
+    copy = path.with_name("state-v22-from-v17-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v17_connection(connection, None)
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
     return copy
 
 
 def advanced_v16_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v16 facts."""
 
-    copy = path.with_name("state-v21-from-v16-check.sqlite3")
+    copy = path.with_name("state-v22-from-v16-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v16_connection(connection, None)
@@ -217,13 +249,14 @@ def advanced_v16_copy(path: Path) -> Path:
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
     return copy
 
 
 def advanced_v15_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v15 facts."""
 
-    copy = path.with_name("state-v21-from-v15-check.sqlite3")
+    copy = path.with_name("state-v22-from-v15-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v15_connection(connection, None)
@@ -232,13 +265,14 @@ def advanced_v15_copy(path: Path) -> Path:
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
     return copy
 
 
 def advanced_v14_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v14 facts."""
 
-    copy = path.with_name("state-v21-from-v14-check.sqlite3")
+    copy = path.with_name("state-v22-from-v14-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v14_connection(connection, None)
@@ -248,6 +282,7 @@ def advanced_v14_copy(path: Path) -> Path:
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
     return copy
 
 
@@ -276,7 +311,7 @@ def downgrade_to_v13(path: Path) -> None:
 def advanced_v13_copy(path: Path) -> Path:
     """Copy a v13 ledger beside itself and advance only the copy, so current readers can check v13 facts."""
 
-    copy = path.with_name("state-v21-from-v13-check.sqlite3")
+    copy = path.with_name("state-v22-from-v13-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v13_connection(connection, None)
@@ -287,6 +322,7 @@ def advanced_v13_copy(path: Path) -> Path:
         upgrade_v18_connection(connection, None, work_root=path.parent)
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
+        _upgrade_v21_connection(connection, None)
     return copy
 
 

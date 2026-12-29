@@ -87,6 +87,8 @@ def review_legal_action(action: decision_models.ReviewAttemptLegalAction) -> con
             return contracts.ReviewAttemptAction("accept-review-and-continue")
         case decision_models.RecordAmendmentAction():
             return contracts.ReviewAttemptAction("record-amendment")
+        case decision_models.PauseAction():
+            return contracts.ReviewAttemptAction("pause")
         case decision_models.CompleteAction():
             return contracts.ReviewAttemptAction("complete")
         case (

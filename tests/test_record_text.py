@@ -19,7 +19,7 @@ from pinboard.application import (
     work_brief_views,
     work_briefs,
 )
-from pinboard.application.project_export import ProjectExportV11
+from pinboard.application.project_export import ProjectExportV12
 from pinboard.domain import history
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
@@ -269,7 +269,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual(view_before, self.item_view(fixture))
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV11)
+        portable = msgspec.json.decode(exported, type=ProjectExportV12)
         self.assertEqual([ACCEPT_EVIDENCE], [value.acceptance_evidence for value in portable.checkpoint_packages])
         self.assertIn(
             ("work-a", revision, REVISE_REASON),

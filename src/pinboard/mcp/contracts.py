@@ -2052,6 +2052,7 @@ class ReviewAttemptAction(msgspec.Struct, tag="attempt", tag_field="target", fro
         "accept-checkpoint",
         "accept-review-and-continue",
         "record-amendment",
+        "pause",
         "complete",
     ]
 

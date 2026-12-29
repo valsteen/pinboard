@@ -430,8 +430,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"], validated)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v11", exported["schema"])
-        self.assertEqual("sqlite-v21", exported["authority"])
+        self.assertEqual("pinboard-project-export/v12", exported["schema"])
+        self.assertEqual("sqlite-v22", exported["authority"])
         self.assertEqual(2, len(self.json_array(exported["brief_derivations"])))
         self.assertEqual(3, len(self.json_array(exported["brief_review_bindings"])))
 
@@ -671,7 +671,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual((), historical_v3_basis.resolutions)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def _assert_v18_corrupt_refusal_and_round_trip(
         self, fixture: CheckpointFixture, corr_file: Path, corr_bytes: bytes
@@ -797,7 +797,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_continued_submission_uniform_across_all_three_dispositions_and_merge_delta_equivalence(self) -> None:
         # Option 1 (B1): accept-review-and-continue -> observe-landing-difference + complete across Terminal & FinalHumanSteps!
@@ -1279,7 +1279,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
         """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
@@ -1369,4 +1369,4 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
 
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v11", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])

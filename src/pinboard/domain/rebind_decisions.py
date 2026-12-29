@@ -87,7 +87,7 @@ def check_amendment_supersessions(
 def base_sync_unavailable(
     snapshot: LedgerSnapshot, attempt_id: AttemptId
 ) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]] | None:
-    """Name the ledger fact that stops a review-state attempt from syncing its base."""
+    """Name the ledger fact that stops a review-state attempt from rebinding or syncing its base."""
 
     item = snapshot.work_item_for_attempt(attempt_id)
     attempt = snapshot.attempt(attempt_id)
@@ -95,28 +95,18 @@ def base_sync_unavailable(
         return None
     if attempt.state != work_models.AttemptState.REVIEW or attempt.protected_candidate_revision is None:
         return _base_sync_refusal("A base sync from review requires the exact protected candidate.", ())
-    definition = snapshot.definition(item.work_item_id)
-    if definition is None or (definition.revision, definition.digest) != (
-        attempt.accepted_scope_revision,
-        attempt.accepted_scope_digest,
-    ):
-        return _base_sync_refusal(
-            "A base sync keeps the agreed work, but the item definition changed after this attempt accepted it. "
-            "Use return-for-correction before binding the revised definition.",
-            (
-                FailureMismatch(
-                    "accepted_scope_revision",
-                    None if definition is None else definition.revision,
-                    attempt.accepted_scope_revision,
-                ),
-            ),
-        )
     replacement = snapshot.unresolved_replacement(item.work_item_id)
     if replacement is not None:
         return _base_sync_refusal(
             f"Item '{item.work_item_id}' has an unresolved planned replacement by '{replacement.replacement_item}'; "
-            "resolve it before syncing the base.",
+            "resolve it before rebinding.",
             (),
+        )
+    definition = snapshot.definition(item.work_item_id)
+    if definition is None:
+        return _base_sync_refusal(
+            f"Item '{item.work_item_id}' has no current accepted definition to bind.",
+            (FailureMismatch("accepted_scope_revision", None, attempt.accepted_scope_revision),),
         )
     return None
 

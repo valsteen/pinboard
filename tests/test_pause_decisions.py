@@ -627,6 +627,17 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             for entry in self.json_array(overview["items"])
         }
         self.assertEqual("paused", overview_states["work-a"])
+        inspected = fixture.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        self.assertEqual("paused", self.json_object(inspected["continuation"])["state"])
+        self.assertIsNone(inspected["turn_continuation"])
         self.assertIsNone(
             codex_hook._attempt_stop_reason(
                 "work-a",

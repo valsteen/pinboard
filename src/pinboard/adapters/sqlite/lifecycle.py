@@ -1602,13 +1602,9 @@ def set_attempt_state(
 ) -> DecisionFailure[StaleWriteCode] | None:
     attempt_id = current.attempt_id
     match after_state:
-        case work_models.AttemptState.REVIEW:
+        case work_models.AttemptState.REVIEW | work_models.AttemptState.PAUSED | work_models.AttemptState.DONE:
             stored_candidate = candidate_revision if candidate_revision is not None else current.candidate_revision
             recorded_at = candidate_recorded_at if candidate_revision is not None else current.candidate_recorded_at
-            stored_candidate_at = None if recorded_at is None else recorded_at.isoformat()
-        case work_models.AttemptState.PAUSED | work_models.AttemptState.DONE:
-            stored_candidate = candidate_revision if candidate_revision is not None else current.candidate_revision
-            recorded_at = candidate_recorded_at if candidate_recorded_at is not None else current.candidate_recorded_at
             stored_candidate_at = None if recorded_at is None else recorded_at.isoformat()
         case work_models.AttemptState.ACTIVE | work_models.AttemptState.BLOCKED:
             stored_candidate = None

@@ -529,8 +529,7 @@ class PredecessorSqliteBoardTest(TestCase):
         project_root, work_root = self._copy_frozen_v18_board()
         db = work_root / "state.sqlite3"
         db.write_bytes(SQLITE_V20_DATABASE.read_bytes())
-        forward = self.apply_design_note_migration(db)
-        v21_bytes = db.read_bytes()
+        self.apply_design_note_migration(db)
         review_pause_plan = self.apply_review_pause_migration(db)
         roots = {"project_root": str(project_root), "work_root": str(work_root)}
         selection = {**roots, "item_id": "intake-work"}
@@ -577,8 +576,6 @@ class PredecessorSqliteBoardTest(TestCase):
         refused = schema_procedure.preview_schema(db, reverse_forward_id=review_pause_plan)
         self.assertIsInstance(refused, schema_procedure.SchemaProcedureFailure)
         self.assertEqual(after, db.read_bytes())
-        _ = v21_bytes
-        _ = forward
 
     def assert_v20_copy_upgrades_exports_and_reverses(self, database: Path, common: list[str]) -> None:
         v20_bytes = database.read_bytes()
@@ -648,7 +645,7 @@ class PredecessorSqliteBoardTest(TestCase):
         database = work / "state.sqlite3"
         database.write_bytes(SQLITE_V20_DATABASE.read_bytes())
         common = ["--project-root", str(project), "--work-root", str(work)]
-        forward = self.apply_design_note_migration(database)
+        self.apply_design_note_migration(database)
         review_pause_plan = self.apply_review_pause_migration(database)
         code, output, error = _run_cli([*common, "migrate-schema", "--reverse", review_pause_plan, "--json"])
         self.assertEqual(0, code, (output, error))
@@ -668,7 +665,6 @@ class PredecessorSqliteBoardTest(TestCase):
         self.assertEqual(11, _run_cli([*common, "migrate-schema", "--apply", reverse, "--json"])[0])
         with contextlib.closing(open_database(database, OpenMode.READ_ONLY)) as reader:
             self.assertEqual(revision, reader.execute("SELECT revision FROM project_meta").fetchone()[0])
-        _ = forward
 
     def assert_pending_wal_export_refusal(self, common: list[str], database: Path) -> None:
         status, output, error = _run_cli([*common, "export", "--json"])

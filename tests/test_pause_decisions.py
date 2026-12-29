@@ -4,10 +4,15 @@ import sqlite3
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
+from pinboard import codex_hook, hook_reminders
+from pinboard.adapters import review_operations
+from pinboard.adapters.files import file_io, views
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, FileIOError, FileIOErrorCode
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite import state as sqlite_state
@@ -16,8 +21,10 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import query_models, stored_state
-from pinboard.domain.identifiers import AttemptId, WorkItemId
+from pinboard.application import queries, query_models, stored_state
+from pinboard.domain import decision_models, decisions, work_models
+from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
+from pinboard.domain.identifiers import AttemptId, CandidateId, TaskId, WorkItemId
 from pinboard.mcp import server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
@@ -224,13 +231,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
         markdown_views = tuple(
-            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v21" in view.read_text()
+            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v22" in view.read_text()
         )
         self.assertTrue(markdown_views)
         for view in markdown_views:
             current = view.read_text()
-            self.assertIn("authority: sqlite-v21", current)
-            stale = current.replace("authority: sqlite-v21", "authority: sqlite-v12")
+            self.assertIn("authority: sqlite-v22", current)
+            stale = current.replace("authority: sqlite-v22", "authority: sqlite-v12")
             view.write_text(stale)
             self.assertEqual(stale, view.read_text())
         downgrade_to_v12(path)
@@ -298,15 +305,20 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIsNone(queue_migrated["warning"])
         intermediate_v20 = path.read_bytes()
         design_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
-        self.assertEqual("sqlite-v21", current["authority"])
+        design_migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
+        self.assertEqual("sqlite-v21", design_migrated["authority"])
+        self.assertIsNone(design_migrated["warning"])
+        intermediate_v21 = path.read_bytes()
+        review_pause_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+        current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", review_pause_plan)
+        self.assertEqual("sqlite-v22", current["authority"])
         self.assertIsNone(current["warning"])
         for view in markdown_views:
-            self.assertIn("authority: sqlite-v21", view.read_text())
+            self.assertIn("authority: sqlite-v22", view.read_text())
             self.assertNotIn("authority: sqlite-v12", view.read_text())
         self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual(21, self.json_object(exported["project"])["schema_version"])
+        self.assertEqual(22, self.json_object(exported["project"])["schema_version"])
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"])
         self.assertNotIn(
@@ -314,6 +326,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             [self.json_object(value)["code"] for value in self.json_array(validated["diagnostics"])],
         )
         for forward, authority, restored in (
+            (review_pause_plan, "sqlite-v21", intermediate_v21),
             (design_plan, "sqlite-v20", intermediate_v20),
             (queue_plan, "sqlite-v19", intermediate_v19),
             (lineage_plan, "sqlite-v18", intermediate_v18),
@@ -338,6 +351,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", review_pause_plan)
         changed = self.transition_result(
             fixture,
             self.project_action(fixture, "return-for-correction:work-a-1"),
@@ -367,11 +381,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
                 queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
+                design_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
+                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
                 plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 with patch("pinboard.cli.migration.schema_migration.work_views.rebuild", side_effect=failure):
                     migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
                 self.assertEqual(
-                    ("migrated", "committed", "do-not-retry", True, "sqlite-v21"),
+                    ("migrated", "committed", "do-not-retry", True, "sqlite-v22"),
                     (
                         migrated["status"],
                         migrated["effect"],
@@ -536,3 +552,213 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
         self.assertEqual(before, other.store.validated_snapshot())
+
+    def _attempt_candidate_row(self, db: Path, attempt_id: str) -> tuple[str, str | None, str | None]:
+        with closing(sqlite3.connect(db)) as conn:
+            row = conn.execute(
+                "SELECT state, candidate_revision, candidate_recorded_at FROM attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+        assert row is not None
+        return row[0], row[1], row[2]
+
+    def _review_pause_setup(self) -> tuple[CheckpointFixture, Path, str, str]:
+        fixture = replace(self.checkpoint_fixture(), call_native_tool=call_advertised_tool)
+        db = fixture.work / "state.sqlite3"
+        state, candidate, recorded_at = self._attempt_candidate_row(db, "work-a-1")
+        assert state == "review" and candidate is not None and recorded_at is not None
+        return fixture, db, candidate, recorded_at
+
+    def test_review_pause_preserves_candidate_and_resumes_back_to_review(self) -> None:
+        fixture, db, original_candidate, original_recorded_at = self._review_pause_setup()
+        durable = file_io.resolve_durable_roots(fixture.project, fixture.work)
+        now = datetime.now(UTC)
+
+        # Pause is legal on REVIEW; block is not.
+        before_block = fixture.store.validated_snapshot()
+        selected_attempt = fixture.store.read_attempt_context(AttemptId("work-a-1"))
+        assert isinstance(selected_attempt, query_models.NonterminalAttemptContextFacts)
+        blocked_review = fixture.call_advertised_tool(
+            server.TRANSITION_TOOL,
+            {
+                "request": {
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "role": "project",
+                    "receipt": {
+                        "action_id": {"kind": "block", "subject": "work-a-1"},
+                        "subject_revision": selected_attempt.subject_revision,
+                    },
+                    "payload": {"unblocker": HOLD_UNBLOCKER},
+                    "actor_task_id": "review-owner",
+                    "actor_host_id": "local",
+                }
+            },
+        )
+        self.assertEqual("ACTION_NOT_AVAILABLE", blocked_review["code"], blocked_review)
+        self.assertEqual(before_block, fixture.store.validated_snapshot())
+
+        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause_payload())
+        self.assertEqual("committed", paused["status"], paused)
+        self.assertEqual(
+            ("paused", original_candidate, original_recorded_at),
+            self._attempt_candidate_row(db, "work-a-1"),
+        )
+
+        # Status and overview report paused; Stop hook stays silent.
+        reader = review_operations.AttemptStatusArtifactReader(durable, fixture.store)
+        board = views.board_pages(fixture.work)
+        status_item = queries.project_item_status(fixture.store, reader, WorkItemId("work-a"), now, board)
+        assert isinstance(status_item, query_models.ItemStatus)
+        self.assertEqual(
+            ("paused", original_candidate), (status_item.state.value, status_item.attempts[0].candidate_revision)
+        )
+        overview = fixture.call_advertised_tool(
+            server.OVERVIEW_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "max_items": 20,
+                "continuation": None,
+            },
+        )
+        overview_states = {
+            self.json_object(entry)["item_id"]: self.json_object(entry)["state"]
+            for entry in self.json_array(overview["items"])
+        }
+        self.assertEqual("paused", overview_states["work-a"])
+        self.assertIsNone(
+            codex_hook._attempt_stop_reason(
+                "work-a",
+                status_item.attempts[0].branch,
+                original_candidate,
+                fixture.project,
+                status_item.attempts[0],
+                hook_reminders.ReviewPhase.PENDING,
+                None,
+                True,
+                False,
+            )
+        )
+
+        self.run_cli(
+            *fixture.common,
+            "close",
+            "work-c",
+            "--outcome",
+            "done",
+            "--reason",
+            "Prerequisite done.",
+            "--task-id",
+            "review-owner",
+            "--host-id",
+            "local",
+        )
+        resume_action = self.project_action(fixture, "resume:work-a")
+        self.assertIn("to review", str(resume_action["label"]))
+        listed_actions = fixture.call_advertised_tool(
+            server.ACTIONS_TOOL,
+            {
+                "request": {
+                    "role": "project",
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "subject": {"kind": "attempt", "attempt_id": "work-a-1"},
+                }
+            },
+        )
+        self.assertNotIn(
+            "rebind-attempt",
+            {self.json_object(entry)["kind"] for entry in self.json_array(listed_actions["actions"])},
+        )
+
+        answers: JsonObject = {
+            "schema": "pinboard-resolve-pause-decisions/v1",
+            "brief_artifact_ref_id": None,
+            "resolutions": [
+                {"kind": "answer", "decision_id": "input-policy", "human_decision": "Reject."},
+                {
+                    "kind": "defer",
+                    "decision_id": "queue-placement",
+                    "human_decision": "Defer.",
+                    "reopen_condition": "After input handling ships.",
+                },
+            ],
+        }
+        reloaded = SQLiteWorkStore(db).read_attempt_context(AttemptId("work-a-1"))
+        assert isinstance(reloaded, query_models.NonterminalAttemptContextFacts)
+        revised_answers = deepcopy(answers)
+        revised_answers["brief_artifact_ref_id"] = int(reloaded.brief_artifact_ref_id) + 9999
+        self.assertEqual(
+            "TRANSITION_INPUT_INVALID", self.transition_result(fixture, resume_action, revised_answers)["code"]
+        )
+
+        resumed = self.transition_result(fixture, resume_action, answers)
+        self.assertEqual("committed", resumed["status"], resumed)
+        self.assertEqual(
+            ("review", original_candidate, original_recorded_at),
+            self._attempt_candidate_row(db, "work-a-1"),
+        )
+        resumed_status = queries.project_item_status(fixture.store, reader, WorkItemId("work-a"), now, board)
+        assert isinstance(resumed_status, query_models.ItemStatus)
+        self.assertEqual("review", resumed_status.state.value)
+        self.assertIsNotNone(
+            codex_hook._attempt_stop_reason(
+                "work-a",
+                resumed_status.attempts[0].branch,
+                original_candidate,
+                fixture.project,
+                resumed_status.attempts[0],
+                hook_reminders.ReviewPhase.PENDING,
+                None,
+                True,
+                False,
+            )
+        )
+
+    def test_review_plain_pause_preserves_candidate_and_rejects_mismatched_complete(self) -> None:
+        fixture, db, original_candidate, original_recorded_at = self._review_pause_setup()
+        now = datetime.now(UTC)
+        plain_paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, "pause:work-a-1"),
+            {"reason": "Waiting on human decision.", "unblocker": HOLD_UNBLOCKER},
+        )
+        self.assertEqual("committed", plain_paused["status"], plain_paused)
+        self.assertEqual(
+            ("paused", original_candidate, original_recorded_at),
+            self._attempt_candidate_row(db, "work-a-1"),
+        )
+        plain_reloaded = SQLiteWorkStore(db).read_attempt_context(AttemptId("work-a-1"))
+        assert isinstance(plain_reloaded, query_models.NonterminalAttemptContextFacts)
+        snapshot = SQLiteWorkStore(db).read_current_action_snapshot(now)
+        complete_action = decision_models.CompleteAction(
+            decision_models.MutationActionCapability(
+                AttemptId("work-a-1"),
+                "Complete work-a",
+                plain_reloaded.subject_revision,
+                decision_models.AuthorizationKind.PROJECT,
+                None,
+            )
+        )
+        wrong_complete = decisions._complete(
+            snapshot,
+            decision_models.CoveredCompleteCommand(
+                complete_action,
+                work_models.CoveredCompleteInput(
+                    "Human approved wrong candidate.",
+                    CandidateId("0" * 40),
+                    "Evidence.",
+                    TaskId("reviewer-1"),
+                    "a" * 64,
+                    "b" * 64,
+                    (),
+                    None,
+                    None,
+                ),
+            ),
+            now,
+        )
+        self.assertIsInstance(wrong_complete, DecisionFailure)
+        assert isinstance(wrong_complete, DecisionFailure)
+        self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, wrong_complete.code)

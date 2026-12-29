@@ -206,8 +206,13 @@ def resolution_payload(value: work_models.ResolvedPauseDecisions) -> ResolvedDec
     )
 
 
+def is_pending(view: DecisionBatchView | None) -> bool:
+    """Return True only when a recorded decision batch has not yet been resolved."""
+    return view is not None and view.resolution is None
+
+
 def pending_batch(attempt_id: AttemptId, view: DecisionBatchView) -> work_models.PendingDecisionBatch | None:
-    if view.resolution is not None:
+    if not is_pending(view):
         return None
     return work_models.PendingDecisionBatch(
         attempt_id,

@@ -55,6 +55,7 @@ from pinboard.adapters.sqlite.migration.schema_holds_v14 import (
 from pinboard.adapters.sqlite.migration.schema_membership_v11 import migrate_v11_database
 from pinboard.adapters.sqlite.migration.schema_ownership_v8 import inspect_current_schema_migration, migrate_v8_database
 from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import inspect_v19_migration, migrate_v19_database
+from pinboard.adapters.sqlite.migration.schema_review_pause_v21 import inspect_v21_migration, migrate_v21_database
 from pinboard.adapters.sqlite.migration.schema_unblockers_v12 import (
     LabelInput,
     inspect_v12_migration,
@@ -505,6 +506,35 @@ class DesignNoteRestorePlan(
     backup_sha256: str
 
 
+class ReviewPauseAdvancePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="review-pause-advance", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v16"]
+    database_path: str
+    source_version: Literal[21]
+    target_version: Literal[22]
+    source_sha256: str
+    postimage_sha256: str
+
+
+class ReviewPauseCurrentPlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="review-pause-current", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v16"]
+    database_path: str
+    source_sha256: str
+
+
+class ReviewPauseRestorePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="review-pause-restore", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v16"]
+    database_path: str
+    forward_plan_id: str
+    postimage_sha256: str
+    backup_sha256: str
+
+
 type SchemaPlan = (
     CompatibilityForwardPlan
     | CompatibilityUnchangedPlan
@@ -545,12 +575,15 @@ type SchemaPlan = (
     | BriefLineageAdvancePlan
     | QueueRevisionAdvancePlan
     | DesignNoteAdvancePlan
+    | ReviewPauseAdvancePlan
     | BriefLineageCurrentPlan
     | QueueRevisionCurrentPlan
     | DesignNoteCurrentPlan
+    | ReviewPauseCurrentPlan
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan
+    | ReviewPauseRestorePlan
 )
 
 
@@ -565,7 +598,7 @@ class AppliedSchema:
     plan_id: str
     direction: Literal["forward", "reverse", "unchanged"]
     changed_surfaces: tuple[str, ...]
-    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,6 +635,7 @@ def _identity(plan: SchemaPlan) -> str:
             BriefLineageRestorePlan,
             QueueRevisionRestorePlan,
             DesignNoteRestorePlan,
+            ReviewPauseRestorePlan,
         ),
     ):
         return f"reverse-{plan.forward_plan_id}-{digest}"
@@ -839,6 +873,13 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
             return SchemaProcedureFailure(f"Schema preview refused the v15 step: {error}", (), "correct-input")
         plan = AmendmentLifetimeAdvancePlan("pinboard-schema-plan/v10", str(path), 15, 16, source, postimage)
         return PlannedSchema(_identity(plan), plan)
+    if version == 21:
+        try:
+            source, postimage = inspect_v21_migration(path)
+        except (StorageError, ValueError, msgspec.ValidationError) as error:
+            return SchemaProcedureFailure(f"Schema preview refused the v21 step: {error}", (), "correct-input")
+        plan = ReviewPauseAdvancePlan("pinboard-schema-plan/v16", str(path), 21, 22, source, postimage)
+        return PlannedSchema(_identity(plan), plan)
     if version == 20:
         try:
             source, postimage = inspect_v20_migration(path)
@@ -887,7 +928,7 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
     elif version == 13 and postimage is not None:
         plan = AmendmentAdvancePlan("pinboard-schema-plan/v8", str(path), 13, 14, source, postimage)
     else:
-        plan = DesignNoteCurrentPlan("pinboard-schema-plan/v15", str(path), source)
+        plan = ReviewPauseCurrentPlan("pinboard-schema-plan/v16", str(path), source)
     return PlannedSchema(_identity(plan), plan)
 
 
@@ -919,6 +960,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 BriefLineageAdvancePlan,
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
+                ReviewPauseAdvancePlan,
             ),
         ) or forward.database_path != str(path):
             return SchemaProcedureFailure(
@@ -990,6 +1032,10 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 plan = DesignNoteRestorePlan(
                     "pinboard-schema-plan/v15", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
+            case ReviewPauseAdvancePlan():
+                plan = ReviewPauseRestorePlan(
+                    "pinboard-schema-plan/v16", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
+                )
             case _ as unreachable:
                 assert_never(unreachable)
         if version == forward.target_version:
@@ -1051,6 +1097,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 BriefLineageCurrentPlan,
                 QueueRevisionCurrentPlan,
                 DesignNoteCurrentPlan,
+                ReviewPauseCurrentPlan,
             ),
         ):
             match selected:
@@ -1082,6 +1129,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     expected_version = 20
                 case DesignNoteCurrentPlan():
                     expected_version = 21
+                case ReviewPauseCurrentPlan():
+                    expected_version = 22
                 case _ as unreachable:
                     assert_never(unreachable)
             if version != expected_version or source != selected.source_sha256:
@@ -1106,6 +1155,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 BriefLineageAdvancePlan,
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
+                ReviewPauseAdvancePlan,
             ),
         ):
             selected_labels: LabelInput | None = None
@@ -1196,6 +1246,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     migrated = migrate_v19_database(path, selected.postimage_sha256)
                 case DesignNoteAdvancePlan():
                     migrated = migrate_v20_database(path, selected.postimage_sha256)
+                case ReviewPauseAdvancePlan():
+                    migrated = migrate_v21_database(path, selected.postimage_sha256)
                 case _ as unreachable:
                     assert_never(unreachable)
             if migrated:
@@ -1230,6 +1282,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 BriefLineageAdvancePlan,
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
+                ReviewPauseAdvancePlan,
             ),
         ):
             return SchemaProcedureFailure("The original forward migration is unavailable.", (), "correct-input")
@@ -1274,10 +1327,11 @@ def _restore_predecessor(
     | CheckpointHoldRestorePlan
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
-    | DesignNoteRestorePlan,
+    | DesignNoteRestorePlan
+    | ReviewPauseRestorePlan,
     source: str,
     backup: bytes,
-    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
     changed: list[str],
 ) -> SchemaApplication:
     """Clear SQLite's empty sidecars, then publish and restore the exact predecessor."""

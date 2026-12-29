@@ -92,7 +92,7 @@ def _validate_return_decisions(
             f"Pinboard suspects a review loop at checkpoint return #{assessment.number}. "
             f"Exact trigger evidence includes {', '.join(assessment.trigger_explanations)}. "
             f"Protected candidate `{candidate}`, `subject_revision` `{review.subject_revision}`. "
-            "Link the current review and result. State this block once immediately before **Pending decisions**. "
+            "Link the current review and result. State this block once immediately before asking the human to decide. "
             "State the triggers and governing rule only here. Keep process metadata out of the technical findings. "
             "Leave the review protected pending the decision. Supply human_continue only for approval of this exact "
             "protected review. Follow existing scope authority for any scope change.",

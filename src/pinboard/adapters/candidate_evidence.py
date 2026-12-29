@@ -450,7 +450,7 @@ def observe_item_integration(
     target_revision, content = presence
     return query_models.ItemIntegration(
         "pinboard-item-integration/v1",
-        "sqlite-v21",
+        "sqlite-v22",
         str(facts.project_revision),
         str(facts.work_item_id),
         target,

@@ -701,8 +701,10 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
         case decision_models.ResumeAttemptChange(
             work_item_id=item,
             item_before=item_before,
+            item_after=item_after,
             attempt=attempt,
             attempt_before=attempt_before,
+            attempt_after=attempt_after,
             revised_brief=revised_brief,
         ):
             if (
@@ -710,7 +712,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                     connection,
                     facts.work_item(item),
                     item_before,
-                    stored_state.StoredWorkItemState.ACTIVE,
+                    stored_state.stored_live_work_state(item_after),
                     revision,
                     now,
                     unblocker=None,
@@ -722,7 +724,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                     connection,
                     facts.attempt(attempt),
                     attempt_before,
-                    work_models.AttemptState.ACTIVE,
+                    attempt_after,
                     revision,
                     now,
                     revised_brief=revised_brief,

@@ -1522,7 +1522,7 @@ class McpJobsTest(CheckpointPackageSupport):
         private_export = fixture.work / "recovery-export.json"
         private_export.write_text(stdout, encoding="utf-8")
         del stdout
-        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV11)
+        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV12)
         json_ids = {
             value.artifact_ref_id for value in exported.artifact_references if value.media_type == "application/json"
         }

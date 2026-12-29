@@ -278,7 +278,8 @@ class GuidanceMetadataTest(unittest.TestCase):
                         self.assertTrue(owners.issubset(route_owners))
                         self.assertEqual([1, 1], [body.count(section) for section in sections])
                         self.assertLess(body.index(sections[0]), body.index(sections[1]))
-                        self.assertIn(b"**Pending decisions**", body[body.index(sections[1]) :])
+                        self.assertNotIn(b"**Pending decisions**", body)
+                        self.assertIn(b"immediately before asking the human to decide", body[body.index(sections[1]) :])
 
     def test_preparation_and_completion_documents_have_their_own_size_limit(self) -> None:
         table = instruction_catalog.source()

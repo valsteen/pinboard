@@ -1603,15 +1603,16 @@ def set_attempt_state(
     attempt_id = current.attempt_id
     match after_state:
         case work_models.AttemptState.REVIEW:
-            stored_candidate = candidate_revision
-            stored_candidate_at = None if candidate_recorded_at is None else candidate_recorded_at.isoformat()
-        case work_models.AttemptState.ACTIVE | work_models.AttemptState.PAUSED | work_models.AttemptState.BLOCKED:
-            stored_candidate = None
-            stored_candidate_at = None
-        case work_models.AttemptState.DONE:
+            stored_candidate = candidate_revision if candidate_revision is not None else current.candidate_revision
+            recorded_at = candidate_recorded_at if candidate_revision is not None else current.candidate_recorded_at
+            stored_candidate_at = None if recorded_at is None else recorded_at.isoformat()
+        case work_models.AttemptState.PAUSED | work_models.AttemptState.DONE:
             stored_candidate = candidate_revision if candidate_revision is not None else current.candidate_revision
             recorded_at = candidate_recorded_at if candidate_recorded_at is not None else current.candidate_recorded_at
             stored_candidate_at = None if recorded_at is None else recorded_at.isoformat()
+        case work_models.AttemptState.ACTIVE | work_models.AttemptState.BLOCKED:
+            stored_candidate = None
+            stored_candidate_at = None
         case _ as unreachable:
             assert_never(unreachable)
     return require_one_changed_row(

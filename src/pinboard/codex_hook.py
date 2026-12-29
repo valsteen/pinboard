@@ -11,7 +11,7 @@ import msgspec
 from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
-from pinboard.application import queries, query_models, stored_state, work_brief_models
+from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.hook_values import NativeText
@@ -80,7 +80,7 @@ def _attempt_stop_reason(
     match attempt.state:
         case work_models.AttemptState.ACTIVE:
             if (
-                attempt.decision_batch is not None
+                decision_batches.is_pending(attempt.decision_batch)
                 or attempt.pause_reason is not None
                 or review is hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE
             ):
@@ -99,6 +99,8 @@ def _attempt_stop_reason(
                 "explicit question or state what you are waiting for."
             )
         case work_models.AttemptState.REVIEW:
+            if decision_batches.is_pending(attempt.decision_batch):
+                return None
             if isinstance(review, query_models.ReadyReviewVerdict) and _review_covers_current_candidate_and_head(
                 review.candidate_revision,
                 attempt.candidate_revision,

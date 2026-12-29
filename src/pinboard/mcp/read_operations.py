@@ -45,6 +45,7 @@ from pinboard.application import (
     brief_source_models,
     brief_sources,
     candidate_snapshots,
+    decision_batches,
     fixture_review,
     obligation_coverage,
     ports,
@@ -1874,7 +1875,7 @@ def _read_overview(
         last = after if not items else items[-1].position
         page = query_models.DiscoveryPage(
             "pinboard-overview/v11",
-            "sqlite-v21",
+            "sqlite-v22",
             facts.revision,
             facts.queue_revision,
             items,
@@ -3309,12 +3310,16 @@ def _read_attempt_inspection(
 
 def _attempt_turn_continuation(continuation: query_models.NonterminalAttemptContinuation) -> str | None:
     match continuation:
-        case query_models.ActiveAttemptContinuation(attempt_id=attempt_id, item_id=item_id, decision_batch=None):
+        case query_models.ActiveAttemptContinuation(
+            attempt_id=attempt_id, item_id=item_id, decision_batch=decision_batch
+        ) if not decision_batches.is_pending(decision_batch):
             return (
                 f"Attempt '{attempt_id}' (item '{item_id}') is active with no pending user decision. "
                 "Continue the next authorized step in this turn rather than stopping on a status report."
             )
-        case query_models.ReviewAttemptContinuation(attempt_id=attempt_id, item_id=item_id, decision_batch=None):
+        case query_models.ReviewAttemptContinuation(
+            attempt_id=attempt_id, item_id=item_id, decision_batch=decision_batch
+        ) if not decision_batches.is_pending(decision_batch):
             return (
                 f"Attempt '{attempt_id}' (item '{item_id}') is in review with no pending user decision. "
                 "Continue the next authorized review or disposition step in this turn rather than stopping on a "

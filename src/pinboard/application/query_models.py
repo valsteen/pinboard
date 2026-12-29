@@ -626,7 +626,7 @@ class CompletionRecoveryRequired:
 
 
 type ItemStatusSchema = Literal["pinboard-item-status/v7"]
-type ItemStatusAuthority = Literal["sqlite-v21"]
+type ItemStatusAuthority = Literal["sqlite-v22"]
 
 
 type DamagedReceiptActionKind = Literal[
@@ -1750,7 +1750,7 @@ class OverviewCursor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class DiscoveryPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-overview/v11"]
-    authority: Literal["sqlite-v21"]
+    authority: Literal["sqlite-v22"]
     revision: str
     queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=200)]
@@ -1838,7 +1838,7 @@ def project_definition(definition: stored_state.StoredDefinition) -> DefinitionV
 
 class ItemDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition/v1"]
-    authority: Literal["sqlite-v21"]
+    authority: Literal["sqlite-v22"]
     project_revision: int
     item_id: str
     item_subject_revision: int
@@ -1861,7 +1861,7 @@ class ItemDefinitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_field
 
 class ItemDefinitionHistory(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition-history/v1"]
-    authority: Literal["sqlite-v21"]
+    authority: Literal["sqlite-v22"]
     project_revision: int
     item_id: str
     revisions: tuple[ItemDefinitionHistoryRow, ...]

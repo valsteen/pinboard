@@ -204,6 +204,12 @@ def _select_rebind_source(
         case work_models.WorkState.ACTIVE:
             source = _RebindSource(work_models.AttemptState.ACTIVE, work_models.AttemptState.ACTIVE, None)
         case work_models.WorkState.PAUSED:
+            if attempt.protected_candidate_revision is not None:
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
+                    "A paused attempt with a protected candidate cannot be rebound; resume back to review first.",
+                    None,
+                )
             source = _RebindSource(work_models.AttemptState.PAUSED, work_models.AttemptState.PAUSED, None)
         case work_models.WorkState.REVIEW:
             if (failure := base_sync_unavailable(snapshot, attempt.attempt)) is not None:

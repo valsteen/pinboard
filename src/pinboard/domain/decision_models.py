@@ -784,6 +784,7 @@ type ReviewAttemptLegalAction = (
     | AcceptCheckpointAction
     | AcceptReviewAndContinueAction
     | RecordAmendmentAction
+    | PauseAction
     | CompleteAction
     | RecordReplacementAction
     | RetainTemporarilyAction
@@ -1059,8 +1060,10 @@ class RevisedAttemptBrief:
 class ResumeAttemptChange:
     work_item_id: WorkItemId
     item_before: work_models.WorkState
+    item_after: work_models.WorkState
     attempt: AttemptId
     attempt_before: work_models.AttemptState
+    attempt_after: work_models.AttemptState
     brief_artifact_ref_id: ArtifactRefId
     revised_brief: RevisedAttemptBrief | None
     resolved_decisions: work_models.ResolvedPauseDecisions | None

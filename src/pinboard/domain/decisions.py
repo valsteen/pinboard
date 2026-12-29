@@ -345,7 +345,12 @@ def _resume_actions(
 ) -> tuple[decision_models.ResumeAction, ...]:
     if not work_models.resume_available(context.unsatisfied_dependencies, context.replacement_resolved):
         return ()
-    label = f"Return {context.work_item_id} to active"
+    target = (
+        "review"
+        if context.attempt_record is not None and context.attempt_record.protected_candidate_revision is not None
+        else "active"
+    )
+    label = f"Return {context.work_item_id} to {target}"
     return (_item_action(decision_models.ResumeAction, context, factory, label),)
 
 
@@ -387,7 +392,8 @@ def _review_attempt_actions(
 ) -> tuple[decision_models.ReviewAttemptLegalAction, ...]:
     item = context.work_item_id
     actions: list[decision_models.ReviewAttemptLegalAction] = [
-        _attempt_action(decision_models.ReturnForCorrectionAction, context, factory, f"Return {item} for correction")
+        _attempt_action(decision_models.ReturnForCorrectionAction, context, factory, f"Return {item} for correction"),
+        _attempt_action(decision_models.PauseAction, context, factory, f"Pause and preserve {item}"),
     ]
     if current:
         record = context.attempt_record
@@ -464,11 +470,20 @@ def project_attempt_action_groups(
                 (record_replacement, *_retain_and_revise_actions(context, factory)),
             )
         case work_models.WorkState.PAUSED:
-            rebind = _attempt_action(
-                decision_models.RebindAttemptAction,
-                context,
-                factory,
-                f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
+            has_protected_candidate = (
+                context.attempt_record is not None and context.attempt_record.protected_candidate_revision is not None
+            )
+            rebind_actions: tuple[decision_models.PausedAttemptLegalAction, ...] = (
+                ()
+                if has_protected_candidate
+                else (
+                    _attempt_action(
+                        decision_models.RebindAttemptAction,
+                        context,
+                        factory,
+                        f"Rebind the accepted scope and Git baseline for {context.work_item_id}",
+                    ),
+                )
             )
             return PausedAttemptActionGroups(
                 _completion_actions(context, factory, current=current),
@@ -476,7 +491,7 @@ def project_attempt_action_groups(
                     record_replacement,
                     *_supersede_actions(context, factory),
                     *_retain_and_revise_actions(context, factory),
-                    rebind,
+                    *rebind_actions,
                     *_resume_actions(context, factory),
                 ),
             )
@@ -1158,10 +1173,17 @@ def _pause_or_block(
     item = _require_attempt_item(snapshot, attempt_id)
     if isinstance(item, DecisionFailure):
         return item
-    if item.state != work_models.WorkState.ACTIVE:
-        return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "The named attempt is not active.", None)
     match command:
         case decision_models.PauseCommand(value=value):
+            if item.state not in {work_models.WorkState.ACTIVE, work_models.WorkState.REVIEW}:
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE, "The named attempt is neither active nor in review.", None
+                )
+            attempt_before = (
+                work_models.AttemptState.REVIEW
+                if item.state == work_models.WorkState.REVIEW
+                else work_models.AttemptState.ACTIVE
+            )
             match value:
                 case work_models.PlainPauseInput(unblocker=requested):
                     unblocker = _hold_unblocker(snapshot, item, requested)
@@ -1176,13 +1198,17 @@ def _pause_or_block(
                 item.state,
                 work_models.WorkState.PAUSED,
                 attempt_id,
-                work_models.AttemptState.ACTIVE,
+                attempt_before,
                 work_models.AttemptState.PAUSED,
                 value,
                 unblocker,
             )
             evidence: str | None = value.reason
         case decision_models.BlockCommand(value=value):
+            if item.state != work_models.WorkState.ACTIVE:
+                return DecisionFailure(
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE, "The named attempt is not active.", None
+                )
             unblocker = _hold_unblocker(snapshot, item, value.unblocker)
             if isinstance(unblocker, DecisionFailure):
                 return unblocker
@@ -1281,13 +1307,10 @@ def _complete(
         case decision_models.CoveredCompleteCommand():
             value = command.value
             attempt = snapshot.attempt(attempt_id)
-            candidate_available = (
-                attempt is not None
-                and attempt.state == work_models.AttemptState.REVIEW
-                and attempt.protected_candidate_revision == value.candidate
-            ) or (
-                attempt is not None
-                and attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.PAUSED}
+            candidate_available = attempt is not None and (
+                attempt.protected_candidate_revision == value.candidate
+                if attempt.protected_candidate_revision is not None
+                else attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.PAUSED}
             )
             if (
                 tuple(row.history_id for row in value.packages) != snapshot.checkpoint_history_ids
@@ -1574,6 +1597,15 @@ def _resume_attempt_change(
             None,
         )
     replacement = value.brief_artifact_ref_id
+    if attempt.protected_candidate_revision is not None and (
+        (replacement is not None and replacement != current) or bool(value.supersessions)
+    ):
+        return DecisionFailure(
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            "Resuming a paused attempt with a protected candidate cannot replace the brief or supersede approvals; "
+            "resume back to review first.",
+            None,
+        )
     if (
         failure := rebind_decisions.check_amendment_supersessions(attempt, replacement, value.supersessions)
     ) is not None:
@@ -1599,13 +1631,25 @@ def _resume_attempt_change(
         revised_brief = decision_models.RevisedAttemptBrief(
             replacement, definition.revision, definition.digest, value.supersessions
         )
+    item_after = (
+        work_models.WorkState.REVIEW
+        if attempt.protected_candidate_revision is not None
+        else work_models.WorkState.ACTIVE
+    )
+    attempt_after = (
+        work_models.AttemptState.REVIEW
+        if attempt.protected_candidate_revision is not None
+        else work_models.AttemptState.ACTIVE
+    )
     return decision_models.ResumeAttemptChange(
         item.work_item_id,
         item.state,
+        item_after,
         attempt.attempt,
         work_models.AttemptState.PAUSED
         if item.state == work_models.WorkState.PAUSED
         else work_models.AttemptState.BLOCKED,
+        attempt_after,
         current if revised_brief is None else revised_brief.artifact_ref_id,
         revised_brief,
         resolved_decisions,

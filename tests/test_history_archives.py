@@ -29,7 +29,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV11
+from pinboard.application.project_export import ProjectExportV12
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
@@ -600,7 +600,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV11)
+        portable = msgspec.json.decode(exported, type=ProjectExportV12)
         self.assertEqual(1, len(portable.checkpoint_packages))
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
@@ -872,7 +872,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                     exported = self.run_cli(*common, "export", "--json")
                 self.assertEqual((0, 0), (valid[0], exported[0]), (valid, exported[1][:500], exported[2]))
                 self.assertTrue(json.loads(valid[1])["valid"])
-                package = msgspec.json.decode(exported[1], type=ProjectExportV11)
+                package = msgspec.json.decode(exported[1], type=ProjectExportV12)
                 self.assertEqual(originals, [row.content.encode() for row in package.artifact_contents])
                 self.assertEqual(originals, [(roots.work_root / ref.selector).read_bytes() for ref in references])
 

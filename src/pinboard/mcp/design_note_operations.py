@@ -7,12 +7,13 @@ from typing import assert_never
 
 import msgspec
 
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.generated_views import refresh
 from pinboard.adapters.sqlite import design_notes as storage
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
@@ -69,7 +70,7 @@ def _publish(
     note: design_notes.DesignNote,
 ) -> execution.TypedOperationResult[contracts.Result]:
     now = datetime.now(UTC)
-    result = store.publish(ArtifactRepository(durable), request.item_id, note, now)
+    result = store.publish(request.item_id, note, now)
     match result:
         case storage.PublicationRefused():
             return _rejected(
@@ -188,9 +189,11 @@ def _read(
             "Use design-note history to select an accepted revision, or publish a note for the current definition.",
             pin,
         )
-    note = design_notes.verify_note(
-        selected.link, selected.reference, ArtifactRepository(durable).read(selected.reference)
-    )
+    try:
+        content = ArtifactRepository(durable).read(selected.reference)
+    except ArtifactPurgedError as error:
+        return _rejected("artifact-purged", str(error), "Use design-note history for its accepted metadata.", pin)
+    note = design_notes.verify_note(selected.link, selected.reference, content)
     if pin is None:
         return _rejected(
             "stored-note-invalid",

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pinboard.adapters import review_operations
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult
 from pinboard.adapters.files.views import ViewInputs
@@ -74,7 +75,8 @@ def rebuild_facts(
 def loaded_board_history(work_root: Path, state: stored_state.StoredWorkState) -> query_models.BoardHistoryFacts:
     """Decode a loaded snapshot's board facts with the production validation composition."""
 
-    return work_views.read_loaded_board_history(work_root_durable(work_root), state)
+    durable = work_root_durable(work_root)
+    return work_views.read_loaded_board_history(durable, state, ArtifactRepository(durable))
 
 
 def status_artifacts(work_root: Path, store: SQLiteWorkStore) -> review_operations.AttemptStatusArtifactReader:

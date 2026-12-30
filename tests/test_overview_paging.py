@@ -291,7 +291,6 @@ class OverviewPagingTest(CheckpointPackageSupport):
         )
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
         accepted = fresh.accept_artifact_reference(
-            fixture.work,
             published,
             SQLITE_NOW,
             ownership=artifact_identity.AttemptMembership(

@@ -161,15 +161,21 @@ def _commit_same_checkpoint(
             candidate.selector,
             candidate.content_sha256,
             candidate.size_bytes,
+            candidate.content,
         ),
-        ResultArtifactRef(result.key, result.revision, result.selector, result.content_sha256, result.size_bytes),
-        EvidenceArtifactRef(review.key, review.revision, review.selector, review.content_sha256, review.size_bytes),
+        ResultArtifactRef(
+            result.key, result.revision, result.selector, result.content_sha256, result.size_bytes, result.content
+        ),
+        EvidenceArtifactRef(
+            review.key, review.revision, review.selector, review.content_sha256, review.size_bytes, review.content
+        ),
         EvidenceArtifactRef(
             package.key,
             package.revision,
             package.selector,
             package.content_sha256,
             package.size_bytes,
+            package.content,
         ),
     )
     mutation = project_checkpoint_acceptance_mutation(

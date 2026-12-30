@@ -13,9 +13,9 @@ import msgspec
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.hook_values import NativeText
 lazy from pinboard.adapters import review_operations
+lazy from pinboard.adapters.artifact_repository import ArtifactRepository
 lazy from pinboard.adapters.files import root as git_root
 lazy from pinboard.adapters.files import views
-lazy from pinboard.adapters.files.artifacts import ArtifactRepository
 lazy from pinboard.adapters.files.file_io import resolve_durable_roots
 lazy from pinboard.application import merge_readiness, queries, query_models, stored_state
 lazy from pinboard.domain.errors import DecisionFailure

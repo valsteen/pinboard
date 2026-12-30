@@ -18,6 +18,7 @@ from pinboard.application import query_models
 from pinboard.cli import cli_output, entrypoint, invocation_capture, work_state_commands
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import contracts, execution, host_profiles, read_operations, server
+from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
 from tests.support import JsonObject
@@ -97,9 +98,9 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         context = fixture.store.read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(context, query_models.NonterminalAttemptContextFacts)
         reference = context.brief_reference
-        resource = fixture.work / reference.selector
-        resource.write_bytes(b"corrupt")
+        replace_artifact_payload(fixture.work, reference.selector, b"corrupt")
         before = fixture.store.validated_snapshot()
+        before_db = (fixture.work / "state.sqlite3").read_bytes()
         reply = read_operations._verify_artifact(
             {
                 "project_root": str(fixture.project),
@@ -114,8 +115,8 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         assert isinstance(reply.record, contracts.ArtifactBytesInvalid)
         self.assertEqual("ARTIFACT_BYTES_INVALID", reply.record.code)
         self.assertEqual("do-not-retry", reply.record.retry)
-        self.assertIn(str(resource), reply.record.message)
-        self.assertEqual(b"corrupt", resource.read_bytes())
+        self.assertIn(reference.selector, reply.record.message)
+        self.assertEqual(before_db, (fixture.work / "state.sqlite3").read_bytes())
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_terminal_cancellation_refusal_supplies_an_item_read(self) -> None:

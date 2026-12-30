@@ -1,6 +1,6 @@
 """Read and accept artifact records on a supplied connection.
 
-The transaction owner verifies the filesystem reference before acceptance. This module never commits, rolls back, closes the
+The transaction owner supplies candidate bytes and metadata together. This module never commits, rolls back, closes the
 connection, calls callbacks, or obtains time. Expected stale CAS writes return a
 ``DecisionFailure``; SQLite and persisted-invariant failures remain exceptional.
 """
@@ -10,6 +10,8 @@ from datetime import datetime
 
 import msgspec
 
+from pinboard.adapters.files.artifacts import _validate_and_resolve_reference_path
+from pinboard.adapters.sqlite.artifact_blobs import insert_blob, read_blob, verify_bytes
 from pinboard.adapters.sqlite.artifact_ownership import accept_ownership, attach_ownership
 from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -173,7 +175,7 @@ def read_artifact_reference_rows(
     )
 
 
-def _insert_artifact(connection: sqlite3.Connection, reference: stored_state.ArtifactReference) -> None:
+def _insert_artifact(connection: sqlite3.Connection, reference: stored_state.ArtifactReference, content: bytes) -> None:
     connection.execute(
         """
         INSERT INTO artifact_refs (
@@ -193,6 +195,7 @@ def _insert_artifact(connection: sqlite3.Connection, reference: stored_state.Art
             reference.created_at.isoformat(),
         ),
     )
+    insert_blob(connection, reference.artifact_ref_id, reference, content)
     for ownership in reference.owners:
         accept_ownership(connection, reference.artifact_ref_id, ownership)
 
@@ -237,6 +240,13 @@ def read_brief_artifact_reference(
     )
 
 
+def _verify_reused_blob(
+    connection: sqlite3.Connection, reference: stored_state.ArtifactReference, content: bytes
+) -> None:
+    if read_blob(connection, reference) != content:
+        raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "An accepted artifact has different bytes.")
+
+
 def accept_checkpoint_artifact(
     connection: sqlite3.Connection,
     published: ArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
@@ -245,6 +255,8 @@ def accept_checkpoint_artifact(
     now: datetime,
     ownership: artifact_identity.Ownership,
 ) -> ArtifactRefId:
+    _validate_and_resolve_reference_path(published)
+    verify_bytes(published, published.content)
     existing = _read_accepted_artifact(connection, published)
     if existing is not None:
         if existing.artifact_ref_id != expected_id or (
@@ -260,6 +272,7 @@ def accept_checkpoint_artifact(
             raise StorageError(
                 StorageErrorCode.INVARIANT_VIOLATION, "An accepted lifecycle artifact has another owner."
             )
+        _verify_reused_blob(connection, existing, published.content)
         return existing.artifact_ref_id
     _insert_artifact(
         connection,
@@ -275,6 +288,7 @@ def accept_checkpoint_artifact(
             now,
             (ownership,),
         ),
+        published.content,
     )
     return expected_id
 
@@ -287,6 +301,8 @@ def accept_artifact_reference(
 ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
     """Accept one verified reference; the caller owns transaction and readback."""
 
+    _validate_and_resolve_reference_path(published)
+    verify_bytes(published, published.content)
     existing = _read_accepted_artifact(connection, published)
     if existing is not None:
         if (
@@ -300,6 +316,7 @@ def accept_artifact_reference(
             )
         if ownership is not None and ownership not in existing.owners:
             raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "An accepted artifact has another owner.")
+        _verify_reused_blob(connection, existing, published.content)
         return ArtifactReferenceAcceptance(existing, False, AggregateViewScope.BOARD_ONLY)
     allocation = connection.execute(
         """
@@ -325,7 +342,7 @@ def accept_artifact_reference(
         () if ownership is None else (ownership,),
     )
     revision = current_revision + 1
-    _insert_artifact(connection, reference)
+    _insert_artifact(connection, reference, published.content)
     if (
         failure := require_one_changed_row(
             connection.execute(

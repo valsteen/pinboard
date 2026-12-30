@@ -15,12 +15,12 @@ from pathlib import Path
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
+from pinboard.adapters.artifact_repository import SnapshotArtifactReader
 from pinboard.adapters.files.errors import ArtifactError, FileIOError, ViewRefreshErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
 from pinboard.adapters.files.root import ensure_git_exclude
 from pinboard.adapters.files.views import ViewInputs, derive_expected_view_bytes, rebuild_facts
-from pinboard.adapters.generated_views import ComposedBoardReader, archive_attempt_views
+from pinboard.adapters.generated_views import ComposedBoardReader, archive_attempt_views, materialize_current_briefs
 from pinboard.adapters.sqlite.database import initialize_database, open_database, reconcile_database_publication
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import InitReceipt, OpenMode
@@ -41,6 +41,7 @@ from pinboard.application import (
     work_brief_views,
     work_briefs,
 )
+from pinboard.application.artifacts import ArtifactPayloadFailure, VerifiedArtifactContents
 from pinboard.cli.errors import (
     CliEffectFailure,
     InitializationAfterCommittedEffects,
@@ -73,15 +74,16 @@ def initialize_work_state(
             database_path = roots.database_path
 
         def load() -> work_brief_models.BriefEvidenceResult[ViewInputs]:
-            projection_facts = store.read_all_generated_view_facts(operation_time)
-            artifacts = ArtifactRepository(roots)
-            briefs = work_brief_views.build_selected_attempt_brief_views(projection_facts.attempts, artifacts)
+            snapshot = store.read_all_generated_view_snapshot(operation_time)
+            artifacts = SnapshotArtifactReader(snapshot.references, snapshot.payloads.available)
+            briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)
             if isinstance(briefs, work_brief_models.WorkBriefFailure):
                 return briefs
-            archived = archive_attempt_views(projection_facts, artifacts, briefs)
+            archived = archive_attempt_views(snapshot, briefs)
             if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
                 return archived
-            return ViewInputs(projection_facts, archived)
+            materialize_current_briefs(roots, snapshot)
+            return ViewInputs(snapshot.facts, archived)
 
         rebuild_result = rebuild_facts(load, roots.work_root, ComposedBoardReader(roots, store), operation_time)
         if isinstance(rebuild_result, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
@@ -120,12 +122,12 @@ def _error_diagnostic(code: str, path: Path, message: str, hint: str | None = No
 
 def read_state_for_validation(
     database_path: Path, store: ports.ValidatedStateReader
-) -> stored_state.StoredWorkState | ValidationReport:
-    """Read and structurally validate the authoritative SQLite snapshot once."""
+) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure] | ValidationReport:
+    """Read and verify the authoritative SQLite data in a single snapshot."""
 
     try:
-        return store.validated_snapshot()
-    except StorageError as error:
+        return store.read_validation_snapshot()
+    except (ArtifactError, StorageError) as error:
         return ValidationReport((_error_diagnostic(error.code.value, database_path, str(error)),))
 
 
@@ -157,6 +159,7 @@ def _close_decision_failure(receipt: stored_state.StoredTransitionReceipt) -> st
 def _rebind_receipt_failure(
     receipt: stored_state.StoredTransitionReceipt,
     brief_bytes: Mapping[ArtifactRefId, bytes],
+    purged: frozenset[ArtifactRefId],
 ) -> str | None:
     """Validate a versioned rebind against the exact replacement brief named in its receipt."""
     prefix = f"Rebind history {int(receipt.history_id)}"
@@ -172,6 +175,8 @@ def _rebind_receipt_failure(
                 return f"{prefix} has unsupported input schema {receipt.input_schema!r}."
     except msgspec.DecodeError as error:
         return f"{prefix} has invalid typed evidence: {error}"
+    if binding.brief_artifact_ref_id in purged:
+        return None
     content = brief_bytes.get(binding.brief_artifact_ref_id)
     if content is None:
         return f"{prefix} does not name verified replacement brief bytes."
@@ -191,26 +196,22 @@ def validate_loaded_work_state(
     state: stored_state.StoredWorkState,
     attempt_briefs: Mapping[AttemptId, bytes],
     board_history: query_models.BoardHistoryFacts,
+    payloads: VerifiedArtifactContents,
     *,
     now: datetime,
 ) -> ValidationReport:
     """Verify accepted bytes, then classify replaceable generated-view drift against the decoded board facts."""
 
     diagnostics: list[Diagnostic] = []
-    verified_artifacts: dict[ArtifactRefId, bytes] = {}
-    for reference in state.artifact_references:
-        try:
-            verified_artifacts[reference.artifact_ref_id] = read_reference(work_root, reference)
-        except ArtifactError as error:
-            diagnostics.append(_error_diagnostic(error.code.value, work_root / reference.selector, str(error)))
+    verified_artifacts = payloads.available
     diagnostics.extend(
         _error_diagnostic(ValidationDiagnosticCode.DESIGN_NOTE_INVALID.value, work_root / selector, message)
         for selector, message in design_notes.validate_notes(
-            state.design_notes, state.artifact_references, verified_artifacts
+            state.design_notes, state.artifact_references, verified_artifacts, payloads.purged
         )
     )
     all_attempt_briefs = dict(attempt_briefs)
-    archived = history_archives.verify_archives(state, verified_artifacts)
+    archived = history_archives.verify_archives(state, verified_artifacts, payloads.purged)
     if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
         diagnostics.append(_error_diagnostic(archived.code.value, work_root, archived.message))
     else:
@@ -224,6 +225,7 @@ def validate_loaded_work_state(
             {}
             if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
             else archived,
+            payloads.purged,
         )
     except ValueError as error:
         diagnostics.append(
@@ -237,6 +239,7 @@ def validate_loaded_work_state(
         {}
         if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
         else archived,
+        payloads.purged,
     )
     if isinstance(packages, work_brief_models.ReviewEvidenceFailure):
         diagnostics.append(_error_diagnostic(packages.code.value, work_root, packages.message))
@@ -250,6 +253,7 @@ def validate_loaded_work_state(
             {}
             if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
             else archived,
+            payloads.purged,
         )
         if isinstance(completion_packages, work_brief_models.ReviewEvidenceFailure):
             diagnostics.append(
@@ -276,9 +280,14 @@ def validate_loaded_work_state(
         _error_diagnostic(ValidationDiagnosticCode.TRANSITION_RECEIPT_DAMAGED.value, work_root, message)
         for receipt in state.transition_receipts
         if receipt.action_kind == decision_models.ActionKind.REBIND_ATTEMPT
-        and (message := _rebind_receipt_failure(receipt, brief_bytes)) is not None
+        and (message := _rebind_receipt_failure(receipt, brief_bytes, payloads.purged)) is not None
     )
     view_root = work_root / "views"
+    for attempt in state.lifecycle.attempts:
+        if attempt.brief_artifact_ref_id in payloads.purged:
+            all_attempt_briefs[attempt.attempt_id] = work_brief_views.render_closed_attempt_history(
+                attempt, state.transition_receipts
+            )
     try:
         expected_views = derive_expected_view_bytes(state, all_attempt_briefs, board_history, now=now)
     except hotspot_map.DeliveryReceiptDecodeError as error:

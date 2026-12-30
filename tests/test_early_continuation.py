@@ -16,6 +16,7 @@ from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
 from tests.test_codex_hook import _codex_stop_payload, _link_default_board, _run_codex_stop
@@ -154,7 +155,9 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual("ready", dispatched["status"], dispatched)
         selector = self.json_object(dispatched["prompt_reference"])["selector"]
-        self.assertIn(f"follow-up preimage {preimage}", (fixture.work / str(selector)).read_text())
+        self.assertIn(
+            f"follow-up preimage {preimage}", read_artifact_bytes(fixture.work, str(selector)).decode("utf-8")
+        )
 
     def commission(
         self, fixture: CheckpointFixture, early_parent: str, early_revision: str, preimage: str
@@ -189,7 +192,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         job = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
         self.assertEqual("ready", job["status"], job)
         prompt_ref = self.json_object(job["prompt_reference"])
-        prompt = (fixture.work / str(prompt_ref["selector"])).read_text()
+        prompt = read_artifact_bytes(fixture.work, str(prompt_ref["selector"])).decode("utf-8")
         self.assertIn(f"{early_parent}..{early_revision}", prompt)
         self.assertIn(f"follow-up preimage {preimage}", prompt)
         self.assertIn("Review both item patches", prompt)
@@ -725,7 +728,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertNotIn(b"target-only.txt", followup.snapshot.diff)
                 if first_review is not None:
                     prior = self.json_object(first_review["candidate_review"])
-                    self.assertTrue((fixture.work / str(prior["selector"])).is_file())
+                    self.assertTrue(read_artifact_bytes(fixture.work, str(prior["selector"])))
                 ready = self.commission(fixture, early_parent, early_revision, preimage)
                 self.verify_completion(fixture, early_revision, preimage, head, ready)
 

@@ -20,7 +20,14 @@ from pinboard.adapters.files.file_io import (
 )
 from pinboard.application import stored_state
 from pinboard.application.artifact_publication import ArtifactWriteCause, ArtifactWriteFailure, PublishedFailureDetails
-from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, BriefArtifactRef, NewArtifact
+from pinboard.application.artifacts import (
+    ArtifactPublication,
+    ArtifactRef,
+    BriefArtifactRef,
+    EvidenceArtifactRef,
+    NewArtifact,
+    ResultArtifactRef,
+)
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import work_models
 from pinboard.domain.errors import ChangedSurface, FailureFact, RetryDisposition
@@ -73,7 +80,14 @@ def _build_selector(kind: work_models.ArtifactKind, key: str, revision: int, suf
 
 
 def _validate_and_resolve_reference_path(
-    reference: ArtifactRef | BriefArtifactRef | stored_state.ArtifactReference | stored_state.EvidenceArtifactReference,
+    reference: (
+        ArtifactRef
+        | BriefArtifactRef
+        | EvidenceArtifactRef
+        | ResultArtifactRef
+        | stored_state.ArtifactReference
+        | stored_state.EvidenceArtifactReference
+    ),
 ) -> Path:
     pure = PurePosixPath(reference.selector)
     parts = pure.parts
@@ -125,11 +139,24 @@ def verify_reference(
     read_reference(work_root, reference)
 
 
+def prepare_reference(artifact: NewArtifact) -> ArtifactRef:
+    """Derive the logical identity and its exact bytes before a SQLite acceptance."""
+    selector = _build_selector(artifact.kind, artifact.key, artifact.revision, artifact.suffix)
+    return ArtifactRef(
+        artifact.kind,
+        artifact.key,
+        artifact.revision,
+        selector,
+        sha256(artifact.content).hexdigest(),
+        len(artifact.content),
+        artifact.content,
+    )
+
+
 def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
     """Publish immutable bytes; raise OccupiedArtifactRevision on a different immutable preimage."""
-    selector = _build_selector(artifact.kind, artifact.key, artifact.revision, artifact.suffix)
-    digest = sha256(artifact.content).hexdigest()
-    reference = ArtifactRef(artifact.kind, artifact.key, artifact.revision, selector, digest, len(artifact.content))
+    reference = prepare_reference(artifact)
+    selector = reference.selector
     try:
         ensure_directory_chain(roots)
         kind_root = ensure_child_directory(roots.artifacts_root, _DIRECTORIES[artifact.kind])

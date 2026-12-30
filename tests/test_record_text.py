@@ -8,7 +8,7 @@ from pathlib import Path
 import msgspec
 from msgspec.structs import replace as replace_struct
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -19,10 +19,11 @@ from pinboard.application import (
     work_brief_views,
     work_briefs,
 )
-from pinboard.application.project_export import ProjectExportV12
+from pinboard.application.project_export import ProjectExportV13
 from pinboard.domain import history
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
@@ -146,7 +147,8 @@ class RecordTextJourneyTest(RecordTextSupport):
             if value.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.PACKAGE)
         )
         package = msgspec.json.decode(
-            (fixture.work / package_reference.selector).read_bytes(), type=work_brief_models.CheckpointReviewPackageV3
+            read_artifact_bytes(fixture.work, package_reference.selector),
+            type=work_brief_models.CheckpointReviewPackageV3,
         )
         self.assertEqual(ACCEPT_EVIDENCE, package.acceptance_evidence)
         self.assertEqual(ACCEPT_EVIDENCE, self.condition_text(fixture))
@@ -269,7 +271,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual(view_before, self.item_view(fixture))
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV12)
+        portable = msgspec.json.decode(exported, type=ProjectExportV13)
         self.assertEqual([ACCEPT_EVIDENCE], [value.acceptance_evidence for value in portable.checkpoint_packages])
         self.assertIn(
             ("work-a", revision, REVISE_REASON),
@@ -373,7 +375,7 @@ class RecordTextProjectionTest(RecordTextSupport):
                 self.assertEqual("ready", job["status"], job)
                 self.assertEqual(reason, self.json_object(job["review_round"])["reason"])
                 selector = str(self.json_object(job["prompt_reference"])["selector"])
-                prompt = (fixture.work / selector).read_bytes().decode()
+                prompt = read_artifact_bytes(fixture.work, selector).decode()
                 self.assertIn(f"reason (JSON string): {msgspec.json.encode(reason).decode()}. ", prompt)
                 self.assertNotIn("\r", prompt)
                 prompt_lines = set(MARKDOWN_LINE_BREAK.split(prompt))

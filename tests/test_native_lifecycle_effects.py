@@ -28,7 +28,7 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, Decisio
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
@@ -69,7 +69,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 content,
             ),
         )
-        accepted = fixture.store.accept_artifact_reference(fixture.work, published, SQLITE_NOW, ownership=None)
+        accepted = fixture.store.accept_artifact_reference(published, SQLITE_NOW, ownership=None)
         if isinstance(accepted, DecisionFailure):
             self.fail(str(accepted))
         return int(accepted.reference.artifact_ref_id)
@@ -419,7 +419,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual("ok", first["status"], first)
         old = self.json_object(first["accepted_brief"])
         path = fixture.work / str(old["selector"])
-        evidence = path.read_bytes()
+        evidence = read_artifact_bytes(fixture.work, str(old["selector"]))
         self.assertEqual(evidence, old_bytes(fixture.brief))
         before = fixture.store.validated_snapshot()
         for tool, arguments in (
@@ -469,7 +469,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebound["status"], rebound)
         self.assertEqual(reference["artifact_ref_id"], self.json_object(inspect()["accepted_brief"])["artifact_ref_id"])
-        self.assertEqual(evidence, path.read_bytes())
+        self.assertEqual(evidence, read_artifact_bytes(fixture.work, str(old["selector"])))
         SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
 
     def test_active_rebind_carries_no_pause_reason(self) -> None:

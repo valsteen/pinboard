@@ -353,6 +353,7 @@ def validate_candidate_snapshot_history(
     state: CandidateSnapshotState,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     archived: Mapping[AttemptId, HistoryArchive],
+    purged: frozenset[ArtifactRefId],
 ) -> tuple[CandidateSnapshotEvidence, ...]:
     """Verify current snapshots and independent terminal archive closure for retired bytes."""
 
@@ -372,6 +373,9 @@ def validate_candidate_snapshot_history(
         attempt = attempts.get(attempt_id)
         reference = references.get(receipt.artifact_ref_id)
         encoded = artifact_bytes.get(receipt.artifact_ref_id)
+        if attempt is not None and reference is not None and receipt.artifact_ref_id in purged:
+            linked.add(reference.artifact_ref_id)
+            continue
         if attempt is None or reference is None or encoded is None:
             raise ValueError("Candidate snapshot history is missing its attempt, reference, or verified bytes.")
         if b'"candidate_kind":"working-tree"' in encoded and b'"schema":"pinboard-candidate-snapshot/v1"' in encoded:

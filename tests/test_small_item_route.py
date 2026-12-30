@@ -21,6 +21,7 @@ from pinboard.domain import history, work_models
 from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import contracts
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_native_tool
 from tests.support import SQLITE_DEFINITION, SQLITE_DIGEST, SQLITE_NOW, complete_sqlite_state, initialize_store
@@ -216,10 +217,14 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 self.assertIn("kept-check", str(missing["message"]))
                 published = await call(mcp_server.BRIEF_PUBLISH_TOOL, {"brief": brief})
                 reference = self.json_object(published["reference"])
-                accepted_path = roots.work_root / str(reference["selector"])
-                accepted = work_briefs.decode_canonical_accepted_brief(accepted_path.read_bytes())
+                accepted = work_briefs.decode_canonical_accepted_brief(
+                    read_artifact_bytes(roots.work_root, str(reference["selector"]))
+                )
                 assert isinstance(accepted, work_brief_models.SmallWorkBrief)
-                self.assertEqual(accepted_path.read_bytes(), work_briefs.canonical_work_brief_bytes(accepted))
+                self.assertEqual(
+                    read_artifact_bytes(roots.work_root, str(reference["selector"])),
+                    work_briefs.canonical_work_brief_bytes(accepted),
+                )
 
                 await transition(
                     "activate",
@@ -365,10 +370,10 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("ready", job["status"], job)
                 prompt_reference = self.json_object(job["prompt_reference"])
-                prompt = (roots.work_root / str(prompt_reference["selector"])).read_bytes()
-                self.assertIn(accepted_path.read_bytes().strip(), prompt)
+                prompt = read_artifact_bytes(roots.work_root, str(prompt_reference["selector"]))
+                self.assertIn(read_artifact_bytes(roots.work_root, str(reference["selector"])).strip(), prompt)
                 note_selector = str(cited_note["selector"])
-                note_bytes = (roots.work_root / note_selector).read_bytes()
+                note_bytes = read_artifact_bytes(roots.work_root, note_selector)
                 self.assertIn(note_selector.encode(), prompt)
                 self.assertIn(hashlib.sha256(note_bytes).hexdigest().encode(), prompt)
                 self.assertNotIn(str(self.json_object(later_note["metadata"])["selector"]).encode(), prompt)
@@ -440,7 +445,7 @@ class SmallItemRouteTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*cli_roots, "validate")["valid"])
         code, exported, error = self.run_cli(*cli_roots, "export", "--json")
         self.assertEqual(0, code, error)
-        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV12)
+        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV13)
         self.assertEqual((), projected.checkpoint_packages)
 
 
@@ -640,7 +645,7 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
             if result["status"] == "committed":
                 reference = self.json_object(result["reference"])
                 reloaded = work_briefs.decode_canonical_accepted_brief(
-                    (roots.work_root / str(reference["selector"])).read_bytes()
+                    read_artifact_bytes(roots.work_root, str(reference["selector"]))
                 )
                 self.assertEqual(selected, reloaded)
         return result, unchanged

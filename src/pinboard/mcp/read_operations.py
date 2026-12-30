@@ -21,9 +21,10 @@ from pinboard.adapters import (
     review_design_notes,
     review_operations,
 )
+from pinboard.adapters.artifact_repository import ArtifactRepository, read_reference
 from pinboard.adapters.files import file_io, root, views
 from pinboard.adapters.files import fixture_review as fixture_review_files
-from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
+from pinboard.adapters.files.artifact_projections import projection_path
 from pinboard.adapters.files.brief_sources import select_base_brief_source, select_checkout_brief_source
 from pinboard.adapters.files.errors import (
     ArtifactError,
@@ -37,6 +38,7 @@ from pinboard.adapters.files.file_io import DurableRoots, create_immutable
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.files.root import resolve_source_checkout_root
 from pinboard.adapters.generated_views import affected_views_for_effect
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.design_notes import SQLiteDesignNotes
 from pinboard.application import (
     action_models,
@@ -272,10 +274,8 @@ def _integration_unavailable_message(unavailable: query_models.IntegrationCandid
                 f"{item} has no reviewed candidate with accepted snapshot bytes: its current attempt has no "
                 "protected review candidate and no checkpoint acceptance, and it has no completion candidate."
             )
-        case query_models.IntegrationUnavailableReason.CLOSURE_UNKNOWN:
-            return f"{item} has no closing receipt at its subject revision, so its closure outcome is unknown."
-        case query_models.IntegrationUnavailableReason.CLOSED_WITHOUT_COMPLETION:
-            return f"{item} closed without a completion, so no reviewed candidate was accepted."
+        case query_models.IntegrationUnavailableReason.ITEM_CLOSED:
+            return f"{item} is closed. Candidate integration is available only for live items."
         case query_models.IntegrationUnavailableReason.CHECKPOINT_WITHOUT_CANDIDATE_SNAPSHOT:
             return (
                 f"{item}: the latest checkpoint acceptance of {attempt} has no accepted package reference "
@@ -1908,7 +1908,7 @@ def _read_overview(
         last = after if not items else items[-1].position
         page = query_models.DiscoveryPage(
             "pinboard-overview/v11",
-            "sqlite-v22",
+            "sqlite-v23",
             facts.revision,
             facts.queue_revision,
             items,
@@ -2959,6 +2959,10 @@ def _mcp_candidate_recovery(
             context.candidate_revision if isinstance(context, query_models.NonterminalAttemptContextFacts) else None
         )
         evidence = candidate_snapshots.verify_candidate_snapshot_context(snapshot_context, candidate, snapshot_bytes)
+    except ArtifactPurgedError:
+        return contracts.CandidateRecoveryPurged(
+            int(snapshot_context.reference.artifact_ref_id), snapshot_context.reference.selector
+        )
     except (ArtifactError, ValueError) as error:
         return _attempt_brief_invalid(
             f"Accepted candidate snapshot '{durable.work_root / snapshot_context.reference.selector}' could not be verified: {error}. Report this accepted reference and defect to the human; do not retry unchanged, reconstruct or overwrite the snapshot.",
@@ -3098,7 +3102,8 @@ def _read_live_attempt_inspection_context(
         FailureFact("selector", reference.selector),
     )
     try:
-        brief = work_briefs.decode_canonical_accepted_brief(read_reference(durable.work_root, reference))
+        content = read_reference(durable.work_root, reference)
+        brief = work_briefs.decode_canonical_accepted_brief(content)
     except ArtifactError as error:
         return _attempt_brief_invalid(
             f"Accepted attempt brief could not be verified: {error}. Report the exact accepted brief and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",
@@ -3178,7 +3183,7 @@ def _read_live_attempt_inspection_context(
         )
     accepted_brief = contracts.AcceptedBriefIdentity(
         int(context.brief_artifact_ref_id),
-        str(durable.work_root / reference.selector),
+        str(projection_path(durable.work_root, reference.content_sha256, ".json")),
         reference.selector,
         reference.content_sha256,
         reference.size_bytes,
@@ -3597,12 +3602,25 @@ def _verify_artifact_reference(
     )
     try:
         read_reference(durable.work_root, reference)
+    except ArtifactPurgedError as error:
+        return contracts.ArtifactBytesInvalid(
+            "pinboard-mcp-artifact-verification-result/v1",
+            "rejected",
+            "ARTIFACT_PURGED",
+            str(error),
+            False,
+            "unchanged",
+            "do-not-retry",
+            (),
+            observations,
+            (),
+        )
     except ArtifactError as error:
         return contracts.ArtifactBytesInvalid(
             "pinboard-mcp-artifact-verification-result/v1",
             "rejected",
             "ARTIFACT_BYTES_INVALID",
-            f"Accepted artifact {reference.artifact_ref_id} at '{durable.work_root / reference.selector}' could not be verified: {error}. Report this exact reference and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",
+            f"Accepted artifact {reference.artifact_ref_id} with selector '{reference.selector}' could not be verified: {error}. Report this exact reference and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",
             False,
             "unchanged",
             "do-not-retry",

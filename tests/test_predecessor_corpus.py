@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 import msgspec
 
+from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
 from pinboard.adapters.sqlite import database
+from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.database import open_database
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.migration import schema_procedure, schema_queue_revision_v19
@@ -27,6 +29,7 @@ from pinboard.application import (
     close_compatibility,
     definition_compatibility,
     history_archives,
+    lifecycle_packages,
     project_export,
     work_brief_compatibility_models,
     work_brief_models,
@@ -237,6 +240,7 @@ class PredecessorSqliteBoardTest(TestCase):
         note_plan = self.apply_design_note_migration(db_path)
         v21_bytes = db_path.read_bytes()
         review_pause_plan = self.apply_review_pause_migration(db_path)
+        artifact_plan = self.apply_artifact_migration(db_path)
 
         # Validate passes with zero errors (preserving sealed pre-v19 v3 completion package under single-brief rule!).
         rc_val, out_val, _ = _run_cli(
@@ -253,14 +257,14 @@ class PredecessorSqliteBoardTest(TestCase):
         )
         self.assertEqual(0, rc_exp, err_exp)
         exported = json.loads(out_exp)
-        self.assertEqual("pinboard-project-export/v12", exported["schema"])
-        self.assertEqual("sqlite-v22", exported["authority"])
+        self.assertEqual("pinboard-project-export/v13", exported["schema"])
+        self.assertEqual("sqlite-v23", exported["authority"])
         self.assertEqual(1, len(exported["brief_derivations"]))
         binding_kinds = {row["binding_kind"] for row in exported["brief_review_bindings"]}
         self.assertEqual({"direct", "carried"}, binding_kinds)
-        self.assertEqual(1, len(exported["completion_packages"]))
-        self.assertEqual("pinboard-completion-review-package/v3", exported["completion_packages"][0]["schema"])
+        self.assertEqual([], exported["completion_packages"])
 
+        self.reverse_artifact_migration(db_path, artifact_plan)
         self.reverse_review_pause_migration(db_path, review_pause_plan, v21_bytes)
         self.reverse_design_note_migration(db_path, note_plan, v20_bytes)
         self.reverse_queue_migration(db_path, queue_plan, v19_bytes)
@@ -297,15 +301,23 @@ class PredecessorSqliteBoardTest(TestCase):
         note_plan = self.apply_design_note_migration(db)
         v21_bytes = db.read_bytes()
         review_pause_plan = self.apply_review_pause_migration(db)
+        artifact_plan = self.apply_artifact_migration(db)
         status, stdout, stderr = _run_cli([*roots, "validate", "--json"])
         self.assertEqual(0, status, (stdout, stderr))
         status, stdout, stderr = _run_cli([*roots, "export", "--json"])
         self.assertEqual(0, status, stderr)
         portable = json.loads(stdout)
-        self.assertEqual("pinboard-project-export/v12", portable["schema"])
+        self.assertEqual("pinboard-project-export/v13", portable["schema"])
         self.assertEqual([], portable["design_notes"])
-        self.assertTrue(any(row["content"].encode() == original_archive for row in portable["artifact_contents"]))
+        self.assertTrue(
+            any(
+                row["availability"] == "purged"
+                and row["content_sha256"] == hashlib.sha256(original_archive).hexdigest()
+                for row in portable["artifact_references"]
+            )
+        )
         self.assertEqual(original_archive, certificate.read_bytes())
+        self.reverse_artifact_migration(db, artifact_plan)
         self.reverse_review_pause_migration(db, review_pause_plan, v21_bytes)
         self.reverse_design_note_migration(db, note_plan, v20_bytes)
         status, stdout, stderr = _run_cli([*roots, "migrate-schema", "--reverse", plan["plan_id"], "--json"])
@@ -324,7 +336,9 @@ class PredecessorSqliteBoardTest(TestCase):
         self.assertIsInstance(schema_procedure.apply_schema(db, plan.plan_id), schema_procedure.AppliedSchema)
         self.apply_design_note_migration(db)
         self.apply_review_pause_migration(db)
-        state = SQLiteWorkStore(db).validated_snapshot()
+        with contextlib.closing(sqlite3.connect(db)) as connection:
+            connection.row_factory = sqlite3.Row
+            state = sqlite_state.read_compatibility_state(connection)
         archive_ref = next(ref for ref in state.artifact_references if ref.key.endswith("-history-archive"))
         canonical = (work_root / archive_ref.selector).read_bytes()
         released = history_archives.decode_archive(canonical)
@@ -392,6 +406,25 @@ class PredecessorSqliteBoardTest(TestCase):
         self.assertEqual(22, applied.resulting_version)
         return preview.plan_id
 
+    def apply_artifact_migration(self, db_path: Path) -> tuple[str, bytes]:
+        predecessor = db_path.read_bytes()
+        preview = schema_procedure.preview_schema(db_path)
+        assert isinstance(preview, schema_procedure.PlannedSchema), preview
+        self.assertIsInstance(preview.plan, schema_procedure.ArtifactBlobAdvancePlan)
+        applied = schema_procedure.apply_schema(db_path, preview.plan_id)
+        assert isinstance(applied, schema_procedure.AppliedSchema), applied
+        self.assertEqual(23, applied.resulting_version)
+        return preview.plan_id, predecessor
+
+    def reverse_artifact_migration(self, db_path: Path, applied: tuple[str, bytes]) -> None:
+        plan, predecessor = applied
+        reverse = schema_procedure.preview_schema(db_path, reverse_forward_id=plan)
+        assert isinstance(reverse, schema_procedure.PlannedSchema), reverse
+        result = schema_procedure.apply_schema(db_path, reverse.plan_id)
+        assert isinstance(result, schema_procedure.AppliedSchema), result
+        self.assertEqual(22, result.resulting_version)
+        self.assertEqual(predecessor, db_path.read_bytes())
+
     def reverse_review_pause_migration(self, db_path: Path, forward: str, original: bytes) -> None:
         reverse = schema_procedure.preview_schema(db_path, reverse_forward_id=forward)
         assert isinstance(reverse, schema_procedure.PlannedSchema), reverse
@@ -438,30 +471,43 @@ class PredecessorSqliteBoardTest(TestCase):
         note_plan = self.apply_design_note_migration(db_path)
         v21_bytes = db_path.read_bytes()
         review_pause_plan = self.apply_review_pause_migration(db_path)
+        artifact_plan = self.apply_artifact_migration(db_path)
         validate, validation, _ = _run_cli([*common, "validate", "--json"])
         self.assertEqual(0, validate, validation)
         code, export, stderr = _run_cli([*common, "export", "--json"])
         self.assertEqual(0, code, stderr)
         contents = json.loads(export)
-        self.assertEqual("pinboard-project-export/v12", contents["schema"])
+        self.assertEqual("pinboard-project-export/v13", contents["schema"])
         self.assertEqual(contents["revision"], contents["queue_revision"])
-        self.assertEqual("pinboard-completion-review-package/v3", contents["completion_packages"][0]["schema"])
+        self.assertEqual([], contents["completion_packages"])
+        self.reverse_artifact_migration(db_path, artifact_plan)
         self.reverse_review_pause_migration(db_path, review_pause_plan, v21_bytes)
         self.reverse_design_note_migration(db_path, note_plan, v20_bytes)
         self.reverse_queue_migration(db_path, forward, prior)
 
-    def _assert_v12_export_matches_v10(self, roots: list[str]) -> None:
+    def _assert_v13_export_matches_v10(self, roots: list[str]) -> None:
         valid, validation, _ = _run_cli([*roots, "validate", "--json"])
         self.assertEqual(0, valid, validation)
         code, export, stderr = _run_cli([*roots, "export", "--json"])
         self.assertEqual(0, code, stderr)
         released_bytes = RELEASED_EXPORT_V10.read_bytes()
         released = msgspec.json.decode(released_bytes, type=project_export.ProjectExportV10, strict=True)
-        combined = msgspec.json.decode(export, type=project_export.ProjectExportV12, strict=True)
+        combined = msgspec.json.decode(export, type=project_export.ProjectExportV13, strict=True)
         self.assertEqual((released.revision, released.queue_revision), (combined.revision, combined.queue_revision))
         self.assertEqual((), combined.design_notes)
         previous = json.loads(released_bytes)
         actual = json.loads(export)
+        purged = {
+            reference["artifact_ref_id"]
+            for reference in actual["artifact_references"]
+            if reference.pop("availability") == "purged"
+        }
+        for kind in ("artifact_contents", "checkpoint_packages", "completion_packages"):
+            previous[kind] = [
+                row
+                for row in previous[kind]
+                if row.get("artifact_ref_id", row.get("package_artifact_ref_id")) not in purged
+            ]
         self.assertEqual(
             previous,
             {
@@ -494,7 +540,9 @@ class PredecessorSqliteBoardTest(TestCase):
         self.assertEqual(preview.plan_id, self.apply_design_note_migration(db))
         v21_bytes = db.read_bytes()
         review_pause_plan = self.apply_review_pause_migration(db)
-        migrated = SQLiteWorkStore(db).validated_snapshot()
+        with contextlib.closing(sqlite3.connect(db)) as connection:
+            connection.row_factory = sqlite3.Row
+            migrated = sqlite_state.read_compatibility_state(connection)
         returned = next(
             receipt
             for receipt in migrated.transition_receipts
@@ -521,7 +569,9 @@ class PredecessorSqliteBoardTest(TestCase):
         backup.write_bytes(source)
 
         review_pause_replay = self.apply_review_pause_migration(db)
-        self._assert_v12_export_matches_v10(roots)
+        artifact_plan = self.apply_artifact_migration(db)
+        self._assert_v13_export_matches_v10(roots)
+        self.reverse_artifact_migration(db, artifact_plan)
         self.reverse_review_pause_migration(db, review_pause_replay, v21_bytes)
         self.reverse_design_note_migration(db, preview.plan_id, source)
 
@@ -530,7 +580,8 @@ class PredecessorSqliteBoardTest(TestCase):
         db = work_root / "state.sqlite3"
         db.write_bytes(SQLITE_V20_DATABASE.read_bytes())
         self.apply_design_note_migration(db)
-        review_pause_plan = self.apply_review_pause_migration(db)
+        self.apply_review_pause_migration(db)
+        artifact_plan, _ = self.apply_artifact_migration(db)
         roots = {"project_root": str(project_root), "work_root": str(work_root)}
         selection = {**roots, "item_id": "intake-work"}
         page = call_advertised_tool(tool_names.OVERVIEW_TOOL, {**roots, "max_items": 1, "continuation": None})
@@ -573,7 +624,7 @@ class PredecessorSqliteBoardTest(TestCase):
         )
         self.assertEqual(current["queue_revision"], resumed["queue_revision"])
         after = db.read_bytes()
-        refused = schema_procedure.preview_schema(db, reverse_forward_id=review_pause_plan)
+        refused = schema_procedure.preview_schema(db, reverse_forward_id=artifact_plan)
         self.assertIsInstance(refused, schema_procedure.SchemaProcedureFailure)
         self.assertEqual(after, db.read_bytes())
 
@@ -582,8 +633,10 @@ class PredecessorSqliteBoardTest(TestCase):
         note_plan = self.apply_design_note_migration(database)
         v21_bytes = database.read_bytes()
         review_pause_plan = self.apply_review_pause_migration(database)
+        artifact_plan = self.apply_artifact_migration(database)
         self.assertEqual(0, _run_cli([*common, "validate", "--json"])[0])
         self.assertEqual(0, _run_cli([*common, "export", "--json"])[0])
+        self.reverse_artifact_migration(database, artifact_plan)
         self.reverse_review_pause_migration(database, review_pause_plan, v21_bytes)
         self.reverse_design_note_migration(database, note_plan, v20_bytes)
 
@@ -646,8 +699,9 @@ class PredecessorSqliteBoardTest(TestCase):
         database.write_bytes(SQLITE_V20_DATABASE.read_bytes())
         common = ["--project-root", str(project), "--work-root", str(work)]
         self.apply_design_note_migration(database)
-        review_pause_plan = self.apply_review_pause_migration(database)
-        code, output, error = _run_cli([*common, "migrate-schema", "--reverse", review_pause_plan, "--json"])
+        self.apply_review_pause_migration(database)
+        artifact_plan, _ = self.apply_artifact_migration(database)
+        code, output, error = _run_cli([*common, "migrate-schema", "--reverse", artifact_plan, "--json"])
         self.assertEqual(0, code, (output, error))
         reverse = json.loads(output)["plan_id"]
         wal = work / "state.sqlite3-wal"
@@ -661,7 +715,7 @@ class PredecessorSqliteBoardTest(TestCase):
             self.assertEqual(11, code, (output, error))
             self.assertEqual([], json.loads(output)["changed_surfaces"])
             self.assertEqual(pending, {path: path.read_bytes() for path in pending})
-        self.assertEqual(11, _run_cli([*common, "migrate-schema", "--reverse", review_pause_plan, "--json"])[0])
+        self.assertEqual(11, _run_cli([*common, "migrate-schema", "--reverse", artifact_plan, "--json"])[0])
         self.assertEqual(11, _run_cli([*common, "migrate-schema", "--apply", reverse, "--json"])[0])
         with contextlib.closing(open_database(database, OpenMode.READ_ONLY)) as reader:
             self.assertEqual(revision, reader.execute("SELECT revision FROM project_meta").fetchone()[0])
@@ -777,7 +831,7 @@ class PredecessorSqliteBoardTest(TestCase):
 
     def test_retagging_sealed_v3_package_as_v4_fails_chain_decision_validation(self) -> None:
         """Prove v4 enforces refresh-base-chain LandingDecisionBasis while sealed v3 preserves single-brief validation."""
-        project_root, work_root = self._copy_frozen_v18_board()
+        _project_root, work_root = self._copy_frozen_v18_board()
         db_path = work_root / "state.sqlite3"
         planned = schema_procedure.preview_schema(db_path)
         assert isinstance(planned, schema_procedure.PlannedSchema), planned
@@ -812,13 +866,32 @@ class PredecessorSqliteBoardTest(TestCase):
         finally:
             conn.close()
 
-        rc_val, out_val, _ = _run_cli(
-            ["--project-root", str(project_root), "--work-root", str(work_root), "validate", "--json"]
+        with contextlib.closing(sqlite3.connect(db_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            state = sqlite_state.read_compatibility_state(connection)
+        contents = {
+            reference.artifact_ref_id: read_legacy_reference(work_root, reference)
+            for reference in state.artifact_references
+        }
+        archived = history_archives.verify_archives(state, contents, frozenset())
+        assert not isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
+        checkpoints = lifecycle_packages.validate_checkpoint_review_packages(
+            state.lifecycle,
+            state.artifact_references,
+            state.transition_receipts,
+            contents,
+            archived,
+            frozenset(),
         )
-        self.assertNotEqual(0, rc_val)
-        val_json = json.loads(out_val)
-        error_messages = [d["message"] for d in val_json["diagnostics"] if d["severity"] == "error"]
-        self.assertTrue(
-            any("landing decisions do not match" in msg for msg in error_messages),
-            error_messages,
+        assert not isinstance(checkpoints, work_brief_models.ReviewEvidenceFailure)
+        refused = lifecycle_packages.validate_completion_review_packages(
+            state.lifecycle,
+            state.artifact_references,
+            state.transition_receipts,
+            contents,
+            checkpoints,
+            archived,
+            frozenset(),
         )
+        assert isinstance(refused, work_brief_models.ReviewEvidenceFailure)
+        self.assertIn("landing decisions do not match", refused.message)

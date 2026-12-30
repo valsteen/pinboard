@@ -145,11 +145,10 @@ def publish_accepted_artifact(
     AcceptedArtifactPublication | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
     StaleWriteCode,
 ]:
-    """Publish immutable bytes, then accept their verified reference in SQLite.
+    """Prepare immutable bytes and accept them with their reference in SQLite.
 
-    A newly published immutable artifact cannot be rolled back if SQLite acceptance fails, so a failure after it
-    carries published failure details; a refused acceptance without a new artifact remains an unchanged rejection.
-    A SQLite invariant violation during acceptance is corrupt storage and propagates from the store's effect boundary.
+    The publisher reports an independent effect only for the predecessor file adapter. If that adapter wrote a file
+    before acceptance failed, report the confirmed publication. A SQLite invariant violation propagates from its owner.
     """
 
     publication = publisher.publish(artifact)
@@ -159,7 +158,7 @@ def publish_accepted_artifact(
     artifact_created = publication.created
     selector_facts = (FailureFact("published_artifact_selector", published_reference.selector),)
     try:
-        accepted = store.accept_artifact_reference(publisher.work_root, published_reference, accepted_at, ownership)
+        accepted = store.accept_artifact_reference(published_reference, accepted_at, ownership)
     except WorkStoreError as error:
         if error.invariant_violation:
             raise

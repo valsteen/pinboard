@@ -10,7 +10,7 @@ import msgspec
 from msgspec.structs import replace as struct_replace
 
 from pinboard.adapters import review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -33,6 +33,7 @@ from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from tests import test_dispatch
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
 from tests.sqlite_support import advance_v19_to_current, downgrade_to_v18
 from tests.support import JsonObject, JsonValue
@@ -122,7 +123,6 @@ def _rebind_to_disposition(
     )
     assert isinstance(brief_pub, ArtifactPublication)
     accepted_brief = fixture.store.accept_artifact_reference(
-        roots.work_root,
         brief_pub.reference,
         datetime.now(UTC),
         ownership=artifact_identity.AttemptMembership(
@@ -142,7 +142,6 @@ def _rebind_to_disposition(
         )
         assert isinstance(review_pub, ArtifactPublication)
         accepted_review = fixture.store.accept_artifact_reference(
-            roots.work_root,
             review_pub.reference,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(
@@ -335,7 +334,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         original_binding = before_state.lifecycle.brief_review_bindings[0]
         original_review_ref = fixture.store.read_artifact_reference_by_id(original_binding.review_artifact_ref_id)
         assert original_review_ref is not None
-        original_review_bytes = (fixture.work / original_review_ref.selector).read_bytes()
+        original_review_bytes = read_artifact_bytes(fixture.work, original_review_ref.selector)
 
         old_base = fixture.brief.base_revision
         old_candidate = fixture.candidate_revision
@@ -409,7 +408,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual(original_binding.review_artifact_ref_id, carried_binding.review_artifact_ref_id)
         self.assertEqual(original_binding.brief_artifact_ref_id, carried_binding.reviewed_brief_artifact_ref_id)
         # Original review bytes untouched, no forged WorkBriefReview created.
-        self.assertEqual(original_review_bytes, (fixture.work / original_review_ref.selector).read_bytes())
+        self.assertEqual(original_review_bytes, read_artifact_bytes(fixture.work, original_review_ref.selector))
         review_artifacts = [ref for ref in after_refresh.artifact_references if "-brief-review-" in ref.key]
         self.assertEqual(1, len(review_artifacts))
 
@@ -430,8 +429,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         validated = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validated["valid"], validated)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v12", exported["schema"])
-        self.assertEqual("sqlite-v22", exported["authority"])
+        self.assertEqual("pinboard-project-export/v13", exported["schema"])
+        self.assertEqual("sqlite-v23", exported["authority"])
         self.assertEqual(2, len(self.json_array(exported["brief_derivations"])))
         self.assertEqual(3, len(self.json_array(exported["brief_review_bindings"])))
 
@@ -490,7 +489,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         assert pkg_receipt.artifact_ref_id is not None
         pkg_ref = next(r for r in state.artifact_references if r.artifact_ref_id == pkg_receipt.artifact_ref_id)
         data = {
-            ref.artifact_ref_id: (bound_fixture.work / ref.selector).read_bytes() for ref in state.artifact_references
+            ref.artifact_ref_id: read_artifact_bytes(bound_fixture.work, ref.selector)
+            for ref in state.artifact_references
         }
         pkg = work_briefs.decode_canonical_checkpoint_review_package(data[pkg_ref.artifact_ref_id])
         assert isinstance(pkg, work_brief_models.CheckpointReviewPackageV3)
@@ -673,7 +673,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual((), historical_v3_basis.resolutions)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def _assert_v18_corrupt_refusal_and_round_trip(
         self, fixture: CheckpointFixture, corr_file: Path, corr_bytes: bytes
@@ -746,7 +746,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         state = fixture.store.validated_snapshot()
         attempt = state.lifecycle.attempts[0]
         brief_ref = next(r for r in state.artifact_references if r.artifact_ref_id == attempt.brief_artifact_ref_id)
-        brief_v2 = work_briefs.decode_canonical_work_brief((fixture.work / brief_ref.selector).read_bytes())
+        brief_v2 = work_briefs.decode_canonical_work_brief(read_artifact_bytes(fixture.work, brief_ref.selector))
         assert isinstance(brief_v2, work_brief_models.WorkBrief)
         snap_ctx = fixture.store.read_candidate_snapshot_context(attempt.attempt_id)
         assert snap_ctx is not None
@@ -765,7 +765,6 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            roots.work_root,
             corr_pub.reference,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
@@ -799,7 +798,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_continued_submission_uniform_across_all_three_dispositions_and_merge_delta_equivalence(self) -> None:
         # Option 1 (B1): accept-review-and-continue -> observe-landing-difference + complete across Terminal & FinalHumanSteps!
@@ -1169,7 +1168,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         state = fixture.store.validated_snapshot()
         ref_by_id = {ref.artifact_ref_id: ref for ref in state.artifact_references}
         bound_ref = ref_by_id[ctx.brief_review_binding.review_artifact_ref_id]
-        decoded = work_briefs.decode_work_brief_review((fixture.work / bound_ref.selector).read_bytes())
+        decoded = work_briefs.decode_work_brief_review(read_artifact_bytes(fixture.work, bound_ref.selector))
         self.assertIsInstance(decoded, work_brief_models.WorkBriefReview)
 
     def test_v18_to_v19_migration_carries_migrated_correction_across_refresh_base(self) -> None:
@@ -1228,7 +1227,6 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            roots.work_root,
             corr_pub.reference,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
@@ -1281,7 +1279,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
         """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
@@ -1316,7 +1314,6 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            roots.work_root,
             corr_pub.reference,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
@@ -1371,4 +1368,4 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
 
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v12", self.run_json_cli(*fixture.common, "export")["schema"])
+        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])

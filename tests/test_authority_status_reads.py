@@ -45,6 +45,7 @@ from pinboard.domain.identifiers import (
 from pinboard.domain.proposal_models import CreateProposalOperation
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import replace_artifact_payload
 from tests.decision_support import discover_actions
 from tests.domain_support import expect_success
 from tests.native_support import call_native_tool
@@ -306,7 +307,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         initialize_store(store, state)
         brief_path = roots.work_root / selected_reference.selector
         brief_path.parent.mkdir(parents=True)
-        brief_path.write_bytes(brief_bytes)
+        replace_artifact_payload(roots.work_root, selected_reference.selector, brief_bytes)
         return project, roots.work_root, store
 
     def run_cli(self, *arguments: str) -> tuple[int, str, str]:

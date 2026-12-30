@@ -590,6 +590,7 @@ class ServiceTest(unittest.TestCase):
                 candidate_artifact.selector,
                 candidate_artifact.content_sha256,
                 candidate_artifact.size_bytes,
+                candidate_artifact.content,
             ),
             ResultArtifactRef(
                 result_artifact.key,
@@ -597,6 +598,7 @@ class ServiceTest(unittest.TestCase):
                 result_artifact.selector,
                 result_artifact.content_sha256,
                 result_artifact.size_bytes,
+                result_artifact.content,
             ),
             EvidenceArtifactRef(
                 review_artifact.key,
@@ -604,6 +606,7 @@ class ServiceTest(unittest.TestCase):
                 review_artifact.selector,
                 review_artifact.content_sha256,
                 review_artifact.size_bytes,
+                review_artifact.content,
             ),
             EvidenceArtifactRef(
                 package_artifact.key,
@@ -611,6 +614,7 @@ class ServiceTest(unittest.TestCase):
                 package_artifact.selector,
                 package_artifact.content_sha256,
                 package_artifact.size_bytes,
+                package_artifact.content,
             ),
         )
         before_acceptance = submitted_store.validated_snapshot()

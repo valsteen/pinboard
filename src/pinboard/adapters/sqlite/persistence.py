@@ -12,7 +12,6 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Literal, Self, assert_never
 
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite import cancellation
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
@@ -20,6 +19,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
+from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -1358,7 +1358,7 @@ class SQLiteWorkTransaction:
         return initiative_storage.read_membership_intent_facts(self.connection, related)
 
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts:
-        return consolidation_storage.read_facts(self.connection, self._path.parent, plan, now)
+        return consolidation_storage.read_facts(self.connection, plan, now)
 
     def read_obligation_origins(
         self, origins: tuple[work_models.ObligationOrigin, ...]
@@ -1464,7 +1464,7 @@ class SQLiteWorkTransaction:
         return read_brief_definitions(self._active_connection(), item_ids)
 
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
-        return read_selected_decision_facts(self.connection, self._path.parent, scope, now)
+        return read_selected_decision_facts(self.connection, scope, now)
 
     def read_mutation_allocation(self) -> MutationAllocation:
         allocation = self.connection.execute(
@@ -1609,7 +1609,6 @@ class SQLiteWorkTransaction:
 
 def accept_artifact_reference(
     database_path: Path,
-    work_root: Path,
     published: ArtifactRef,
     accepted_at: datetime,
     ownership: artifact_identity.Ownership | None,
@@ -1617,7 +1616,7 @@ def accept_artifact_reference(
     """Accept and exactly reload one immutable artifact inside one write transaction."""
     with SQLiteWorkTransaction(database_path) as transaction:
         try:
-            data = read_reference(work_root, published)
+            data = published.content
             if published.kind == work_models.ArtifactKind.BRIEF:
                 brief = work_briefs.decode_canonical_accepted_brief(data)
                 if isinstance(brief, work_brief_models.WorkBrief) and brief.exclusions:
@@ -1630,21 +1629,21 @@ def accept_artifact_reference(
                             stale_write(f"Brief sources changed before acceptance. {failure.message}")
                         )
             result = write_artifact_reference(transaction.connection, published, accepted_at, ownership)
+            if isinstance(result, DecisionFailure):
+                return transaction._select(result)
+            reloaded = read_artifact_reference_by_id(transaction.connection, result.reference.artifact_ref_id)
+            if reloaded != result.reference or read_blob(transaction.connection, result.reference) != data:
+                raise StorageError(
+                    StorageErrorCode.INVARIANT_VIOLATION,
+                    "The accepted artifact reference did not reload exactly.",
+                )
+            return transaction._select(result)
         except ArtifactError as error:
             match error.code:
-                case ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION:
+                case ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION | ArtifactErrorCode.ARTIFACT_PURGED:
                     code = StorageErrorCode.INVARIANT_VIOLATION
                 case ArtifactErrorCode.STORAGE_IO_ERROR:
                     code = StorageErrorCode.IO_ERROR
                 case _ as unreachable:
                     assert_never(unreachable)
             raise StorageError(code, str(error), retryable=False) from error
-        if isinstance(result, DecisionFailure):
-            return transaction._select(result)
-        reloaded = read_artifact_reference_by_id(transaction.connection, result.reference.artifact_ref_id)
-        if reloaded != result.reference:
-            raise StorageError(
-                StorageErrorCode.INVARIANT_VIOLATION,
-                "The accepted artifact reference did not reload exactly.",
-            )
-        return transaction._select(result)

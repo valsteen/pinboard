@@ -4,13 +4,12 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from pathlib import Path
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite.amendments import read_attempt_amendments
+from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
 from pinboard.adapters.sqlite.brief_lineage import (
     read_brief_derivations_for_attempts,
@@ -352,9 +351,7 @@ class _PackageKey(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_key: str
 
 
-def pending_checkpoint_rebinds(
-    connection: sqlite3.Connection, work_root: Path, attempts: Iterable[AttemptId]
-) -> frozenset[AttemptId]:
+def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterable[AttemptId]) -> frozenset[AttemptId]:
     """Only a readable binding to a different checkpoint clears the need to rebind after acceptance."""
     bindings = tuple(
         decode_row(row, _CheckpointBinding)
@@ -376,7 +373,7 @@ def pending_checkpoint_rebinds(
     for binding in bindings:
         try:
             brief = work_briefs.decode_canonical_accepted_brief(
-                read_reference(work_root, references[binding.brief_artifact_ref_id])
+                read_blob(connection, references[binding.brief_artifact_ref_id])
             )
         except ArtifactError:
             pending.add(binding.attempt_id)
@@ -397,7 +394,6 @@ def pending_checkpoint_rebinds(
 
 def _attempts_requiring_brief_review(
     connection: sqlite3.Connection,
-    work_root: Path,
     selected: tuple[_AttemptRow | _AttemptLineageRow, ...],
     definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
 ) -> frozenset[AttemptId]:
@@ -426,7 +422,7 @@ def _attempts_requiring_brief_review(
         if reference is None:
             continue
         try:
-            brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, reference))
+            brief = work_briefs.decode_canonical_accepted_brief(read_blob(connection, reference))
         except ArtifactError:
             continue
         if isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief)) and isinstance(
@@ -438,7 +434,6 @@ def _attempts_requiring_brief_review(
 
 def _attempt_records(
     connection: sqlite3.Connection,
-    work_root: Path,
     attempts: Iterable[_AttemptRow | _AttemptLineageRow],
     definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
     *,
@@ -447,9 +442,9 @@ def _attempt_records(
 ) -> tuple[work_models.AttemptRecord, ...]:
     selected = tuple(attempts)
     pending = pending_checkpoint_rebinds(
-        connection, work_root, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
+        connection, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
     )
-    requires_review = _attempts_requiring_brief_review(connection, work_root, selected, definitions)
+    requires_review = _attempts_requiring_brief_review(connection, selected, definitions)
     batches = (
         read_decision_batches(connection, (attempt.attempt_id for attempt in selected)) if include_pause_reasons else {}
     )
@@ -516,7 +511,6 @@ def _proposal_record(
 
 def read_current_snapshot(
     connection: sqlite3.Connection,
-    work_root: Path,
     now: datetime,
     *,
     include_proposals: bool,
@@ -687,7 +681,6 @@ def read_current_snapshot(
         ),
         attempts=_attempt_records(
             connection,
-            work_root,
             attempt_rows,
             {value.item_id: value for value in definitions},
             include_pause_reasons=include_pause_reasons,
@@ -739,7 +732,6 @@ def read_current_snapshot(
 
 def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
     connection: sqlite3.Connection,
-    work_root: Path,
     scope: query_models.DecisionScope,
     now: datetime,
 ) -> query_models.DecisionFacts:
@@ -1063,7 +1055,6 @@ def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
         ),
         attempts=_attempt_records(
             connection,
-            work_root,
             attempts.values(),
             definitions,
             include_pause_reasons=True,

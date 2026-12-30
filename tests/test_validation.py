@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
@@ -472,9 +473,18 @@ class SQLiteValidationTest(unittest.TestCase):
                     content_sha256=published.content_sha256,
                     size_bytes=published.size_bytes,
                 )
+                companion_data = b"unrelated accepted evidence"
+                companions = tuple(
+                    replace(other, size_bytes=len(companion_data), content_sha256=sha256(companion_data).hexdigest())
+                    for other in state.artifact_references[1:]
+                )
+                for other in companions:
+                    path = roots.work_root / other.selector
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(companion_data)
                 initialize_store(
                     SQLiteWorkStore(roots.database_path),
-                    replace(state, artifact_references=(reference, *state.artifact_references[1:])),
+                    replace(state, artifact_references=(reference, *companions)),
                 )
 
                 result, stdout, stderr = self.run_cli(

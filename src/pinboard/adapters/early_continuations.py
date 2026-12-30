@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Literal, assert_never
 
 from pinboard.adapters import candidate_evidence, dispatch_recovery
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import RootError
 from pinboard.application import base_advances, candidate_snapshots, ports, query_models
 from pinboard.application.candidate_identity import candidate_diffs_match

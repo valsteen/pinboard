@@ -16,6 +16,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import dispatch_models, project_export, stored_state, work_brief_models, work_briefs
 from pinboard.domain import history, work_models
 from pinboard.mcp import instruction_models, tool_names
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
 from tests.support import JsonObject, complete_sqlite_state
@@ -82,7 +83,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
             )
         )
         package = work_briefs.decode_canonical_checkpoint_review_package(
-            (fixture.work / reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, reference.selector)
         )
         assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
         basis = package.review_basis
@@ -108,7 +109,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
-        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV12)
+        projected = msgspec.json.decode(exported, type=project_export.ProjectExportV13)
         self.assertEqual(basis, projected.checkpoint_packages[0].review_basis)
 
     def test_instruction_advisories_are_native_read_only_before_their_effects(self) -> None:

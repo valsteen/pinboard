@@ -16,6 +16,7 @@ import msgspec
 from pinboard import hook_reminders
 from pinboard.application import work_brief_models
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
 
@@ -507,7 +508,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         brief = next(
             value for value in snapshot.artifact_references if value.artifact_ref_id == attempt.brief_artifact_ref_id
         )
-        (fixture.work / brief.selector).write_text("damaged\n", encoding="utf-8")
+        replace_artifact_payload(fixture.work, brief.selector, (b"damaged\n"))
 
         code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "gh pr ready 42"))
         self.assertEqual((0, "", ""), (code, stdout, stderr))

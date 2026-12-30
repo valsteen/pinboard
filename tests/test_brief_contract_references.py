@@ -19,6 +19,7 @@ from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import contracts, server
 from tests import test_mcp
+from tests.artifact_support import read_artifact_bytes
 from tests.native_support import call_native_tool
 from tests.support import SQLITE_NOW, JsonObject
 from tests.work_brief_support import ready_review, work_a_brief
@@ -94,7 +95,8 @@ class ContractReferencePublicationTest(unittest.TestCase):
         reference = published["reference"]
         assert isinstance(reference, dict)
         self.assertEqual(
-            work_briefs.canonical_work_brief_bytes(brief), (durable.work_root / str(reference["selector"])).read_bytes()
+            work_briefs.canonical_work_brief_bytes(brief),
+            read_artifact_bytes(durable.work_root, str(reference["selector"])),
         )
 
     def test_identical_republication_of_a_retained_brief_is_refused_rather_than_reused(self) -> None:

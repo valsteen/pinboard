@@ -1,10 +1,10 @@
--- SQLite authority schema version 22.
+-- SQLite authority schema version 23.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE project_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     application TEXT NOT NULL CHECK (application = 'pinboard'),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 22),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 23),
     revision INTEGER NOT NULL CHECK (revision >= 0),
     queue_revision INTEGER NOT NULL CHECK (queue_revision >= 0 AND queue_revision <= revision),
     host_epoch INTEGER NOT NULL CHECK (host_epoch >= 1),
@@ -31,6 +31,13 @@ CREATE TABLE artifact_refs (
     created_at TEXT NOT NULL,
     UNIQUE (kind, artifact_key, artifact_revision),
     UNIQUE (artifact_ref_id, kind)
+) STRICT;
+
+CREATE TABLE artifact_blobs (
+    artifact_ref_id INTEGER PRIMARY KEY REFERENCES artifact_refs(artifact_ref_id),
+    encoding TEXT NOT NULL CHECK (encoding IN ('raw', 'zlib', 'purged')),
+    payload BLOB,
+    CHECK ((encoding = 'purged') = (payload IS NULL))
 ) STRICT;
 
 CREATE TABLE artifact_ownership (

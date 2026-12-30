@@ -3,7 +3,7 @@
 from typing import Final, Literal, assert_never
 
 from pinboard.adapters import review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.root import BaseAdvanceProblem
 from pinboard.application import agreed_work, ports, query_models, work_brief_models
 from pinboard.domain import work_models

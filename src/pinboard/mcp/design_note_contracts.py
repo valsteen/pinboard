@@ -78,6 +78,7 @@ type RejectionCode = Literal[
     "input-file-digest-mismatch",
     "item-not-found",
     "note-not-found",
+    "artifact-purged",
     "definition-changed",
     "local-ref-unresolved",
     "git-observation-unavailable",

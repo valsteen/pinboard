@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, assert_never
 
 from pinboard.adapters import base_sync, early_continuations, review_diff_shape, review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (

@@ -34,7 +34,7 @@ from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
-from tests.sqlite_support import advanced_v13_copy, advanced_v15_copy, downgrade_to_v12, downgrade_to_v14
+from tests.sqlite_support import advanced_v13_state, advanced_v15_copy, downgrade_to_v12, downgrade_to_v14
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store, test_definition
 from tests.work_brief_support import work_a_brief
 
@@ -74,6 +74,7 @@ class StorageMigrationTests(unittest.TestCase):
                 if table in {
                     "project_meta",
                     "artifact_ownership",
+                    "artifact_blobs",
                     "checkpoint_acceptances",
                     "attempt_decision_batches",
                     "work_item_unblockers",
@@ -221,19 +222,18 @@ class StorageMigrationTests(unittest.TestCase):
                 "v19-to-v20",
                 "v20-to-v21",
                 "v21-to-v22",
+                "v22-to-v23",
             ):
                 current = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
                 self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", current)[0])
-            self.assertEqual(22, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
+            self.assertEqual(23, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
             roots = resolve_durable_roots(project)
             publication = ArtifactRepository(roots).publish(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "later", 1, ".txt", b"later")
             )
             assert isinstance(publication, ArtifactPublication)
             expect_success(
-                SQLiteWorkStore(path).accept_artifact_reference(
-                    roots.work_root, publication.reference, SQLITE_NOW, ownership=None
-                )
+                SQLiteWorkStore(path).accept_artifact_reference(publication.reference, SQLITE_NOW, ownership=None)
             )
             later = path.read_bytes()
             self.assertEqual(11, self.run_cli(project, "migrate-schema", "--reverse", plan_id)[0])
@@ -363,7 +363,7 @@ class StorageMigrationTests(unittest.TestCase):
             evidence = path.parent / "migration"
             self.assertEqual(original, (evidence / f"{plan_id}.v12").read_bytes())
             self.assertEqual(label_file.read_bytes(), (evidence / f"{plan_id}.labels.json").read_bytes())
-            reloaded = SQLiteWorkStore(advanced_v13_copy(path)).validated_snapshot()
+            reloaded = advanced_v13_state(path)
             self.assertEqual(
                 {
                     WorkItemId("work-c"): work_models.WaitingForHumanDecision("Should work C wait for the new survey?"),
@@ -422,7 +422,7 @@ class StorageMigrationTests(unittest.TestCase):
                 project, "migrate-schema", "--apply", str(planned["plan_id"]), "--labels", str(label_file)
             )
             self.assertEqual(0, code, migrated)
-            reloaded = SQLiteWorkStore(advanced_v13_copy(path)).validated_snapshot()
+            reloaded = advanced_v13_state(path)
             states = {value.item_id: value.state for value in reloaded.lifecycle.work_items}
             self.assertEqual(stored_state.StoredWorkItemState.READY, states[WorkItemId("work-c")])
             self.assertEqual(stored_state.StoredWorkItemState.READY, states[WorkItemId("zz-proposal-a")])
@@ -795,7 +795,7 @@ class StorageMigrationTests(unittest.TestCase):
                     assert isinstance(publication, ArtifactPublication)
                     expect_success(
                         SQLiteWorkStore(roots.database_path).accept_artifact_reference(
-                            selected, publication.reference, SQLITE_NOW, ownership=None
+                            publication.reference, SQLITE_NOW, ownership=None
                         )
                     )
                     fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
@@ -815,7 +815,7 @@ class StorageMigrationTests(unittest.TestCase):
             assert isinstance(publication, ArtifactPublication)
             expect_success(
                 SQLiteWorkStore(current.database_path).accept_artifact_reference(
-                    current.work_root, publication.reference, SQLITE_NOW, ownership=None
+                    publication.reference, SQLITE_NOW, ownership=None
                 )
             )
             reference = SQLiteWorkStore(current.database_path).validated_snapshot().artifact_references[0]
@@ -1207,13 +1207,13 @@ class StorageMigrationTests(unittest.TestCase):
                 self.assertEqual(12, code, subcommand)
                 self.assertEqual("SCHEMA_UNSUPPORTED", refused_cli["code"])
                 self.assertIn("sqlite-v14", str(refused_cli["message"]))
-                self.assertIn("sqlite-v22", str(refused_cli["message"]))
+                self.assertIn("sqlite-v23", str(refused_cli["message"]))
                 self.assertIn("migrate-schema", str(refused_cli["message"]))
             validate_code, refused_validate = self.run_cli(project, "validate")
             self.assertNotEqual(0, validate_code, refused_validate)
             self.assertFalse(refused_validate["valid"], refused_validate)
             self.assertIn("sqlite-v14", str(refused_validate["diagnostics"]))
-            self.assertIn("sqlite-v22", str(refused_validate["diagnostics"]))
+            self.assertIn("sqlite-v23", str(refused_validate["diagnostics"]))
             refused_mcp = call_advertised_tool(
                 mcp_server.OVERVIEW_TOOL,
                 {
@@ -1303,11 +1303,13 @@ class StorageMigrationTests(unittest.TestCase):
             self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", notes)[0])
             review_pause = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
             self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", review_pause)[0])
+            blobs = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
+            self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", blobs)[0])
             self.assertEqual(0, self.run_cli(project, "validate")[0])
             code, exported = self.run_cli(project, "export")
             self.assertEqual(0, code, exported)
             self.assertEqual(
-                ("pinboard-project-export/v12", "sqlite-v22", [], []),
+                ("pinboard-project-export/v13", "sqlite-v23", [], []),
                 (exported["schema"], exported["authority"], exported["amendments"], exported["released_holds"]),
             )
             publication = ArtifactRepository(roots).publish(
@@ -1315,9 +1317,7 @@ class StorageMigrationTests(unittest.TestCase):
             )
             assert isinstance(publication, ArtifactPublication)
             expect_success(
-                SQLiteWorkStore(path).accept_artifact_reference(
-                    roots.work_root, publication.reference, SQLITE_NOW, ownership=None
-                )
+                SQLiteWorkStore(path).accept_artifact_reference(publication.reference, SQLITE_NOW, ownership=None)
             )
             later = path.read_bytes()
             code, refused_reverse = self.run_cli(project, "migrate-schema", "--reverse", plan_id)

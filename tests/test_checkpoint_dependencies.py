@@ -355,7 +355,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.assertEqual("sqlite-v18", result["authority"])
                 self.assertEqual(original, (path.parent / "migration" / f"{plan_id}.v17").read_bytes())
                 reversals = [(plan_id, original)]
-                for authority in ("sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22"):
+                for authority in ("sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22", "sqlite-v23"):
                     snapshot = path.read_bytes()
                     step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                     result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)

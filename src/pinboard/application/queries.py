@@ -1890,7 +1890,7 @@ def project_item_status(
     )
     return query_models.ItemStatus(
         "pinboard-item-status/v7",
-        "sqlite-v22",
+        "sqlite-v23",
         str(facts.project_revision),
         str(item.work_item_id),
         facts.definition_title,
@@ -1941,7 +1941,7 @@ def project_branch_owners(reader: ports.BranchOwnerReader, branch: str) -> query
         return None
     return query_models.BranchOwners(
         "pinboard-branch-owners/v1",
-        "sqlite-v22",
+        "sqlite-v23",
         str(facts.project_revision),
         branch,
         tuple(
@@ -2009,36 +2009,13 @@ def select_integration_source(
     """Select the item's reviewed candidate whose accepted diff an integration check compares.
 
     A live attempt's protected candidate wins; otherwise that attempt's latest checkpoint
-    acceptance applies. A done item uses its completion's closing candidate. Accepted-and-
-    continued candidates and earlier checkpoints are never selected.
+    acceptance applies. Integration is available only while the item is live.
     """
 
     state = presented_item_state(facts.state)
     unavailable = query_models.IntegrationUnavailableReason
     if stored_state.live_work_state(facts.state) is None:
-        closing = facts.closing_attempt
-        if facts.closure_action is None:
-            return query_models.IntegrationCandidateUnavailable(
-                facts.work_item_id, state, None, unavailable.CLOSURE_UNKNOWN
-            )
-        if facts.closure_action != decision_models.ActionKind.COMPLETE:
-            return query_models.IntegrationCandidateUnavailable(
-                facts.work_item_id, state, None, unavailable.CLOSED_WITHOUT_COMPLETION
-            )
-        if closing is None:
-            return query_models.IntegrationCandidateUnavailable(
-                facts.work_item_id, state, None, unavailable.NO_REVIEWED_CANDIDATE
-            )
-        if closing.candidate_snapshot is None:
-            return query_models.IntegrationCandidateUnavailable(
-                facts.work_item_id,
-                state,
-                closing.attempt_id,
-                unavailable.NO_REVIEWED_CANDIDATE
-                if closing.candidate_revision is None
-                else unavailable.PRE_SNAPSHOT_CANDIDATE,
-            )
-        return query_models.CompletionSelection(closing.candidate_snapshot)
+        return query_models.IntegrationCandidateUnavailable(facts.work_item_id, state, None, unavailable.ITEM_CLOSED)
     attempt = facts.current_attempt
     if attempt is None:
         return query_models.IntegrationCandidateUnavailable(
@@ -2074,7 +2051,7 @@ def select_item_definition(
         )
     return query_models.ItemDefinition(
         "pinboard-item-definition/v1",
-        "sqlite-v22",
+        "sqlite-v23",
         selected.project_revision,
         work_item_id,
         selected.item_subject_revision,
@@ -2111,7 +2088,7 @@ def select_item_definition_history(
     )
     return query_models.ItemDefinitionHistory(
         "pinboard-item-definition-history/v1",
-        "sqlite-v22",
+        "sqlite-v23",
         selected.project_revision,
         work_item_id,
         rows,

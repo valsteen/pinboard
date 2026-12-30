@@ -4,14 +4,15 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import lifecycle, proposals
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
-from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.artifacts import accept_checkpoint_artifact
 from pinboard.adapters.sqlite.authority import (
     validate_attempt_authority,
@@ -22,7 +23,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity, query_models, stored_state
-from pinboard.application.artifacts import EvidenceArtifactRef
+from pinboard.application.artifacts import EvidenceArtifactRef, NewArtifact
 from pinboard.application.mutations import project_transition_mutation
 from pinboard.application.service import start_preparation
 from pinboard.domain import authority_models, decision_models, work_models
@@ -323,18 +324,23 @@ class SQLiteEffectContractTest(unittest.TestCase):
     def test_checkpoint_artifact_identity_is_exact(self) -> None:
         path, store = self._store()
         state = store.validated_snapshot()
-        existing = next(value for value in state.artifact_references if value.kind == work_models.ArtifactKind.EVIDENCE)
+        owner = artifact_identity.AttemptMembership(AttemptId("work-a-1"), artifact_identity.AttemptRole.SOURCE)
+        repository = ArtifactRepository(resolve_durable_roots(path.parent.parent))
+        artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "checkpoint-identity", 1, ".json", b"{}")
+        publication = repository.publish(artifact)
+        accepted = store.accept_artifact_reference(publication.reference, SQLITE_NOW, owner)
+        assert not isinstance(accepted, DecisionFailure), accepted
+        existing = accepted.reference
         published = EvidenceArtifactRef(
             existing.key,
             existing.revision,
             existing.selector,
             existing.content_sha256,
             existing.size_bytes,
+            artifact.content,
         )
         connection = open_database(path, OpenMode.READ_WRITE)
         try:
-            owner = artifact_identity.AttemptMembership(AttemptId("work-a-1"), artifact_identity.AttemptRole.SOURCE)
-            accept_ownership(connection, existing.artifact_ref_id, owner)
             self.assertEqual(
                 existing.artifact_ref_id,
                 accept_checkpoint_artifact(
@@ -349,7 +355,9 @@ class SQLiteEffectContractTest(unittest.TestCase):
             with self.assertRaises(StorageError) as conflicting:
                 accept_checkpoint_artifact(
                     connection,
-                    replace(published, content_sha256="0" * 64),
+                    EvidenceArtifactRef(
+                        existing.key, existing.revision, existing.selector, sha256(b"[]").hexdigest(), 2, b"[]"
+                    ),
                     ArtifactRefId(int(existing.artifact_ref_id) + 1),
                     state.lifecycle.project.revision + 1,
                     SQLITE_NOW,
@@ -403,6 +411,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
             existing.selector,
             existing.content_sha256,
             existing.size_bytes,
+            bytes(existing.size_bytes),
         )
 
         with store.write() as transaction:

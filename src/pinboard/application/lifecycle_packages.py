@@ -89,6 +89,7 @@ def validate_checkpoint_review_packages(
     transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     archives: Mapping[AttemptId, history_archives.HistoryArchive],
+    purged: frozenset[ArtifactRefId],
 ) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCheckpointPackageV3, ...]]:
     """Validate historical package provenance from one loaded state and verified bytes."""
 
@@ -109,6 +110,9 @@ def validate_checkpoint_review_packages(
                 f"Checkpoint acceptance history {int(receipt.history_id)} does not link its review package."
             )
         package_reference = references_by_id.get(receipt.artifact_ref_id)
+        if package_reference is not None and receipt.artifact_ref_id in purged:
+            linked_package_ids.add(receipt.artifact_ref_id)
+            continue
         if package_reference is None or receipt.artifact_ref_id not in artifact_bytes:
             return _package_provenance_failure(
                 f"Checkpoint acceptance history {int(receipt.history_id)} links an unavailable review package."
@@ -521,21 +525,11 @@ def _index_base_bindings(
     return bindings
 
 
-def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
-    lifecycle: stored_state.LifecycleRecords,
-    artifact_references: tuple[stored_state.ArtifactReference, ...],
-    transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
+def _completion_checkpoint_index(
     checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
     archives: Mapping[AttemptId, history_archives.HistoryArchive],
-) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
-    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
-    decision_history = landing_decisions.index_historical_decisions(
-        transition_receipts, lifecycle.amendments, lifecycle.brief_derivations, artifact_references
-    )
-    references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
-    attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
-    definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+) -> dict[str, list[tuple[int, str, str, str, int]]]:
     checkpoints_by_attempt: dict[str, list[tuple[int, str, str, str, int]]] = {}
     for checkpoint in checkpoint_packages:
         checkpoints_by_attempt.setdefault(checkpoint.attempt_id, []).append(
@@ -563,6 +557,26 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 )
     for checkpoints in checkpoints_by_attempt.values():
         checkpoints.sort()
+    return checkpoints_by_attempt
+
+
+def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
+    lifecycle: stored_state.LifecycleRecords,
+    artifact_references: tuple[stored_state.ArtifactReference, ...],
+    transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+    checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
+    archives: Mapping[AttemptId, history_archives.HistoryArchive],
+    purged: frozenset[ArtifactRefId],
+) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
+    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
+    decision_history = landing_decisions.index_historical_decisions(
+        transition_receipts, lifecycle.amendments, lifecycle.brief_derivations, artifact_references
+    )
+    references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
+    attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
+    definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}
+    checkpoints_by_attempt = _completion_checkpoint_index(checkpoint_packages, archives, artifact_bytes)
     # Checkpoint provenance is already verified, including archive-covered packages.
     linked_package_ids: set[ArtifactRefId] = {
         receipt.artifact_ref_id
@@ -585,6 +599,9 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 f"Completion history {int(receipt.history_id)} does not link its review package."
             )
         reference = references_by_id.get(receipt.artifact_ref_id)
+        if reference is not None and receipt.artifact_ref_id in purged:
+            linked_package_ids.add(receipt.artifact_ref_id)
+            continue
         if reference is None or receipt.artifact_ref_id not in artifact_bytes:
             return _package_provenance_failure(
                 f"Completion history {int(receipt.history_id)} links an unavailable review package."

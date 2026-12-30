@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import assert_never
 
 from pinboard.adapters import dispatch_operations, dispatch_recovery, review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.application import queries, query_models, work_brief_models, work_briefs

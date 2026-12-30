@@ -24,6 +24,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import HOLD_UNBLOCKER, JsonObject, status_artifacts
 
@@ -423,9 +424,9 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
             work_models.ArtifactKind.BRIEF, fixture.brief.attempt_id
         )
         assert reference is not None
-        path = fixture.work / reference.selector
-        path.chmod(0o644)
-        path.write_bytes(path.read_bytes() + b" ")
+        replace_artifact_payload(
+            fixture.work, reference.selector, read_artifact_bytes(fixture.work, reference.selector) + b" "
+        )
         unreadable = self.current_checkpoint(fixture)
         self.assertEqual("unreadable", unreadable["kind"])
         message = unreadable["message"]

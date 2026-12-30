@@ -17,7 +17,7 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.adapters import base_sync, candidate_evidence, early_continuations, review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.root import (
@@ -416,6 +416,7 @@ def _submit_review(
         publication.reference.selector,
         publication.reference.content_sha256,
         publication.reference.size_bytes,
+        publication.reference.content,
     )
     try:
         result = service.decide_and_commit_review_submission(
@@ -434,19 +435,20 @@ def _submit_review(
     return _publication_terminal_result(result, (reference.selector,) if publication.created else (), None)
 
 
-def _evidence_reference(reference: stored_state.ArtifactReference | ArtifactRef) -> EvidenceArtifactRef:
+def _evidence_reference(reference: ArtifactRef) -> EvidenceArtifactRef:
     return EvidenceArtifactRef(
         reference.key,
         reference.revision,
         reference.selector,
         reference.content_sha256,
         reference.size_bytes,
+        reference.content,
     )
 
 
 def _portable(
     role: Literal["accepted-brief", "candidate", "result", "implementation-review", "brief-review"],
-    reference: BriefArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
+    reference: BriefArtifactRef | ResultArtifactRef | EvidenceArtifactRef | stored_state.ArtifactReference,
 ) -> work_brief_models.PortableArtifactIdentity:
     return msgspec.convert(
         {
@@ -601,7 +603,7 @@ def _checkpoint_context(
                 if isinstance(stored_review, DecisionFailure):
                     return stored_review
                 review_basis = work_brief_models.CrossBoundaryReviewBasis(
-                    _portable("brief-review", _evidence_reference(stored_review)),
+                    _portable("brief-review", stored_review),
                     hashlib.sha256(canonical_checkpoint_bytes(brief.checkpoint)).hexdigest(),
                     hashlib.sha256(
                         canonical_reviewed_authority_set_bytes(brief.checkpoint.reviewed_authorities)
@@ -731,6 +733,7 @@ def _publish_checkpoint(
             result_publication.reference.selector,
             result_publication.reference.content_sha256,
             result_publication.reference.size_bytes,
+            result_publication.reference.content,
         )
         implementation_review = _evidence_reference(review_publication.reference)
         checkpoint = context.brief.checkpoint
@@ -1106,6 +1109,7 @@ def _publish_completion(
             result_publication.reference.selector,
             result_publication.reference.content_sha256,
             result_publication.reference.size_bytes,
+            result_publication.reference.content,
         )
         review = _evidence_reference(review_publication.reference)
         package = work_brief_models.CompletionReviewPackage(
@@ -1665,6 +1669,7 @@ def _refresh_base(
         brief_publication.reference.selector,
         brief_publication.reference.content_sha256,
         brief_publication.reference.size_bytes,
+        brief_publication.reference.content,
     )
     snapshot_ref = EvidenceArtifactRef(
         snapshot_publication.reference.key,
@@ -1672,6 +1677,7 @@ def _refresh_base(
         snapshot_publication.reference.selector,
         snapshot_publication.reference.content_sha256,
         snapshot_publication.reference.size_bytes,
+        snapshot_publication.reference.content,
     )
     try:
         result = service.decide_and_commit_refresh_base(

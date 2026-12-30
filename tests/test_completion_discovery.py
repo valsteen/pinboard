@@ -21,6 +21,7 @@ from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import contracts
 from pinboard.mcp import server as mcp_server
 from pinboard.mcp.contracts import JsonValue
+from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.support import JsonObject
@@ -347,7 +348,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         reference = fixture.store.read_artifact_reference_by_id(context.brief_artifact_ref_id)
         assert reference is not None
         # The accepted bytes change while their recorded digest stays, which no unchanged retry repairs.
-        (fixture.work / reference.selector).write_bytes(b"{}\n")
+        replace_artifact_payload(fixture.work, reference.selector, b"{}\n")
         before = fixture.store.validated_snapshot()
 
         result = self.focused_completion(fixture)

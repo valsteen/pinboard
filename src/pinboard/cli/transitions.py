@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import msgspec
 
 from pinboard.adapters import lifecycle_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.transition_input import TransitionInputFailure, parse_close_input
 from pinboard.application import actions, ports, query_models

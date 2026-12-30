@@ -50,12 +50,11 @@ class _AlwaysReadOnlyArtifactStore(SQLiteWorkStore):
     @override
     def accept_artifact_reference(
         self,
-        work_root: Path,
         published: ArtifactRef,
         accepted_at: datetime,
         ownership: artifact_identity.Ownership | None,
     ) -> Never:
-        del work_root, published, accepted_at, ownership
+        del published, accepted_at, ownership
         raise SQLiteReadOnlyError(self._path)
 
 
@@ -213,9 +212,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "review-a", 1, ".md", b"ready\n"),
         )
 
-        accepted = expect_success(
-            store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
-        )
+        accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
 
         reloaded = SQLiteWorkStore(roots.database_path).validated_snapshot()
         self.assertTrue(accepted.ledger_changed)
@@ -239,7 +236,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
                     f"{revision}\n".encode(),
                 ),
             )
-            expect_success(store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None))
+            expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
 
         latest = store.read_latest_artifact_reference(work_models.ArtifactKind.EVIDENCE, "blocking-review")
         assert latest is not None
@@ -375,11 +372,9 @@ class ArtifactPersistenceTest(unittest.TestCase):
             roots,
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "review-reuse", 1, ".md", b"ready\n"),
         )
-        accepted = expect_success(
-            store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
-        )
+        accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
         before_retry = store.validated_snapshot()
-        retry = expect_success(store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None))
+        retry = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
         self.assertEqual(accepted.reference, retry.reference)
         self.assertFalse(retry.ledger_changed)
         self.assertEqual(before_retry, store.validated_snapshot())
@@ -406,7 +401,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             """
         )
         with patch("pinboard.adapters.sqlite.persistence.open_database", return_value=connection):
-            result = store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
+            result = store.accept_artifact_reference(published, SQLITE_NOW, ownership=None)
 
         self.assertIsInstance(result, DecisionFailure)
         assert isinstance(result, DecisionFailure)

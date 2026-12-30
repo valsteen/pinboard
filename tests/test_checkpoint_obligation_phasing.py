@@ -10,6 +10,7 @@ from pinboard.application import work_brief_models, work_briefs
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import CheckpointId
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.support import SQLITE_DEFINITION, JsonObject, JsonValue
 from tests.test_close_and_completion_enforcement import SubmittedCandidateSupport
@@ -292,7 +293,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
             )
 
         # Model the saved bytes a v5 producer would have written, including its original review bindings.
-        original = (fixture.work / legacy_brief_ref.selector).read_bytes()
+        original = read_artifact_bytes(fixture.work, legacy_brief_ref.selector)
         legacy = original.replace(b'"schema":"pinboard-work-brief/v6"', b'"schema":"pinboard-work-brief/v5"')
         legacy_digest = hashlib.sha256(legacy).hexdigest()
         self.replace_artifact_bytes(fixture, legacy_brief_ref, legacy)
@@ -309,7 +310,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertEqual(("TRANSITION_INPUT_INVALID", "unchanged"), (stale["code"], stale["effect"]), stale)
         self.assertIn("not bound to the exact accepted brief", str(stale["message"]))
 
-        review = (fixture.work / review_ref.selector).read_bytes()
+        review = read_artifact_bytes(fixture.work, review_ref.selector)
         legacy_review = review.replace(legacy_brief_ref.content_sha256.encode(), legacy_digest.encode())
         self.replace_artifact_bytes(fixture, review_ref, legacy_review)
         self.replace_package(

@@ -210,12 +210,17 @@ def _read_compatibility_v9_state(connection: sqlite3.Connection) -> stored_state
 
 def _verify_backfill(connection: sqlite3.Connection, data: dict[ArtifactRefId, bytes]) -> None:
     migrated = _read_compatibility_v9_state(connection)
-    verified_archives = history_archives.verify_archives(migrated, data)
+    verified_archives = history_archives.verify_archives(migrated, data, frozenset())
     if isinstance(verified_archives, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
         raise ValueError(verified_archives.message)
-    candidate_snapshots.validate_candidate_snapshot_history(migrated, data, verified_archives)
+    candidate_snapshots.validate_candidate_snapshot_history(migrated, data, verified_archives, frozenset())
     checkpoints = lifecycle_packages.validate_checkpoint_review_packages(
-        migrated.lifecycle, migrated.artifact_references, migrated.transition_receipts, data, verified_archives
+        migrated.lifecycle,
+        migrated.artifact_references,
+        migrated.transition_receipts,
+        data,
+        verified_archives,
+        frozenset(),
     )
     if isinstance(checkpoints, work_brief_models.ReviewEvidenceFailure):
         raise ValueError(checkpoints.message)
@@ -226,6 +231,7 @@ def _verify_backfill(connection: sqlite3.Connection, data: dict[ArtifactRefId, b
         data,
         checkpoints,
         verified_archives,
+        frozenset(),
     )
     if isinstance(completions, work_brief_models.ReviewEvidenceFailure):
         raise ValueError(completions.message)
@@ -321,7 +327,7 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
             else:
                 database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, 16, 17, 18, 19, 20, 21, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, 17, 18, 19, 20, 21, 22, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

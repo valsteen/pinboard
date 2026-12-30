@@ -6,17 +6,28 @@ from typing import assert_never
 
 import msgspec
 
+from pinboard import diagnostic_codes
+from pinboard.adapters.artifact_repository import read_selected_reference
 from pinboard.adapters.files import evidence_read as files
-from pinboard.mcp import contracts, execution, host_profiles, input_diagnostics, read_operations, tool_names
+from pinboard.adapters.files.errors import ArtifactError, RootError
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
+from pinboard.domain.identifiers import ArtifactRefId
+from pinboard.mcp import common, contracts, execution, host_profiles, input_diagnostics, tool_names
 
 
 def _rejected(
-    resource: str, message: str, budget: int | None, page_bytes: int, profile: host_profiles.HostProfile
+    resource: str,
+    message: str,
+    budget: int | None,
+    page_bytes: int,
+    profile: host_profiles.HostProfile,
+    *,
+    code: diagnostic_codes.EvidenceReadRejectedCode,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     result = contracts.EvidenceReadRejected(
         "pinboard-evidence-read-result/v1",
         "rejected",
-        "EVIDENCE_READ_INVALID",
+        code,
         resource,
         message,
         "Correct the named source or request using the producing response; restart with artifact-start or file-start. Do not acquire authority from incomplete text.",
@@ -85,6 +96,7 @@ def read(
             None,
             host_profiles.measured_page_bytes(profile),
             profile,
+            code="EVIDENCE_READ_INVALID",
         )
     page_bytes = host_profiles.measured_page_bytes(profile)
     budget = host_profiles.effective_budget(request.max_batch_bytes, page_bytes)
@@ -108,20 +120,7 @@ def _read_selected(
             expected = request.source
             match expected:
                 case contracts.EvidenceReadArtifactSource():
-                    verified = read_operations._verify_artifact(
-                        {
-                            "project_root": request.project_root,
-                            "work_root": request.work_root,
-                            "artifact_ref_id": expected.artifact_ref_id,
-                            "selector": expected.selector,
-                            "sha256": expected.sha256,
-                            "size_bytes": expected.size_bytes,
-                        },
-                        token,
-                    )
-                    if not isinstance(verified.record, contracts.ArtifactVerified):
-                        return _rejected(expected.selector, verified.record.message, budget, page_bytes, profile)
-                    path = Path(request.work_root) / expected.selector
+                    return _read_artifact(request, expected, budget, page_bytes, profile, start, token)
                 case contracts.EvidenceReadFileSource():
                     path = Path(expected.path)
                 case _ as unreachable:
@@ -129,17 +128,36 @@ def _read_selected(
         case _ as unreachable:
             assert_never(unreachable)
     if not path.is_absolute():
-        return _rejected(str(path), "Select an explicit absolute resolved path.", budget, page_bytes, profile)
-    # Recheck the exact presented bytes after accepted-reference verification; EOF confers no authority.
+        return _rejected(
+            str(path),
+            "Select an explicit absolute resolved path.",
+            budget,
+            page_bytes,
+            profile,
+            code="EVIDENCE_READ_INVALID",
+        )
+    # Recheck the exact selected file bytes before continuing a previous file read.
     selected = files.read(path)
     if isinstance(selected, files.TextUnavailable):
-        return _rejected(selected.resource, selected.message, budget, page_bytes, profile)
+        return _rejected(selected.resource, selected.message, budget, page_bytes, profile, code="EVIDENCE_READ_INVALID")
     if expected is not None and (selected.sha256 != expected.sha256 or selected.size_bytes != expected.size_bytes):
         return _rejected(
-            str(path), "Source bytes changed; continuation cannot combine identities.", budget, page_bytes, profile
+            str(path),
+            "Source bytes changed; continuation cannot combine identities.",
+            budget,
+            page_bytes,
+            profile,
+            code="EVIDENCE_READ_INVALID",
         )
     if isinstance(request, contracts.EvidenceReadContinue) and start >= len(selected.text):
-        return _rejected(str(path), "Continuation is outside this exact source.", budget, page_bytes, profile)
+        return _rejected(
+            str(path),
+            "Continuation is outside this exact source.",
+            budget,
+            page_bytes,
+            profile,
+            code="EVIDENCE_READ_INVALID",
+        )
     source = (
         expected
         if expected is not None
@@ -147,6 +165,51 @@ def _read_selected(
     )
     token.checkpoint()
     return _bounded_page(request, budget, page_bytes, profile, source, selected.text, start, token)
+
+
+def _read_artifact(
+    request: contracts.EvidenceReadArtifactStart | contracts.EvidenceReadContinue,
+    expected: contracts.EvidenceReadArtifactSource,
+    budget: int,
+    page_bytes: int,
+    profile: host_profiles.HostProfile,
+    start: int,
+    token: execution.CancellationToken,
+) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
+    try:
+        durable = common._resolve_durable(request.project_root, request.work_root)
+        data = read_selected_reference(
+            durable.database_path,
+            ArtifactRefId(expected.artifact_ref_id),
+            expected.selector,
+            expected.sha256,
+            expected.size_bytes,
+        )
+        if data is None:
+            return _rejected(
+                expected.selector,
+                "The supplied identity does not match an accepted artifact.",
+                budget,
+                page_bytes,
+                profile,
+                code="EVIDENCE_READ_INVALID",
+            )
+        text = data.decode("utf-8")
+    except ArtifactPurgedError as error:
+        return _rejected(expected.selector, str(error), budget, page_bytes, profile, code="ARTIFACT_PURGED")
+    except (ArtifactError, RootError, ValueError, OSError) as error:
+        return _rejected(expected.selector, str(error), budget, page_bytes, profile, code="EVIDENCE_READ_INVALID")
+    if isinstance(request, contracts.EvidenceReadContinue) and start >= len(text):
+        return _rejected(
+            expected.selector,
+            "Continuation is outside this exact source.",
+            budget,
+            page_bytes,
+            profile,
+            code="EVIDENCE_READ_INVALID",
+        )
+    token.checkpoint()
+    return _bounded_page(request, budget, page_bytes, profile, expected, text, start, token)
 
 
 def _bounded_page(
@@ -178,6 +241,7 @@ def _bounded_page(
             budget,
             page_bytes,
             profile,
+            code="EVIDENCE_READ_INVALID",
         )
     token.checkpoint()
     return execution.TypedOperationResult(_page(request, budget, source, text, start, low), "read", None)

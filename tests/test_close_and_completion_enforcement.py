@@ -16,7 +16,7 @@ import msgspec
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters import lifecycle_artifacts
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -32,12 +32,13 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication, publish_accepted_artifact
 from pinboard.application.artifacts import CurrentAttemptWorkBriefIdentity, NewArtifact
-from pinboard.application.project_export import ProjectExportV12
+from pinboard.application.project_export import ProjectExportV13
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
 from tests.sqlite_support import _insert_lifecycle
@@ -137,7 +138,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("done", status.work_item.state.value)
         exit_code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exit_code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
         self.assertEqual(queue_before + 1, exported.queue_revision)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
@@ -235,7 +236,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
 
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         self.assertEqual((("pinboard-close-decision/v1", released),), self.close_receipts(fixture))
-        exported = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
         self.assertEqual("pinboard-close-decision/v1", exported_close.input_schema)
         self.assertEqual(
@@ -516,7 +517,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         evidence = fixture.store.read_candidate_snapshot_context(original.attempt_id)
         assert evidence is not None
         snapshot = candidate_snapshots.decode_candidate_snapshot(
-            (fixture.work / evidence.reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, evidence.reference.selector)
         )
         self.accept_candidate_snapshot(
             resolve_durable_roots(fixture.project, fixture.work),
@@ -567,7 +568,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertEqual("committed", completed["status"], completed)
         first = fixture.store.validated_snapshot()
         preserved = {
-            value.artifact_ref_id: (value.selector, (fixture.work / value.selector).read_bytes())
+            value.artifact_ref_id: (value.selector, read_artifact_bytes(fixture.work, value.selector))
             for value in first.artifact_references
         }
         sibling = self.sibling_checkpoint(fixture, candidate)
@@ -586,19 +587,19 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         self.assertTrue(set(preserved) <= {value.artifact_ref_id for value in fresh.artifact_references})
         self.assertTrue(
-            all(content == (fixture.work / selector).read_bytes() for selector, content in preserved.values())
+            all(content == read_artifact_bytes(fixture.work, selector) for selector, content in preserved.values())
         )
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExportV12)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV13)
         self.assertEqual((2, 2), (len(exported.checkpoint_packages), len(exported.completion_packages)))
 
     def test_freely_chosen_checkpoint_names_preserve_distinct_terminal_artifacts(self) -> None:
         for checkpoint_id in ("completion", "terminal", "package", "component-" * 30 + "tail"):
             with self.subTest(checkpoint=checkpoint_id):
                 fixture, candidate = self.review_fixture(checkpoint_id=checkpoint_id)
-                checkpoint_bytes = (fixture.work / fixture.package_reference.selector).read_bytes()
+                checkpoint_bytes = read_artifact_bytes(fixture.work, fixture.package_reference.selector)
                 fixture = self.terminalize_brief(fixture)
                 self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
                 committed = fixture.call_advertised_tool(
@@ -613,11 +614,13 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
                 completion = fresh.transition_receipts[-1]
                 self.assertNotEqual(fixture.package_reference.artifact_ref_id, completion.artifact_ref_id)
-                self.assertEqual(checkpoint_bytes, (fixture.work / fixture.package_reference.selector).read_bytes())
+                self.assertEqual(
+                    checkpoint_bytes, read_artifact_bytes(fixture.work, fixture.package_reference.selector)
+                )
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExportV12)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV13)
                 self.assertEqual(1, len(exported.completion_packages))
 
     def completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
@@ -744,7 +747,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                exported = msgspec.json.decode(stdout, type=ProjectExportV12)
+                exported = msgspec.json.decode(stdout, type=ProjectExportV13)
                 completion = next(value for value in exported.transitions if value.action_kind == "complete")
                 self.assertEqual(
                     words,
@@ -778,7 +781,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
-        exported = msgspec.json.decode(stdout, type=ProjectExportV12)
+        exported = msgspec.json.decode(stdout, type=ProjectExportV13)
         receipt = next(value for value in exported.transitions if value.action_kind == "complete")
         historical_record = msgspec.json.decode(
             bytes(receipt.input), type=work_brief_compatibility_models.HistoricalReviewedCompletionInputV2

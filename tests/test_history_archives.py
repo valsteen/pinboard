@@ -10,7 +10,7 @@ from unittest.mock import patch
 import msgspec
 from msgspec.structs import replace as replace_struct
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifact_ownership
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
@@ -29,12 +29,12 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV12
+from pinboard.application.project_export import ProjectExportV13
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import AcceptedPackageFixture
 from tests.native_support import call_native_tool
 from tests.sqlite_support import _insert_artifacts
@@ -61,9 +61,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                     else:
                         reference = write_revision(roots, NewArtifact(kind, key, 1, ".txt", b"orphan evidence\n"))
-                        accepted = fixture.store.accept_artifact_reference(
-                            fixture.work, reference, SQLITE_NOW, ownership=None
-                        )
+                        accepted = fixture.store.accept_artifact_reference(reference, SQLITE_NOW, ownership=None)
                         assert not isinstance(accepted, DecisionFailure), accepted
                     before = fixture.store.validated_snapshot()
                     contents = {value.artifact_ref_id: artifacts.read(value) for value in before.artifact_references}
@@ -112,7 +110,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 b"Original evidence preceding the sibling brief.\n",
             ),
         )
-        accepted = fixture.store.accept_artifact_reference(fixture.work, original, SQLITE_NOW, ownership=None)
+        accepted = fixture.store.accept_artifact_reference(original, SQLITE_NOW, ownership=None)
         assert not isinstance(accepted, DecisionFailure)
         sibling = replace_struct(fixture.brief, attempt_id=sibling_id, artifact_revision=1)
         publication = work_briefs.publish_work_brief(fixture.store, artifacts, sibling, SQLITE_NOW)
@@ -294,7 +292,6 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             )
             self.assertNotIsInstance(
                 fixture.store.accept_artifact_reference(
-                    fixture.work,
                     sibling_artifact,
                     SQLITE_NOW,
                     ownership=artifact_identity.AttemptMembership(
@@ -360,7 +357,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         reference = next(
             value for value in state.artifact_references if value.artifact_ref_id == receipt.artifact_ref_id
         )
-        payload = json.loads((fixture.work / reference.selector).read_bytes())
+        payload = json.loads(read_artifact_bytes(fixture.work, reference.selector))
         payload["schema"] = "pinboard-candidate-snapshot/v1"
         payload["candidate_kind"] = "working-tree"
         diff = msgspec.json.decode(msgspec.json.encode(payload["diff"]), type=bytes)
@@ -406,7 +403,6 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            fixture.work,
             published,
             SQLITE_NOW,
             ownership=artifact_identity.AttemptMembership(
@@ -416,9 +412,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         assert not isinstance(accepted, DecisionFailure)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         all_bytes = {value.artifact_ref_id: artifacts.read(value) for value in fresh.artifact_references}
-        verified = history_archives.verify_archives(fresh, all_bytes)
+        verified = history_archives.verify_archives(fresh, all_bytes, frozenset())
         assert not isinstance(verified, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
-        candidate_snapshots.validate_candidate_snapshot_history(fresh, all_bytes, verified)
+        candidate_snapshots.validate_candidate_snapshot_history(fresh, all_bytes, verified, frozenset())
         self.assert_archive_readable(fixture, archive)
         self.assertEqual(
             encoded,
@@ -446,7 +442,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         ):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "exact verified terminal archive"):
                 candidate_snapshots.validate_candidate_snapshot_history(
-                    fresh, all_bytes, {facts.attempt.attempt_id: changed}
+                    fresh, all_bytes, {facts.attempt.attempt_id: changed}, frozenset()
                 )
         nonterminal = replace(
             fresh,
@@ -455,7 +451,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             ),
         )
         with self.assertRaisesRegex(ValueError, "exact verified terminal archive"):
-            candidate_snapshots.validate_candidate_snapshot_history(nonterminal, all_bytes, verified)
+            candidate_snapshots.validate_candidate_snapshot_history(nonterminal, all_bytes, verified, frozenset())
 
     def accept_archive(
         self, fixture: AcceptedPackageFixture, facts: stored_state.ArchiveHistoryFacts
@@ -476,7 +472,6 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            fixture.work,
             published,
             SQLITE_NOW,
             ownership=artifact_identity.AttemptMembership(
@@ -497,8 +492,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         )
         archive, reference = self.accept_archive(fixture, facts)
         self.assert_archive_readable(fixture, archive)
-        archive_path = fixture.work / reference.selector
-        certificate = archive_path.read_bytes()
+        certificate = read_artifact_bytes(fixture.work, reference.selector)
         view_root = fixture.work / "views"
         views = {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()}
         before = fixture.store.validated_snapshot()
@@ -528,10 +522,10 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertEqual("unchanged", result["effect"])
         self.assertEqual([], result["changed_surfaces"])
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
-        self.assertEqual(certificate, archive_path.read_bytes())
+        self.assertEqual(certificate, read_artifact_bytes(fixture.work, reference.selector))
         self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
         self.assert_archive_readable(fixture, archive)
-        self.assertEqual(certificate, archive_path.read_bytes())
+        self.assertEqual(certificate, read_artifact_bytes(fixture.work, reference.selector))
         self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
 
     def test_archive_membership_preserves_independent_current_snapshot_validation(self) -> None:
@@ -582,7 +576,6 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            fixture.work,
             published,
             SQLITE_NOW,
             ownership=artifact_identity.AttemptMembership(
@@ -600,7 +593,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV12)
+        portable = msgspec.json.decode(exported, type=ProjectExportV13)
         self.assertEqual(1, len(portable.checkpoint_packages))
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
@@ -872,9 +865,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                     exported = self.run_cli(*common, "export", "--json")
                 self.assertEqual((0, 0), (valid[0], exported[0]), (valid, exported[1][:500], exported[2]))
                 self.assertTrue(json.loads(valid[1])["valid"])
-                package = msgspec.json.decode(exported[1], type=ProjectExportV12)
+                package = msgspec.json.decode(exported[1], type=ProjectExportV13)
                 self.assertEqual(originals, [row.content.encode() for row in package.artifact_contents])
-                self.assertEqual(originals, [(roots.work_root / ref.selector).read_bytes() for ref in references])
+                self.assertEqual(originals, [read_artifact_bytes(roots.work_root, ref.selector) for ref in references])
 
                 facts = history_archives.select_archive_facts(
                     attempt, tuple(references), (receipt,), state.lifecycle.definition_revisions

@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, assert_never
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -31,6 +31,7 @@ from pinboard.adapters.sqlite.migration.database import (
 )
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import inspect_v15_migration, migrate_v15_database
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import migrate_v13_database
+from pinboard.adapters.sqlite.migration.schema_artifact_blobs_v22 import inspect_v22_migration, migrate_v22_database
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import (
     inspect_v16_migration,
     migrate_v16_database,
@@ -535,6 +536,37 @@ class ReviewPauseRestorePlan(
     backup_sha256: str
 
 
+class ArtifactBlobAdvancePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-advance", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    source_version: Literal[22]
+    target_version: Literal[23]
+    source_sha256: str
+    postimage_sha256: str
+    imported_artifact_count: Annotated[int, msgspec.Meta(ge=0)]
+    purged_artifact_count: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class ArtifactBlobCurrentPlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-current", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    source_sha256: str
+
+
+class ArtifactBlobRestorePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-restore", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    forward_plan_id: str
+    postimage_sha256: str
+    backup_sha256: str
+
+
 type SchemaPlan = (
     CompatibilityForwardPlan
     | CompatibilityUnchangedPlan
@@ -576,14 +608,17 @@ type SchemaPlan = (
     | QueueRevisionAdvancePlan
     | DesignNoteAdvancePlan
     | ReviewPauseAdvancePlan
+    | ArtifactBlobAdvancePlan
     | BriefLineageCurrentPlan
     | QueueRevisionCurrentPlan
     | DesignNoteCurrentPlan
     | ReviewPauseCurrentPlan
+    | ArtifactBlobCurrentPlan
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan
     | ReviewPauseRestorePlan
+    | ArtifactBlobRestorePlan
 )
 
 
@@ -598,7 +633,7 @@ class AppliedSchema:
     plan_id: str
     direction: Literal["forward", "reverse", "unchanged"]
     changed_surfaces: tuple[str, ...]
-    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
 
 
 @dataclass(frozen=True, slots=True)
@@ -636,6 +671,7 @@ def _identity(plan: SchemaPlan) -> str:
             QueueRevisionRestorePlan,
             DesignNoteRestorePlan,
             ReviewPauseRestorePlan,
+            ArtifactBlobRestorePlan,
         ),
     ):
         return f"reverse-{plan.forward_plan_id}-{digest}"
@@ -873,6 +909,15 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
             return SchemaProcedureFailure(f"Schema preview refused the v15 step: {error}", (), "correct-input")
         plan = AmendmentLifetimeAdvancePlan("pinboard-schema-plan/v10", str(path), 15, 16, source, postimage)
         return PlannedSchema(_identity(plan), plan)
+    if version == 22:
+        try:
+            source, (imported, purged), postimage = inspect_v22_migration(path)
+        except (ArtifactError, StorageError, ValueError, msgspec.ValidationError) as error:
+            return SchemaProcedureFailure(f"Schema preview refused the v22 step: {error}", (), "correct-input")
+        plan = ArtifactBlobAdvancePlan(
+            "pinboard-schema-plan/v17", str(path), 22, 23, source, postimage, imported, purged
+        )
+        return PlannedSchema(_identity(plan), plan)
     if version == 21:
         try:
             source, postimage = inspect_v21_migration(path)
@@ -928,7 +973,7 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
     elif version == 13 and postimage is not None:
         plan = AmendmentAdvancePlan("pinboard-schema-plan/v8", str(path), 13, 14, source, postimage)
     else:
-        plan = ReviewPauseCurrentPlan("pinboard-schema-plan/v16", str(path), source)
+        plan = ArtifactBlobCurrentPlan("pinboard-schema-plan/v17", str(path), source)
     return PlannedSchema(_identity(plan), plan)
 
 
@@ -961,6 +1006,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
                 ReviewPauseAdvancePlan,
+                ArtifactBlobAdvancePlan,
             ),
         ) or forward.database_path != str(path):
             return SchemaProcedureFailure(
@@ -1032,6 +1078,10 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 plan = DesignNoteRestorePlan(
                     "pinboard-schema-plan/v15", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
+            case ArtifactBlobAdvancePlan():
+                plan = ArtifactBlobRestorePlan(
+                    "pinboard-schema-plan/v17", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
+                )
             case ReviewPauseAdvancePlan():
                 plan = ReviewPauseRestorePlan(
                     "pinboard-schema-plan/v16", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
@@ -1098,6 +1148,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 QueueRevisionCurrentPlan,
                 DesignNoteCurrentPlan,
                 ReviewPauseCurrentPlan,
+                ArtifactBlobCurrentPlan,
             ),
         ):
             match selected:
@@ -1129,6 +1180,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     expected_version = 20
                 case DesignNoteCurrentPlan():
                     expected_version = 21
+                case ArtifactBlobCurrentPlan():
+                    expected_version = 23
                 case ReviewPauseCurrentPlan():
                     expected_version = 22
                 case _ as unreachable:
@@ -1156,6 +1209,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
                 ReviewPauseAdvancePlan,
+                ArtifactBlobAdvancePlan,
             ),
         ):
             selected_labels: LabelInput | None = None
@@ -1246,6 +1300,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     migrated = migrate_v19_database(path, selected.postimage_sha256)
                 case DesignNoteAdvancePlan():
                     migrated = migrate_v20_database(path, selected.postimage_sha256)
+                case ArtifactBlobAdvancePlan():
+                    migrated = migrate_v22_database(path, selected.postimage_sha256)
                 case ReviewPauseAdvancePlan():
                     migrated = migrate_v21_database(path, selected.postimage_sha256)
                 case _ as unreachable:
@@ -1283,6 +1339,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 QueueRevisionAdvancePlan,
                 DesignNoteAdvancePlan,
                 ReviewPauseAdvancePlan,
+                ArtifactBlobAdvancePlan,
             ),
         ):
             return SchemaProcedureFailure("The original forward migration is unavailable.", (), "correct-input")
@@ -1328,10 +1385,11 @@ def _restore_predecessor(
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan
-    | ReviewPauseRestorePlan,
+    | ReviewPauseRestorePlan
+    | ArtifactBlobRestorePlan,
     source: str,
     backup: bytes,
-    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     changed: list[str],
 ) -> SchemaApplication:
     """Clear SQLite's empty sidecars, then publish and restore the exact predecessor."""

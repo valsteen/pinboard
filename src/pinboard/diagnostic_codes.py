@@ -37,9 +37,17 @@ type ItemStatusGitCode = Literal[
     "PROJECT_GIT_ROOT_UNAVAILABLE",
 ]
 
+ARTIFACT_PURGED_MEANING = "The accepted closed-only artifact was intentionally purged."
+
+
 type EvidenceReadRejectedCode = Annotated[
-    Literal["EVIDENCE_READ_INVALID"],
-    CodeMeanings(((0, "The selected evidence source, request or continuation could not be verified."),)),
+    Literal["EVIDENCE_READ_INVALID", "ARTIFACT_PURGED"],
+    CodeMeanings(
+        (
+            (0, "The selected evidence source, request or continuation could not be verified."),
+            (1, ARTIFACT_PURGED_MEANING),
+        )
+    ),
 ]
 
 
@@ -185,8 +193,13 @@ type ArtifactReferenceMismatchCode = Annotated[
 ]
 
 type ArtifactBytesInvalidCode = Annotated[
-    Literal["ARTIFACT_BYTES_INVALID"],
-    CodeMeanings(((0, "Published artifact bytes differ from the accepted digest or size."),)),
+    Literal["ARTIFACT_BYTES_INVALID", "ARTIFACT_PURGED"],
+    CodeMeanings(
+        (
+            (0, "SQLite artifact bytes differ from the accepted digest or size."),
+            (1, ARTIFACT_PURGED_MEANING),
+        )
+    ),
 ]
 
 type TracePreflightResultCode = Annotated[

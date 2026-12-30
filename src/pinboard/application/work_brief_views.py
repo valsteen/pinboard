@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import assert_never
 
+import msgspec
+
 from pinboard.application import (
     history_archives,
     query_models,
@@ -431,4 +433,41 @@ def render_archive(archive: history_archives.HistoryArchive) -> bytes:
     )
     for brief in archive.briefs:
         lines.extend(["", f"## Original brief reference {brief.artifact_ref_id}", "", brief.markdown])
+    return ("\n".join(lines) + "\n").encode()
+
+
+def render_closed_attempt_history(
+    attempt: stored_state.StoredAttempt,
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> bytes:
+    """Render the stored history of an attempt whose content was intentionally purged."""
+    lines = [
+        f"# Closed attempt {attempt.attempt_id}",
+        "",
+        f"Item: {attempt.item_id}",
+        f"Branch: {attempt.branch}",
+        f"Base revision: {attempt.base_revision}",
+        f"Accepted definition revision: {attempt.accepted_scope_revision}",
+        "",
+        "Closed-only artifact payloads were intentionally purged.",
+        "",
+        "## Acceptance receipts",
+        "",
+    ]
+    for receipt in receipts:
+        if receipt.subject_id != attempt.attempt_id:
+            continue
+        if receipt.outcome_schema == "checkpoint-acceptance/v2":
+            outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CheckpointAcceptanceOutcome)
+            lines.append(
+                f"- [{receipt.history_id}](../history/{receipt.history_id}.md) "
+                f"Checkpoint `{outcome.checkpoint}`, candidate `{outcome.candidate}`. "
+                f"{history.nest_record_text(outcome.evidence, '  ')}"
+            )
+        elif receipt.outcome_schema == "completion-acceptance/v2":
+            outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CompletionAcceptanceOutcome)
+            lines.append(
+                f"- [{receipt.history_id}](../history/{receipt.history_id}.md) "
+                f"Completed with candidate `{outcome.candidate}`. {history.nest_record_text(outcome.evidence, '  ')}"
+            )
     return ("\n".join(lines) + "\n").encode()

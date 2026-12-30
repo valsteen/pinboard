@@ -21,6 +21,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
 from pinboard.mcp import read_operations
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 
 
@@ -760,8 +761,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         for message in ("What is the next step?", "Waiting for your answer."):
             self.assertEqual((0, "", ""), _run_codex_stop(_codex_stop_payload(worktree_dir, message, session_id=None)))
 
-        brief_path = fixture.work / str(reference["selector"])
-        brief_path.rename(brief_path.with_suffix(".missing"))
+        replace_artifact_payload(fixture.work, str(reference["selector"]), None)
         item = worktree_fixture.call_native_tool(
             mcp_server.ITEM_STATUS_TOOL, {"request": {**roots, "operation": "item", "item_id": "work-a"}}
         )
@@ -783,19 +783,18 @@ class CodexStopHookTest(CheckpointPackageSupport):
         facts = fixture.store.read_item_status(WorkItemId(fixture.brief.item_id))
         assert facts is not None
         (attempt,) = facts.attempts
-        brief_path = fixture.work / attempt.brief_reference.selector
-        missing_path = brief_path.with_suffix(".missing")
-        db_path = fixture.work / "state.sqlite3"
-        original_ledger = db_path.read_bytes()
+        selector = attempt.brief_reference.selector
+        content = read_artifact_bytes(fixture.work, selector)
+        original_ledger = fixture.store.validated_snapshot()
         observed: list[query_models.ItemStatus | None] = []
 
         def read_without_brief(opened: hook_reminders.CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
             # The session path has already read the brief to establish ownership.
-            brief_path.rename(missing_path)
+            replace_artifact_payload(fixture.work, selector, None)
             try:
                 status = project_item_status(opened, item_id)
             finally:
-                missing_path.rename(brief_path)
+                replace_artifact_payload(fixture.work, selector, content)
             observed.append(status)
             return status
 
@@ -827,7 +826,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
                         (selected,) = status.attempts
                         self.assertEqual(state, selected.state)
                         self.assertIsInstance(selected.current_checkpoint, query_models.UnreadableCurrentCheckpoint)
-        self.assertEqual(original_ledger, db_path.read_bytes())
+        self.assertEqual(original_ledger, fixture.store.validated_snapshot())
 
     def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
         fixture = self.checkpoint_fixture()

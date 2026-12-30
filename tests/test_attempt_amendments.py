@@ -18,6 +18,7 @@ from pinboard.application import decision_batches, query_models, stored_state, w
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.sqlite_support import (
     advance_v19_to_current,
@@ -62,7 +63,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
 
     def prompt_text(self, fixture: CheckpointFixture, job: JsonObject) -> str:
         reference = self.json_object(job["prompt_reference"])
-        return (fixture.work / str(reference["selector"])).read_text(encoding="utf-8")
+        return read_artifact_bytes(fixture.work, str(reference["selector"])).decode("utf-8")
 
     def publish_brief(self, fixture: CheckpointFixture, brief: work_brief_models.AcceptedBrief) -> int:
         published = fixture.call_advertised_tool(
@@ -439,6 +440,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                         "v19-to-v20",
                         "v20-to-v21",
                         "v21-to-v22",
+                        "v22-to-v23",
                     ):
                         plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
@@ -492,6 +494,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                         "v19-to-v20",
                         "v20-to-v21",
                         "v21-to-v22",
+                        "v22-to-v23",
                     ):
                         plan = self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"]
                         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan))
@@ -533,7 +536,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             tuple(value.amendment.amendment_class for value in fresh.lifecycle.amendments),
         )
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("pinboard-project-export/v12", exported["schema"])
+        self.assertEqual("pinboard-project-export/v13", exported["schema"])
         self.assertEqual(
             [value.value for value in work_models.AmendmentClass],
             [self.json_object(value)["amendment_class"] for value in self.json_array(exported["amendments"])],
@@ -681,8 +684,8 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         self.assertIn("in-scope-behavioral", attempt_view)
         self.assertIn(str(IN_SCOPE_BEHAVIORAL["change"]), attempt_view)
         exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual("sqlite-v22", exported["authority"])
-        self.assertEqual(22, self.json_object(exported["project"])["schema_version"])
+        self.assertEqual("sqlite-v23", exported["authority"])
+        self.assertEqual(23, self.json_object(exported["project"])["schema_version"])
         exported_amendments = self.json_array(exported["amendments"])
         self.assertEqual(1, len(exported_amendments))
         self.assertEqual("in-scope-behavioral", self.json_object(exported_amendments[0])["amendment_class"])
@@ -752,7 +755,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
         )
         self.assertEqual(predecessor, (path.parent / "migration" / f"{plan}.v16").read_bytes())
         forward = [(plan, predecessor)]
-        for authority in ("sqlite-v18", "sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22"):
+        for authority in ("sqlite-v18", "sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22", "sqlite-v23"):
             snapshot = path.read_bytes()
             step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
             result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
@@ -768,7 +771,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
 
         for (step, snapshot), authority in zip(
             reversed(forward),
-            ("sqlite-v21", "sqlite-v20", "sqlite-v19", "sqlite-v18", "sqlite-v17", "sqlite-v16"),
+            ("sqlite-v22", "sqlite-v21", "sqlite-v20", "sqlite-v19", "sqlite-v18", "sqlite-v17", "sqlite-v16"),
             strict=True,
         ):
             reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", step)

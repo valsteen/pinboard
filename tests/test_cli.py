@@ -29,7 +29,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state, work_brief_models
-from pinboard.application.artifacts import NewArtifact
+from pinboard.application.artifacts import ArtifactPayloadFailure, NewArtifact, VerifiedArtifactContents
 from pinboard.application.work_briefs import (
     canonical_work_brief_bytes,
 )
@@ -515,15 +515,17 @@ class CliTest(unittest.TestCase):
         common = ("--project-root", str(project), "--work-root", str(work))
         initialized, _stdout, stderr = self.run_cli(*common, "init")
         self.assertEqual(0, initialized, stderr)
-        original_snapshot = SQLiteWorkStore.validated_snapshot
+        original_snapshot = SQLiteWorkStore.read_validation_snapshot
         calls = 0
 
-        def counted(store: SQLiteWorkStore) -> stored_state.StoredWorkState:
+        def counted(
+            store: SQLiteWorkStore,
+        ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]:
             nonlocal calls
             calls += 1
             return original_snapshot(store)
 
-        with patch.object(SQLiteWorkStore, "validated_snapshot", counted):
+        with patch.object(SQLiteWorkStore, "read_validation_snapshot", counted):
             result, stdout, stderr = self.run_cli(*common, "validate")
 
         self.assertEqual(0, result, stderr)
@@ -547,7 +549,7 @@ class CliTest(unittest.TestCase):
         def accept_after_snapshot() -> None:
             if not snapshot_started.wait(5):
                 raise AssertionError("Validation never started reading its snapshot.")
-            expect_success(store.accept_artifact_reference(work, published, SQLITE_NOW, None))
+            expect_success(store.accept_artifact_reference(published, SQLITE_NOW, None))
 
         def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
             snapshot = original_read_state(connection)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pinboard.adapters import early_continuations
 from pinboard.application import dispatch_models, ports, stored_state, work_brief_models, work_briefs
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.artifacts import BriefArtifactRef
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId
@@ -96,7 +97,7 @@ def ready_record_subject(
 def verify_ready_record(
     subject: ReadyRecordSubject,
     reference: stored_state.ArtifactReference | None,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    artifacts: ArtifactReader,
 ) -> CurrentCandidateReview | None:
     """Decide whether the keyed reference is a valid ready record for the subject; reading its bytes may raise."""
 

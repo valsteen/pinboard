@@ -1,8 +1,7 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Literal, Protocol
 
 from pinboard.application import (
@@ -17,7 +16,13 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
-from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
+from pinboard.application.artifacts import (
+    ArtifactPayloadFailure,
+    ArtifactRef,
+    EvidenceArtifactRef,
+    ResultArtifactRef,
+    VerifiedArtifactContents,
+)
 from pinboard.application.errors import WorkStoreError as WorkStoreError
 from pinboard.application.mutation_models import (
     CheckpointMutationAllocation,
@@ -157,13 +162,13 @@ class BoardReader(Protocol):
 
 
 class GeneratedViewReader(BoardStore, Protocol):
-    def read_generated_view_facts(
+    def read_generated_view_snapshot(
         self,
         work_item_ids: tuple[WorkItemId, ...],
         attempt_ids: tuple[AttemptId, ...],
         history_ids: tuple[HistoryId, ...],
         now: datetime,
-    ) -> query_models.GeneratedViewFacts: ...
+    ) -> query_models.GeneratedViewSnapshot: ...
 
 
 class WorkStore(GeneratedViewReader, Protocol):
@@ -183,11 +188,14 @@ class WorkStore(GeneratedViewReader, Protocol):
 
     def validated_snapshot(self) -> stored_state.StoredWorkState: ...
 
+    def read_validation_snapshot(
+        self,
+    ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]: ...
+
     def write(self) -> AbstractContextManager[WorkTransaction]: ...
 
     def accept_artifact_reference(
         self,
-        work_root: Path,
         published: ArtifactRef,
         accepted_at: datetime,
         ownership: artifact_identity.Ownership | None,
@@ -330,13 +338,15 @@ class WorkStore(GeneratedViewReader, Protocol):
 
 
 class ProjectExportReader(Protocol):
-    def read_project_export_batches(self) -> Iterable[ProjectExportState]: ...
+    def read_project_export_snapshot(self) -> tuple[ProjectExportState, VerifiedArtifactContents]: ...
 
 
 class ValidatedStateReader(Protocol):
     """Explicit capability for full integrity validation and state assembly."""
 
-    def validated_snapshot(self) -> stored_state.StoredWorkState: ...
+    def read_validation_snapshot(
+        self,
+    ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]: ...
 
 
 class ItemDefinitionReader(Protocol):
@@ -403,4 +413,4 @@ class ParallelPreviewReader(Protocol):
 class GeneratedViewSetReader(BoardStore, Protocol):
     """Project-wide generated-view facts without unrelated stored state."""
 
-    def read_all_generated_view_facts(self, now: datetime) -> query_models.GeneratedViewFacts: ...
+    def read_all_generated_view_snapshot(self, now: datetime) -> query_models.GeneratedViewSnapshot: ...

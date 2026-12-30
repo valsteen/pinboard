@@ -116,7 +116,7 @@ class CodeCatalogTest(unittest.TestCase):
             for code in (
                 "EXECUTOR_BUSY",
                 "BRANCH_OWNER_NOT_FOUND",
-                "closure-unknown",
+                "item-closed",
                 "inspect",
                 "inspect:live-order",
                 "result-validation-error",

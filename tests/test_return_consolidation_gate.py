@@ -15,6 +15,7 @@ import msgspec
 
 from pinboard import hook_reminders, stop_hook
 from pinboard.adapters import lifecycle_operations, review_diff_shape, review_operations, review_prompts
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
     CurrentCandidateCorrectionDispatch,
@@ -25,7 +26,6 @@ from pinboard.adapters.dispatch_operations import (
     _render_dispatch_prompt,
 )
 from pinboard.adapters.files import file_io, views
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import OpenMode
@@ -61,6 +61,7 @@ from pinboard.domain.identifiers import (
 from pinboard.mcp import contracts, host_profiles, read_operations, server
 from pinboard.mcp import execution as mcp_execution
 from tests import test_correction_source_review
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
@@ -189,7 +190,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                 job = self.review_result(fixture, review)
                 self.assertEqual("ready", job["status"], job)
                 reference = self.json_object(job["prompt_reference"])
-                prompt = (fixture.work / str(reference["selector"])).read_text(encoding="utf-8")
+                prompt = read_artifact_bytes(fixture.work, str(reference["selector"])).decode("utf-8")
                 self.assertEqual(int(carries_sweep), prompt.count(review_prompts.INITIAL_SEAM_SWEEP))
                 self.assertEqual(carries_sweep, "First-Round Seam Sweep" in prompt)
                 self.assertNotIn("First-Round Seam Sweep", str(job["return_contract"]))
@@ -534,7 +535,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertIn("checkpoint ceiling starts at return #4", str(rejected_4["message"]))
         self.assertNotIn("both correction comparisons", str(rejected_4["message"]))
         self.assertEqual(["checkpoint-ceiling"], self._fact_values(rejected_4, "escalation_trigger"))
-        second_snapshot.unlink()
+        replace_artifact_payload(fixture.work, second_snapshot.relative_to(fixture.work).as_posix(), None)
         self.assertIn("checkpoint ceiling", str(self._assert_return_rejected(fixture, action_4, payload)["message"]))
 
         words = "Continue this return using the separate repair.\n"
@@ -1408,7 +1409,7 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
             )
             self.assertEqual("ready", dispatched["status"], dispatched)
             prompt_reference = support.json_object(dispatched["prompt_reference"])
-            prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+            prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode("utf-8")
             self.assertIn(
                 'Consolidation decision (patch-forward): reason="v2-mandate"',
                 prompt,
@@ -1465,9 +1466,18 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
 
         dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, {**roots, "dispatch": choice})
         self.assertEqual("ready", dispatched["status"], dispatched)
-        prompt = fixture.work / str(support.json_object(dispatched["prompt_reference"])["selector"])
-        self.assertIn('Consolidation decision (patch-forward): reason="Independent correction."', prompt.read_text())
-        self.assertIn("Elevated diff shape (repeated-correction-returns", prompt.read_text())
+        self.assertIn(
+            'Consolidation decision (patch-forward): reason="Independent correction."',
+            read_artifact_bytes(
+                fixture.work, str(support.json_object(dispatched["prompt_reference"])["selector"])
+            ).decode("utf-8"),
+        )
+        self.assertIn(
+            "Elevated diff shape (repeated-correction-returns",
+            read_artifact_bytes(
+                fixture.work, str(support.json_object(dispatched["prompt_reference"])["selector"])
+            ).decode("utf-8"),
+        )
 
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
         self.assertTrue(reloaded.read_project_export_batches())

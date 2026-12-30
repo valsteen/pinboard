@@ -25,7 +25,7 @@ from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import common, contracts, evidence_read, execution, host_profiles, server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.support import SQLITE_NOW
 
@@ -165,11 +165,11 @@ class EvidenceReadTest(CheckpointPackageSupport):
         ):
             with self.subTest(change=change):
                 self.assertEqual("rejected", self.call(request | {"source": source | change})["status"])
-        path = fixture.work / reference.selector
-        original = path.read_bytes()
-        path.write_bytes(original + b" ")
+        original = read_artifact_bytes(fixture.work, reference.selector)
+        replace_artifact_payload(fixture.work, reference.selector, original + b" ")
         self.assertEqual("rejected", self.call(request)["status"])
-        self.assertEqual(original + b" ", path.read_bytes())
+        replace_artifact_payload(fixture.work, reference.selector, original)
+        self.assertEqual("ok", self.call(request)["status"])
 
     def test_enabled_capture_never_writes_evidence_settings(self) -> None:
         self.path.write_text("exact selected text")
@@ -276,7 +276,6 @@ class EvidenceReadTest(CheckpointPackageSupport):
                     NewArtifact(work_models.ArtifactKind.EVIDENCE, f"{role}-prompt", 1, ".txt", payload),
                 )
                 accepted = fixture.store.accept_artifact_reference(
-                    fixture.work,
                     published,
                     SQLITE_NOW,
                     ownership=artifact_identity.AttemptMembership(

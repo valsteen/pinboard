@@ -29,13 +29,12 @@ from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
     checkpoint_packages,
-    stored_state,
     work_brief_compatibility_models,
     work_brief_models,
     work_briefs,
 )
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV12
+from pinboard.application.project_export import ProjectExportV13
 from pinboard.application.work_briefs import (
     canonical_checkpoint_review_package_bytes,
     canonical_completion_review_package_bytes,
@@ -49,7 +48,7 @@ from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import CheckpointAcceptanceOutcome
 from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import advertised_reply, call_native_tool
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
@@ -129,7 +128,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         ) -> work_brief_models.PortableArtifactIdentity:
             published = write_revision(roots, NewArtifact(kind, key, revision, ".json", content))
             accepted = fixture.store.accept_artifact_reference(
-                fixture.work,
                 published,
                 SQLITE_NOW,
                 ownership=artifact_identity.AttemptMembership(
@@ -216,7 +214,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         assert isinstance(basis, work_brief_models.CrossBoundaryReviewBasis)
         state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         reference = next(row for row in state.artifact_references if row.key == basis.brief_review.key)
-        data = {row.artifact_ref_id: (fixture.work / row.selector).read_bytes() for row in state.artifact_references}
+        data = {
+            row.artifact_ref_id: read_artifact_bytes(fixture.work, row.selector) for row in state.artifact_references
+        }
         self.assertIsInstance(
             decode_canonical_work_brief_review(data[reference.artifact_ref_id]), work_brief_models.WorkBriefFailure
         )
@@ -420,11 +420,11 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual("evidence", candidate.kind)
         self.assertEqual(fixture.checkpoint_key(artifact_identity.CheckpointRole.CANDIDATE), candidate.key)
         self.assertEqual(1, candidate.revision)
-        snapshot = candidate_snapshots.decode_candidate_snapshot((fixture.work / candidate.selector).read_bytes())
+        snapshot = candidate_snapshots.decode_candidate_snapshot(read_artifact_bytes(fixture.work, candidate.selector))
         self.assertEqual(snapshot.candidate, package.candidate)
         self.assertNotEqual(package.candidate.removeprefix("working-tree-state-sha256:"), candidate.content_sha256)
         self.assertEqual(
-            candidate.content_sha256, hashlib.sha256((fixture.work / candidate.selector).read_bytes()).hexdigest()
+            candidate.content_sha256, hashlib.sha256(read_artifact_bytes(fixture.work, candidate.selector)).hexdigest()
         )
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         reference = next(
@@ -433,7 +433,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             if value.artifact_ref_id == fixture.package_reference.artifact_ref_id
         )
         reloaded = work_briefs.decode_canonical_checkpoint_review_package(
-            (fixture.work / reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, reference.selector)
         )
         self.assertEqual(package, reloaded)
         self.assertEqual(
@@ -445,7 +445,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         fixture = self.accepted_package_fixture(local=True, committed_context=True)
         package = self.package(fixture)
         assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
-        portable_bytes = (fixture.work / package.candidate_snapshot.selector).read_bytes()
+        portable_bytes = read_artifact_bytes(fixture.work, package.candidate_snapshot.selector)
         snapshot = candidate_snapshots.decode_candidate_snapshot(portable_bytes)
         self.assertNotEqual(fixture.brief.base_revision, snapshot.preimage_revision)
         with tempfile.TemporaryDirectory() as directory:
@@ -462,7 +462,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             self.assertEqual(CandidateRestoreSuccess(True, package.candidate), restored)
             self.assertEqual("committed surrounding state\n", (target / "context.txt").read_text())
             self.assertEqual("candidate\n", (target / "tracked.txt").read_text())
-        self.assertEqual(portable_bytes, (fixture.work / package.candidate_snapshot.selector).read_bytes())
+        self.assertEqual(portable_bytes, read_artifact_bytes(fixture.work, package.candidate_snapshot.selector))
         self.run_json_cli(*fixture.common, "validate")
         self.run_json_cli(*fixture.common, "export")
 
@@ -474,13 +474,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
         candidate = package.candidate_snapshot
         self.assertEqual(fixture.candidate_revision, package.candidate)
-        snapshot_bytes = (fixture.work / candidate.selector).read_bytes()
+        snapshot_bytes = read_artifact_bytes(fixture.work, candidate.selector)
         self.assertEqual(fixture.candidate_bytes, candidate_snapshots.decode_candidate_snapshot(snapshot_bytes).diff)
         self.assertEqual(hashlib.sha256(snapshot_bytes).hexdigest(), candidate.content_sha256)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         project_export = msgspec.json.decode(
             self.run_cli(*fixture.common, "export", "--json")[1],
-            type=ProjectExportV12,
+            type=ProjectExportV13,
             strict=True,
         )
         self.assertEqual(fixture.candidate_revision, project_export.checkpoint_packages[0].candidate)
@@ -496,7 +496,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
         self.assertEqual(
             fixture.candidate_bytes,
-            candidate_snapshots.decode_candidate_snapshot((fixture.work / reference.selector).read_bytes()).diff,
+            candidate_snapshots.decode_candidate_snapshot(read_artifact_bytes(fixture.work, reference.selector)).diff,
         )
 
     def test_checkpoint_acceptance_ignores_a_later_mutable_head(self) -> None:
@@ -525,12 +525,15 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                     for value in fixture.store.validated_snapshot().artifact_references
                     if value.key == package.candidate_snapshot.key
                 )
-                candidate_bytes = (fixture.work / candidate_reference.selector).read_bytes()
+                candidate_bytes = read_artifact_bytes(fixture.work, candidate_reference.selector)
                 connection = sqlite3.connect(fixture.work / "state.sqlite3")
                 try:
                     connection.execute(
                         "DELETE FROM artifact_ownership WHERE artifact_ref_id = ?",
                         (int(candidate_reference.artifact_ref_id),),
+                    )
+                    connection.execute(
+                        "DELETE FROM artifact_blobs WHERE artifact_ref_id = ?", (candidate_reference.artifact_ref_id,)
                     )
                     connection.execute(
                         "DELETE FROM artifact_refs WHERE artifact_ref_id = ?",
@@ -539,7 +542,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                     connection.commit()
                 finally:
                     connection.close()
-                (fixture.work / candidate_reference.selector).unlink()
                 review: JsonObject = {"kind": "package-initial", "checkpoint_history_id": history_id}
                 if supply_patch:
                     review = {
@@ -631,7 +633,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertEqual(package_kind, self.json_object(job["prior_checkpoint_package"])["kind"])
                 self.assertEqual(round_kind, self.json_object(job["review_round"])["kind"])
                 reference = self.json_object(job["prompt_reference"])
-                self.assertTrue((fixture.work / str(reference["selector"])).is_file())
+                self.assertTrue(read_artifact_bytes(fixture.work, str(reference["selector"])))
         lifecycle_after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().lifecycle
         self.assertEqual(lifecycle_before.work_items, lifecycle_after.work_items)
         self.assertEqual(lifecycle_before.attempts, lifecycle_after.attempts)
@@ -869,7 +871,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual("Fix candidate B.", round_view["reason"])
         self.assertEqual(hashlib.sha256(review_path.read_bytes()).hexdigest(), round_view["review_sha256"])
         prompt_reference = self.json_object(job["prompt_reference"])
-        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+        prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode("utf-8")
         self.assertIn(candidate_c, prompt)
         self.assertIn("candidate-newer", review_path.read_text(encoding="utf-8"))
         reloaded = fixture.store.validated_snapshot()
@@ -881,11 +883,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
     def test_review_job_rejects_missing_or_corrupt_selected_package_bytes(self) -> None:
         for failure in ("missing", "corrupt"):
             fixture, package_history_id, _correction_history_id = self.review_job_fixture()
-            package_path = fixture.work / fixture.package_reference.selector
-            if failure == "missing":
-                package_path.unlink()
-            else:
-                package_path.write_bytes(b"corrupt\n")
+            replace_artifact_payload(
+                fixture.work, fixture.package_reference.selector, None if failure == "missing" else b"corrupt\n"
+            )
             arguments: JsonObject = {
                 "project_root": str(fixture.project),
                 "work_root": str(fixture.work),
@@ -922,7 +922,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual("candidate-a", round_view["candidate_revision"])
         self.assertEqual(hashlib.sha256(review_path.read_bytes()).hexdigest(), round_view["review_sha256"])
         prompt_reference = self.json_object(job["prompt_reference"])
-        self.assertTrue((fixture.work / str(prompt_reference["selector"])).is_file())
+        self.assertTrue(read_artifact_bytes(fixture.work, str(prompt_reference["selector"])))
 
     def test_review_job_accepts_a_local_checkpoint_package(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
@@ -1042,7 +1042,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         assert selected_note is not None
         self.assertIn(selected_note.args[0], [call.args[0] for call in transactions.call_args_list])
         prompt_reference = self.json_object(job["prompt_reference"])
-        prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+        prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode("utf-8")
         self.assertIn(str(self.json_object(note["metadata"])["selector"]), prompt)
         self.assertNotEqual(previous_map, map_path.read_bytes())
         self.assertEqual(3, receipt_reads.call_count)
@@ -1123,8 +1123,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
-        self.assertEqual("pinboard-project-export/v12", project_export.schema)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
+        self.assertEqual("pinboard-project-export/v13", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual(1, len(project_export.checkpoint_packages))
         exported = project_export.checkpoint_packages[0]
@@ -1175,7 +1175,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertTrue(validation["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
-                portable = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
+                portable = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
                 self.assertEqual(checkpoint_id, portable.checkpoint_packages[0].checkpoint.id)
                 self.assertEqual((), portable.completion_packages)
                 self.assertEqual(
@@ -1202,7 +1202,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                         work_models.ArtifactKind.EVIDENCE, artifact_identity.artifact_key(owner), 1, ".json", b"{}\n"
                     ),
                 )
-                accepted = fixture.store.accept_artifact_reference(fixture.work, published, SQLITE_NOW, ownership=owner)
+                accepted = fixture.store.accept_artifact_reference(published, SQLITE_NOW, ownership=owner)
                 self.assertNotIsInstance(accepted, DecisionFailure)
                 self.assertEqual(
                     ("CHECKPOINT_REVIEW_PACKAGE_PROVENANCE_INVALID",) * 2,
@@ -1294,7 +1294,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         reference = next(
             value for value in before.artifact_references if value.key == "work-a-1-historical-package-review-package"
         )
-        self.assertEqual(retained, (fixture.work / reference.selector).read_bytes())
+        self.assertEqual(retained, read_artifact_bytes(fixture.work, reference.selector))
 
     def test_covered_completion_consumes_the_complete_checkpoint_set_and_reloads(  # noqa: PLR0915 - one installed terminal journey
         self,
@@ -1407,20 +1407,17 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIsInstance(raised.exception.__cause__, ArtifactError)
         self.assertEqual(before_publication_failure, fixture.store.validated_snapshot())
 
-        before_store_failure = fixture.store.validated_snapshot()
-        with patch(
-            "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
-            side_effect=StorageError(StorageErrorCode.OPERATION_FAILED, "injected covered commit failure"),
+        before_fault = fixture.store.validated_snapshot()
+        with (
+            patch(
+                "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
+                side_effect=StorageError(StorageErrorCode.OPERATION_FAILED, "injected covered commit failure"),
+            ),
+            self.assertRaises(UnexpectedToolError) as raised,
         ):
-            store_failure = self.transition_result(fixture, complete_action, covered_value)
-        self.assertEqual(before_store_failure, fixture.store.validated_snapshot())
-        self.assertEqual("failed-after-publication", store_failure["status"], store_failure)
-        self.assertTrue(store_failure["state_changed"])
-        self.assertEqual(["immutable-artifact"], store_failure["changed_surfaces"])
-        observed = store_failure["observed"]
-        self.assertIsInstance(observed, list)
-        assert isinstance(observed, list)
-        self.assertEqual(3, len(observed))
+            self.transition_result(fixture, complete_action, covered_value)
+        self.assertIsInstance(raised.exception.__cause__, StorageError)
+        self.assertEqual(before_fault, fixture.store.validated_snapshot())
 
         self.transition_json(fixture, complete_action, payload)
 
@@ -1436,7 +1433,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         export_result, export_stdout, export_stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, export_result, export_stderr)
-        portable = msgspec.json.decode(export_stdout, type=ProjectExportV12, strict=True)
+        portable = msgspec.json.decode(export_stdout, type=ProjectExportV13, strict=True)
         self.assertEqual(1, len(portable.completion_packages))
         self.assertEqual(
             int(checkpoint_receipt.history_id), portable.completion_packages[0].checkpoint_coverage[0].history_id
@@ -1570,28 +1567,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         finally:
             connection.close()
 
-    def test_validation_uses_only_its_snapshot_across_a_disjoint_commit(self) -> None:
-        fixture = self.accepted_package_fixture()
-        original_snapshot = SQLiteWorkStore.validated_snapshot
-        snapshot_reads = 0
-
-        def snapshot_then_commit(store: SQLiteWorkStore) -> stored_state.StoredWorkState:
-            nonlocal snapshot_reads
-            snapshot_reads += 1
-            state = original_snapshot(store)
-            connection = sqlite3.connect(fixture.work / "state.sqlite3")
-            try:
-                connection.execute("UPDATE project_meta SET revision = revision + 1")
-                connection.commit()
-            finally:
-                connection.close()
-            return state
-
-        with patch.object(SQLiteWorkStore, "validated_snapshot", snapshot_then_commit):
-            validation = self.run_json_cli(*fixture.common, "validate")
-        self.assertTrue(validation["valid"])
-        self.assertEqual(1, snapshot_reads)
-
     def corrupt_candidate_identity(
         self,
         case: str,
@@ -1626,6 +1601,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 connection.execute(
                     "DELETE FROM artifact_ownership WHERE artifact_ref_id = ?",
                     (int(candidate_reference.artifact_ref_id),),
+                )
+                connection.execute(
+                    "DELETE FROM artifact_blobs WHERE artifact_ref_id = ?", (candidate_reference.artifact_ref_id,)
                 )
                 connection.execute(
                     "DELETE FROM artifact_refs WHERE artifact_ref_id = ?",
@@ -1742,7 +1720,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             if (value.kind.value, value.key, value.revision)
             == (basis.brief_review.kind, basis.brief_review.key, basis.brief_review.revision)
         )
-        review = decode_canonical_work_brief_review((fixture.work / ready_reference.selector).read_bytes())
+        review = decode_canonical_work_brief_review(read_artifact_bytes(fixture.work, ready_reference.selector))
         if isinstance(review, work_brief_models.WorkBriefFailure):
             self.fail(str(review))
         review_bytes = canonical_work_brief_review_bytes(
@@ -1811,7 +1789,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            fixture.work,
             published,
             SQLITE_NOW,
             ownership=artifact_identity.AttemptMembership(
@@ -1842,7 +1819,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
         self.assertEqual(fixture.brief.checkpoint.checkpoint_id, project_export.checkpoint_packages[0].checkpoint.id)
 
     def test_local_package_validates_without_a_ready_review(self) -> None:
@@ -1852,7 +1829,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertTrue(validation["valid"])
         result, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, result, stderr)
-        project_export = msgspec.json.decode(stdout, type=ProjectExportV12, strict=True)
+        project_export = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
         self.assertEqual("local-package", project_export.checkpoint_packages[0].checkpoint.id)
 
 

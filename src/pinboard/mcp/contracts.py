@@ -2307,7 +2307,12 @@ class CandidateRecoveryPresent(
             raise ValueError("Recovery must retain its inspected candidate binding.")
 
 
-type CandidateRecovery = CandidateRecoveryAbsent | CandidateRecoveryPresent
+class CandidateRecoveryPurged(msgspec.Struct, tag="purged", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    artifact_ref_id: PositiveInt
+    selector: NonEmptyText
+
+
+type CandidateRecovery = CandidateRecoveryAbsent | CandidateRecoveryPresent | CandidateRecoveryPurged
 
 
 class TerminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

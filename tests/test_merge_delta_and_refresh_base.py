@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import sqlite3
 import subprocess
 import tempfile
@@ -14,18 +13,20 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters.files import file_io
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
-from pinboard.adapters.sqlite.errors import StorageError
+from pinboard.adapters.sqlite import artifacts as sqlite_artifacts
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity
+from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import base_advances, candidate_snapshots, query_models, stored_state, work_brief_models
 from pinboard.application.diff_shape import DiffShapeElevated, RetouchHistoryObserved, RetouchSource
 from pinboard.domain import decision_models, work_models
-from pinboard.domain.identifiers import AttemptId, HistoryId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import contracts, mutation_operations
 from pinboard.mcp.contracts import JsonValue, ReviewJobReady, ReviewJobReadyUnchanged
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
 
@@ -75,7 +76,7 @@ def _read_bound_prompt(fixture: CheckpointFixture, candidate: str, job: JsonObje
     else:
         msgspec.json.decode(wire, type=ReviewJobReadyUnchanged)
     prompt_reference = _as_dict(job["prompt_reference"])
-    prompt = (fixture.work / _as_str(prompt_reference["selector"])).read_bytes()
+    prompt = read_artifact_bytes(fixture.work, _as_str(prompt_reference["selector"]))
     starter = _as_dict(_as_dict(_as_dict(job["record_ready"])["arguments"])["review"])
     assert job["candidate_revision"] == candidate
     assert starter["candidate_revision"] == candidate
@@ -356,13 +357,15 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(new_base, reloaded.base_revision)
         self.assertEqual(new_candidate, reloaded.candidate_revision)
         self.assertEqual(fixture.brief.artifact_revision + 1, reloaded.brief_reference.revision)
-        refreshed_brief = json.loads((fixture.work / reloaded.brief_reference.selector).read_text(encoding="utf-8"))
+        refreshed_brief = json.loads(
+            read_artifact_bytes(fixture.work, reloaded.brief_reference.selector).decode("utf-8")
+        )
         self.assertEqual(new_base, refreshed_brief["base_revision"])
         self.assertEqual(fixture.brief.artifact_revision + 1, refreshed_brief["artifact_revision"])
         self.assertEqual(fixture.brief.title, refreshed_brief["title"])
         context = facts.candidate_snapshot
         assert context is not None
-        encoded = (fixture.work / context.reference.selector).read_bytes()
+        encoded = read_artifact_bytes(fixture.work, context.reference.selector)
         evidence = candidate_snapshots.verify_candidate_snapshot_context(context, new_candidate, encoded)
         receipt = base_advances.decode_refresh_receipt(evidence.receipt.input_payload)
         drifted = msgspec.structs.replace(receipt, accepted_base_revision=new_candidate)
@@ -742,7 +745,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertIn("recorded amendment classes and actual diff", prompt)
         self.assertNotIn("Product-Gap and No-Op Exclusion Audit", prompt)
 
-    def test_refresh_base_reports_published_brief_when_snapshot_link_fails(self) -> None:
+    def test_refresh_base_rolls_back_new_brief_when_snapshot_storage_fails(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         _, review = _record_commissioned_ready(
             self, fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision}
@@ -758,28 +761,33 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         selector = f"artifacts/briefs/{fixture.brief.attempt_id}/{revision}.json"
         database = fixture.work / "state.sqlite3"
         before = SQLiteWorkStore(database).validated_snapshot()
-        evidence = fixture.work / "artifacts" / "evidence"
-        snapshots_before = set(evidence.rglob("*.json"))
-        link = os.link
+        insert_blob = sqlite_artifacts.insert_blob
 
-        def fail_snapshot(source: Path, destination: Path, *, follow_symlinks: bool) -> None:
-            if destination.is_relative_to(evidence):
-                raise OSError("Snapshot link unavailable.")
-            link(source, destination, follow_symlinks=follow_symlinks)
+        def fail_snapshot(
+            connection: sqlite3.Connection,
+            artifact_ref_id: ArtifactRefId,
+            reference: ArtifactIdentity,
+            content: bytes,
+        ) -> None:
+            if reference.kind == work_models.ArtifactKind.EVIDENCE:
+                raise StorageError(StorageErrorCode.BUSY, "Snapshot write is contended.", retryable=True)
+            insert_blob(connection, artifact_ref_id, reference, content)
 
-        with patch.object(file_io.os, "link", side_effect=fail_snapshot):
+        with patch.object(sqlite_artifacts, "insert_blob", side_effect=fail_snapshot):
             failure = _run_refresh_base(
                 fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
             )
-        self.assertEqual("failed-after-publication", failure["status"], failure)
-        self.assertEqual("STORAGE_IO_ERROR", failure["code"])
-        self.assertEqual("do-not-retry", failure["retry"])
-        self.assertEqual(["immutable-artifact"], failure["changed_surfaces"])
-        self.assertEqual([{"field": "published_artifact_selector", "value": selector}], failure["observed"])
-        self.assertIn("pinboard_attempt_inspect", _as_str(failure["continuation"]))
-        self.assertEqual(new_base, json.loads((fixture.work / selector).read_bytes())["base_revision"])
-        self.assertEqual(snapshots_before, set(evidence.rglob("*.json")))
+        self.assertEqual("infrastructure-failure", failure["status"], failure)
+        self.assertEqual("STORAGE_BUSY", failure["code"])
+        self.assertEqual("retry-same-input", failure["retry"])
+        self.assertEqual([], failure["changed_surfaces"])
+        self.assertFalse((fixture.work / selector).exists())
         self.assertEqual(before, SQLiteWorkStore(database).validated_snapshot())
+        recovered = _run_refresh_base(
+            fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
+        )
+        self.assertEqual("committed", recovered["status"], recovered)
+        self.assertEqual(new_base, json.loads(read_artifact_bytes(fixture.work, selector))["base_revision"])
 
     def test_review_job_emits_deterministic_verification_packet_in_response_and_prompt(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
@@ -961,7 +969,9 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         prior = self.submit_review(fixture, "first", "worker-first")
         prior_job = self.review_result(fixture, {"kind": "initial", "candidate_revision": prior})
         prior_snapshot_path = fixture.work / _as_str(_as_dict(prior_job["candidate_recovery"])["selector"])
-        prior_snapshot = candidate_snapshots.decode_candidate_snapshot(prior_snapshot_path.read_bytes())
+        prior_snapshot = candidate_snapshots.decode_candidate_snapshot(
+            read_artifact_bytes(fixture.work, _as_str(_as_dict(prior_job["candidate_recovery"])["selector"]))
+        )
         history_id = self.return_for_correction(
             fixture,
             "Widen the repair.",
@@ -1000,8 +1010,9 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(prior, _as_dict(job["review_round"])["candidate_revision"])
         self.assertEqual(hashlib.sha256(review_bytes).hexdigest(), _as_dict(job["review_round"])["review_sha256"])
 
-        current_snapshot_path = fixture.work / _as_str(_as_dict(job["candidate_recovery"])["selector"])
-        current_snapshot = candidate_snapshots.decode_candidate_snapshot(current_snapshot_path.read_bytes())
+        current_snapshot = candidate_snapshots.decode_candidate_snapshot(
+            read_artifact_bytes(fixture.work, _as_str(_as_dict(job["candidate_recovery"])["selector"]))
+        )
         for snapshot in (prior_snapshot, current_snapshot):
             self.assertIn(b"GIT binary patch", snapshot.diff)
         self.assertEqual(hashlib.sha256(current_snapshot.diff).hexdigest(), wire.verification_packet.diff_sha256)
@@ -1054,15 +1065,13 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
     def test_missing_historical_snapshot_is_advisory_but_missing_current_snapshot_refuses(self) -> None:
         fixture = self.checkpoint_fixture(review_condition="missing")
         first = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
-        prior_snapshot_path = fixture.work / _as_str(_as_dict(first["candidate_recovery"])["selector"])
         receipt = self.return_for_correction(fixture, "Repair the original candidate.", "missing")
         candidate = self.submit_review(fixture, "repair", "worker-missing")
         choice: JsonObject = {"kind": "correction", "candidate_revision": candidate, "correction_history_id": receipt}
         job = self.review_result(fixture, choice)
-        current_snapshot_path = fixture.work / _as_str(_as_dict(job["candidate_recovery"])["selector"])
         self.assertIn("Verified return snapshot:", _read_bound_prompt(fixture, candidate, job))
 
-        prior_snapshot_path.unlink()
+        replace_artifact_payload(fixture.work, _as_str(_as_dict(first["candidate_recovery"])["selector"]), None)
         after = self.review_result(fixture, choice)
         self.assertEqual("ready", after["status"], after)
         degraded = _as_dict(_as_dict(after["verification_packet"])["diff_shape"])
@@ -1070,7 +1079,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertIsNone(degraded["round_delta"])
         self.assertEqual(_as_dict(job["candidate_recovery"])["sha256"], _as_dict(after["candidate_recovery"])["sha256"])
         self.assertNotIn("Verified return snapshot:", _read_bound_prompt(fixture, candidate, after))
-        current_snapshot_path.unlink()
+        replace_artifact_payload(fixture.work, _as_str(_as_dict(job["candidate_recovery"])["selector"]), None)
         rejected = self.review_result(fixture, choice)
         self.assertEqual("pinboard-mcp-review-job-result/v4", rejected["schema"])
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"])
@@ -1139,7 +1148,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
                 "UPDATE transition_history SET outcome_json = ? WHERE history_id = ?", (original_outcome, first_return)
             )
 
-        first_snapshot.unlink()
+        replace_artifact_payload(fixture.work, _as_str(_as_dict(first_job["candidate_recovery"])["selector"]), None)
         reissued = self.review_result(fixture, choice)
         self.assertEqual("ready", reissued["status"], reissued)
         after = _as_dict(_as_dict(reissued["verification_packet"])["diff_shape"])
@@ -1175,8 +1184,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual(new_candidate, _as_dict(job["review_round"])["candidate_revision"])
         self.assertIn(new_base, _read_bound_prompt(fixture, candidate, job))
 
-        original_snapshot = fixture.work / _as_str(_as_dict(original_job["candidate_recovery"])["selector"])
-        original_snapshot.unlink()
+        replace_artifact_payload(fixture.work, _as_str(_as_dict(original_job["candidate_recovery"])["selector"]), None)
         after = self.review_result(fixture, choice)
         self.assertEqual("ready", after["status"], after)
         degraded = _as_dict(_as_dict(after["verification_packet"])["diff_shape"])

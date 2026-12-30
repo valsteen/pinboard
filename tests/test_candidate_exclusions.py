@@ -6,14 +6,15 @@ from itertools import product
 from pathlib import Path
 
 from pinboard.adapters import candidate_evidence, dispatch_operations
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import candidate_snapshots, query_models, work_brief_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import server
+from tests.artifact_support import read_artifact_bytes
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
@@ -83,7 +84,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                 self.assertEqual(
                     snapshot,
                     candidate_snapshots.decode_candidate_snapshot(
-                        (fixture.work / evidence.reference.selector).read_bytes()
+                        read_artifact_bytes(fixture.work, evidence.reference.selector)
                     ),
                 )
                 self.assertEqual(

@@ -157,7 +157,7 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual((value,), exported.initiatives)
         code, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
-        package = msgspec.json.decode(output, type=project_export.ProjectExportV12)
+        package = msgspec.json.decode(output, type=project_export.ProjectExportV13)
         self.assertEqual((initiative_records.initiative_record(value),), package.initiatives)
         result = self.operation(fixture, "read", {"initiative_id": "workflow"})
         self.assertEqual("ok", result["status"], result)
@@ -652,7 +652,7 @@ class InitiativeTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         with patch.object(
             SQLiteWorkStore,
-            "read_generated_view_facts",
+            "read_generated_view_snapshot",
             side_effect=StorageError(StorageErrorCode.IO_ERROR, "projection read unavailable"),
         ):
             result = self.mutate(

@@ -23,9 +23,10 @@ from pinboard.adapters import (
     lifecycle_artifacts,
     review_operations,
 )
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io
 from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.files.artifact_projections import projection_path
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
@@ -888,22 +889,34 @@ def _dispatch_job(
     )
     if isinstance(publication, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
         return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, publication)
+    return _worker_launch_result(source_checkout, durable, store, request.project_root, attempt_id, choice, publication)
+
+
+def _worker_launch_result(
+    source_checkout: Path,
+    durable: DurableRoots,
+    store: WorkStore,
+    project_root: str,
+    attempt_id: str,
+    choice: contracts.DispatchChoiceBase,
+    publication: dispatch_models.PublishedAgentPrompt,
+) -> execution.TypedOperationResult[contracts.DispatchResult]:
+    schema = "pinboard-mcp-dispatch-result/v1"
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
-    launch = (
-        "ready",
-        publication.reference,
-        mcp_launch_envelope(
-            source_checkout,
-            durable.work_root,
-            "worker",
-            attempt_id,
-            publication,
-            choice.environment,
-            choice.environment.runtime,
-            choice.environment.background,
-        ),
-        instructions.native_document("recovery-launch"),
+    native = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "worker",
+        attempt_id,
+        publication,
+        choice.environment,
+        choice.environment.runtime,
+        choice.environment.background,
     )
+    if isinstance(native, (ArtifactWriteFailure, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
+        return _dispatch_job_failure(project_root, str(durable.work_root), attempt_id, native, warning)
+    launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))
     subject = (schema, attempt_id, choice.checkpoint_id)
     accepted_revision = str(publication.reference.accepted_revision)
     if not surfaces:
@@ -1019,88 +1032,7 @@ def _landing_review_job(
             )
         case contracts.CommissionLandingDifferenceChoice():
             token.checkpoint()
-            now = datetime.now(UTC)
-            ready = evidence.ready
-            prompt = (
-                f"Independently review the changes introduced by the landing for attempt {attempt_id}.\n\n"
-                f"Read the accepted brief at {durable.work_root / ready.review.accepted_brief.selector} "
-                f"and the ready review at {durable.work_root / ready.reference.selector}. "
-                f"Use the accepted snapshot at {durable.work_root / evidence.candidate.reference.selector} "
-                "and the original commission bound by the ready review to recover the original scope. "
-                "Verify each accepted reference and its bytes. The subject below includes the applicable "
-                "recorded decisions and approvals. Apply those exact facts to the landing review.\n\n"
-                f"Inspect the Git range {choice.pre_landing_revision} to {choice.landed_revision} in "
-                f"{source_checkout}, and verify it represents what landed on {choice.target} at "
-                f"{observation.target_revision}, at first-parent depths {observation.target_depths.pre_landing} "
-                f"and {observation.target_depths.landed}. "
-                "Credit the original review for identical content and exclude contributions that were already "
-                "on the target before the landing. Where changes overlap, classify which ones are new and assess "
-                "the complete difference against the accepted scope and decisions. Return unresolved or unreviewed "
-                "content to the caller without recording a ready review.\n\n"
-                "For a favorable finding, call pinboard_review_job kind record-landing-difference with the same "
-                f"roots, attempt_id {attempt_id}, candidate_review_ref_id {choice.candidate_review_ref_id}, "
-                "target, commit anchors and target_depths, and review.schema pinboard-landing-difference-review/v1. "
-                "Supply your own task identity, the exact subject below, and a commission with kind pinboard "
-                "and prompt.artifact_ref_id and prompt.sha256 from the verified launch prompt. "
-                "Set verified_target_baseline and covered_complete_difference to true only if verified. "
-                "Record the actual independent coverage as review.coverage.\n\n"
-                f"{msgspec.json.encode(subject, order='sorted').decode()}\n"
-            )
-            publication = dispatch_models.publish_agent_prompt(
-                store,
-                artifacts,
-                subject=review_operations.landing_review_prompt_subject(subject),
-                prompt=prompt,
-                accepted_at=now,
-            )
-            if isinstance(
-                publication,
-                (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected),
-            ):
-                return _review_job_failure(
-                    str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None
-                )
-            surfaces = _job_publication_surfaces(publication.changed_surfaces)
-            launch = mcp_launch_envelope(
-                source_checkout,
-                durable.work_root,
-                "reviewer",
-                choice.attempt_id,
-                publication,
-                None,
-                choice.runtime,
-                choice.background,
-            )
-            commission = (
-                schema,
-                "landing-difference-commissioned",
-                subject,
-                observation.target_revision,
-                observation.target_depths,
-                publication.reference,
-                launch,
-            )
-            prompt_revision = str(publication.reference.accepted_revision)
-            if not surfaces:
-                return execution.TypedOperationResult(
-                    contracts.LandingDifferenceCommissionedUnchanged(
-                        *commission, False, "unchanged", "safe-to-repeat", (), None
-                    ),
-                    "unchanged",
-                    prompt_revision,
-                )
-            return execution.TypedOperationResult(
-                contracts.LandingDifferenceCommissioned(
-                    *commission,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    surfaces,
-                    _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, now),
-                ),
-                "committed",
-                prompt_revision,
-            )
+            return _commission_landing_difference(source_checkout, durable, store, choice, selected, observation)
         case contracts.RecordLandingDifferenceChoice(review=review):
             if (
                 review.subject != subject
@@ -1171,6 +1103,79 @@ def _landing_review_job(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _commission_landing_difference(
+    source_checkout: Path,
+    durable: DurableRoots,
+    store: WorkStore,
+    choice: contracts.CommissionLandingDifferenceChoice,
+    selected: review_operations.LandingReviewContext,
+    observation: review_operations.ObservedLandingDifference,
+) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
+    schema = "pinboard-mcp-review-job-result/v4"
+    artifacts = ArtifactRepository(durable)
+    subject = observation.subject
+    now = datetime.now(UTC)
+    prompt = review_operations.build_landing_difference_prompt(
+        source_checkout, artifacts, selected, observation, choice.candidate_review_ref_id
+    )
+    publication = dispatch_models.publish_agent_prompt(
+        store,
+        artifacts,
+        subject=review_operations.landing_review_prompt_subject(subject),
+        prompt=prompt,
+        accepted_at=now,
+    )
+    if isinstance(
+        publication,
+        (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected),
+    ):
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None)
+    surfaces = _job_publication_surfaces(publication.changed_surfaces)
+    launch = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "reviewer",
+        choice.attempt_id,
+        publication,
+        None,
+        choice.runtime,
+        choice.background,
+    )
+    if isinstance(launch, (ArtifactWriteFailure, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, launch.details, now)
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, launch, warning)
+    commission = (
+        schema,
+        "landing-difference-commissioned",
+        subject,
+        observation.target_revision,
+        observation.target_depths,
+        publication.reference,
+        launch,
+    )
+    prompt_revision = str(publication.reference.accepted_revision)
+    if not surfaces:
+        return execution.TypedOperationResult(
+            contracts.LandingDifferenceCommissionedUnchanged(
+                *commission, False, "unchanged", "safe-to-repeat", (), None
+            ),
+            "unchanged",
+            prompt_revision,
+        )
+    return execution.TypedOperationResult(
+        contracts.LandingDifferenceCommissioned(
+            *commission,
+            True,
+            "committed",
+            "do-not-retry",
+            surfaces,
+            _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, now),
+        ),
+        "committed",
+        prompt_revision,
+    )
 
 
 def _review_job(
@@ -1261,27 +1266,26 @@ def _review_job(
     brief = prepared.brief
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
     commit_reference = str(publication.reference.accepted_revision)
-    launch = (
-        "ready",
-        publication.reference,
-        mcp_launch_envelope(
-            source_checkout,
-            durable.work_root,
-            "reviewer",
-            choice.attempt_id,
-            publication,
-            None,
-            choice.runtime,
-            choice.background,
-        ),
-        instructions.native_document("recovery-launch"),
+    native = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "reviewer",
+        choice.attempt_id,
+        publication,
+        None,
+        choice.runtime,
+        choice.background,
     )
+    if isinstance(native, (ArtifactWriteFailure, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
+        return _review_job_failure(request.project_root, str(durable.work_root), choice.attempt_id, native, warning)
+    launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))
     commission = (
         choice.attempt_id,
         choice.candidate_revision,
         recovery,
         brief.owner_task_id,
-        str(durable.work_root / reference.selector),
+        str(projection_path(durable.work_root, reference.content_sha256, ".json")),
         reference.content_sha256,
         brief.accepted_scope.revision,
         brief.accepted_scope.digest,

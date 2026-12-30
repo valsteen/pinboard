@@ -12,8 +12,8 @@ from typing import Literal, assert_never
 
 import msgspec
 
+from pinboard.adapters.artifact_repository import read_reference
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError, RootError, RootErrorCode
 from pinboard.application import (
     candidate_snapshots,
@@ -378,13 +378,6 @@ def _integration_source(
             return snapshot, query_models.ProtectedReviewIntegrationSource(
                 str(context.attempt_id), snapshot.candidate, candidate_snapshots.compared_from_revision(snapshot)
             )
-        case query_models.CompletionSelection(snapshot=context):
-            snapshot = _verified_snapshot(work_root, context)
-            if isinstance(snapshot, IntegrationEvidenceInvalid):
-                return snapshot
-            return snapshot, query_models.CompletionIntegrationSource(
-                str(context.attempt_id), snapshot.candidate, candidate_snapshots.compared_from_revision(snapshot)
-            )
         case query_models.CheckpointSelection():
             snapshot = _checkpoint_snapshot(work_root, store, selected)
             if isinstance(snapshot, IntegrationEvidenceInvalid):
@@ -450,7 +443,7 @@ def observe_item_integration(
     target_revision, content = presence
     return query_models.ItemIntegration(
         "pinboard-item-integration/v1",
-        "sqlite-v22",
+        "sqlite-v23",
         str(facts.project_revision),
         str(facts.work_item_id),
         target,

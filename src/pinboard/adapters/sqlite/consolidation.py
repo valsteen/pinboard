@@ -2,7 +2,6 @@
 
 import sqlite3
 from datetime import datetime
-from pathlib import Path
 
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite.database import decode_row
@@ -13,14 +12,11 @@ from pinboard.application import query_models
 from pinboard.domain import consolidation, initiatives, work_models
 
 
-def read_facts(
-    connection: sqlite3.Connection, work_root: Path, plan: consolidation.Plan, now: datetime
-) -> models.Facts:
+def read_facts(connection: sqlite3.Connection, plan: consolidation.Plan, now: datetime) -> models.Facts:
     selected = (*tuple(value.item_id for value in plan.sources), plan.campaign_id)
     sources = tuple(value.item_id for value in plan.sources)
     first = read_selected_decision_facts(
         connection,
-        work_root,
         query_models.DecisionScope(selected, (), (), sources, (), (), (), (), (), read_current_amendments=False),
         now,
     ).snapshot
@@ -30,7 +26,6 @@ def read_facts(
     )
     facts = read_selected_decision_facts(
         connection,
-        work_root,
         query_models.DecisionScope(
             work_item_ids=primary,
             related_work_item_ids=(),

@@ -29,7 +29,8 @@ from pinboard.adapters import (
     review_diff_shape,
     review_prompts,
 )
-from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
+from pinboard.adapters.artifact_repository import ArtifactRepository, read_reference
+from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.root import (
@@ -81,6 +82,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
+    ArtifactReader,
     ArtifactWriteFailure,
     PublicationSurface,
     PublishedArtifactRejected,
@@ -666,7 +668,7 @@ def record_ready_candidate_review(
 def read_current_brief(
     attempt: work_briefs.AttemptBriefIdentity,
     reference: stored_state.ArtifactReference,
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
 ) -> work_brief_models.AcceptedBrief | work_brief_models.WorkBriefFailure:
     """Read, decode and identity-check one open attempt's current brief; an unreadable artifact is a failure."""
 
@@ -723,7 +725,7 @@ class AttemptStatusArtifactReader:
 def _board_ready_record(
     subject: ReadyRecordSubject | None,
     references: Mapping[str, stored_state.ArtifactReference],
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
 ) -> query_models.ReadyRecordAcceptance | None:
     if subject is None:
         return None
@@ -738,6 +740,7 @@ def read_board_history(
     durable: DurableRoots,
     references: ports.CandidateReviewReferenceReader,
     records: query_models.BoardRecords,
+    artifacts: ArtifactReader,
 ) -> query_models.BoardHistoryFacts:
     """Decode the selected board records with the files and keyed references they name, in the board read order.
 
@@ -748,7 +751,6 @@ def read_board_history(
     unreadable ready record or evidence file leaves the attempt submitted for review.
     """
 
-    artifacts = ArtifactRepository(durable)
     briefs = {
         attempt.attempt_id: read_current_brief(attempt, attempt.brief_reference, artifacts)
         for attempt in records.attempts
@@ -1160,6 +1162,27 @@ def observe_landing_difference(
     )
 
 
+def build_landing_difference_prompt(
+    source_checkout: Path,
+    artifacts: ArtifactRepository,
+    context: LandingReviewContext,
+    observation: ObservedLandingDifference,
+    candidate_review_ref_id: int,
+) -> str:
+    evidence = context.evidence
+    work_root = artifacts.work_root
+    return review_prompts.landing_difference_prompt(
+        observation.subject,
+        source_checkout,
+        materialize(work_root, context.brief_bytes, ".json"),
+        materialize(work_root, artifacts.read(evidence.ready.reference), ".json"),
+        materialize(work_root, artifacts.read(evidence.candidate.reference), ".json"),
+        observation.target_revision,
+        observation.target_depths,
+        candidate_review_ref_id,
+    )
+
+
 def landing_review_prompt_subject(
     subject: work_brief_models.LandingDifferenceSubject,
 ) -> dispatch_models.LandingReviewerPromptSubject:
@@ -1223,6 +1246,7 @@ def read_landing_review(
 class LandingReviewContext:
     evidence: CompletionReviewEvidence
     brief: work_brief_models.AcceptedBrief
+    brief_bytes: bytes
     decisions: landing_decisions.LandingDecisionBasis
 
 
@@ -1243,7 +1267,8 @@ def review_for_landing(
     if context is None or not isinstance(context.attempt, query_models.NonterminalAttemptContextFacts):
         return _review_job_failure(f"Attempt '{attempt_id}' has no current completion context.")
     attempt = context.attempt
-    brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
+    brief_bytes = artifacts.read(attempt.brief_reference)
+    brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
     if (
         isinstance(brief, work_brief_models.WorkBriefFailure)
         or queries.validate_attempt_brief_identity(attempt, brief) is not None
@@ -1277,7 +1302,7 @@ def review_for_landing(
     decisions = store.read_landing_decisions(attempt)
     if decisions is None:
         return _review_job_failure(f"Attempt '{attempt_id}' changed while selecting decisions for landing review.")
-    return LandingReviewContext(evidence, brief, decisions)
+    return LandingReviewContext(evidence, brief, brief_bytes, decisions)
 
 
 def _candidate_reconstruction(
@@ -1344,8 +1369,8 @@ def _select_prior_checkpoint_package(
     identity = package.candidate_snapshot
     if not checkpoint_packages.portable_candidate_identity_matches(identity, candidate_reference):
         return _review_job_failure("Selected checkpoint candidate evidence does not match its portable identity.")
-    package_path = work_root / package_reference.selector
-    candidate_path = work_root / candidate_reference.selector
+    package_path = materialize(work_root, package_bytes, ".json")
+    candidate_path = materialize(work_root, candidate_bytes, ".json")
     prior_package = PriorCheckpointPackage(
         int(receipt.history_id),
         int(package_reference.artifact_ref_id),
@@ -1468,7 +1493,9 @@ def _select_delta_round(
     if snapshot is None or review_reference is None:
         return _review_job_failure("The captured earlier review or its candidate snapshot is no longer accepted.")
     try:
-        review = work_briefs.decode_canonical_candidate_review(artifacts.read(review_reference))
+        review_bytes = artifacts.read(review_reference)
+        snapshot_bytes = artifacts.read(snapshot)
+        review = work_briefs.decode_canonical_candidate_review(review_bytes)
     except ArtifactError as error:
         return _review_job_failure(f"The captured earlier ready review cannot be read: {error}")
     if (
@@ -1482,8 +1509,8 @@ def _select_delta_round(
             "The captured earlier review is not a ready review of the captured candidate under the current brief."
         )
     since = amendments.delta_amendments(current, base)
-    snapshot_path = work_root / snapshot.selector
-    review_path = work_root / review_reference.selector
+    snapshot_path = materialize(work_root, snapshot_bytes, ".json")
+    review_path = materialize(work_root, review_bytes, ".json")
     round_view = AmendmentDeltaReviewRound(
         str(base.candidate),
         int(snapshot.artifact_ref_id),
@@ -1709,9 +1736,9 @@ def _select_merge_delta_round(
     )
     if isinstance(delta, MergeDeltaUnavailable):
         return _merge_delta_unavailable(attempt.attempt_id, prior_candidate_review_ref_id, delta.message)
-    prior_review_path = str(work_root / verified.review_reference.selector)
-    prior_brief_path = str(work_root / verified.brief_reference.selector)
-    prior_snapshot_path = str(work_root / verified.snapshot_reference.selector)
+    prior_review_path = str(materialize(work_root, read_reference(work_root, verified.review_reference), ".json"))
+    prior_brief_path = str(materialize(work_root, read_reference(work_root, verified.brief_reference), ".json"))
+    prior_snapshot_path = str(materialize(work_root, read_reference(work_root, verified.snapshot_reference), ".json"))
     round_view = MergeDeltaReviewRound(
         prior_candidate=verified.review.candidate,
         prior_base_revision=delta.old_base,
@@ -2003,10 +2030,6 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         )
     if not isinstance(operation, query_models.ReviewContinuation) or operation.candidate_revision != candidate_revision:
         return unavailable
-    selected_package = _select_prior_checkpoint_package(work_root, facts, attempt_id, attempt, selection)
-    if isinstance(selected_package, DecisionFailure):
-        return selected_package
-    prior_package, package_prompt = selected_package
     if isinstance(
         selected_round := _select_review_round(
             source_checkout, work_root, store, artifacts, facts, attempt, brief, candidate, selection
@@ -2015,6 +2038,10 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     ):
         return selected_round
     review_round, correction_prompt = selected_round
+    selected_package = _select_prior_checkpoint_package(work_root, facts, attempt_id, attempt, selection)
+    if isinstance(selected_package, DecisionFailure):
+        return selected_package
+    prior_package, package_prompt = selected_package
     base_context = _review_base_context(review_round, candidate.base_context, facts.base_context)
     returned = _verified_returned_candidate(work_root, facts, review_round)
     preimage = candidate_snapshots.live_comparison_preimage(candidate.snapshot)
@@ -2055,7 +2082,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         f"Recorded preimage: {candidate.snapshot.preimage_revision}"
         f"{' (legacy label; immutable comparison unavailable)' if preimage is None else ''}\n"
         f"Attempt: {attempt.attempt_id}\nCandidate: {candidate_revision}\n"
-        f"Canonical accepted brief: {work_root / reference.selector}\nBrief SHA-256: {reference.content_sha256}\n"
+        f"Canonical accepted brief: {materialize(work_root, brief_bytes, '.json')}\nBrief SHA-256: {reference.content_sha256}\n"
         f"{review_design_notes.render_review_design_note(design_note)}"
         "The complete accepted brief follows as direct review scope; its path and digest remain provenance and "
         "read-back evidence, not another instruction source.\n"

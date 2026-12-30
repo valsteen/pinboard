@@ -71,7 +71,7 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import initiative_operations
 from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import replace_artifact_payload, write_revision
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool, call_native_tool
@@ -661,7 +661,7 @@ class BoardProjectionTest(unittest.TestCase):
             roots, NewArtifact(work_models.ArtifactKind.EVIDENCE, "later-evidence", 1, ".md", b"later\n")
         )
 
-        accepted = expect_success(store.accept_artifact_reference(roots.work_root, published, LATER, ownership=None))
+        accepted = expect_success(store.accept_artifact_reference(published, LATER, ownership=None))
         self.assertIs(hotspot_map.AggregateViewScope.BOARD_ONLY, accepted.aggregate_scope)
 
         reloaded = store.validated_snapshot()
@@ -2039,15 +2039,14 @@ class BoardHistoryTest(ItemLifecycleSupport):
         self.return_for_review(fixture, "Rework.")
         candidate = self.submit_candidate(fixture, "reviewed")
         self.record_ready(fixture, candidate)
-        before, before_statements, tables = self.traced_board_read(fixture)
+        before, before_sql, tables = self.traced_board_read(fixture)
 
         self.grow_unrelated_history(fixture, 30)
-        after, after_statements, _tables = self.traced_board_read(fixture)
+        after, after_sql, _tables = self.traced_board_read(fixture)
 
         self.assertEqual(before, after)
-        self.assertEqual(len(before_statements), len(after_statements))
-        keyed = [value for value in after_statements if "artifact_key = '" in value]
-        self.assertEqual(1, len(keyed), keyed)
+        self.assertEqual(len(before_sql), len(after_sql))
+        self.assertEqual(1, sum("artifact_key = 'candidate-review-" in sql for sql in after_sql))
         self.assertTrue(
             {"transition_history", "artifact_refs", "work_item_definition_revisions", "preparation_leases"} <= tables
         )
@@ -2062,7 +2061,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection:
             plans = {
                 statement: " ".join(row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}"))
-                for statement in after_statements
+                for statement in after_sql
             }
         expected_indexes = {
             "FROM attempts INDEXED BY one_live_attempt_per_item": "one_live_attempt_per_item",
@@ -2204,12 +2203,12 @@ class BoardHistoryTest(ItemLifecycleSupport):
         kept = result.read_bytes()
         result.unlink()
         _board, statements, _tables = self.traced_board_read(fixture)
-        self.assertEqual([], [value for value in statements if "artifact_key = '" in value])
+        self.assertEqual([], [value for value in statements if "artifact_key = 'candidate-review-" in value])
         self.rebuild(fixture)
         self.assertEqual("submitted", self.condition(fixture)["kind"])
         result.write_bytes(kept)
         selector = str(self.json_object(recorded["candidate_review"])["selector"])
-        (fixture.work / selector).write_bytes(b"damaged\n")
+        replace_artifact_payload(fixture.work, selector, b"damaged\n")
         self.rebuild(fixture)
         self.assertEqual("submitted", self.condition(fixture)["kind"])
 
@@ -2391,7 +2390,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         self.return_for_review(fixture, "Rework.")
         brief_reference = fixture.store.read_latest_artifact_reference(work_models.ArtifactKind.BRIEF, "work-a-1")
         assert brief_reference is not None
-        (fixture.work / brief_reference.selector).write_bytes(b"{}\n")
+        replace_artifact_payload(fixture.work, brief_reference.selector, b"{}\n")
 
         self.close_prerequisite(fixture)
 

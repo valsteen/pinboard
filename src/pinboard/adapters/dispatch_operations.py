@@ -40,6 +40,7 @@ from pinboard.adapters.dispatch_failures import (
     DispatchResult as DispatchResult,
 )
 from pinboard.adapters.files import root
+from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
     observe_checkout_brief_source,
@@ -2158,7 +2159,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             "candidate review. Corrections are made inline the same way.",
             None,
         )
-    accepted_brief_path = artifacts.work_root / accepted_brief_reference.selector
+    accepted_brief_path = materialize(artifacts.work_root, accepted_brief_bytes, ".json")
     early = store.read_early_continuation(
         attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
     )

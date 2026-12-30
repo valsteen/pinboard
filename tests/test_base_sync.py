@@ -88,7 +88,6 @@ class BaseSyncTest(CheckpointPackageSupport):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            roots.work_root,
             written,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(

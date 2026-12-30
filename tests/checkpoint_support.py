@@ -51,7 +51,7 @@ from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
 from tests import work_brief_support
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
 from tests.native_support import call_advertised_tool, call_native_tool
 from tests.sqlite_support import sync_test_unblocker
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
@@ -539,7 +539,6 @@ class CheckpointPackageSupport(unittest.TestCase):
             ),
         )
         accepted = store.accept_artifact_reference(
-            roots.work_root,
             published,
             recorded_at,
             ownership=artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
@@ -681,7 +680,6 @@ class CheckpointPackageSupport(unittest.TestCase):
             ),
         )
         accepted_review = store.accept_artifact_reference(
-            roots.work_root,
             published_review,
             now,
             ownership=artifact_identity.AttemptMembership(
@@ -983,7 +981,6 @@ class CheckpointPackageSupport(unittest.TestCase):
             ),
         )
         accepted = fixture.store.accept_artifact_reference(
-            roots.work_root,
             published,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(
@@ -1002,7 +999,7 @@ class CheckpointPackageSupport(unittest.TestCase):
 
     def package(self, fixture: AcceptedPackageFixture) -> work_brief_models.CheckpointReviewPackageV3:
         package = decode_canonical_checkpoint_review_package(
-            (fixture.work / fixture.package_reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, fixture.package_reference.selector)
         )
         if isinstance(package, work_brief_models.ReviewEvidenceFailure):
             self.fail(str(package))
@@ -1074,12 +1071,16 @@ class CheckpointPackageSupport(unittest.TestCase):
         reference: stored_state.ArtifactReference,
         content: bytes,
     ) -> None:
-        (fixture.work / reference.selector).write_bytes(content)
+        replace_artifact_payload(fixture.work, reference.selector, content)
         connection = sqlite3.connect(fixture.work / "state.sqlite3")
         try:
             connection.execute(
                 "UPDATE artifact_refs SET content_sha256 = ?, size_bytes = ? WHERE artifact_ref_id = ?",
                 (hashlib.sha256(content).hexdigest(), len(content), int(reference.artifact_ref_id)),
+            )
+            connection.execute(
+                "UPDATE artifact_blobs SET encoding = 'raw', payload = ? WHERE artifact_ref_id = ?",
+                (content, reference.artifact_ref_id),
             )
             connection.commit()
         finally:
@@ -1132,7 +1133,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-            reference = fixture.store.accept_artifact_reference(fixture.work, published, SQLITE_NOW, ownership=owner)
+            reference = fixture.store.accept_artifact_reference(published, SQLITE_NOW, ownership=owner)
             if isinstance(reference, DecisionFailure):
                 self.fail(str(reference))
             return msgspec.convert(
@@ -1167,7 +1168,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             f"{prefix}-result",
             1,
             ".md",
-            (fixture.work / current.result.selector).read_bytes(),
+            read_artifact_bytes(fixture.work, current.result.selector),
         )
         review_identity = accepted(
             "implementation-review",
@@ -1175,7 +1176,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             f"{prefix}-review",
             1,
             ".md",
-            (fixture.work / current.implementation_review.selector).read_bytes(),
+            read_artifact_bytes(fixture.work, current.implementation_review.selector),
         )
         checkpoint_identity = work_brief_models.CheckpointIdentity(
             checkpoint.checkpoint_id, hashlib.sha256(msgspec.json.encode(checkpoint, order="sorted")).hexdigest()
@@ -1201,7 +1202,6 @@ class CheckpointPackageSupport(unittest.TestCase):
             roots, NewArtifact(work_models.ArtifactKind.EVIDENCE, f"{prefix}-review-package", 1, ".json", encoded)
         )
         accepted_package = fixture.store.accept_artifact_reference(
-            fixture.work,
             published_package,
             SQLITE_NOW,
             ownership=artifact_identity.CheckpointAddress(

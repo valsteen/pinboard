@@ -16,9 +16,9 @@ from pinboard.adapters import (
     lifecycle_operations,
     review_operations,
 )
+from pinboard.adapters.artifact_repository import ArtifactRepository, read_reference
 from pinboard.adapters.files import file_io, views
 from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
 from pinboard.adapters.files.errors import ArtifactError, FileIOError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning

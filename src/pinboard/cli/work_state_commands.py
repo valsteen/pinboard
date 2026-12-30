@@ -25,9 +25,11 @@ from pinboard.cli.work_state_models import (
     ValidationView,
 )
 from pinboard.domain.identifiers import AttemptId
+lazy from pinboard.adapters.artifact_repository import SnapshotArtifactReader
 lazy from pinboard.adapters.files.root import resolve_checkout_roots
 lazy from pinboard.adapters.sqlite.store import SQLiteWorkStore
 lazy from pinboard.application import ports, stored_state, work_brief_models
+lazy from pinboard.application.artifacts import ArtifactPayloadFailure
 lazy from pinboard.cli import work_views
 lazy from pinboard.cli.work_state import (
     initialize_work_state,
@@ -114,11 +116,17 @@ def read_validation_report(
     loaded_state = read_state_for_validation(durable.database_path, store)
     if isinstance(loaded_state, ValidationReport):
         return loaded_state, None
-    current_state = loaded_state
+    current_state, payloads = loaded_state
+    if isinstance(payloads, ArtifactPayloadFailure):
+        return (
+            ValidationReport((Diagnostic(payloads.code, Severity.ERROR, durable.database_path, payloads.message),)),
+            current_state,
+        )
+    artifacts = SnapshotArtifactReader(current_state.artifact_references, payloads.available)
     brief_diagnostic: Diagnostic | None = None
     attempt_briefs: Mapping[AttemptId, bytes]
     try:
-        brief_result = work_views.read_attempt_brief_views(durable, current_state)
+        brief_result = work_views.read_attempt_brief_views(current_state, artifacts)
     except ArtifactError as error:
         attempt_briefs = {}
         brief_diagnostic = Diagnostic(error.code.value, Severity.ERROR, work_root, str(error))
@@ -137,7 +145,8 @@ def read_validation_report(
         work_root,
         current_state,
         attempt_briefs,
-        work_views.read_loaded_board_history(durable, current_state),
+        work_views.read_loaded_board_history(durable, current_state, artifacts),
+        payloads,
         now=now,
     )
     if brief_diagnostic is not None:

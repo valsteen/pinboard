@@ -573,7 +573,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             clock.now.return_value = datetime.fromisoformat(str(lease["acquired_at"]))
             for readable in (True, False):
                 if not readable:
-                    (fixture.work / attempt.brief_reference.selector).unlink()
+                    replace_artifact_payload(fixture.work, attempt.brief_reference.selector, None)
                 for host in ("codex", "claude"):
                     with self.subTest(host=host, readable=readable):
                         code, stdout, stderr = _run_post_tool_use(payload, [f"pinboard-{host}-post-tool-use"])

@@ -1421,11 +1421,21 @@
       "source": "skills/pinboard/sources/shared.runtime.claude-code.checkout-isolation.md",
       "implementing_tests": []
     },
-    "shared.runtime.claude-code.workers-and-reviewers": {
+    "shared.runtime.claude-code.agent-launch": {
       "kind": "delete-or-fold",
       "consumers": [
         "dispatch:claude-code",
         "review-coordinator:claude-code"
+      ],
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.runtime.claude-code.agent-launch.md",
+      "implementing_tests": []
+    },
+    "shared.runtime.claude-code.workers-and-reviewers": {
+      "kind": "delete-or-fold",
+      "consumers": [
+        "worker:claude-code",
+        "reviewer:claude-code"
       ],
       "includes": [],
       "source": "skills/pinboard/sources/shared.runtime.claude-code.workers-and-reviewers.md",

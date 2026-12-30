@@ -112,7 +112,11 @@ Discover the connected Pinboard MCP tools and pass exact roots.
 
 For CLI-only operations, use the substituted absolute `${CLAUDE_PLUGIN_ROOT}` as `<launcher-root>` and run `PINBOARD_RUNTIME=claude "${CLAUDE_PLUGIN_ROOT}/scripts/pinboard" ...`.
 
-Owners stay in the primary launch directory. Before an isolated brief, create or select a registered linked worktree at `<launch-directory>/.claude/worktrees/<bounded-name>` on its own branch from the integration base. Use its absolute project_root and unchanged work_root. Verify branch and full base. Never EnterWorktree: it blocks shared evidence writes. Only authorized isolated source edits use the worktree: verify its Git root and branch before them, pause on mismatch and check the diff there. Other owner writes stay in the launch directory. Workers keep the assigned checkout. When a confined session's evidence write is refused, follow the confined-recovery steps: a worker has them in its own startup document, and an owner reads the document that `pinboard_actions` returns for role `observer` and action_id `{kind: inspect, subject: ledger}`, which needs no lease. Pinboard validates the selected checkout.
+Owners stay in the primary launch directory. Before an isolated brief, use a registered linked worktree on its own branch from the integration base. Place new checkouts at `<launch-directory>/.worktrees/<bounded-name>` outside Claude's `.claude/worktrees/` directory. Keep existing assigned checkouts, including legacy paths. Pass the absolute project_root and unchanged work_root. Verify branch and full base. Avoid `EnterWorktree` to keep shared evidence writable. Before authorized isolated source edits, verify Git root and branch, pause on mismatch and check the diff there. Other owner writes stay in the launch directory. Workers use the assigned checkout. If a confined session's evidence write is refused, use its existing confined-recovery steps. Workers have them in their startup document. Owners read the document returned by `pinboard_actions` for role `observer` and action_id `{kind: inspect, subject: ledger}`, which needs no lease. Pinboard validates the selected checkout.
+
+
+For assigned source files, prefer native Read, Edit, Write, Grep and Glob with absolute paths under `project_root` over inline Python scripts in Bash. Reviewers keep source read-only.
+
 
 A launched worker/reviewer uses actual agent_id from its own installed SubagentStart hook and verified launch host, never parent session or sampled parent-machine attribution.
 

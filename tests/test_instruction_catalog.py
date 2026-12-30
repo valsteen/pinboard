@@ -152,23 +152,53 @@ class GuidanceMetadataTest(unittest.TestCase):
 
     def test_brief_author_routes_carry_proportionate_verification_and_workers_keep_required_checks(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())
-        for runtime in instruction_catalog.RUNTIMES:
-            for route in (
-                f"prepare-{runtime}-standard-single",
-                f"prepare-{runtime}-small-single",
-            ):
-                with self.subTest(runtime=runtime, route=route):
-                    body, _owners = compiled[route]
-                    text = body.decode()
-                    self.assertIn("Use focused checks for a single-root change", text)
-                    self.assertIn("only for a named coverage gap or repository requirement", text)
-                    self.assertIn("Leave other broad coverage to hosted CI", text)
-                    self.assertIn("Keep every check required locally by the repository or accepted scope", text)
+        author_actions = (
+            "prepare",
+            "activate",
+            "dispatch",
+            "accept-checkpoint",
+            "accept-review-and-continue",
+            "pause",
+            "block",
+            "resume",
+            "revise-item",
+            "rebind-attempt",
+            "return-for-correction",
+            "review-candidate",
+            "refresh-base",
+            "complete",
+            "close",
+        )
+        expected = {
+            f"{action}-{runtime}-{suffix}"
+            for action in author_actions
+            for runtime in ALL_RUNTIMES
+            for suffix in ACTION_ROUTES
+        } | {
+            f"continue-{runtime}-{suffix}"
+            for runtime in ALL_RUNTIMES
+            for suffix in ACTION_ROUTES
+            if runtime in CHILD_HANDLE_RUNTIMES or suffix != "standard-single"
+        }
+        carrying = {key for key, (_body, owners) in compiled.items() if "shared.brief-verification" in owners}
+        self.assertEqual(expected, carrying)
 
+        for route in sorted(expected):
+            with self.subTest(route=route):
+                body, _owners = compiled[route]
+                self.assertEqual(body.count(b"change-scoped verifier (e.g. `verify-changed`)"), 1)
+                self.assertIn(b"targeted checks for uncovered requirements", body)
+                self.assertIn(b"Omit package runs it covers", body)
+                self.assertIn(b"Justify broad local checks by coverage gaps or repository requirements", body)
+                self.assertIn(b"Leave other broad coverage to hosted CI", body)
+
+        for runtime in ALL_RUNTIMES:
             with self.subTest(runtime=runtime):
                 standard_body, _owners = compiled[f"prepare-{runtime}-standard-single"]
-                self.assertIn(b"calls for each broad local check", standard_body)
-                self.assertIn(b"keep locally required checks in the brief", standard_body)
+                self.assertIn(b"authority for each required local check", standard_body)
+                for action in ("prepare", "activate", "continue"):
+                    inline_body, _owners = compiled[f"{action}-{runtime}-small-single"]
+                    self.assertIn(b"run the brief's check and any further checks needed for uncovered", inline_body)
                 worker_body, _owners = compiled[f"worker-{runtime}"]
                 self.assertIn(b"every mandatory basis-bearing verification command", worker_body)
                 self.assertIn(b"do not silently replace a complete command by a narrower", worker_body)

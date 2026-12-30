@@ -22,6 +22,4 @@ Use the strict starter and current definition pin. Small work reads exact files 
 
 Declare checkpoint architecture impact and include required authority updates in the candidate. Divide broad outcomes into useful checkpoints with required remaining work or explain why indivisible; measurements and source lists alone do not qualify. Verify mandatory checks against real repository entries, locked tools or documented runtimes. Stop a check whose dependency is missing or degraded and report evidence and owner. Require readiness hooks only by recorded policy or accepted scope. Only when the item or brief selects engineering health, require its checks and first read `skills/pinboard/references/engineering-health.md` under the plugin root.
 
-Choose local checks for the touched surfaces. Use focused checks for a single-root change when they cover the affected behavior. Require a broad local check only for a named coverage gap or repository requirement. Leave other broad coverage to hosted CI where it provides that coverage. Keep every check required locally by the repository or accepted scope.
-
 Publish the complete canonical brief and obtain its exact accepted reference.

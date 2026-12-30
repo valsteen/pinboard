@@ -12,7 +12,7 @@ Map every obligation exactly once to a criterion, contract, allowed out-of-item 
 
 For interacting operations name source state, authority, effects, evidence and an illegal sibling, and show the allowed and forbidden pair. For changed commands or state flows trace entry to effect.
 
-Name what calls for each broad local check and what hosted CI covers, and keep locally required checks in the brief. Where available, use the proportional verifier (e.g. `verify-changed`) plus uncovered targeted checks. Omit package-wide runs it covers.
+Record the authority for each required local check and state what hosted CI covers.
 
 Test affected consumers of a changed persisted or protocol invariant at the owning boundary. Exemptions need a stated domain difference or approved limitation row.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -11,15 +12,23 @@ from typing import Literal, NamedTuple, assert_never
 import msgspec
 
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
-from pinboard.hook_values import NativeText
+from pinboard.hook_values import NativeIdentity, NativeText, calling_task
 lazy from pinboard.adapters import review_operations
 lazy from pinboard.adapters.files import root as git_root
 lazy from pinboard.adapters.files import views
 lazy from pinboard.adapters.files.artifacts import ArtifactRepository
 lazy from pinboard.adapters.files.file_io import resolve_durable_roots
-lazy from pinboard.application import merge_readiness, queries, query_models, stored_state
+lazy from pinboard.application import (
+    authority_operations,
+    merge_readiness,
+    queries,
+    query_models,
+    stored_state,
+    work_brief_models,
+)
+lazy from pinboard.domain import authority_models
 lazy from pinboard.domain.errors import DecisionFailure
-lazy from pinboard.domain.identifiers import AttemptId, WorkItemId
+lazy from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
 lazy from pinboard.mcp import common as mcp_common
 
 _GIT_SYNC_COMMANDS = frozenset({"merge", "rebase", "cherry-pick", "merge-tree"})
@@ -69,6 +78,8 @@ class PostToolUse(msgspec.Struct, frozen=True):
     hook_event_name: BashCompletionEvent
     tool_name: Literal["Bash"]
     tool_input: BashToolInput
+    session_id: NativeIdentity | None = None
+    agent_id: NativeIdentity | None = None
 
 
 class PostToolUseContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -90,6 +101,13 @@ class CheckoutStore(NamedTuple):
     head_revision: str
 
 
+class OpenHookAttempt(NamedTuple):
+    """The selected open attempt and its item from one board observation."""
+
+    facts: query_models.ItemStatusFacts
+    attempt: query_models.ItemStatusAttemptFacts
+
+
 def open_checkout_store(checkout_dir: Path) -> CheckoutStore | None:
     """Resolve one checkout's local .pinboard store and Git identity without network or writes."""
     source_checkout, shared_root = git_root.resolve_checkout_roots(checkout_dir)
@@ -105,13 +123,14 @@ def _open_resolved_checkout_store(source_checkout: Path, durable: mcp_common.Dur
     return CheckoutStore(source_checkout, durable, store, branch, head_revision)
 
 
-def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
+def project_item_status(
+    opened: CheckoutStore, selection: OpenHookAttempt, observed_at: datetime
+) -> query_models.ItemStatus | None:
     """Project one item's current status read-only, returning None on expected lookup or receipt failures."""
-    status = queries.project_item_status(
-        opened.store,
+    status = queries.project_item_status_facts(
+        selection.facts,
         review_operations.AttemptStatusArtifactReader(opened.durable, opened.store),
-        WorkItemId(item_id),
-        datetime.now(UTC),
+        observed_at,
         views.board_pages(opened.durable.work_root),
     )
     if isinstance(status, (DecisionFailure, query_models.DamagedTransitionReceipt)):
@@ -119,17 +138,132 @@ def project_item_status(opened: CheckoutStore, item_id: str) -> query_models.Ite
     return status
 
 
+def open_branch_bindings(owners: query_models.BranchOwnersFacts) -> tuple[query_models.BranchOwnerFacts, ...]:
+    """Keep the observed branch's open attempts on live items, independently of the caller."""
+    return tuple(
+        binding
+        for binding in owners.owners
+        if queries.open_attempt_state(binding.attempt_state) is not None
+        and stored_state.live_work_state(binding.item_state) is not None
+    )
+
+
+def current_attempt_reminder(
+    opened: CheckoutStore, observation: query_models.BranchOwnersFacts, reminder: str | None
+) -> str | None:
+    """Emit an attempt cue only if its branch, item, lease and review reads share one board revision."""
+    if (
+        reminder is None
+        or opened.store.read_branch_owners(opened.branch).project_revision != observation.project_revision
+    ):
+        return None
+    return reminder
+
+
+def _read_open_attempt(opened: CheckoutStore, item_id: WorkItemId, attempt_id: AttemptId) -> OpenHookAttempt | None:
+    facts = opened.store.read_item_status(item_id)
+    if facts is None or stored_state.live_work_state(facts.work_item.state) is None:
+        return None
+    attempt = next((entry for entry in facts.attempts if entry.attempt_id == attempt_id), None)
+    return None if attempt is None else OpenHookAttempt(facts, attempt)
+
+
+def _caller_owns_attempt(
+    opened: CheckoutStore, attempt: query_models.ItemStatusAttemptFacts, caller: TaskId, observed_at: datetime
+) -> bool:
+    """Match a current worker lease or the verified accepted brief's owner."""
+    authority = authority_operations.attempt_authority_status(opened.store, attempt.attempt_id, observed_at)
+    if (
+        authority is not None
+        and authority.status is authority_models.AttemptLeaseStatus.ACTIVE
+        and authority.task_id == caller
+    ):
+        return True
+    brief = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store).read_attempt_brief(attempt)
+    return not isinstance(brief, work_brief_models.WorkBriefFailure) and brief.owner_task_id == caller
+
+
+def eligible_branch_attempts(
+    opened: CheckoutStore,
+    bindings: tuple[query_models.BranchOwnerFacts, ...],
+    caller: TaskId | None,
+    observed_at: datetime,
+) -> Iterator[OpenHookAttempt]:
+    """Require ownership with an identity, or a non-default branch when identity is absent."""
+    if caller is None:
+        if not bindings or opened.branch == "main":
+            return
+        default = git_root.default_target_branch(opened.source_checkout)
+        if default is None or opened.branch == default:
+            return
+    for binding in bindings:
+        selected = _read_open_attempt(opened, binding.work_item_id, binding.attempt_id)
+        if selected is None or selected.attempt.branch != opened.branch:
+            continue
+        if caller is None or _caller_owns_attempt(opened, selected.attempt, caller, observed_at):
+            yield selected
+
+
+def caller_open_attempts(opened: CheckoutStore, caller: TaskId, observed_at: datetime) -> Iterator[OpenHookAttempt]:
+    """Find owned work across branches for the caller-specific fallback paths."""
+    for record in opened.store.read_current_action_snapshot(observed_at).attempts:
+        selected = _read_open_attempt(opened, record.work_item_id, record.attempt)
+        if selected is not None and _caller_owns_attempt(opened, selected.attempt, caller, observed_at):
+            yield selected
+
+
 class ReviewPhase(Enum):
     PENDING = "pending"
     CONTINUED = "continued"
     NEXT_CHECKPOINT = "next-checkpoint"
-    CHECKPOINT_UNREADABLE = "checkpoint-unreadable"
 
 
 type HookReview = ReviewPhase | query_models.ReadyReviewVerdict
 
 
-def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_models.CurrentCheckpoint) -> HookReview:
+type ReadableHookCheckpoint = (
+    query_models.ContinuingCurrentCheckpoint
+    | query_models.TerminalCurrentCheckpoint
+    | query_models.FinalHumanStepsCurrentCheckpoint
+)
+
+
+class HookAttemptStatus(NamedTuple):
+    attempt: query_models.ItemStatusAttempt
+    checkpoint: ReadableHookCheckpoint
+    review: HookReview
+    merge_readiness: query_models.MergeReadiness | None
+
+
+def readable_checkpoint(checkpoint: query_models.CurrentCheckpoint) -> ReadableHookCheckpoint | None:
+    match checkpoint:
+        case query_models.UnreadableCurrentCheckpoint():
+            return None
+        case (
+            query_models.ContinuingCurrentCheckpoint()
+            | query_models.TerminalCurrentCheckpoint()
+            | query_models.FinalHumanStepsCurrentCheckpoint()
+        ):
+            return checkpoint
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def project_hook_attempt(
+    opened: CheckoutStore, selected: OpenHookAttempt, observed_at: datetime
+) -> HookAttemptStatus | None:
+    status = project_item_status(opened, selected, observed_at)
+    if status is None:
+        return None
+    attempt = next((entry for entry in status.attempts if entry.attempt_id == selected.attempt.attempt_id), None)
+    if attempt is None or (checkpoint := readable_checkpoint(attempt.current_checkpoint)) is None:
+        return None
+    return HookAttemptStatus(
+        attempt, checkpoint, review_for_hooks(status.review_verdict, checkpoint), status.merge_readiness
+    )
+
+
+def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: ReadableHookCheckpoint) -> HookReview:
     """Classify review progress independently of PR publication readiness."""
 
     match verdict:
@@ -138,11 +272,7 @@ def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_mode
         case query_models.AcceptedAndContinuedVerdict():
             return ReviewPhase.CONTINUED
         case query_models.CheckpointAcceptedVerdict(checkpoint=accepted):
-            if isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint):
-                return ReviewPhase.CHECKPOINT_UNREADABLE
-            if accepted == checkpoint.checkpoint_id:
-                return ReviewPhase.NEXT_CHECKPOINT
-            return ReviewPhase.PENDING
+            return ReviewPhase.NEXT_CHECKPOINT if accepted == checkpoint.checkpoint_id else ReviewPhase.PENDING
         case query_models.ReadyReviewVerdict():
             return verdict
         case _ as unreachable:
@@ -221,11 +351,11 @@ def _checkout_command(words: tuple[LiteralWord, ...]) -> tuple[str, tuple[str, .
     return None
 
 
-def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEvent) -> tuple[str, ...]:
+def _visible_command_reminders(cwd: Path, event: PostToolUse) -> tuple[str, ...]:
     operations: list[str] = []
     pr_reminders: list[str] = []
     outer_directories: list[Path] = []
-    for tokens in literal_commands(command):
+    for tokens in literal_commands(event.tool_input.command):
         if tokens is SubshellBoundary.ENTER:
             outer_directories.append(cwd)
             continue
@@ -240,7 +370,7 @@ def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEve
             continue
         operation, git_options, checkout_environment = invocation
         is_sync = operation in _GIT_SYNC_COMMANDS
-        if not is_sync and event != "PostToolUse":
+        if not is_sync and event.hook_event_name != "PostToolUse":
             continue
         try:
             source_checkout, shared_root = git_root.resolve_command_checkout_roots(
@@ -252,7 +382,12 @@ def _visible_command_reminders(cwd: Path, command: str, event: BashCompletionEve
             if is_sync:
                 operations.append(operation)
                 continue
-            reminder = _merge_readiness_reminder(source_checkout, durable, operation in {"push", "pr-create"})
+            reminder = _merge_readiness_reminder(
+                source_checkout,
+                durable,
+                calling_task(event.session_id, event.agent_id),
+                operation in {"push", "pr-create"},
+            )
         except Exception:
             # One unavailable checkout or board should not suppress cues for the other visible commands.
             continue
@@ -280,8 +415,8 @@ def _ready_reviewed_head_reminder(
     opened: CheckoutStore,
     label: str,
     base_revision: str,
-    checkpoint: query_models.CurrentCheckpoint,
-) -> str | None:
+    checkpoint: ReadableHookCheckpoint,
+) -> str:
     """Choose the closing line for a ready-reviewed HEAD from the target base observed in this call."""
     match checkpoint:
         case query_models.ContinuingCurrentCheckpoint(checkpoint_id=checkpoint_id):
@@ -298,8 +433,6 @@ def _ready_reviewed_head_reminder(
             draft_state = "<draft|ready>"
             covered = f"{label}: ready review covers HEAD {opened.head_revision} on base {base_revision}."
             advance = ""
-        case query_models.UnreadableCurrentCheckpoint():
-            return None
         case _ as unreachable:
             assert_never(unreachable)
     reviewed_line = merge_readiness.reviewed_pr_closing_line(draft_state, opened.head_revision)
@@ -332,24 +465,23 @@ def _ready_reviewed_head_reminder(
             assert_never(unreachable)
 
 
-def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
-    for record in opened.store.read_current_action_snapshot(datetime.now(UTC)).attempts:
-        status = project_item_status(opened, str(record.work_item_id))
+def _unbound_branch_reminder(opened: CheckoutStore, caller: TaskId, observed_at: datetime) -> str | None:
+    for selected in caller_open_attempts(opened, caller, observed_at):
+        attempt_id = selected.attempt.attempt_id
+        status = project_hook_attempt(opened, selected, observed_at)
         if status is None or not isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
             continue
-        attempt = next((entry for entry in status.attempts if entry.attempt_id == record.attempt), None)
-        if attempt is None:
+        if status.review is ReviewPhase.NEXT_CHECKPOINT:
             continue
-        review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-        if review in (ReviewPhase.NEXT_CHECKPOINT, ReviewPhase.CHECKPOINT_UNREADABLE):
-            continue
-        if review is ReviewPhase.CONTINUED:
-            branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
-            if continued_review_covers_branch_tip(opened, record.attempt, branch_tip):
+        if status.review is ReviewPhase.CONTINUED:
+            branch_tip = git_root.resolve_local_ref_revision(
+                opened.source_checkout, f"refs/heads/{status.attempt.branch}"
+            )
+            if continued_review_covers_branch_tip(opened, attempt_id, branch_tip):
                 continue
         return (
             f"Pinboard unbound branch reminder: {opened.branch} has no live attempt binding, "
-            f"and {record.work_item_id} / {record.attempt} still needs a commissioned review. "
+            f"and {selected.attempt.item_id} / {attempt_id} still needs a commissioned review. "
             "If this branch continues that work, inspect the open attempt and use its rebind and "
             "commissioned review route before inviting merge."
         )
@@ -357,36 +489,42 @@ def _unbound_branch_reminder(opened: CheckoutStore) -> str | None:
 
 
 def _merge_readiness_reminder(
-    source_checkout: Path, durable: mcp_common.DurableRoots, warn_unbound: bool
+    source_checkout: Path, durable: mcp_common.DurableRoots, caller: TaskId | None, warn_unbound: bool
 ) -> str | None:
     """Return PR guidance for a live attempt or a relevant command from an unbound branch."""
     opened = _open_resolved_checkout_store(source_checkout, durable)
-    owners = queries.project_branch_owners(opened.store, opened.branch)
-    live_owner = (
-        None
-        if owners is None
-        else next(
-            (owner for owner in owners.owners if stored_state.live_work_state(owner.item_state) is not None),
-            None,
-        )
-    )
-    if live_owner is None:
-        return _unbound_branch_reminder(opened) if warn_unbound else None
-    status = project_item_status(opened, live_owner.item_id)
+    observed_at = datetime.now(UTC)
+    branch_owners = opened.store.read_branch_owners(opened.branch)
+    bindings = open_branch_bindings(branch_owners)
+    if bindings:
+        reminder = _bound_branch_reminder(opened, bindings, caller, observed_at)
+    elif warn_unbound and caller is not None:
+        reminder = _unbound_branch_reminder(opened, caller, observed_at)
+    else:
+        return None
+    return current_attempt_reminder(opened, branch_owners, reminder)
+
+
+def _bound_branch_reminder(
+    opened: CheckoutStore,
+    bindings: tuple[query_models.BranchOwnerFacts, ...],
+    caller: TaskId | None,
+    observed_at: datetime,
+) -> str | None:
+    selected = next(eligible_branch_attempts(opened, bindings, caller, observed_at), None)
+    if selected is None:
+        return None
+    status = project_hook_attempt(opened, selected, observed_at)
     if status is None or status.merge_readiness is None:
         return None
-    attempt = next((attempt for attempt in status.attempts if attempt.attempt_id == live_owner.attempt_id), None)
-    if attempt is None or isinstance(attempt.current_checkpoint, query_models.UnreadableCurrentCheckpoint):
-        # Without a readable brief, status reports unreviewed whatever review was recorded.
-        return None
-    label = f"Pinboard merge-readiness reminder ({live_owner.item_id} / {live_owner.attempt_id} on {opened.branch})"
-    review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-    if review is ReviewPhase.NEXT_CHECKPOINT:
+    attempt_id = selected.attempt.attempt_id
+    label = f"Pinboard merge-readiness reminder ({selected.attempt.item_id} / {attempt_id} on {opened.branch})"
+    if status.review is ReviewPhase.NEXT_CHECKPOINT:
         return f"{label}: checkpoint accepted. {NEXT_CHECKPOINT_GUIDANCE}"
     match status.merge_readiness:
         case query_models.UnreviewedMergeReadiness():
-            if review is ReviewPhase.CONTINUED and continued_review_covers_branch_tip(
-                opened, AttemptId(attempt.attempt_id), opened.head_revision
+            if status.review is ReviewPhase.CONTINUED and continued_review_covers_branch_tip(
+                opened, attempt_id, opened.head_revision
             ):
                 return None
             return (
@@ -404,7 +542,7 @@ def _merge_readiness_reminder(
                     f"independent ready review covers HEAD {opened.head_revision} on the current target base. "
                     f"{_unreviewed_closing_line_cue(opened.head_revision)}"
                 )
-            return _ready_reviewed_head_reminder(opened, label, base_revision, attempt.current_checkpoint)
+            return _ready_reviewed_head_reminder(opened, label, base_revision, status.checkpoint)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -415,14 +553,12 @@ def post_tool_use_main() -> int:
         return 0
     try:
         event = msgspec.json.decode(sys.stdin.buffer.read(), type=PostToolUse)
-    except msgspec.DecodeError:
+    except OSError, msgspec.DecodeError:
         return 0
     if event.hook_event_name == "PostToolUseFailure" and Path(sys.argv[0]).name != "pinboard-claude-post-tool-use":
         return 0
-    cwd = Path(event.cwd)
-    command = event.tool_input.command
     try:
-        reminders = _visible_command_reminders(cwd, command, event.hook_event_name)
+        reminders = _visible_command_reminders(Path(event.cwd), event)
     except Exception:
         return 0
     if not reminders:

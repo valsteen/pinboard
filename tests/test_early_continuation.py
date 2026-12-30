@@ -877,11 +877,13 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
                     ),
                 )
         for command in ("git push origin main", "gh pr create --draft"):
-            code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+            payload = _post_tool_use_payload(fixture.project, command, session_id=fixture.brief.owner_task_id)
+            code, stdout, stderr = _run_post_tool_use(payload)
             self.assertEqual((0, ""), (code, stderr))
             self.assertIn("unbound branch", stdout)
             self.assertIn("work-a-1", stdout)
-        self.assertEqual((0, "", ""), _run_post_tool_use(_post_tool_use_payload(fixture.project, "gh pr view")))
+        view = _post_tool_use_payload(fixture.project, "gh pr view", session_id=fixture.brief.owner_task_id)
+        self.assertEqual((0, "", ""), _run_post_tool_use(view))
 
     def test_hooks_use_continued_review_for_its_observed_tip_and_warn_after_a_move_or_amendment(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture(local=True, candidate_form="current-head"))
@@ -901,7 +903,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         git(fixture.project, "merge", "--ff-only", fixture.brief.branch)
         stop = _codex_stop_payload(fixture.project, "The reviewed PR landed.", session_id=fixture.brief.owner_task_id)
         publication = [
-            _post_tool_use_payload(fixture.project, command)
+            _post_tool_use_payload(fixture.project, command, session_id=fixture.brief.owner_task_id)
             for command in ("git push origin main", "gh pr create --draft")
         ]
         self.assertEqual((0, "", ""), _run_codex_stop(stop))
@@ -951,7 +953,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", accepted["status"], accepted)
-        push = _post_tool_use_payload(fixture.project, "git push origin HEAD")
+        push = _post_tool_use_payload(fixture.project, "git push origin HEAD", session_id=fixture.brief.owner_task_id)
         self.assertIn("next declared brief", _run_post_tool_use(push)[1])
         git(fixture.project, "switch", "-c", "main", fixture.brief.base_revision)
         git(fixture.project, "branch", "-D", fixture.brief.branch)

@@ -1836,7 +1836,24 @@ def project_item_status(
     facts = reader.read_item_status(work_item_id)
     if facts is None:
         return DecisionFailure(DecisionFailureCode.ITEM_NOT_FOUND, f"Item '{work_item_id}' was not found.", None)
+    return project_item_status_facts(facts, artifacts, now, board)
+
+
+def project_item_status_facts(
+    facts: query_models.ItemStatusFacts,
+    artifacts: ports.ItemStatusArtifactReader,
+    now: datetime,
+    board: query_models.BoardPages,
+) -> (
+    DecisionResult[
+        query_models.ItemStatus,
+        Literal[DecisionFailureCode.ITEM_DEFINITION_INVALID, DecisionFailureCode.ITEM_STATUS_INCONSISTENT],
+    ]
+    | query_models.DamagedTransitionReceipt
+):
+    """Project a selected item observation so callers can qualify those same attempt facts first."""
     item = facts.work_item
+    work_item_id = item.work_item_id
     if (definition := facts.definition) is None:
         return DecisionFailure(
             DecisionFailureCode.ITEM_DEFINITION_INVALID, f"Item '{work_item_id}' has no definition.", None

@@ -855,10 +855,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("paused", self.json_object(inspected["continuation"])["state"])
         self.assertIsNone(inspected["turn_continuation"])
+        checkpoint = hook_reminders.readable_checkpoint(status_item.attempts[0].current_checkpoint)
+        assert checkpoint is not None
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                status_item.attempts[0].branch,
+                checkpoint,
                 original_candidate,
                 fixture.project,
                 status_item.attempts[0],
@@ -930,10 +932,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         resumed_status = queries.project_item_status(fixture.store, reader, WorkItemId("work-a"), now, board)
         assert isinstance(resumed_status, query_models.ItemStatus)
         self.assertEqual("review", resumed_status.state.value)
+        checkpoint = hook_reminders.readable_checkpoint(resumed_status.attempts[0].current_checkpoint)
+        assert checkpoint is not None
         self.assertIsNotNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                resumed_status.attempts[0].branch,
+                checkpoint,
                 original_candidate,
                 fixture.project,
                 resumed_status.attempts[0],
@@ -1109,10 +1113,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         assert isinstance(status_item.review_verdict, query_models.ReadyReviewVerdict)
         self.assertEqual(original_candidate, status_item.review_verdict.candidate_revision)
         self.assertIsNone(status_item.merge_readiness)
+        checkpoint = hook_reminders.readable_checkpoint(status_item.attempts[0].current_checkpoint)
+        assert checkpoint is not None
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                status_item.attempts[0].branch,
+                checkpoint,
                 original_candidate,
                 fixture.project,
                 status_item.attempts[0],

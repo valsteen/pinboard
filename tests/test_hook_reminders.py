@@ -8,13 +8,16 @@ import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 import msgspec
+from msgspec.structs import replace as replace_struct
 
 from pinboard import hook_reminders
 from pinboard.application import work_brief_models
+from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
@@ -22,14 +25,19 @@ from tests.support import JsonObject
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _post_tool_use_payload(cwd: Path, command: str, *, error: str | None = None) -> bytes:
+def _post_tool_use_payload(
+    cwd: Path, command: str, *, error: str | None = None, session_id: str | None = None, agent_id: str | None = None
+) -> bytes:
     event: JsonObject = {
-        "session_id": "session-1",
         "cwd": str(cwd),
         "hook_event_name": "PostToolUse" if error is None else "PostToolUseFailure",
         "tool_name": "Bash",
         "tool_input": {"command": command, "description": "extra additive host field"},
     }
+    if session_id is not None:
+        event["session_id"] = session_id
+    if agent_id is not None:
+        event["agent_id"] = agent_id
     if error is None:
         event["tool_response"] = {"stdout": "ok"}
     else:
@@ -94,7 +102,9 @@ def _link_default_board(fixture: CheckpointFixture) -> None:
 
 class PostToolUseHookTest(CheckpointPackageSupport):
     def _context(self, fixture: CheckpointFixture, command: str) -> str:
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, command, session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual((0, ""), (code, stderr))
         decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
         return decoded.hook_specific_output.additional_context
@@ -406,7 +416,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         ):
             with self.subTest(command=command):
                 cwd = fixture.project
-                code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(cwd, command))
+                code, stdout, stderr = _run_post_tool_use(
+                    _post_tool_use_payload(cwd, command, session_id=fixture.brief.owner_task_id)
+                )
                 self.assertEqual(0, code)
                 self.assertEqual("", stderr)
                 decoded = msgspec.json.decode(stdout.encode("utf-8"), type=hook_reminders.PostToolUseHookOutput)
@@ -418,7 +430,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                 )
 
         # Unrelated Bash commands in the same Pinboard checkout stay silent.
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git status"))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, "git status", session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual((0, "", ""), (code, stdout, stderr))
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
@@ -435,7 +449,12 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         ):
             for host in ("claude", "codex"):
                 with self.subTest(transport="registered", host=host, command=command):
-                    result = _run_registered_hook(host, "PostToolUse", cwd, _post_tool_use_payload(cwd, command))
+                    result = _run_registered_hook(
+                        host,
+                        "PostToolUse",
+                        cwd,
+                        _post_tool_use_payload(cwd, command, session_id=fixture.brief.owner_task_id),
+                    )
                     self.assertEqual((0, b""), (result.returncode, result.stderr))
                     if should_cue:
                         decoded = msgspec.json.decode(result.stdout, type=hook_reminders.PostToolUseHookOutput)
@@ -469,7 +488,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             (fixture.project, "printf '%s' 'gh pr create' 'git push'", False),
             (fixture.project, "cat <<'EOF'\ngh pr create\ngit push\nEOF", False),
         ):
-            payload = _post_tool_use_payload(cwd, command)
+            payload = _post_tool_use_payload(cwd, command, session_id=fixture.brief.owner_task_id)
             for host in ("claude", "codex"):
                 with self.subTest(host=host, command=command):
                     code, stdout, stderr = _run_post_tool_use(payload, argv=[f"pinboard-{host}-post-tool-use"])
@@ -481,6 +500,85 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                         )
                     else:
                         self.assertEqual("", stdout)
+
+    def test_publication_reminders_isolate_callers_on_shared_branches(self) -> None:
+        for branch, command in (("main", "gh pr create --draft"), ("trunk", "git push origin trunk")):
+            fixture = self.checkpoint_fixture(
+                configure_brief=lambda brief, branch=branch: replace_struct(brief, branch=branch)
+            )
+            if branch == "trunk":
+                subprocess.run(
+                    ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"],
+                    cwd=fixture.project,
+                    check=True,
+                    capture_output=True,
+                )
+            for host in ("claude", "codex"):
+                with self.subTest(host=host, branch=branch):
+                    argv = [f"pinboard-{host}-post-tool-use"]
+                    owner = fixture.brief.owner_task_id
+                    payload = _post_tool_use_payload(fixture.project, command, session_id=owner)
+                    code, stdout, stderr = _run_post_tool_use(payload, argv)
+                    self.assertEqual((0, ""), (code, stderr))
+                    self.assertIn("Pinboard merge-readiness reminder", stdout)
+                    for session, agent in ((None, None), ("another-session", None), (owner, "reviewer-agent")):
+                        payload = _post_tool_use_payload(fixture.project, command, session_id=session, agent_id=agent)
+                        self.assertEqual((0, "", ""), _run_post_tool_use(payload, argv))
+
+    def test_bound_and_unbound_publication_differ_and_sync_cues_are_independent(self) -> None:
+        fixture = self.checkpoint_fixture(submitted=False)
+        lease = self.native_attempt_acquire(fixture, "active-worker")
+        acquired = datetime.fromisoformat(str(lease["acquired_at"]))
+        command = "git rebase main && git push origin"
+        with patch.object(hook_reminders, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = acquired
+            for branch, expected in (
+                (fixture.brief.branch, "Pinboard merge-readiness reminder"),
+                ("follow-up", "Pinboard unbound branch reminder"),
+            ):
+                if branch == "follow-up":
+                    subprocess.run(
+                        ["git", "switch", "-c", branch], cwd=fixture.project, check=True, capture_output=True
+                    )
+                for host in ("claude", "codex"):
+                    with self.subTest(host=host, branch=branch):
+                        argv = [f"pinboard-{host}-post-tool-use"]
+                        for session, agent, should_cue in (
+                            (fixture.brief.owner_task_id, None, True),
+                            ("parent-session", "active-worker", True),
+                            (None, None, branch == fixture.brief.branch),
+                            (fixture.brief.owner_task_id, "reviewer-agent", False),
+                            ("another-session", None, False),
+                        ):
+                            payload = _post_tool_use_payload(
+                                fixture.project, command, session_id=session, agent_id=agent
+                            )
+                            code, stdout, stderr = _run_post_tool_use(payload, argv)
+                            self.assertEqual((0, ""), (code, stderr))
+                            self.assertIn("Visible Git commands: rebase", stdout)
+                            self.assertEqual(should_cue, expected in stdout, (session, agent, stdout))
+
+    def test_unbound_publication_requires_readable_brief_without_suppressing_sync(self) -> None:
+        fixture = self.checkpoint_fixture(submitted=False)
+        facts = fixture.store.read_item_status(WorkItemId(fixture.brief.item_id))
+        assert facts is not None
+        (attempt,) = facts.attempts
+        lease = self.native_attempt_acquire(fixture, "active-worker")
+        subprocess.run(["git", "switch", "-c", "follow-up"], cwd=fixture.project, check=True, capture_output=True)
+        payload = _post_tool_use_payload(
+            fixture.project, "git rebase main && git push origin", agent_id="active-worker"
+        )
+        with patch.object(hook_reminders, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(str(lease["acquired_at"]))
+            for readable in (True, False):
+                if not readable:
+                    (fixture.work / attempt.brief_reference.selector).unlink()
+                for host in ("codex", "claude"):
+                    with self.subTest(host=host, readable=readable):
+                        code, stdout, stderr = _run_post_tool_use(payload, [f"pinboard-{host}-post-tool-use"])
+                        self.assertEqual((0, ""), (code, stderr))
+                        self.assertIn("Visible Git commands: rebase", stdout)
+                        self.assertEqual(readable, "Pinboard unbound branch reminder" in stdout, stdout)
 
     def test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line(self) -> None:
         for disposition in (
@@ -509,7 +607,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         )
         (fixture.work / brief.selector).write_text("damaged\n", encoding="utf-8")
 
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "gh pr ready 42"))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, "gh pr ready 42", session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual((0, "", ""), (code, stdout, stderr))
 
     def test_ready_reviewed_continuing_checkpoint_on_current_base_keeps_draft_and_advances(self) -> None:
@@ -519,7 +619,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
 
         for command in ("gh pr ready 42", "git push origin feature/work-a"):
             with self.subTest(command=command):
-                code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, command))
+                code, stdout, stderr = _run_post_tool_use(
+                    _post_tool_use_payload(fixture.project, command, session_id=fixture.brief.owner_task_id)
+                )
                 self.assertEqual((0, ""), (code, stderr))
                 decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
                 context = decoded.hook_specific_output.additional_context
@@ -575,7 +677,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             text=True,
         )
 
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "gh pr ready 42"))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, "gh pr ready 42", session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual(0, code)
         self.assertEqual("", stderr)
         decoded = msgspec.json.decode(stdout.encode("utf-8"), type=hook_reminders.PostToolUseHookOutput)
@@ -595,7 +699,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         ):
             subprocess.run(["git", *args], cwd=fixture.project, check=True, capture_output=True)
 
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git push origin"))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, "git push origin", session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual((0, ""), (code, stderr))
         decoded = msgspec.json.decode(stdout.encode(), type=hook_reminders.PostToolUseHookOutput)
         context = decoded.hook_specific_output.additional_context
@@ -610,7 +716,9 @@ class PostToolUseHookTest(CheckpointPackageSupport):
         _update_origin_main(fixture.project, fixture.brief.base_revision)
         newer_head = _commit_change(fixture.project, "tracked.txt", "unreviewed follow-up\n", "Unreviewed commit")
 
-        code, stdout, stderr = _run_post_tool_use(_post_tool_use_payload(fixture.project, "git push origin"))
+        code, stdout, stderr = _run_post_tool_use(
+            _post_tool_use_payload(fixture.project, "git push origin", session_id=fixture.brief.owner_task_id)
+        )
         self.assertEqual(0, code)
         self.assertEqual("", stderr)
         decoded = msgspec.json.decode(stdout.encode("utf-8"), type=hook_reminders.PostToolUseHookOutput)

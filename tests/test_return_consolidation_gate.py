@@ -641,10 +641,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             views.board_pages(fixture.work),
         )
         assert isinstance(paused_status, query_models.ItemStatus)
+        checkpoint = hook_reminders.readable_checkpoint(paused_status.attempts[0].current_checkpoint)
+        assert checkpoint is not None
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 fixture.brief.item_id,
-                paused_status.attempts[0].branch,
+                checkpoint,
                 candidate_4,
                 fixture.project,
                 paused_status.attempts[0],

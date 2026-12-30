@@ -289,7 +289,9 @@
       "consumers": [
         "worker"
       ],
-      "includes": [],
+      "includes": [
+        "shared.pause-provenance"
+      ],
       "source": "skills/pinboard/sources/role.worker.md",
       "implementing_tests": [
         "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_workers_audit_four_seam_points_only_on_the_trigger"
@@ -2042,8 +2044,17 @@
         "accept-review-and-continue"
       ],
       "kind": "action-attached",
-      "includes": [],
+      "includes": [
+        "shared.pause-provenance"
+      ],
       "source": "skills/pinboard/sources/procedure.decisions.md",
+      "implementing_tests": []
+    },
+    "shared.pause-provenance": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.pause-provenance.md",
       "implementing_tests": []
     }
   }

@@ -213,6 +213,18 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             with self.assertRaises(StorageError):
                 read_decision_batches(connection, (AttemptId("work-a-1"),))
             connection.rollback()
+            malformed = pause_payload()
+            self.json_object(self.json_array(malformed["decisions"])[0])["conflicting_authorities"] = [
+                "Brief Contract 1"
+            ]
+            connection.execute("BEGIN")
+            connection.execute(
+                "UPDATE transition_history SET input_json = ? WHERE input_schema = 'pinboard-pause-decisions/v2'",
+                (msgspec.json.encode(malformed, order="sorted").decode(),),
+            )
+            with self.assertRaisesRegex(StorageError, "Decision 'input-policy' conflicting_authorities"):
+                read_decision_batches(connection, (AttemptId("work-a-1"),))
+            connection.rollback()
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def assert_current_batch(self, fixture: CheckpointFixture, question: str, answer: str | None) -> None:
@@ -647,6 +659,14 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             ("missing-locators", "conflicting_authorities"),
             ("empty-locators", "conflicting_authorities"),
             ("blank-locator", "conflicting_authorities"),
+            ("duplicate-locators", "Decision 'input-policy' conflicting_authorities must be unique."),
+            ("product-tradeoff", "Decision 'input-policy' conflicting_authorities must contain at least 2 locators"),
+            (
+                "brief-or-contract-amendment",
+                "Decision 'input-policy' conflicting_authorities must contain at least 2 locators",
+            ),
+            ("scope-expansion", "Decision 'input-policy' conflicting_authorities must contain at least 2 locators"),
+            ("one-tradeoff-option", "Decision 'input-policy' options must contain at least 2 choices"),
             ("empty-decisions", "decisions"),
         ):
             with self.subTest(condition=condition):
@@ -666,6 +686,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                         self.json_array(first["conflicting_authorities"]).clear()
                     case "blank-locator":
                         first["conflicting_authorities"] = [" "]
+                    case "duplicate-locators":
+                        first["conflicting_authorities"] = ["Brief Contract 1", "Brief Contract 1"]
+                    case "product-tradeoff" | "brief-or-contract-amendment" | "scope-expansion":
+                        first["stop_kind"] = condition
+                        first["conflicting_authorities"] = ["Brief Contract 1"]
+                    case "one-tradeoff-option":
+                        first["options"] = ["Reject"]
                     case "empty-decisions":
                         decisions.clear()
                 rejected = self.transition_result(fixture, action, malformed)
@@ -677,6 +704,30 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                     rejected,
                 )
                 self.assertEqual(before, fixture.store.validated_snapshot())
+
+    def test_published_pause_reloads_tradeoff_and_external_ceiling_at_their_minima(self) -> None:
+        fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
+        payload = pause_payload()
+        external = self.json_object(self.json_array(payload["decisions"])[1])
+        external.update(
+            stop_kind="external-ceiling",
+            conflicting_authorities=["Host API requirement 1"],
+            options=["Back"],
+        )
+        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), payload)
+        self.assertEqual("committed", paused["status"], paused)
+
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").read_attempt_context(AttemptId("work-a-1"))
+        assert isinstance(fresh, query_models.NonterminalAttemptContextFacts) and fresh.decision_batch is not None
+        tradeoff, ceiling = fresh.decision_batch.decisions
+        assert isinstance(tradeoff, decision_batches.CurrentDecisionView)
+        assert isinstance(ceiling, decision_batches.CurrentDecisionView)
+        self.assertEqual(work_models.PauseStopKind.PRODUCT_TRADEOFF, tradeoff.stop_kind)
+        self.assertEqual(("Brief Contract 1", "tests/test_input.py:81"), tradeoff.conflicting_authorities)
+        self.assertEqual(("Reject", "Replace"), tradeoff.options)
+        self.assertEqual(work_models.PauseStopKind.EXTERNAL_CEILING, ceiling.stop_kind)
+        self.assertEqual(("Host API requirement 1",), ceiling.conflicting_authorities)
+        self.assertEqual(("Back",), ceiling.options)
 
     def test_worker_pause_in_review_rejects_without_effect(self) -> None:
         fixture = replace(self.checkpoint_fixture(), call_native_tool=call_advertised_tool)

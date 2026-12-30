@@ -137,6 +137,7 @@ class SharedStopHookTest(CheckpointPackageSupport):
             ("Could you tell me what label you prefer?", False),
             ("Which label do you prefer?\n\nA. Short\nB. Long", False),
             ("Waiting for your go-ahead.", False),
+            ("## Pending decisions\n\nWaiting for your approval.", False),
             ("The authorization check is complete. Waiting for your approval before proceeding.", False),
             (
                 "The tool reported the original approval choices as approve / keep current. "

@@ -134,12 +134,10 @@ def _decision_kind(prose: str, *, addressed: bool, answer: _Answer | None, optio
     return _DecisionKind.UNSPECIFIED if addressed or answer is not None else None
 
 
-def _numbered_sections(
-    body: str, answers: dict[str, _Answer], *, addressed: bool
-) -> Iterator[tuple[str, _Answer | None, bool]]:
+def _numbered_sections(body: str, answers: dict[str, _Answer]) -> Iterator[tuple[str, _Answer | None, bool]]:
     start = 0
     answer = None
-    is_addressed = addressed
+    is_addressed = False
     boundaries = tuple(_DECISION_START.finditer(body))
     for boundary in boundaries:
         yield body[start : boundary.start()].strip(), answer, is_addressed
@@ -148,7 +146,7 @@ def _numbered_sections(
             # A single decision can leave its body unnumbered and still use the required numbered footer.
             number = "1"
         answer = answers.get(number) if number is not None else None
-        is_addressed = addressed or boundary["call"] is not None
+        is_addressed = boundary["call"] is not None
         start = boundary.end()
     yield body[start:].strip(), answer, is_addressed
 
@@ -166,8 +164,9 @@ def _decision_sections(prose: str) -> Iterator[tuple[str, _Answer | None, bool]]
             else:
                 pending_body.append(line)
         prose = prose[: heading.start()]
-    yield from _numbered_sections(prose, answers, addressed=False)
-    yield from _numbered_sections("\n".join(pending_body), {}, addressed=True)
+    yield from _numbered_sections(prose, answers)
+    for section, answer, is_addressed in _numbered_sections("\n".join(pending_body), {}):
+        yield section, answer, is_addressed or "?" in section
 
 
 def _decision_framing(prose: str) -> _Framing:

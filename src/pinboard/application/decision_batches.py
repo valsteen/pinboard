@@ -59,7 +59,7 @@ class PauseDecisionV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                 assert_never(unreachable)
         if len(self.conflicting_authorities) < minimum_locators:
             raise ValueError(
-                f"Decision '{self.decision_id}' conflicting_authorities must contain at least {minimum_locators} "
+                f"Decision '{self.decision_id}' conflicting_authorities must contain at least {minimum_locators} locators "
                 f"for {self.stop_kind.value}."
             )
 

@@ -360,7 +360,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             fixture,
             "pause:work-a-1",
             {
-                "schema": "pinboard-pause-decisions/v1",
+                "schema": "pinboard-pause-decisions/v2",
                 "reason": "Choose input behavior.",
                 "decisions": [
                     {
@@ -370,6 +370,8 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                         "recommendation": "Reject",
                         "unblocks": "Input handling",
                         "deferral_cost": "Input work waits.",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                     }
                 ],
             },

@@ -70,7 +70,7 @@ def _decode[PayloadT: transition_models.InputPayload](
 
 def _names_schema(data: bytes | str | transition_models.InputPayload) -> bool:
     if isinstance(data, msgspec.Struct):
-        return isinstance(data, decision_batches.PauseDecisionsInput)
+        return isinstance(data, decision_batches.PauseDecisionsV2Input)
     try:
         return "schema" in msgspec.json.decode(data, type=dict[str, msgspec.Raw])
     except msgspec.DecodeError:
@@ -263,7 +263,7 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                     action,
                     work_models.PlainPauseInput(plain.reason, unblockers.unblocker_from_payload(plain.unblocker)),
                 )
-            if isinstance(payload := _decode(data, decision_batches.PauseDecisionsInput), TransitionInputFailure):
+            if isinstance(payload := _decode(data, decision_batches.PauseDecisionsV2Input), TransitionInputFailure):
                 # Report the plain-pause failure unless the caller selected the decision-batch shape by its schema.
                 return payload if _names_schema(data) else plain
             return decision_models.PauseCommand(action, decision_batches.decisions_from_payload(payload))

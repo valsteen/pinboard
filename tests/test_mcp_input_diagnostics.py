@@ -808,6 +808,39 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                             "action_id": {"kind": "pause", "subject": "work-a-1"},
                             "subject_revision": "1",
                         },
+                        "payload": {
+                            "schema": "pinboard-pause-decisions/v2",
+                            "reason": "Waiting on human.",
+                            "decisions": [
+                                {
+                                    "decision_id": "input-policy",
+                                    "question": "Approve the request contract?",
+                                    "options": ["Approve", "Keep current"],
+                                    "recommendation": "Approve",
+                                    "unblocks": "Input handling",
+                                    "deferral_cost": "Input work waits.",
+                                    "stop_kind": "brief-or-contract-amendment",
+                                    "conflicting_authorities": [],
+                                }
+                            ],
+                        },
+                        "actor_task_id": "task-1",
+                        "actor_host_id": "Mac",
+                    }
+                },
+                "conflicting_authorities",
+                ("Minimal argument shape", "accept-checkpoint"),
+            ),
+            (
+                tool_names.TRANSITION_TOOL,
+                {
+                    "request": paths
+                    | {
+                        "role": "project",
+                        "receipt": {
+                            "action_id": {"kind": "pause", "subject": "work-a-1"},
+                            "subject_revision": "1",
+                        },
                         "payload": {"reason": "Waiting on human."},
                         "actor_task_id": "task-1",
                         "actor_host_id": "Mac",

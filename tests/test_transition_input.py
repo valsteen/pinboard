@@ -18,7 +18,7 @@ from pinboard.adapters.transition_input import (
     TransitionInputFailure,
     parse_transition_input,
 )
-from pinboard.application import action_models
+from pinboard.application import action_models, decision_batches
 from pinboard.application.actions import encoded_action_input_schema
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
@@ -86,6 +86,79 @@ def revise_item_payload_with_definition(*, omit_schema: bool = False, **changes:
 
 
 class TransitionInputTest(unittest.TestCase):
+    def test_raw_structured_pause_requires_v2_provenance(self) -> None:
+        pause = action(decision_models.PauseAction, AttemptId("attempt-1"))
+        decision = {
+            "decision_id": "input-policy",
+            "question": "Which input policy applies?",
+            "options": ["Approve", "Keep current"],
+            "recommendation": "Approve",
+            "unblocks": "Resuming delivery.",
+            "deferral_cost": "Work waits.",
+            "stop_kind": "brief-or-contract-amendment",
+            "conflicting_authorities": ["Brief Contract 3", "tests/test_input.py:81"],
+        }
+        payload = {
+            "schema": "pinboard-pause-decisions/v2",
+            "reason": "Input policy needs approval.",
+            "decisions": [decision],
+        }
+        encoded = msgspec.json.encode(payload)
+        typed = msgspec.json.decode(encoded, type=decision_batches.PauseDecisionsV2Input)
+        selected = expect_transition_command(parse_transition_input(pause, encoded))
+        self.assertEqual(selected, expect_transition_command(parse_transition_input(pause, typed)))
+        assert isinstance(selected, decision_models.PauseCommand) and isinstance(
+            selected.value, work_models.DecisionBatchInput
+        )
+        (question,) = selected.value.decisions
+        self.assertEqual(work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT, question.stop_kind)
+        self.assertEqual(("Brief Contract 3", "tests/test_input.py:81"), question.conflicting_authorities)
+        decision.pop("conflicting_authorities")
+        rejected = parse_transition_input(pause, msgspec.json.encode(payload))
+        assert isinstance(rejected, TransitionInputFailure)
+        self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
+        self.assertIn("conflicting_authorities", rejected.message)
+
+        minima = (
+            (work_models.PauseStopKind.PRODUCT_TRADEOFF, 2, 2),
+            (work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT, 2, 1),
+            (work_models.PauseStopKind.SCOPE_EXPANSION, 2, 1),
+            (work_models.PauseStopKind.EXTERNAL_CEILING, 1, 1),
+        )
+        self.assertCountEqual([kind for kind, _, _ in minima], work_models.PauseStopKind)
+        for kind, locator_count, option_count in minima:
+            minimum_locators = ["Brief Contract 3", "tests/test_input.py:81"][:locator_count]
+            minimum_options = ["Approve", "Keep current"][:option_count]
+            for locators, options, diagnostic in (
+                (minimum_locators, minimum_options, None),
+                (["Brief Contract 3", "Brief Contract 3"], minimum_options, "conflicting_authorities must be unique"),
+                (["Brief Contract 3"], minimum_options, "conflicting_authorities must contain at least 2 locators"),
+                (minimum_locators, ["Approve"], "options must contain at least 2 choices"),
+            ):
+                if (diagnostic is not None) and (locators, options) == (minimum_locators, minimum_options):
+                    continue
+                with self.subTest(kind=kind, locators=locators, options=options):
+                    variant = decision | {
+                        "stop_kind": kind.value,
+                        "conflicting_authorities": locators,
+                        "options": options,
+                    }
+                    decoded = parse_transition_input(pause, msgspec.json.encode(payload | {"decisions": [variant]}))
+                    if diagnostic is not None:
+                        assert isinstance(decoded, TransitionInputFailure)
+                        self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, decoded.code)
+                        self.assertIn(f"Decision 'input-policy' {diagnostic}", decoded.message)
+                        continue
+                    accepted = expect_transition_command(decoded)
+                    assert isinstance(accepted, decision_models.PauseCommand) and isinstance(
+                        accepted.value, work_models.DecisionBatchInput
+                    )
+                    (choice,) = accepted.value.decisions
+                    self.assertEqual(
+                        (kind, tuple(locators), tuple(options)),
+                        (choice.stop_kind, choice.conflicting_authorities, choice.options),
+                    )
+
     def test_declared_submission_preserves_exact_paths_and_rejects_noncanonical_input(self) -> None:
         submit = action(decision_models.SubmitReviewAction, AttemptId("attempt-1"))
         payload = {

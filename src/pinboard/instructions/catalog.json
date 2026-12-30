@@ -9,13 +9,14 @@
   "documents": {
     "coordinator-codex": {
       "path": "coordinator-codex.md",
-      "sha256": "2928f684343581f9f3d3b2d6652e002665a4c0cb9d3e0a27906e9eadaa7c3983",
-      "size_bytes": 15939,
+      "sha256": "ab9fa63e6b445f128fa05251f587eea58e9e271d01b6618539d0d478ba878a9d",
+      "size_bytes": 15936,
       "owners": [
         "core.route",
         "core.authority",
         "core.human",
         "core.scope",
+        "shared.decision-framing",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -42,13 +43,14 @@
     },
     "coordinator-claude-code": {
       "path": "coordinator-claude-code.md",
-      "sha256": "2928f684343581f9f3d3b2d6652e002665a4c0cb9d3e0a27906e9eadaa7c3983",
-      "size_bytes": 15939,
+      "sha256": "ab9fa63e6b445f128fa05251f587eea58e9e271d01b6618539d0d478ba878a9d",
+      "size_bytes": 15936,
       "owners": [
         "core.route",
         "core.authority",
         "core.human",
         "core.scope",
+        "shared.decision-framing",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -75,13 +77,14 @@
     },
     "coordinator-antigravity": {
       "path": "coordinator-antigravity.md",
-      "sha256": "2928f684343581f9f3d3b2d6652e002665a4c0cb9d3e0a27906e9eadaa7c3983",
-      "size_bytes": 15939,
+      "sha256": "ab9fa63e6b445f128fa05251f587eea58e9e271d01b6618539d0d478ba878a9d",
+      "size_bytes": 15936,
       "owners": [
         "core.route",
         "core.authority",
         "core.human",
         "core.scope",
+        "shared.decision-framing",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -108,10 +111,12 @@
     },
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "b67eff87f6352e7dc8b3a1da7249f612a48529f26c356b9cc500c21bf7ea179b",
-      "size_bytes": 31874,
+      "sha256": "49dd1ce93a98d843f1215b2bf27158e3c05a11a80a33af61b848739dc5376320",
+      "size_bytes": 32513,
       "owners": [
         "role.worker",
+        "shared.decision-framing",
+        "shared.pause-provenance",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -142,10 +147,12 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "5ce34f89d778a743a662af2ba02d924c0c022b982b0a66c6c38601638ce179a1",
-      "size_bytes": 33687,
+      "sha256": "a74b28f17d87ad9c9796b21b99ef73855a8aaf41e4b6726ed248f1b0f4bdaee0",
+      "size_bytes": 34326,
       "owners": [
         "role.worker",
+        "shared.decision-framing",
+        "shared.pause-provenance",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -176,10 +183,12 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "c9ef923215715008c1f4c0a3b8dc209673ee4cd819a41a40f1877b7393e8ab46",
-      "size_bytes": 32996,
+      "sha256": "73c5b4a72149fddc3c45098af939d3aeede406169d83c3d0b96d317bda763780",
+      "size_bytes": 33635,
       "owners": [
         "role.worker",
+        "shared.decision-framing",
+        "shared.pause-provenance",
         "shared.decision-roles",
         "shared.falsified-mechanisms",
         "shared.platform-ceilings",
@@ -1001,9 +1010,9 @@
       ]
     },
     "accept-checkpoint-codex-standard-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1012,13 +1021,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-codex-standard-checkpoints": {
-      "path": "documents/1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712.md",
-      "sha256": "1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712",
-      "size_bytes": 23926,
+      "path": "documents/d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db.md",
+      "sha256": "d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db",
+      "size_bytes": 24588,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -1037,13 +1048,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-codex-small-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1052,13 +1065,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-codex-small-checkpoints": {
-      "path": "documents/1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712.md",
-      "sha256": "1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712",
-      "size_bytes": 23926,
+      "path": "documents/d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db.md",
+      "sha256": "d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db",
+      "size_bytes": 24588,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -1077,13 +1092,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-codex-standard-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1092,13 +1109,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-codex-standard-checkpoints": {
-      "path": "documents/1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712.md",
-      "sha256": "1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712",
-      "size_bytes": 23926,
+      "path": "documents/d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db.md",
+      "sha256": "d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db",
+      "size_bytes": 24588,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -1117,13 +1136,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-codex-small-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1132,13 +1153,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-codex-small-checkpoints": {
-      "path": "documents/1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712.md",
-      "sha256": "1bc466a69b95dd02ea6e448b86d828307f27a564ad8126a03fdf1b028dc93712",
-      "size_bytes": 23926,
+      "path": "documents/d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db.md",
+      "sha256": "d9cab83a6dd09a4799a769bc3e35467a372222b7d95db3b6872ae23c0a0dd8db",
+      "size_bytes": 24588,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -1157,7 +1180,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "activate-codex-standard-single": {
@@ -1244,9 +1269,9 @@
       ]
     },
     "block-codex-standard-single": {
-      "path": "documents/e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465.md",
-      "sha256": "e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465",
-      "size_bytes": 6055,
+      "path": "documents/b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f.md",
+      "sha256": "b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f",
+      "size_bytes": 6717,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1254,13 +1279,15 @@
         "native.detail.codex.sqlite-readonly-recovery",
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-codex-standard-checkpoints": {
-      "path": "documents/e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465.md",
-      "sha256": "e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465",
-      "size_bytes": 6055,
+      "path": "documents/b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f.md",
+      "sha256": "b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f",
+      "size_bytes": 6717,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1268,13 +1295,15 @@
         "native.detail.codex.sqlite-readonly-recovery",
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-codex-small-single": {
-      "path": "documents/e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465.md",
-      "sha256": "e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465",
-      "size_bytes": 6055,
+      "path": "documents/b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f.md",
+      "sha256": "b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f",
+      "size_bytes": 6717,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1282,13 +1311,15 @@
         "native.detail.codex.sqlite-readonly-recovery",
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-codex-small-checkpoints": {
-      "path": "documents/e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465.md",
-      "sha256": "e047f5f1788bbeae676acd42e3a3f320288bbb1bf1546fea28f870309c5bb465",
-      "size_bytes": 6055,
+      "path": "documents/b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f.md",
+      "sha256": "b2e2f6c62c88e86a12cc041d7c8cff5c183e09c1dfa4e7dea0c350ac5d29208f",
+      "size_bytes": 6717,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1296,7 +1327,9 @@
         "native.detail.codex.sqlite-readonly-recovery",
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-item-codex-standard-single": {
@@ -1917,9 +1950,9 @@
       ]
     },
     "pause-codex-standard-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1928,13 +1961,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-codex-standard-checkpoints": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1943,13 +1978,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-codex-small-single": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1958,13 +1995,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-codex-small-checkpoints": {
-      "path": "documents/33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53.md",
-      "sha256": "33f73a005c7c98f4dc0ca970c7f66eee80feb2e76149bf23e65cea389dfc1d53",
-      "size_bytes": 7041,
+      "path": "documents/2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120.md",
+      "sha256": "2c46f7c82a1531f505949a387ae2449cc1795da5648673418f0a318a65c47120",
+      "size_bytes": 7703,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.codex.lost-read-recovery",
@@ -1973,7 +2012,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "reject-proposal-codex-standard-single": {
@@ -2141,9 +2182,9 @@
       ]
     },
     "rebind-attempt-codex-standard-single": {
-      "path": "documents/c786c732ddab042e7239ba4bde0ad247474d3e35cd467a787d0b4f5704dcbc99.md",
-      "sha256": "c786c732ddab042e7239ba4bde0ad247474d3e35cd467a787d0b4f5704dcbc99",
-      "size_bytes": 29729,
+      "path": "documents/b36c645b1a37d77e135afeba68b5c34c642dfd4660ecef6215aa4ad6902cf6d6.md",
+      "sha256": "b36c645b1a37d77e135afeba68b5c34c642dfd4660ecef6215aa4ad6902cf6d6",
+      "size_bytes": 30391,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2163,13 +2204,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-codex-standard-checkpoints": {
-      "path": "documents/c786c732ddab042e7239ba4bde0ad247474d3e35cd467a787d0b4f5704dcbc99.md",
-      "sha256": "c786c732ddab042e7239ba4bde0ad247474d3e35cd467a787d0b4f5704dcbc99",
-      "size_bytes": 29729,
+      "path": "documents/b36c645b1a37d77e135afeba68b5c34c642dfd4660ecef6215aa4ad6902cf6d6.md",
+      "sha256": "b36c645b1a37d77e135afeba68b5c34c642dfd4660ecef6215aa4ad6902cf6d6",
+      "size_bytes": 30391,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2189,13 +2232,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-codex-small-single": {
-      "path": "documents/05224e4ea026ee27fb2b861ee88d5f47b3b031f7867af7a10aa2b341511fef74.md",
-      "sha256": "05224e4ea026ee27fb2b861ee88d5f47b3b031f7867af7a10aa2b341511fef74",
-      "size_bytes": 23737,
+      "path": "documents/5c4c7474d7639853c5c58a1643f74833e9fe27f87f082601b5e51c6ed6eca846.md",
+      "sha256": "5c4c7474d7639853c5c58a1643f74833e9fe27f87f082601b5e51c6ed6eca846",
+      "size_bytes": 24399,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2211,13 +2256,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-codex-small-checkpoints": {
-      "path": "documents/05224e4ea026ee27fb2b861ee88d5f47b3b031f7867af7a10aa2b341511fef74.md",
-      "sha256": "05224e4ea026ee27fb2b861ee88d5f47b3b031f7867af7a10aa2b341511fef74",
-      "size_bytes": 23737,
+      "path": "documents/5c4c7474d7639853c5c58a1643f74833e9fe27f87f082601b5e51c6ed6eca846.md",
+      "sha256": "5c4c7474d7639853c5c58a1643f74833e9fe27f87f082601b5e51c6ed6eca846",
+      "size_bytes": 24399,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2233,7 +2280,9 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "refresh-base-codex-standard-single": {
@@ -2341,9 +2390,9 @@
       ]
     },
     "resume-codex-standard-single": {
-      "path": "documents/ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed.md",
-      "sha256": "ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed",
-      "size_bytes": 23563,
+      "path": "documents/c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d.md",
+      "sha256": "c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d",
+      "size_bytes": 24225,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2358,13 +2407,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-codex-standard-checkpoints": {
-      "path": "documents/ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed.md",
-      "sha256": "ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed",
-      "size_bytes": 23563,
+      "path": "documents/c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d.md",
+      "sha256": "c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d",
+      "size_bytes": 24225,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2379,13 +2430,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-codex-small-single": {
-      "path": "documents/ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed.md",
-      "sha256": "ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed",
-      "size_bytes": 23563,
+      "path": "documents/c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d.md",
+      "sha256": "c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d",
+      "size_bytes": 24225,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2400,13 +2453,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-codex-small-checkpoints": {
-      "path": "documents/ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed.md",
-      "sha256": "ac89e393fdf503a5265d0032eed300bec9a8a38ca943eb84f2fbeffd9a2b22ed",
-      "size_bytes": 23563,
+      "path": "documents/c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d.md",
+      "sha256": "c756751388736838304d9323621608ea721d1010833ecf6e73f7d701800a621d",
+      "size_bytes": 24225,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -2421,13 +2476,15 @@
         "procedure.transition",
         "shared.runtime.codex.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-codex-standard-single": {
-      "path": "documents/5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c.md",
-      "sha256": "5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c",
-      "size_bytes": 29914,
+      "path": "documents/1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581.md",
+      "sha256": "1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581",
+      "size_bytes": 30576,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -2445,13 +2502,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-codex-standard-checkpoints": {
-      "path": "documents/5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c.md",
-      "sha256": "5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c",
-      "size_bytes": 29914,
+      "path": "documents/1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581.md",
+      "sha256": "1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581",
+      "size_bytes": 30576,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -2469,13 +2528,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-codex-small-single": {
-      "path": "documents/5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c.md",
-      "sha256": "5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c",
-      "size_bytes": 29914,
+      "path": "documents/1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581.md",
+      "sha256": "1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581",
+      "size_bytes": 30576,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -2493,13 +2554,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-codex-small-checkpoints": {
-      "path": "documents/5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c.md",
-      "sha256": "5bfcd2ecd4f02756bceb7565a74f541ecdbbd85211743e45cfb70aa0df609e4c",
-      "size_bytes": 29914,
+      "path": "documents/1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581.md",
+      "sha256": "1c37853c95e217ac21313c379956e0f641459260b8af0be4d692280210577581",
+      "size_bytes": 30576,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -2517,7 +2580,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.codex.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "retain-temporarily-codex-standard-single": {
@@ -3384,9 +3449,9 @@
       ]
     },
     "accept-checkpoint-claude-code-standard-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3396,13 +3461,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-claude-code-standard-checkpoints": {
-      "path": "documents/6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda.md",
-      "sha256": "6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda",
-      "size_bytes": 25384,
+      "path": "documents/1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4.md",
+      "sha256": "1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4",
+      "size_bytes": 26046,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -3422,13 +3489,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-claude-code-small-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3438,13 +3507,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-claude-code-small-checkpoints": {
-      "path": "documents/6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda.md",
-      "sha256": "6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda",
-      "size_bytes": 25384,
+      "path": "documents/1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4.md",
+      "sha256": "1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4",
+      "size_bytes": 26046,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -3464,13 +3535,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-claude-code-standard-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3480,13 +3553,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-claude-code-standard-checkpoints": {
-      "path": "documents/6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda.md",
-      "sha256": "6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda",
-      "size_bytes": 25384,
+      "path": "documents/1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4.md",
+      "sha256": "1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4",
+      "size_bytes": 26046,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -3506,13 +3581,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-claude-code-small-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3522,13 +3599,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-claude-code-small-checkpoints": {
-      "path": "documents/6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda.md",
-      "sha256": "6c373ed73759bfebb60a55f4fb357f9d2af60c6df3d7682bffa57cfeb0d06cda",
-      "size_bytes": 25384,
+      "path": "documents/1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4.md",
+      "sha256": "1c521a77591f4ec682d6a1df3819dbf18f6a14c5e75615232b13d5c0a31315f4",
+      "size_bytes": 26046,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -3548,7 +3627,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "activate-claude-code-standard-single": {
@@ -3639,9 +3720,9 @@
       ]
     },
     "block-claude-code-standard-single": {
-      "path": "documents/0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1.md",
-      "sha256": "0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1",
-      "size_bytes": 7513,
+      "path": "documents/7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7.md",
+      "sha256": "7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7",
+      "size_bytes": 8175,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3650,13 +3731,15 @@
         "native.detail.claude-code.question-tool-availability",
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-claude-code-standard-checkpoints": {
-      "path": "documents/0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1.md",
-      "sha256": "0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1",
-      "size_bytes": 7513,
+      "path": "documents/7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7.md",
+      "sha256": "7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7",
+      "size_bytes": 8175,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3665,13 +3748,15 @@
         "native.detail.claude-code.question-tool-availability",
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-claude-code-small-single": {
-      "path": "documents/0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1.md",
-      "sha256": "0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1",
-      "size_bytes": 7513,
+      "path": "documents/7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7.md",
+      "sha256": "7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7",
+      "size_bytes": 8175,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3680,13 +3765,15 @@
         "native.detail.claude-code.question-tool-availability",
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-claude-code-small-checkpoints": {
-      "path": "documents/0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1.md",
-      "sha256": "0765c277686f90413255ee11083a346a7795f61e72376595d5b83197c8c0b0c1",
-      "size_bytes": 7513,
+      "path": "documents/7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7.md",
+      "sha256": "7991a3342f504e07a5b08c002d328e456c4036af7a74b045543a221d799318b7",
+      "size_bytes": 8175,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -3695,7 +3782,9 @@
         "native.detail.claude-code.question-tool-availability",
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-item-claude-code-standard-single": {
@@ -4348,9 +4437,9 @@
       ]
     },
     "pause-claude-code-standard-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -4360,13 +4449,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-claude-code-standard-checkpoints": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -4376,13 +4467,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-claude-code-small-single": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -4392,13 +4485,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-claude-code-small-checkpoints": {
-      "path": "documents/1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739.md",
-      "sha256": "1aed2e59f4f44dd98798affa8093f305f494db35f83016aa06cebaf5c7af2739",
-      "size_bytes": 8499,
+      "path": "documents/8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945.md",
+      "sha256": "8fa8a7d11bfd7b80b4555deea331f1064fe857b2ddbfdd93093d8db479cb3945",
+      "size_bytes": 9161,
       "owners": [
         "native.detail.claude-code.worktree-write-guard",
         "native.detail.claude-code.shared-evidence-destination",
@@ -4408,7 +4503,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "reject-proposal-claude-code-standard-single": {
@@ -4588,9 +4685,9 @@
       ]
     },
     "rebind-attempt-claude-code-standard-single": {
-      "path": "documents/ab3c29680499ed96234748cff60961907661beffe39ad131cce3161065e74c8a.md",
-      "sha256": "ab3c29680499ed96234748cff60961907661beffe39ad131cce3161065e74c8a",
-      "size_bytes": 31917,
+      "path": "documents/d73ea9dc9a05b6222762a089c2a78b8fd15ac49c1d8061a1ef5da5cb5479b920.md",
+      "sha256": "d73ea9dc9a05b6222762a089c2a78b8fd15ac49c1d8061a1ef5da5cb5479b920",
+      "size_bytes": 32579,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4612,13 +4709,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-claude-code-standard-checkpoints": {
-      "path": "documents/ab3c29680499ed96234748cff60961907661beffe39ad131cce3161065e74c8a.md",
-      "sha256": "ab3c29680499ed96234748cff60961907661beffe39ad131cce3161065e74c8a",
-      "size_bytes": 31917,
+      "path": "documents/d73ea9dc9a05b6222762a089c2a78b8fd15ac49c1d8061a1ef5da5cb5479b920.md",
+      "sha256": "d73ea9dc9a05b6222762a089c2a78b8fd15ac49c1d8061a1ef5da5cb5479b920",
+      "size_bytes": 32579,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4640,13 +4739,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-claude-code-small-single": {
-      "path": "documents/c11a0ec1a9aef0996df6ca88a9bae017ceaa2d2d197e4761485e2ba3e8a235b3.md",
-      "sha256": "c11a0ec1a9aef0996df6ca88a9bae017ceaa2d2d197e4761485e2ba3e8a235b3",
-      "size_bytes": 25925,
+      "path": "documents/25189490c64d6847461be61e6cd253d7924fec87fb8df872dec0844fe21758cf.md",
+      "sha256": "25189490c64d6847461be61e6cd253d7924fec87fb8df872dec0844fe21758cf",
+      "size_bytes": 26587,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4664,13 +4765,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-claude-code-small-checkpoints": {
-      "path": "documents/c11a0ec1a9aef0996df6ca88a9bae017ceaa2d2d197e4761485e2ba3e8a235b3.md",
-      "sha256": "c11a0ec1a9aef0996df6ca88a9bae017ceaa2d2d197e4761485e2ba3e8a235b3",
-      "size_bytes": 25925,
+      "path": "documents/25189490c64d6847461be61e6cd253d7924fec87fb8df872dec0844fe21758cf.md",
+      "sha256": "25189490c64d6847461be61e6cd253d7924fec87fb8df872dec0844fe21758cf",
+      "size_bytes": 26587,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4688,7 +4791,9 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "refresh-base-claude-code-standard-single": {
@@ -4796,9 +4901,9 @@
       ]
     },
     "resume-claude-code-standard-single": {
-      "path": "documents/6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651.md",
-      "sha256": "6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651",
-      "size_bytes": 25021,
+      "path": "documents/48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563.md",
+      "sha256": "48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563",
+      "size_bytes": 25683,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4814,13 +4919,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-claude-code-standard-checkpoints": {
-      "path": "documents/6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651.md",
-      "sha256": "6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651",
-      "size_bytes": 25021,
+      "path": "documents/48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563.md",
+      "sha256": "48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563",
+      "size_bytes": 25683,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4836,13 +4943,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-claude-code-small-single": {
-      "path": "documents/6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651.md",
-      "sha256": "6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651",
-      "size_bytes": 25021,
+      "path": "documents/48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563.md",
+      "sha256": "48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563",
+      "size_bytes": 25683,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4858,13 +4967,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-claude-code-small-checkpoints": {
-      "path": "documents/6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651.md",
-      "sha256": "6bfa423b252b2a168a093a6cdd41eb1b87fff098c7f529a5c694abe730a08651",
-      "size_bytes": 25021,
+      "path": "documents/48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563.md",
+      "sha256": "48d7f174de9af60dedb336519f8a2028f06da8fb1bd65acff8df8e13f2819563",
+      "size_bytes": 25683,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -4880,13 +4991,15 @@
         "procedure.transition",
         "shared.runtime.claude-code.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-claude-code-standard-single": {
-      "path": "documents/698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146.md",
-      "sha256": "698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146",
-      "size_bytes": 31372,
+      "path": "documents/262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af.md",
+      "sha256": "262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af",
+      "size_bytes": 32034,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -4905,13 +5018,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-claude-code-standard-checkpoints": {
-      "path": "documents/698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146.md",
-      "sha256": "698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146",
-      "size_bytes": 31372,
+      "path": "documents/262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af.md",
+      "sha256": "262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af",
+      "size_bytes": 32034,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -4930,13 +5045,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-claude-code-small-single": {
-      "path": "documents/698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146.md",
-      "sha256": "698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146",
-      "size_bytes": 31372,
+      "path": "documents/262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af.md",
+      "sha256": "262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af",
+      "size_bytes": 32034,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -4955,13 +5072,15 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-claude-code-small-checkpoints": {
-      "path": "documents/698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146.md",
-      "sha256": "698a321ae788fd2b84a0387a1fc9dbfaae282a068df2387cdb7056875e3f2146",
-      "size_bytes": 31372,
+      "path": "documents/262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af.md",
+      "sha256": "262e1090bd371fe0ad9f1339d3e27eb36deb5c1687062a4780bcaf9b50d0d1af",
+      "size_bytes": 32034,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -4980,7 +5099,9 @@
         "procedure.transition",
         "procedure.records",
         "shared.runtime.claude-code.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "retain-temporarily-claude-code-standard-single": {
@@ -5813,9 +5934,9 @@
       ]
     },
     "accept-checkpoint-antigravity-standard-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -5824,13 +5945,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-antigravity-standard-checkpoints": {
-      "path": "documents/a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213.md",
-      "sha256": "a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213",
-      "size_bytes": 23509,
+      "path": "documents/15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f.md",
+      "sha256": "15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f",
+      "size_bytes": 24171,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -5849,13 +5972,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-antigravity-small-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -5864,13 +5989,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-checkpoint-antigravity-small-checkpoints": {
-      "path": "documents/a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213.md",
-      "sha256": "a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213",
-      "size_bytes": 23509,
+      "path": "documents/15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f.md",
+      "sha256": "15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f",
+      "size_bytes": 24171,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -5889,13 +6016,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-antigravity-standard-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -5904,13 +6033,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-antigravity-standard-checkpoints": {
-      "path": "documents/a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213.md",
-      "sha256": "a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213",
-      "size_bytes": 23509,
+      "path": "documents/15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f.md",
+      "sha256": "15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f",
+      "size_bytes": 24171,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -5929,13 +6060,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-antigravity-small-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -5944,13 +6077,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "accept-review-and-continue-antigravity-small-checkpoints": {
-      "path": "documents/a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213.md",
-      "sha256": "a1b54f22618a2a80e58c7b143f1e3611860e1c5be63f2400a9ff497844941213",
-      "size_bytes": 23509,
+      "path": "documents/15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f.md",
+      "sha256": "15fe63ce9a2901ca8a53c87546553f2bd2ed99dc26c168dac1879773bc4ea15f",
+      "size_bytes": 24171,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -5969,7 +6104,9 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "activate-antigravity-standard-single": {
@@ -6056,9 +6193,9 @@
       ]
     },
     "block-antigravity-standard-single": {
-      "path": "documents/23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf.md",
-      "sha256": "23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf",
-      "size_bytes": 5638,
+      "path": "documents/ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3.md",
+      "sha256": "ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3",
+      "size_bytes": 6300,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6066,13 +6203,15 @@
         "procedure.transition",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-antigravity-standard-checkpoints": {
-      "path": "documents/23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf.md",
-      "sha256": "23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf",
-      "size_bytes": 5638,
+      "path": "documents/ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3.md",
+      "sha256": "ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3",
+      "size_bytes": 6300,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6080,13 +6219,15 @@
         "procedure.transition",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-antigravity-small-single": {
-      "path": "documents/23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf.md",
-      "sha256": "23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf",
-      "size_bytes": 5638,
+      "path": "documents/ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3.md",
+      "sha256": "ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3",
+      "size_bytes": 6300,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6094,13 +6235,15 @@
         "procedure.transition",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-antigravity-small-checkpoints": {
-      "path": "documents/23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf.md",
-      "sha256": "23fecceebb9b6ca5bf92d47d1a02a02984231a753733761302ae9a797d2dc4bf",
-      "size_bytes": 5638,
+      "path": "documents/ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3.md",
+      "sha256": "ece76762b987f3a772d3f34ac7254aba06a37a5f9715f2f13cef0f3f31d12fb3",
+      "size_bytes": 6300,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6108,7 +6251,9 @@
         "procedure.transition",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "block-item-antigravity-standard-single": {
@@ -6737,9 +6882,9 @@
       ]
     },
     "pause-antigravity-standard-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6748,13 +6893,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-antigravity-standard-checkpoints": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6763,13 +6910,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-antigravity-small-single": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6778,13 +6927,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "pause-antigravity-small-checkpoints": {
-      "path": "documents/ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d.md",
-      "sha256": "ad8e02cc3d8e49c8ca23cf2104109384f049ee4a5a43d48509377cb74facd32d",
-      "size_bytes": 6624,
+      "path": "documents/d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce.md",
+      "sha256": "d612390c9b23d8e68ede9af9acb70a4ef2d312b5b556d9688a9dfe4b7d40b6ce",
+      "size_bytes": 7286,
       "owners": [
         "native.detail.ordinary-chat-questions",
         "native.detail.antigravity.lazy-mcp-schemas",
@@ -6793,7 +6944,9 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "reject-proposal-antigravity-standard-single": {
@@ -6961,9 +7114,9 @@
       ]
     },
     "rebind-attempt-antigravity-standard-single": {
-      "path": "documents/607372b4394dbdc0c188f39201aee9f06c90cc6aa1bfea5756cda27b690f2e12.md",
-      "sha256": "607372b4394dbdc0c188f39201aee9f06c90cc6aa1bfea5756cda27b690f2e12",
-      "size_bytes": 29797,
+      "path": "documents/a06be6f6bdb9be6f1b4dd95f7f26b87b8ba20f262250217f04f5d2265322b9e9.md",
+      "sha256": "a06be6f6bdb9be6f1b4dd95f7f26b87b8ba20f262250217f04f5d2265322b9e9",
+      "size_bytes": 30459,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -6984,13 +7137,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-antigravity-standard-checkpoints": {
-      "path": "documents/607372b4394dbdc0c188f39201aee9f06c90cc6aa1bfea5756cda27b690f2e12.md",
-      "sha256": "607372b4394dbdc0c188f39201aee9f06c90cc6aa1bfea5756cda27b690f2e12",
-      "size_bytes": 29797,
+      "path": "documents/a06be6f6bdb9be6f1b4dd95f7f26b87b8ba20f262250217f04f5d2265322b9e9.md",
+      "sha256": "a06be6f6bdb9be6f1b4dd95f7f26b87b8ba20f262250217f04f5d2265322b9e9",
+      "size_bytes": 30459,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7011,13 +7166,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-antigravity-small-single": {
-      "path": "documents/0983365513654d91d6da56e3b3c95d4426471c2bcf4ae618d69089a37ed8981a.md",
-      "sha256": "0983365513654d91d6da56e3b3c95d4426471c2bcf4ae618d69089a37ed8981a",
-      "size_bytes": 23805,
+      "path": "documents/af466dd1726324649f2810c30e08286f3d758fa8614a725fb206dfc7cfb63b31.md",
+      "sha256": "af466dd1726324649f2810c30e08286f3d758fa8614a725fb206dfc7cfb63b31",
+      "size_bytes": 24467,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7034,13 +7191,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "rebind-attempt-antigravity-small-checkpoints": {
-      "path": "documents/0983365513654d91d6da56e3b3c95d4426471c2bcf4ae618d69089a37ed8981a.md",
-      "sha256": "0983365513654d91d6da56e3b3c95d4426471c2bcf4ae618d69089a37ed8981a",
-      "size_bytes": 23805,
+      "path": "documents/af466dd1726324649f2810c30e08286f3d758fa8614a725fb206dfc7cfb63b31.md",
+      "sha256": "af466dd1726324649f2810c30e08286f3d758fa8614a725fb206dfc7cfb63b31",
+      "size_bytes": 24467,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7057,7 +7216,9 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "refresh-base-antigravity-standard-single": {
@@ -7165,9 +7326,9 @@
       ]
     },
     "resume-antigravity-standard-single": {
-      "path": "documents/ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc.md",
-      "sha256": "ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc",
-      "size_bytes": 23146,
+      "path": "documents/9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341.md",
+      "sha256": "9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341",
+      "size_bytes": 23808,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7182,13 +7343,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-antigravity-standard-checkpoints": {
-      "path": "documents/ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc.md",
-      "sha256": "ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc",
-      "size_bytes": 23146,
+      "path": "documents/9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341.md",
+      "sha256": "9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341",
+      "size_bytes": 23808,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7203,13 +7366,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-antigravity-small-single": {
-      "path": "documents/ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc.md",
-      "sha256": "ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc",
-      "size_bytes": 23146,
+      "path": "documents/9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341.md",
+      "sha256": "9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341",
+      "size_bytes": 23808,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7224,13 +7389,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "resume-antigravity-small-checkpoints": {
-      "path": "documents/ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc.md",
-      "sha256": "ea323d3325c070dc84309379449ff56d1ea288638f24f4c413f91579f898b8dc",
-      "size_bytes": 23146,
+      "path": "documents/9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341.md",
+      "sha256": "9269e5d511f5e3fab5a520cca95021f6e9e36638ff16eee2b6a106b364b6b341",
+      "size_bytes": 23808,
       "owners": [
         "procedure.prepare",
         "shared.falsified-mechanisms",
@@ -7245,13 +7412,15 @@
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
         "procedure.activate",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-antigravity-standard-single": {
-      "path": "documents/8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58.md",
-      "sha256": "8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58",
-      "size_bytes": 29497,
+      "path": "documents/d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e.md",
+      "sha256": "d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e",
+      "size_bytes": 30159,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -7269,13 +7438,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-antigravity-standard-checkpoints": {
-      "path": "documents/8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58.md",
-      "sha256": "8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58",
-      "size_bytes": 29497,
+      "path": "documents/d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e.md",
+      "sha256": "d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e",
+      "size_bytes": 30159,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -7293,13 +7464,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-antigravity-small-single": {
-      "path": "documents/8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58.md",
-      "sha256": "8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58",
-      "size_bytes": 29497,
+      "path": "documents/d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e.md",
+      "sha256": "d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e",
+      "size_bytes": 30159,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -7317,13 +7490,15 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "return-for-correction-antigravity-small-checkpoints": {
-      "path": "documents/8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58.md",
-      "sha256": "8c07c788a500712840f03366cbf8be10462b69993698abfd8a98dfb6694b6e58",
-      "size_bytes": 29497,
+      "path": "documents/d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e.md",
+      "sha256": "d22e64775cfba73f8e20d21c8e4d74eb108f84134d30df9bc183ed91a659fd8e",
+      "size_bytes": 30159,
       "owners": [
         "procedure.review-coordinator",
         "core.target-sync",
@@ -7341,7 +7516,9 @@
         "procedure.records",
         "native.antigravity.results",
         "shared.runtime.antigravity.parent-identity",
-        "procedure.decisions"
+        "procedure.decisions",
+        "shared.decision-framing",
+        "shared.pause-provenance"
       ]
     },
     "retain-temporarily-antigravity-standard-single": {

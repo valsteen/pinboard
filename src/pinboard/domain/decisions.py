@@ -22,6 +22,7 @@ from pinboard.domain.errors import (
 )
 from pinboard.domain.identifiers import (
     AttemptId,
+    DecisionId,
     LedgerId,
     ProposalId,
     SubjectId,
@@ -1160,14 +1161,14 @@ def _hold_unblocker(
             assert_never(unreachable)
 
 
-def decision_batch_unblocker(decisions: tuple[work_models.PauseDecision, ...]) -> work_models.WaitingForHumanDecision:
+def decision_batch_unblocker(decision_ids: tuple[DecisionId, ...]) -> work_models.WaitingForHumanDecision:
     """Name the human decision a structured pause waits for: the answers to its pending batch.
 
     The batch's own questions stay in its receipt and every surface shows them beside this single-line question.
     """
 
-    identities = ", ".join(str(decision.decision_id) for decision in decisions)
-    noun = "decision" if len(decisions) == 1 else "decisions"
+    identities = ", ".join(decision_ids)
+    noun = "decision" if len(decision_ids) == 1 else "decisions"
     return work_models.WaitingForHumanDecision(
         f"What does a human answer for the pending {noun} {identities} recorded with this pause?"
     )
@@ -1208,7 +1209,7 @@ def _pause_or_block(
                     if isinstance(unblocker, DecisionFailure):
                         return unblocker
                 case work_models.DecisionBatchInput(decisions=decisions):
-                    unblocker = decision_batch_unblocker(decisions)
+                    unblocker = decision_batch_unblocker(tuple(decision.decision_id for decision in decisions))
                 case _ as unreachable:
                     assert_never(unreachable)
             change: decision_models.NonCheckpointDecisionChange = decision_models.AttemptStateChange(
@@ -1592,15 +1593,15 @@ def _resolve_pause_decisions(
         return None
     resolutions = value.resolutions if isinstance(value, work_models.ResolveDecisionsInput) else ()
     answered = {resolution.decision_id for resolution in resolutions}
-    for decision in pending.decisions:
-        if decision.decision_id not in answered:
+    for decision_id in pending.decision_ids:
+        if decision_id not in answered:
             return DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Decision '{decision.decision_id}' is unresolved. Provide the human's answer or an explicit "
+                f"Decision '{decision_id}' is unresolved. Provide the human's answer or an explicit "
                 "deferral with a reopening condition in the resume payload; the ledger is unchanged.",
                 None,
             )
-    expected = {decision.decision_id for decision in pending.decisions}
+    expected = set(pending.decision_ids)
     if answered != expected:
         unknown = next(identity for identity in answered if identity not in expected)
         return DecisionFailure(

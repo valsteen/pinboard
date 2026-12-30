@@ -146,6 +146,12 @@ class McpSchemaProjectionTest(unittest.TestCase):
         ):
             with self.subTest(definition=definition, field=field):
                 single_line = schema_field(schema, definition, field)
+                if isinstance(reference := single_line.get("$ref"), str):
+                    definitions = schema["$defs"]
+                    assert isinstance(definitions, dict)
+                    field_schema = definitions[reference.removeprefix("#/$defs/")]
+                    assert isinstance(field_schema, dict)
+                    single_line = field_schema
                 self.assertTrue(advertised_matches(single_line, "one line"))
                 self.assertFalse(advertised_matches(single_line, RECORD_TEXT))
                 self.assertFalse(advertised_matches(single_line, "a\n"))
@@ -193,7 +199,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
     def test_actions_payload_schemas_accept_record_text_only_for_record_fields(self) -> None:
         for kind, definition, field in (
             (decision_models.ActionKind.PAUSE, "PlainPauseInputPayload", "reason"),
-            (decision_models.ActionKind.PAUSE, "PauseDecisionsInput", "reason"),
+            (decision_models.ActionKind.PAUSE, "PauseDecisionsV2Input", "reason"),
             (decision_models.ActionKind.RETURN_FOR_CORRECTION, "ReturnForCorrectionInputPayload", "reason"),
             (decision_models.ActionKind.ACCEPT_CHECKPOINT, "AcceptCheckpointInputPayload", "evidence"),
             (decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE, "AcceptReviewAndContinueInputPayload", "evidence"),

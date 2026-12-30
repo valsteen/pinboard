@@ -12,6 +12,7 @@ import msgspec
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace as replace_struct
 
+from pinboard import stop_hook
 from pinboard.adapters import lifecycle_operations
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
@@ -19,7 +20,7 @@ from pinboard.adapters.sqlite import persistence
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import stored_state, work_brief_models, work_briefs
+from pinboard.application import query_models, stored_state, work_brief_models, work_briefs
 from pinboard.application.artifacts import NewArtifact, WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect, StoredStateMutation
 from pinboard.application.ports import WorkStore
@@ -30,8 +31,10 @@ from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import IsolationReason, native_tools
+from tests.native_support import IsolationReason, call_advertised_tool, native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
+from tests.test_codex_hook import _link_default_board
+from tests.test_pause_decisions import pause_payload
 from tests.work_brief_support import work_c_brief
 
 
@@ -398,16 +401,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 self.assert_recovery_from_read_only_brief(schema)
 
     def assert_recovery_from_read_only_brief(self, schema: str) -> None:
-        def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
-            raw = self.json_object(msgspec.to_builtins(brief))
-            raw["schema"] = schema
-            if schema == "pinboard-work-brief/v4":
-                del raw["edit_boundaries"], raw["exclusions"]
-                raw["non_goals"] = ["Old note"]
-            return msgspec.json.encode(raw, order="sorted") + b"\n"
-
-        with patch("tests.checkpoint_support.canonical_work_brief_bytes", side_effect=old_bytes):
-            fixture = self.checkpoint_fixture(review_condition="missing", candidate_form="current-head")
+        fixture = self._predecessor_review_fixture(schema)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 
         def inspect() -> JsonObject:
@@ -420,7 +414,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         old = self.json_object(first["accepted_brief"])
         path = fixture.work / str(old["selector"])
         evidence = path.read_bytes()
-        self.assertEqual(evidence, old_bytes(fixture.brief))
+        self.assertEqual(evidence, self._predecessor_brief_bytes(fixture.brief, schema))
         before = fixture.store.validated_snapshot()
         for tool, arguments in (
             (mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.json.decode(evidence)}),
@@ -471,6 +465,169 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual(reference["artifact_ref_id"], self.json_object(inspect()["accepted_brief"])["artifact_ref_id"])
         self.assertEqual(evidence, path.read_bytes())
         SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+
+    def test_predecessor_pause_resolves_into_protected_review(self) -> None:
+        for brief_version, pause_version, explicit_reference, stale in (
+            ("pinboard-work-brief/v4", "v2", False, False),
+            ("pinboard-work-brief/v4", "v3", True, True),
+            ("pinboard-work-brief/v5", "v2", True, False),
+            ("pinboard-work-brief/v5", "v3", False, True),
+        ):
+            with self.subTest(brief=brief_version, pause=pause_version, explicit=explicit_reference, stale=stale):
+                self._assert_predecessor_review_resume(brief_version, pause_version, explicit_reference, stale)
+
+    def _predecessor_brief_bytes(self, brief: work_brief_models.WorkBrief, schema: str) -> bytes:
+        raw = self.json_object(msgspec.to_builtins(brief))
+        raw["schema"] = schema
+        if schema == "pinboard-work-brief/v4":
+            del raw["edit_boundaries"], raw["exclusions"]
+            raw["non_goals"] = ["Old note"]
+        return msgspec.json.encode(raw, order="sorted") + b"\n"
+
+    def _predecessor_review_fixture(self, schema: str) -> CheckpointFixture:
+        with patch(
+            "tests.checkpoint_support.canonical_work_brief_bytes",
+            side_effect=lambda brief: self._predecessor_brief_bytes(brief, schema),
+        ):
+            return self.checkpoint_fixture(review_condition="missing", candidate_form="current-head")
+
+    def _assert_predecessor_review_resume(
+        self, brief_version: str, pause_version: str, explicit_reference: bool, stale: bool
+    ) -> None:
+        fixture = dataclasses.replace(
+            self._predecessor_review_fixture(brief_version), call_native_tool=call_advertised_tool
+        )
+        self.run_json_cli(
+            *fixture.common,
+            "close",
+            "work-c",
+            "--outcome",
+            "done",
+            "--reason",
+            "Prerequisite done.",
+            "--task-id",
+            "review-owner",
+            "--host-id",
+            "local",
+        )
+        _link_default_board(fixture)
+        database_path = fixture.work / "state.sqlite3"
+        attempt = AttemptId("work-a-1")
+
+        def inspect() -> JsonObject:
+            return fixture.call_advertised_tool(
+                mcp_server.ATTEMPT_INSPECT_TOOL,
+                {
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "attempt_id": attempt,
+                    "reconciliation": None,
+                },
+            )
+
+        original = self.json_object(inspect()["accepted_brief"])
+        original_path = fixture.work / str(original["selector"])
+        original_bytes = original_path.read_bytes()
+        replacement = self._publish_replacement_brief(fixture, 2)
+        payload = pause_payload()
+        payload["schema"] = f"pinboard-pause-decisions/{pause_version}"
+        if pause_version == "v3":
+            self.json_object(self.json_array(payload["decisions"])[0])["stop_kind"] = "review-loop-circuit-breaker"
+        paused = self.transition_result(fixture, self.project_action(fixture, f"pause:{attempt}"), payload)
+        self.assertEqual("committed", paused["status"], paused)
+        held = self.json_object(inspect()["continuation"])
+        self.assertEqual("resume", self.json_object(self.json_object(held["next_operation"])["action"])["action_kind"])
+        self.assertIsNone(stop_hook.evaluate_stop(fixture.project, None, "Current candidate is held."))
+        answers: JsonObject = {
+            "schema": "pinboard-resolve-pause-decisions/v1",
+            "brief_artifact_ref_id": original["artifact_ref_id"] if explicit_reference else None,
+            "resolutions": [
+                {"kind": "answer", "decision_id": "input-policy", "human_decision": "Reject."},
+                {"kind": "answer", "decision_id": "queue-placement", "human_decision": "Back."},
+            ],
+        }
+        before = fixture.store.validated_snapshot()
+        held_candidate = next(value for value in before.lifecycle.attempts if value.attempt_id == attempt)
+        resume_action = self.project_action(fixture, "resume:work-a")
+        for invalid in (
+            answers | {"brief_artifact_ref_id": replacement},
+            answers | {"resolutions": self.json_array(answers["resolutions"])[:1]},
+        ):
+            refused = self.transition_result(fixture, resume_action, invalid)
+            self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
+            self.assertEqual(before, fixture.store.validated_snapshot())
+        if stale:
+            self._revise_item(fixture, objective="Approved intent changed while the predecessor review waited.")
+        resumed = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), answers)
+        self.assertEqual("committed", resumed["status"], resumed)
+        reopened = SQLiteWorkStore(database_path)
+        restored = reopened.read_attempt_context(attempt)
+        assert isinstance(restored, query_models.NonterminalAttemptContextFacts) and restored.decision_batch is not None
+        self.assertIsNotNone(restored.decision_batch.resolution)
+        after = reopened.validated_snapshot()
+        self._assert_preserved_submission(after, held_candidate)
+        pause_receipt = next(
+            receipt for receipt in before.transition_receipts if receipt.history_id == paused["history_id"]
+        )
+        self.assertEqual(payload["schema"], pause_receipt.input_schema)
+        self.assertIn(pause_receipt, after.transition_receipts)
+        self.assertEqual("pinboard-same-brief-resume/v1", after.transition_receipts[-1].input_schema)
+        current = inspect()
+        self.assertEqual(original, current["accepted_brief"])
+        operation = self.json_object(self.json_object(current["continuation"])["next_operation"])
+        expected = "rebind-attempt" if stale else "return-for-correction"
+        self.assertEqual(expected, self.json_object(operation["action"])["action_kind"])
+        self._assert_restored_review_upgrade(fixture, stale, replacement)
+        self.assertEqual(original_bytes, original_path.read_bytes())
+
+    def _assert_preserved_submission(
+        self, after: stored_state.StoredWorkState, held: stored_state.StoredAttempt
+    ) -> None:
+        restored = next(value for value in after.lifecycle.attempts if value.attempt_id == held.attempt_id)
+        self.assertEqual(work_models.AttemptState.REVIEW, restored.state)
+        self.assertEqual(
+            (held.candidate_revision, held.candidate_recorded_at),
+            (restored.candidate_revision, restored.candidate_recorded_at),
+        )
+
+    def _assert_restored_review_upgrade(self, fixture: CheckpointFixture, stale: bool, replacement: int) -> None:
+        reminder = stop_hook.evaluate_stop(fixture.project, None, "The review candidate is available.")
+        assert reminder is not None
+        self.assertIn(
+            "stale-definition rebind-attempt" if stale else "return a protected candidate for correction", reminder
+        )
+        self.assertIsNone(stop_hook.evaluate_stop(fixture.project, None, "Which option should we use?"))
+        attempt = fixture.brief.attempt_id
+        if stale:
+            replacement = self._publish_replacement_brief(fixture, 3)
+        else:
+            before = fixture.store.validated_snapshot()
+            review = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
+            self.assertEqual("rejected", review["status"], review)
+            self.assertIn("are read-only", str(review["message"]))
+            self.assertEqual(before, fixture.store.validated_snapshot())
+            returned = self.transition_result(
+                fixture,
+                self.project_action(fixture, f"return-for-correction:{attempt}"),
+                {"reason": "Bind the current brief before fresh review."},
+            )
+            self.assertEqual("committed", returned["status"], returned)
+        rebound = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"rebind-attempt:{attempt}"),
+            {
+                "branch": fixture.brief.branch,
+                "base_revision": fixture.brief.base_revision,
+                "brief_artifact_ref_id": replacement,
+            },
+        )
+        self.assertEqual("committed", rebound["status"], rebound)
+        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").read_attempt_context(AttemptId(attempt))
+        assert isinstance(reloaded, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual(
+            ("active", None, replacement),
+            (reloaded.state.value, reloaded.candidate_revision, reloaded.brief_artifact_ref_id),
+        )
 
     def test_active_rebind_carries_no_pause_reason(self) -> None:
         fixture = self.active_fixture()

@@ -191,8 +191,9 @@ def _brief_decode_failure(
     work_root: str,
     brief: JsonValue,
     error: msgspec.ValidationError,
+    raw: Mapping[str, JsonValue],
 ) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
-    message = f"Cannot decode brief publication request: {input_diagnostics.describe_input_error(error)}"
+    message = f"Cannot decode brief publication request: {input_diagnostics.describe_request_error(error, tool_names.BRIEF_PUBLISH_TOOL, raw)}"
     if not str(error).endswith(f" - at `{_ARCHITECTURE_IMPACT_KIND_PATH}`"):
         return _brief_failure("WORK_BRIEF_INVALID", message)
     checkpoint = brief.get("checkpoint") if isinstance(brief, dict) else None
@@ -240,16 +241,17 @@ def _proposal_created(
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.ProposalResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ProposalCreateRequest, strict=True)
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.PROPOSAL_CREATE_TOOL, raw, is_decode=decoding
+        )
         return _proposal_failure(
-            DecisionFailure(
-                DecisionFailureCode.PROPOSAL_INVALID,
-                f"Cannot decode proposal request: {input_diagnostics.describe_input_error(error)}",
-                None,
-            )
+            DecisionFailure(DecisionFailureCode.PROPOSAL_INVALID, f"Cannot decode proposal request: {detail}", None)
         )
     decoded = request.proposal
     store = common.compose_store(durable)
@@ -328,7 +330,7 @@ def _brief_published(
         )
         durable = common._resolve_durable(request.project_root, request.work_root)
     except msgspec.ValidationError as error:
-        return _brief_decode_failure(str(raw.get("project_root", "")), str(raw.get("work_root", "")), brief, error)
+        return _brief_decode_failure(str(raw.get("project_root", "")), str(raw.get("work_root", "")), brief, error, raw)
     except (ValueError, OSError) as error:
         return _brief_failure("WORK_BRIEF_INVALID", f"Cannot decode brief publication request: {error}")
     return _publish_brief(durable, request.brief, token)
@@ -341,7 +343,10 @@ def _read_brief_file(raw: Mapping[str, JsonValue]) -> SelectedBrief:
     try:
         request = msgspec.convert(raw, type=contracts.BriefPublishFileRequest, strict=True)
     except msgspec.ValidationError as error:
-        return _brief_failure("WORK_BRIEF_INVALID", input_diagnostics.describe_input_error(error))
+        return _brief_failure(
+            "WORK_BRIEF_INVALID",
+            input_diagnostics.describe_request_error(error, tool_names.BRIEF_PUBLISH_FILE_TOOL, raw),
+        )
     content = file_io.read_verified_input(Path(request.brief_path), request.brief_sha256)
     if isinstance(content, file_io.SelectedInputFailure):
         return _brief_failure(content.code, content.message)
@@ -936,8 +941,10 @@ def _transition(
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.TransitionResult]:
     token.checkpoint()
+    is_decode_error = True
     try:
         request = contracts.decode_transition_request(raw)
+        is_decode_error = False
         source_checkout, shared_repository = resolve_checkout_roots(Path(request.project_root))
         durable = common._require_initialized_durable(shared_repository, Path(request.work_root))
     except (msgspec.ValidationError, ValueError, OSError) as error:
@@ -961,11 +968,14 @@ def _transition(
                 "Antigravity's own approval settings decide.",
                 FailureFact("close_tool", tool_names.CLOSE_TOOL),
             )
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.TRANSITION_TOOL, raw, is_decode=is_decode_error
+        )
         return _transition_rejected(
             identity,
             DecisionFailure(
                 DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot decode transition request: {input_diagnostics.describe_input_error(error)}",
+                f"Cannot decode transition request: {detail}",
                 _transition_decode_details(inner, identity_decoded=identity_decoded),
             ),
             role=None,
@@ -1020,8 +1030,10 @@ def _close(
     """Apply one human-confirmed close; a request without the human's own decision never reaches the ledger."""
 
     token.checkpoint()
+    is_decode_error = True
     try:
         request = msgspec.convert(raw, type=contracts.CloseRequest, strict=True)
+        is_decode_error = False
         source_checkout, shared_repository = resolve_checkout_roots(Path(request.project_root))
         durable = common._require_initialized_durable(shared_repository, Path(request.work_root))
     except (msgspec.ValidationError, ValueError, OSError) as error:
@@ -1031,9 +1043,12 @@ def _close(
         identity = contracts.ActionIdentity(decision_models.ActionKind.CLOSE, _fallback_subject(subject))
         payload = raw.get("payload")
         decision = payload.get("human_decision") if isinstance(payload, dict) else None
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.CLOSE_TOOL, raw, is_decode=is_decode_error
+        )
         return _close_route_rejected(
             identity,
-            f"Cannot decode close request: {input_diagnostics.describe_input_error(error)}",
+            f"Cannot decode close request: {detail}",
             FailureFact("human_decision_valid", isinstance(decision, str) and bool(decision) and "\n" not in decision),
         )
     identity = contracts.ActionIdentity(decision_models.ActionKind.CLOSE, request.receipt.action_id.subject)
@@ -1655,36 +1670,35 @@ def _committed_authority(
             assert_never(unreachable)
 
 
+_AUTHORITY_REJECTED_AFTERMATH = (None, False, "unchanged", RetryDisposition.CORRECT_INPUT, (), (), ())
+
+
 def _preparation_authority(
     raw: Mapping[str, JsonValue],
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.PreparationAuthorityResult]:
     token.checkpoint()
     schema = "pinboard-mcp-preparation-authority-result/v1"
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.PreparationAuthorityEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         inner = raw.get("request")
         subject = inner.get("item_id") if isinstance(inner, dict) else None
-        return execution.TypedOperationResult(
-            contracts.PreparationAuthorityRejected(
-                schema,
-                "rejected",
-                _fallback_subject(subject),
-                DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot perform preparation authority operation: {input_diagnostics.describe_input_error(error)}",
-                None,
-                False,
-                "unchanged",
-                RetryDisposition.CORRECT_INPUT,
-                (),
-                (),
-                (),
-            ),
-            "rejected",
-            None,
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.PREPARATION_AUTHORITY_TOOL, raw, is_decode=decoding
         )
+        rejected = contracts.PreparationAuthorityRejected(
+            schema,
+            "rejected",
+            _fallback_subject(subject),
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            f"Cannot perform preparation authority operation: {detail}",
+            *_AUTHORITY_REJECTED_AFTERMATH,
+        )
+        return execution.TypedOperationResult(rejected, "rejected", None)
     store = common.compose_store(durable)
     now = datetime.now(UTC)
     if isinstance(request, contracts.PreparationAuthorityStatusRequest):
@@ -1814,30 +1828,26 @@ def _attempt_authority(
 ) -> execution.TypedOperationResult[contracts.AttemptAuthorityResult]:
     token.checkpoint()
     schema = "pinboard-mcp-attempt-authority-result/v1"
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.AttemptAuthorityEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         inner = raw.get("request")
         subject = inner.get("attempt_id") if isinstance(inner, dict) else None
-        return execution.TypedOperationResult(
-            contracts.AttemptAuthorityRejected(
-                schema,
-                "rejected",
-                _fallback_subject(subject),
-                DecisionFailureCode.TRANSITION_INPUT_INVALID,
-                f"Cannot perform attempt authority operation: {input_diagnostics.describe_input_error(error)}",
-                None,
-                False,
-                "unchanged",
-                RetryDisposition.CORRECT_INPUT,
-                (),
-                (),
-                (),
-            ),
-            "rejected",
-            None,
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ATTEMPT_AUTHORITY_TOOL, raw, is_decode=decoding
         )
+        rejected = contracts.AttemptAuthorityRejected(
+            schema,
+            "rejected",
+            _fallback_subject(subject),
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            f"Cannot perform attempt authority operation: {detail}",
+            *_AUTHORITY_REJECTED_AFTERMATH,
+        )
+        return execution.TypedOperationResult(rejected, "rejected", None)
     store = common.compose_store(durable)
     now = datetime.now(UTC)
     if isinstance(request, contracts.AttemptAuthorityStatusRequest):

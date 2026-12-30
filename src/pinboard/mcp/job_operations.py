@@ -793,8 +793,18 @@ def _dispatch_job(
             strict=True,
             dec_hook=dispatch_models.dispatch_environment_dec_hook,
         )
+    except (msgspec.ValidationError, ValueError) as error:
+        return execution.TypedOperationResult(
+            _dispatch_invalid(
+                "DISPATCH_INVALID",
+                f"Cannot decode dispatch request: {input_diagnostics.describe_request_error(error, tool_names.DISPATCH_TOOL, raw)}",
+            ),
+            "rejected",
+            None,
+        )
+    try:
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
+    except (ValueError, OSError) as error:
         return execution.TypedOperationResult(
             _dispatch_invalid(
                 "DISPATCH_INVALID", f"Cannot decode dispatch request: {input_diagnostics.describe_input_error(error)}"
@@ -1174,8 +1184,26 @@ def _review_job(
             type=contracts.ReviewJobRequest,
             strict=True,
         )
+    except (msgspec.ValidationError, ValueError) as error:
+        return execution.TypedOperationResult(
+            contracts.ReviewJobInvalid(
+                schema,
+                "rejected",
+                "REVIEW_JOB_INVALID",
+                f"Cannot decode review-job request: {input_diagnostics.describe_request_error(error, tool_names.REVIEW_JOB_TOOL, raw)}",
+                False,
+                "unchanged",
+                "correct-input",
+                (),
+                (),
+                (),
+            ),
+            "rejected",
+            None,
+        )
+    try:
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
+    except (ValueError, OSError) as error:
         return execution.TypedOperationResult(
             contracts.ReviewJobInvalid(
                 schema,
@@ -1360,7 +1388,7 @@ def _observe_candidate(
     except (msgspec.ValidationError, ValueError) as error:
         return _observation_rejected(
             "CANDIDATE_OBSERVATION_INVALID",
-            f"Cannot decode candidate observation: {input_diagnostics.describe_input_error(error)}",
+            f"Cannot decode candidate observation: {input_diagnostics.describe_request_error(error, tool_names.CANDIDATE_OBSERVE_TOOL, raw)}",
             (),
             (),
         )
@@ -1440,8 +1468,26 @@ def _candidate_restore(
             type=contracts.CandidateRestoreRequest,
             strict=True,
         )
+    except (msgspec.ValidationError, ValueError) as error:
+        return execution.TypedOperationResult(
+            contracts.CandidateRestoreInvalid(
+                schema,
+                "rejected",
+                "CANDIDATE_RESTORE_INVALID",
+                f"Cannot decode candidate restore request: {input_diagnostics.describe_request_error(error, tool_names.CANDIDATE_RESTORE_TOOL, raw)}",
+                False,
+                "unchanged",
+                "correct-input",
+                (),
+                (),
+                (),
+            ),
+            "rejected",
+            None,
+        )
+    try:
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
+    except (ValueError, OSError) as error:
         return execution.TypedOperationResult(
             contracts.CandidateRestoreInvalid(
                 schema,

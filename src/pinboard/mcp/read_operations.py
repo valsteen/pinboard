@@ -384,8 +384,10 @@ def _read_item_status(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.ItemStatusResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ItemStatusEnvelope, strict=True).request
+        decoding = False
         try:
             source_checkout, durable = common._resolve_source_and_durable(request.project_root, request.work_root)
         except RootError as error:
@@ -393,13 +395,15 @@ def _read_item_status(
                 return _integration_git_failure(request.project_root, error.code, str(error))
             raise
     except (msgspec.ValidationError, ValueError, OSError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ITEM_STATUS_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.ItemStatusInvalid(
                 _ITEM_STATUS_RESULT_SCHEMA,
                 "rejected",
                 "ITEM_STATUS_INVALID",
-                "Cannot read item status: "
-                + input_diagnostics.describe_request_error(error, tool_names.ITEM_STATUS_TOOL, raw),
+                "Cannot read item status: " + detail,
                 False,
                 "unchanged",
                 "correct-input",
@@ -453,13 +457,17 @@ def _read_correction_context(
 ) -> execution.TypedOperationResult[contracts.CorrectionContextResult]:
     """Expose the dispatcher's effective review subject without publishing it."""
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.CorrectionContextRequest, strict=True)
+        decoding = False
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _correction_rejected(
             ProducerOnlyCode.CORRECTION_CONTEXT_INVALID.value,
-            input_diagnostics.describe_input_error(error),
+            input_diagnostics.describe_decode_or_root_error(
+                error, tool_names.CORRECTION_CONTEXT_TOOL, raw, is_decode=decoding
+            ),
             None,
         )
     token.checkpoint()
@@ -591,12 +599,18 @@ def _read_return_context(
 ) -> execution.TypedOperationResult[contracts.ReturnContextResult]:
     token.checkpoint()
     schema = "pinboard-return-context/v2"
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ReturnContextRequest, strict=True)
+        decoding = False
         source_checkout, durable = common._resolve_source_and_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _return_rejected(
-            ProducerOnlyCode.RETURN_CONTEXT_INVALID.value, input_diagnostics.describe_input_error(error), None
+            ProducerOnlyCode.RETURN_CONTEXT_INVALID.value,
+            input_diagnostics.describe_decode_or_root_error(
+                error, tool_names.RETURN_CONTEXT_TOOL, raw, is_decode=decoding
+            ),
+            None,
         )
     store = common.compose_store(durable)
     artifacts = ArtifactRepository(durable)
@@ -771,7 +785,7 @@ def _brief_contract(
                 "pinboard-mcp-brief-contract-result/v1",
                 "rejected",
                 "BRIEF_CONTRACT_REQUEST_INVALID",
-                input_diagnostics.describe_input_error(error),
+                input_diagnostics.describe_request_error(error, tool_names.BRIEF_CONTRACT_TOOL, raw),
                 False,
                 "unchanged",
                 "correct-input",
@@ -1001,25 +1015,28 @@ def _brief_source_batch_rejected(
     return _brief_sources_rejected(_source_error_code(batch.code), message)
 
 
+def _resolve_brief_source_envelope[Envelope: (contracts.BriefSourcesEnvelope, contracts.BriefSourcePlanOutputEnvelope)](
+    raw: Mapping[str, JsonValue], envelope_type: type[Envelope], tool: str
+) -> tuple[Envelope, Path] | contracts.BriefSourcesRejected:
+    envelope = input_diagnostics.decode_request_envelope(raw, envelope_type, tool)
+    if isinstance(envelope, input_diagnostics.InputDecodeFailure):
+        return _brief_sources_rejected("BRIEF_SOURCES_REQUEST_INVALID", envelope.message)
+    try:
+        return envelope, resolve_source_checkout_root(Path(envelope.request.project_root))
+    except RootError as error:
+        return _brief_sources_rejected(_root_error_code(error.code), str(error))
+
+
 def _brief_sources(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken, profile: host_profiles.HostProfile
 ) -> execution.TypedOperationResult[contracts.BriefSourcesResult]:
     """Plan or emit checkout or Git sources without an output write."""
     token.checkpoint()
-    try:
-        request = msgspec.convert(raw, type=contracts.BriefSourcesEnvelope, strict=True).request
-    except (msgspec.ValidationError, ValueError) as error:
-        return execution.TypedOperationResult(
-            _brief_sources_rejected("BRIEF_SOURCES_REQUEST_INVALID", input_diagnostics.describe_input_error(error)),
-            "rejected",
-            None,
-        )
-    try:
-        source_checkout = resolve_source_checkout_root(Path(request.project_root))
-    except RootError as error:
-        return execution.TypedOperationResult(
-            _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
-        )
+    resolved = _resolve_brief_source_envelope(raw, contracts.BriefSourcesEnvelope, tool_names.BRIEF_SOURCES_TOOL)
+    if isinstance(resolved, contracts.BriefSourcesRejected):
+        return execution.TypedOperationResult(resolved, "rejected", None)
+    envelope, source_checkout = resolved
+    request = envelope.request
     token.checkpoint()
     delivery = brief_sources.BriefSourceDelivery(
         host_profiles.measured_page_bytes(profile), _measure_brief_source_batch
@@ -1098,19 +1115,13 @@ def _brief_source_plan_output(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken, profile: host_profiles.HostProfile
 ) -> execution.TypedOperationResult[contracts.BriefSourcePlanOutputMcpResult]:
     token.checkpoint()
-    try:
-        request = msgspec.convert(raw, type=contracts.BriefSourcePlanOutputEnvelope, strict=True).request
-        source_checkout = resolve_source_checkout_root(Path(request.project_root))
-    except (msgspec.ValidationError, ValueError) as error:
-        return execution.TypedOperationResult(
-            _brief_sources_rejected("BRIEF_SOURCES_REQUEST_INVALID", input_diagnostics.describe_input_error(error)),
-            "rejected",
-            None,
-        )
-    except RootError as error:
-        return execution.TypedOperationResult(
-            _brief_sources_rejected(_root_error_code(error.code), str(error)), "rejected", None
-        )
+    resolved = _resolve_brief_source_envelope(
+        raw, contracts.BriefSourcePlanOutputEnvelope, tool_names.BRIEF_SOURCE_PLAN_OUTPUT_TOOL
+    )
+    if isinstance(resolved, contracts.BriefSourcesRejected):
+        return execution.TypedOperationResult(resolved, "rejected", None)
+    envelope, source_checkout = resolved
+    request = envelope.request
     token.checkpoint()
     delivery = brief_sources.BriefSourceDelivery(
         host_profiles.measured_page_bytes(profile), _measure_brief_source_batch
@@ -1128,8 +1139,10 @@ def _read_item_definition(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.ItemDefinitionResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ItemDefinitionEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return execution.TypedOperationResult(
@@ -1137,7 +1150,9 @@ def _read_item_definition(
                 "pinboard-mcp-item-definition-result/v1",
                 "rejected",
                 "ITEM_DEFINITION_REQUEST_INVALID",
-                input_diagnostics.describe_request_error(error, tool_names.ITEM_DEFINITION_TOOL, raw),
+                input_diagnostics.describe_decode_or_root_error(
+                    error, tool_names.ITEM_DEFINITION_TOOL, raw, is_decode=decoding
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -1212,13 +1227,17 @@ def _brief_review(  # noqa: PLR0912 - independent status, file input and publica
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.BriefReviewEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _brief_review_rejected(
             "BRIEF_REVIEW_REQUEST_INVALID",
-            input_diagnostics.describe_request_error(error, tool_names.BRIEF_REVIEW_TOOL, raw),
+            input_diagnostics.describe_decode_or_root_error(
+                error, tool_names.BRIEF_REVIEW_TOOL, raw, is_decode=decoding
+            ),
             "correct-input",
             None,
         )
@@ -1647,12 +1666,18 @@ def _brief_draft_export(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.BriefDraftExportResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.BriefDraftExportEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
         return _brief_draft_export_rejected(
-            "BRIEF_DRAFT_EXPORT_REQUEST_INVALID", input_diagnostics.describe_input_error(error), "correct-input"
+            "BRIEF_DRAFT_EXPORT_REQUEST_INVALID",
+            input_diagnostics.describe_decode_or_root_error(
+                error, tool_names.BRIEF_DRAFT_EXPORT_TOOL, raw, is_decode=decoding
+            ),
+            "correct-input",
         )
     token.checkpoint()
     store = common.compose_store(durable)
@@ -1760,8 +1785,10 @@ def _discover_roots(
 ) -> execution.TypedOperationResult[contracts.RootDiscoveryResult]:
     """Resolve Git and path identities without opening a ledger or running trace preflight."""
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.RootDiscoveryRequest, strict=True)
+        decoding = False
         checkout, shared_repository = root.resolve_checkout_roots(Path(request.project_root))
         explicit = request.work_root
         if explicit is None:
@@ -1774,14 +1801,20 @@ def _discover_roots(
             except OSError, FileIOError:
                 default_work_root = None
     except (msgspec.ValidationError, ValueError, OSError, RootError, FileIOError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ROOT_DISCOVERY_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.RootDiscoveryRejected(
                 "pinboard-root-discovery/v1",
                 "rejected",
                 "ROOT_DISCOVERY_INVALID",
-                f"Cannot discover Pinboard roots: {input_diagnostics.describe_input_error(error)}. "
-                "Supply an existing Git checkout as project_root and "
-                "pass work_root null for the default, or repair the named path and retry.",
+                input_diagnostics.format_rejection_message(
+                    "Cannot discover Pinboard roots",
+                    detail,
+                    "Supply an existing Git checkout as project_root and "
+                    "pass work_root null for the default, or repair the named path and retry.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -1963,6 +1996,7 @@ def _order(
 ) -> execution.TypedOperationResult[contracts.OrderResult]:
     """Decode human-authorized order, commit under the shared lock, then refresh selected views."""
     token.checkpoint()
+    decoding = True
     try:
         # The published replacement leaf predates a tagged union. Select the leaf before decoding it exactly.
         supplied = raw.get("request")
@@ -1972,11 +2006,11 @@ def _order(
             if isinstance(order, dict) and order.get("schema") == "pinboard-live-order-place/v1"
             else msgspec.convert(raw, type=contracts.OrderEnvelope, strict=True).request
         )
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
-        return _order_rejected(
-            "ORDER_INVALID", f"Cannot decode order request: {input_diagnostics.describe_input_error(error)}", None, None
-        )
+        detail = input_diagnostics.describe_decode_or_root_error(error, tool_names.ORDER_TOOL, raw, is_decode=decoding)
+        return _order_rejected("ORDER_INVALID", f"Cannot decode order request: {detail}", None, None)
     recovery = contracts.OrderRecovery(
         "pinboard_overview",
         contracts.OverviewRequest(request.project_root, request.work_root, 200, None),
@@ -2071,16 +2105,21 @@ def _parallel_preview(
 ) -> execution.TypedOperationResult[contracts.ParallelPreviewResult]:
     """Read only exact selected constraints or explicit current portfolio facts; never launch work."""
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ParallelPreviewEnvelope, strict=True).request
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.PARALLEL_PREVIEW_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.ParallelPreviewRejected(
                 "pinboard-mcp-parallel-preview-result/v1",
                 "rejected",
                 "PARALLEL_PREVIEW_INVALID",
-                f"Cannot decode parallel preview: {input_diagnostics.describe_input_error(error)}",
+                f"Cannot decode parallel preview: {detail}",
                 False,
                 "unchanged",
                 "correct-input",
@@ -2282,6 +2321,7 @@ def _read_actions(
     profile: host_profiles.HostProfile,
 ) -> execution.TypedOperationResult[contracts.ActionsResult]:
     token.checkpoint()
+    decoding = True
     try:
         request_raw = raw.get("request")
         request = (
@@ -2289,16 +2329,19 @@ def _read_actions(
             if isinstance(request_raw, dict) and "subject" in request_raw
             else msgspec.convert(raw, type=contracts.ActionsEnvelope, strict=True).request
         )
+        decoding = False
         source_checkout, durable = _action_roots(request)
     except (msgspec.ValidationError, ValueError, OSError, RootError, FileIOError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ACTIONS_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.ActionsInvalid(
                 "pinboard-mcp-actions-result/v1",
                 "rejected",
                 "ACTIONS_INVALID",
                 "Cannot discover actions. Use initialized roots and supply one subject selector, one action_id, "
-                "or neither for all actions. "
-                + input_diagnostics.describe_request_error(error, tool_names.ACTIONS_TOOL, raw),
+                "or neither for all actions. " + detail,
                 False,
                 "unchanged",
                 "correct-input",
@@ -3150,19 +3193,27 @@ def _read_attempt_inspection(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.AttemptInspectionResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.AttemptInspectRequest, strict=True)
+        decoding = False
         source_checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ATTEMPT_INSPECT_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.AttemptInspectInvalid(
                 "pinboard-mcp-attempt-inspection-result/v2",
                 "rejected",
                 "ATTEMPT_INSPECT_INVALID",
-                f"Cannot inspect attempt: {input_diagnostics.describe_input_error(error)}. "
-                "Use reconciliation:null for ordinary inspection. "
-                "For a resumed review, resend target_revision and relation, the applicable permissions as a mapping "
-                "from effect names to allowed, denied or unknown, and cleanup_pending only for candidate-integrated.",
+                input_diagnostics.format_rejection_message(
+                    "Cannot inspect attempt",
+                    detail,
+                    "Use reconciliation:null for ordinary inspection. "
+                    "For a resumed review, resend target_revision and relation, the applicable permissions as a mapping "
+                    "from effect names to allowed, denied or unknown, and cleanup_pending only for candidate-integrated.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3356,24 +3407,32 @@ def _verify_artifact(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.ArtifactVerificationResult]:
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.ArtifactVerifyRequest, strict=True)
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError) as error:
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.ARTIFACT_VERIFY_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.ArtifactVerificationInvalid(
                 "pinboard-mcp-artifact-verification-result/v1",
                 "rejected",
                 "ARTIFACT_VERIFY_INVALID",
-                f"Cannot verify artifact request: {input_diagnostics.describe_input_error(error)}. "
-                "Compare supplied project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes with the "
-                "exact producing response in available conversation/tool history; copy returned values exactly, "
-                "never guess or pad a digest. For a worker/reviewer prompt, stop this invalid native context and ask "
-                "the coordinator for a fresh launch under its dispatch/review-job recovery instructions, with unchanged "
-                "native arguments; verify before reading the prompt. Never bypass verification or read an "
-                "unverified prompt. If original response history is inaccessible, supported recovery is unavailable, "
-                "or exact returned values still fail, preserve the full original response when available and the "
-                "complete structured error and report them to the human/coordinator for investigation.",
+                input_diagnostics.format_rejection_message(
+                    "Cannot verify artifact request",
+                    detail,
+                    "Compare supplied project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes with the "
+                    "exact producing response in available conversation/tool history; copy returned values exactly, "
+                    "never guess or pad a digest. For a worker/reviewer prompt, stop this invalid native context and ask "
+                    "the coordinator for a fresh launch under its dispatch/review-job recovery instructions, with unchanged "
+                    "native arguments; verify before reading the prompt. Never bypass verification or read an "
+                    "unverified prompt. If original response history is inaccessible, supported recovery is unavailable, "
+                    "or exact returned values still fail, preserve the full original response when available and the "
+                    "complete structured error and report them to the human/coordinator for investigation.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3459,23 +3518,27 @@ def _lookup_brief(
 ) -> execution.TypedOperationResult[contracts.BriefLookupResult]:
     """Recover one accepted brief receipt without publication, binding, or capture effects."""
     token.checkpoint()
+    decoding = True
     try:
         request = msgspec.convert(raw, type=contracts.BriefLookupRequest, strict=True)
+        decoding = False
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (msgspec.ValidationError, ValueError, OSError, RootError) as error:
-        project_root = raw.get("project_root")
-        work_root = raw.get("work_root")
-        attempt_id = raw.get("attempt_id")
-        artifact_revision = raw.get("artifact_revision")
+        detail = input_diagnostics.describe_decode_or_root_error(
+            error, tool_names.BRIEF_LOOKUP_TOOL, raw, is_decode=decoding
+        )
         return execution.TypedOperationResult(
             contracts.BriefLookupInvalid(
                 "pinboard-mcp-brief-lookup-result/v1",
                 "rejected",
                 "BRIEF_LOOKUP_INVALID",
-                f"Cannot look up brief for project_root={project_root!r}, work_root={work_root!r}, "
-                f"attempt_id={attempt_id!r}, artifact_revision={artifact_revision!r}: "
-                f"{input_diagnostics.describe_input_error(error)}. "
-                "Correct the named input or root condition, then repeat this read; do not replay publication.",
+                input_diagnostics.format_rejection_message(
+                    f"Cannot look up brief for project_root={raw.get('project_root')!r}, "
+                    f"work_root={raw.get('work_root')!r}, attempt_id={raw.get('attempt_id')!r}, "
+                    f"artifact_revision={raw.get('artifact_revision')!r}",
+                    detail,
+                    "Correct the named input or root condition, then repeat this read; do not replay publication.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3651,7 +3714,7 @@ def _fixture_review(
     except (msgspec.ValidationError, ValueError) as error:
         return _fixture_review_rejected(
             "request",
-            input_diagnostics.describe_input_error(error),
+            input_diagnostics.describe_request_error(error, tool_names.FIXTURE_REVIEW_TOOL, raw),
             "Correct the request against pinboard_fixture_review's advertised start/continue schema.",
             None,
         )

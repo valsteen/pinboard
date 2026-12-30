@@ -456,6 +456,28 @@ class AutomaticCaptureResolution:
     directory_created: bool
 
 
+def request_target(arguments: Mapping[str, JsonValue], *, envelope: bool) -> Mapping[str, JsonValue] | None:
+    if not envelope:
+        return arguments
+    request = arguments.get("request")
+    return request if isinstance(request, dict) else None
+
+
+def outer_project_root(arguments: Mapping[str, JsonValue], *, envelope: bool) -> str:
+    selected = request_target(arguments, envelope=envelope)
+    value = selected.get("project_root") if selected is not None else None
+    return value if isinstance(value, str) else ""
+
+
+def has_preflight_roots(arguments: Mapping[str, JsonValue], *, envelope: bool) -> bool:
+    selected = request_target(arguments, envelope=envelope)
+    if selected is None:
+        return False
+    project_root = selected.get("project_root")
+    work_root = selected.get("work_root")
+    return isinstance(project_root, str) and bool(project_root) and isinstance(work_root, str) and bool(work_root)
+
+
 class AutomaticCapture:
     """Resolve the current project and item mode before every MCP callback."""
 
@@ -463,12 +485,14 @@ class AutomaticCapture:
         self._select_item = select_item
 
     def resolve(  # noqa: C901, PLR0912, PLR0915 - one preflight owns settings, destination and partial effects
-        self, project_root: str, arguments: dict[str, JsonValue]
+        self, project_root: JsonValue, arguments: dict[str, JsonValue]
     ) -> AutomaticCaptureResolution | AutomaticCaptureStorageFailure | contracts.TracePreflightResult:
+        if not isinstance(project_root, str) or not project_root:
+            return AutomaticCaptureResolution(None, SettingEffects("none", "none", "none"), False)
         request = arguments.get("request")
         selected = request if isinstance(request, dict) else arguments
         work_root = selected.get("work_root")
-        if not isinstance(work_root, str):
+        if not isinstance(work_root, str) or not work_root:
             return AutomaticCaptureResolution(None, SettingEffects("none", "none", "none"), False)
         settings_path = Path(work_root) / contributor_traces.SETTINGS_NAME
         directory_path = Path(work_root) / contributor_traces.TRACE_DIRECTORY
@@ -771,14 +795,15 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
     diagnostics: Diagnostics,
     request_id: int,
     operation: str,
-    project_root: str,
+    project_root: JsonValue,
     callback: Callable[[CancellationToken], TypedOperationResult[Result] | ResultProjectionFailure],
     *,
     arguments: dict[str, JsonValue],
     capture: SemanticCapture | AutomaticCapture | None,
     target_read_only: bool,
 ) -> dict[str, JsonValue]:
-    project_id = hashlib.sha256(project_root.encode()).hexdigest()[:12]
+    safe_project_root = project_root if isinstance(project_root, str) else ""
+    project_id = hashlib.sha256(safe_project_root.encode()).hexdigest()[:12]
     started = time.monotonic_ns()
     cancellation_reported = False
     cancellation_reporting = threading.Lock()
@@ -872,7 +897,7 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
             token.checkpoint()
             result = callback(token)
         except SQLiteSchemaError as error:
-            result = _schema_unsupported(error, project_root, settings_effects, trace_directory_created)
+            result = _schema_unsupported(error, safe_project_root, settings_effects, trace_directory_created)
         except (SQLiteReadOnlyError, SQLiteWalRecoveryRequired) as error:
             recovery = _storage_recovery(
                 error,

@@ -8,13 +8,15 @@ import msgspec
 from pinboard.adapters.files.errors import FileIOError, RootError
 from pinboard.application import planning
 from pinboard.diagnostic_codes import QueryRejectedCode
-from pinboard.mcp import common, execution, host_profiles
+from pinboard.mcp import common, execution, host_profiles, input_diagnostics, tool_names
 from pinboard.mcp import query_contracts as contracts
 from pinboard.mcp.contracts import JsonValue
 
 
-def _rejected(code: QueryRejectedCode, message: str) -> execution.TypedOperationResult[contracts.Result]:
-    if len(message) > 500:
+def _rejected(
+    code: QueryRejectedCode, message: str, *, truncate: bool
+) -> execution.TypedOperationResult[contracts.Result]:
+    if truncate and len(message) > 500:
         message = message[:500].rstrip() + "…"
     return execution.TypedOperationResult(
         contracts.Rejected(
@@ -34,6 +36,7 @@ def _stale(reason: str) -> execution.TypedOperationResult[contracts.Result]:
     return _rejected(
         "QUERY_CONTINUATION_INVALID",
         f"{reason} Discard the partial traversal and restart pinboard_query with the same roots and intended filters and continuation:null.",
+        truncate=True,
     )
 
 
@@ -44,14 +47,19 @@ def operate(
         request = msgspec.convert(raw, type=contracts.QueryEnvelope, strict=True).request
     except (msgspec.ValidationError, ValueError) as error:
         return _rejected(
-            "QUERY_INVALID", f"Correct the named field under request. Cannot decode pinboard_query: {error}."
+            "QUERY_INVALID",
+            f"Correct the named field under request. Cannot decode pinboard_query: "
+            f"{input_diagnostics.describe_request_error(error, tool_names.QUERY_TOOL, raw)}",
+            truncate=False,
         )
     token.checkpoint()
     try:
         durable = common._resolve_durable(request.project_root, request.work_root)
     except (ValueError, OSError, RootError, FileIOError) as error:
         return _rejected(
-            "QUERY_INVALID", f"Use the exact initialized project and work roots. Cannot resolve query roots: {error}"
+            "QUERY_INVALID",
+            f"Use the exact initialized project and work roots. Cannot resolve query roots: {error}",
+            truncate=True,
         )
 
     filters = planning.Filters(
@@ -130,8 +138,10 @@ def _fit_page(
         return _rejected(
             "QUERY_RESULT_TOO_LARGE",
             f"{subject} cannot fit this client's {max_bytes}-byte query page. Read that item's exact definition and status through pinboard_item_definition and pinboard_item_status with the same roots.",
+            truncate=True,
         )
     return _rejected(
         "QUERY_RESULT_TOO_LARGE",
         f"Query metadata cannot fit this client's {max_bytes}-byte page. Ask the human to inspect the selected work root.",
+        truncate=True,
     )

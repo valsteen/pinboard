@@ -21,7 +21,7 @@ from pinboard.adapters.sqlite.errors import (
 )
 from pinboard.application import design_notes
 from pinboard.application.hotspot_map import AggregateViewScope
-from pinboard.mcp import common, execution
+from pinboard.mcp import common, execution, input_diagnostics
 from pinboard.mcp import design_note_contracts as contracts
 from pinboard.mcp.contracts import DesignNoteAcceptanceUnconfirmed, JsonValue
 from pinboard.mcp.tool_names import DESIGN_NOTE_TOOL
@@ -293,11 +293,15 @@ def _publish_file(
 def operate(
     arguments: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.Result]:
-    request = contracts.decode_request(arguments)
-    if isinstance(request, contracts.InvalidRequest):
+    envelope = input_diagnostics.decode_request_envelope(arguments, contracts.Envelope, DESIGN_NOTE_TOOL)
+    if isinstance(envelope, input_diagnostics.InputDecodeFailure):
         return _rejected(
-            "input-invalid", request.message, "Correct the request against the tool's strict schema.", None
+            "input-invalid",
+            envelope.message,
+            "Correct the request against the tool's strict schema.",
+            None,
         )
+    request = envelope.request
     token.checkpoint()
     try:
         checkout, durable = common.resolve_mcp_roots(request.project_root, request.work_root)

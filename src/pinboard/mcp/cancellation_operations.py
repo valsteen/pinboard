@@ -11,7 +11,7 @@ from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import cancellation
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
-from pinboard.mcp import common, contracts, execution
+from pinboard.mcp import common, contracts, execution, input_diagnostics
 from pinboard.mcp.contracts import JsonValue
 from pinboard.mcp.tool_names import CANCEL_TOOL
 
@@ -24,7 +24,7 @@ def operate(
     except (msgspec.ValidationError, ValueError) as error:
         return rejected(
             "TRANSITION_INPUT_INVALID",
-            f"Cannot decode cancellation request: {error}",
+            f"Cannot decode cancellation request: {input_diagnostics.describe_request_error(error, CANCEL_TOOL, arguments)}",
             "correct-input",
             "Correct the request, then read a fresh pinboard_cancel preview for the exact item and obtain a separate explicit human confirmation.",
         )

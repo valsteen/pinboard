@@ -11,7 +11,6 @@ from typing import assert_never
 from unittest.mock import patch
 
 import msgspec
-from mcp.server.mcpserver.exceptions import ToolError
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.file_io import DurableRoots
@@ -848,8 +847,14 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
 
     def test_old_flat_item_status_arguments_are_rejected(self) -> None:
         fixture = self.checkpoint_fixture()
-        with self.assertRaises(ToolError):
-            fixture.call_native_tool(mcp_server.ITEM_STATUS_TOOL, {**self.roots(fixture), "item_id": "work-a"})
+        reply = fixture.call_native_tool(mcp_server.ITEM_STATUS_TOOL, {**self.roots(fixture), "item_id": "work-a"})
+        self.assertEqual("rejected", reply["status"])
+        self.assertEqual("ITEM_STATUS_INVALID", reply["code"])
+        self.assertEqual("unchanged", reply["effect"])
+        self.assertEqual("correct-input", reply["retry"])
+        self.assertIs(False, reply["state_changed"])
+        self.assertEqual([], reply["changed_surfaces"])
+        self.assertIn("Minimal argument shape", str(reply["message"]))
 
     def assert_closing_line_rule(self, readiness: JsonObject, draft_state: str) -> None:
         """Both templates stay conditional: item status never fills in or claims the current head."""

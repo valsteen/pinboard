@@ -1,14 +1,12 @@
 """Exact request leaves, typed freshness observations and publication effects for design notes."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Annotated, Literal
 
 import msgspec
 
 from pinboard.application import design_notes
 from pinboard.domain.identifiers import WorkItemId
-from pinboard.mcp.contracts import DesignNoteAcceptanceUnconfirmed, JsonValue
+from pinboard.mcp.contracts import DesignNoteAcceptanceUnconfirmed
 
 type ItemId = Annotated[WorkItemId, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type LocalRef = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\x00\r\n]+\z")]
@@ -45,20 +43,6 @@ type Request = Publish | PublishFile | Read | History
 
 class Envelope(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     request: Request
-
-
-@dataclass(frozen=True, slots=True)
-class InvalidRequest:
-    message: str
-
-
-def decode_request(arguments: Mapping[str, JsonValue]) -> Request | InvalidRequest:
-    """Select the strict leaf before the effect boundary consumes it."""
-    try:
-        envelope = msgspec.convert(arguments, type=Envelope, strict=True)
-    except (msgspec.ValidationError, ValueError) as error:
-        return InvalidRequest(str(error))
-    return envelope.request
 
 
 class Fresh(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="fresh", tag_field="kind"):

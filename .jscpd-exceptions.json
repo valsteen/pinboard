@@ -4,62 +4,6 @@
   "records": [
     {
       "identity": {
-        "format": "python",
-        "id": "independent-consolidation-initiative-native-boundaries",
-        "lines": 10,
-        "occurrences": [
-          {
-            "endpoint": {
-              "end": 45,
-              "endLoc": {
-                "column": 24,
-                "line": 45,
-                "position": 1906
-              },
-              "name": "mcp/consolidation_operations.py",
-              "start": 36,
-              "startLoc": {
-                "column": 48,
-                "line": 36,
-                "position": 1558
-              }
-            },
-            "sha256": "6a56a45a21626b02464b7712ca485a6a381c1fc185b45beecdf1370340046424"
-          },
-          {
-            "endpoint": {
-              "end": 43,
-              "endLoc": {
-                "column": 24,
-                "line": 43,
-                "position": 1671
-              },
-              "name": "mcp/initiative_operations.py",
-              "start": 34,
-              "startLoc": {
-                "column": 47,
-                "line": 34,
-                "position": 1258
-              }
-            },
-            "sha256": "8c63af3aa80d8e50a6b4f859e52fe81b31f8ebedfc94472f29ce3c2622d72693"
-          }
-        ],
-        "owners": [
-          "src/pinboard/mcp/consolidation_operations.py: consolidation preview/confirm request decoding and rejection projection",
-          "src/pinboard/mcp/initiative_operations.py: initiative and roadmap request decoding and rejection projection"
-        ],
-        "rationale": "Retain the exact native pair. Consolidation decodes its PreviewRequest or ConfirmRequest and produces a consolidation DecisionFailureCode, recovery for separate human confirmation, and correct-input or refresh-action results. Initiative decodes its distinct read, roadmap and mutation leaves and produces an initiative RejectionCode and its own read/roadmap recovery with correct-input. The common decoding algorithm already belongs to msgspec.convert. A shared wrapper would need both schema and rejection behavior as parameters while obscuring the owning boundary. Reopen if a supported shared request family and matching recovery/retry contract replace these separate owners, or if one boundary loses its consumer.",
-        "tokens": 70
-      },
-      "certification": {
-        "reviewer_task_id": "01a1d653-1f22-7b22-a731-b58a7f98d28f",
-        "reviewed_pair_sha256": "7de2ce1cc0866c17fb604688355e613531afefb220b7872f15a45a3c83c8fa3c",
-        "evidence_sha256": "ffcfb37171408a86a87fe870702b247aa0e5c47723927a539b73b8b66bcd6e95"
-      }
-    },
-    {
-      "identity": {
         "id": "independent-action-input-and-committed-effects",
         "format": "python",
         "tokens": 62,

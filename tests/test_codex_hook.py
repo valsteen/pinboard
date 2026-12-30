@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard import codex_hook, hook_reminders, stop_hook
+from pinboard import claude_stop, codex_hook, hook_reminders, stop_hook
 from pinboard.application import decision_batches, query_models
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
@@ -43,6 +44,10 @@ def _codex_stop_payload(
 
 
 def _run_codex_stop(payload: bytes, argv: list[str] | None = None) -> tuple[int, str, str]:
+    return _run_native_stop(codex_hook.stop_main, payload, argv)
+
+
+def _run_native_stop(entry: Callable[[], int], payload: bytes, argv: list[str] | None) -> tuple[int, str, str]:
     stdin = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8")
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -52,7 +57,7 @@ def _run_codex_stop(payload: bytes, argv: list[str] | None = None) -> tuple[int,
         redirect_stdout(stdout),
         redirect_stderr(stderr),
     ):
-        code = codex_hook.stop_main()
+        code = entry()
     return code, stdout.getvalue(), stderr.getvalue()
 
 
@@ -657,7 +662,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         )
         return replace(fixture, project=worktree_dir), worktree_dir
 
-    def test_plain_human_decision_pause_frames_on_branch_and_session(self) -> None:
+    def test_plain_human_decision_pause_keeps_branch_and_session_quiet(self) -> None:
         fixture = self.active_fixture()
         _, worktree_dir = self._linked_worktree_fixture(fixture)
         question = "Do you approve applying the patch that exceeds the agreed scope?"
@@ -674,14 +679,11 @@ class CodexStopHookTest(CheckpointPackageSupport):
         before = db_path.read_bytes()
         for checkout, session in ((worktree_dir, None), (fixture.project, fixture.brief.owner_task_id)):
             with self.subTest(checkout=checkout):
-                code, stdout, stderr = _run_codex_stop(_codex_stop_payload(checkout, question, session_id=session))
-                self.assertEqual((0, ""), (code, stderr))
-                decoded = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
-                self.assertIn("both conflicting authorities", decoded.reason)
-                self.assertEqual(
-                    (0, "", ""),
-                    _run_codex_stop(_codex_stop_payload(checkout, "Waiting for your approval.", session_id=session)),
-                )
+                for message in (question, "Waiting for your approval.", "Previous checks passed."):
+                    self.assertEqual(
+                        (0, "", ""),
+                        _run_codex_stop(_codex_stop_payload(checkout, message, session_id=session)),
+                    )
         self.assertEqual(before, db_path.read_bytes())
 
     def test_checkpoint_acceptance_reminds_the_owning_checkout_and_session_once(self) -> None:
@@ -709,18 +711,21 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 "Pending decisions\nShould I start Checkpoint 2?",
                 "Waiting for your go-ahead on the next checkpoint.",
             ):
-                with self.subTest(checkout=checkout, message=message):
-                    code, stdout, stderr = _run_codex_stop(
-                        _codex_stop_payload(checkout, message, session_id=session_id)
-                    )
-                    self.assertEqual((0, ""), (code, stderr))
-                    output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
-                    self.assertEqual("block", output.decision)
-                    self.assertIn(fixture.brief.attempt_id, output.reason)
-                    self.assertIn(fixture.brief.branch, output.reason)
-                    self.assertIn("next declared brief", output.reason)
-                    capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
-                    self.assertEqual((0, "", ""), _run_codex_stop(capped))
+                for entry in (codex_hook.stop_main, claude_stop.stop_main):
+                    native_session = session_id if entry is codex_hook.stop_main else (session_id or "other-session")
+                    with self.subTest(entry=entry.__module__, checkout=checkout, message=message):
+                        payload = _codex_stop_payload(checkout, message, session_id=native_session)
+                        code, stdout, stderr = _run_native_stop(entry, payload, None)
+                        self.assertEqual((0, ""), (code, stderr))
+                        output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
+                        self.assertEqual("block", output.decision)
+                        self.assertIn(fixture.brief.attempt_id, output.reason)
+                        self.assertIn(fixture.brief.branch, output.reason)
+                        self.assertIn("next declared brief", output.reason)
+                        capped = _codex_stop_payload(
+                            checkout, message, stop_hook_active=True, session_id=native_session
+                        )
+                        self.assertEqual((0, "", ""), _run_native_stop(entry, capped, None))
 
         for session_id in ("unrelated-codex-session", None):
             with self.subTest(unowned_session=session_id):
@@ -904,19 +909,21 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 "Checkpoint 1 is ready.",
                 "Should I accept Checkpoint 1?",
                 "Waiting for your go-ahead.",
-                "Pending decisions\nShould I accept Checkpoint 1?",
             ):
-                with self.subTest(checkout=checkout, message=message):
-                    code, stdout, stderr = _run_codex_stop(
-                        _codex_stop_payload(checkout, message, session_id=session_id)
-                    )
-                    self.assertEqual((0, ""), (code, stderr))
-                    output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
-                    self.assertEqual("block", output.decision)
-                    self.assertIn("accept-checkpoint", output.reason)
-                    self.assertIn("next declared checkpoint", output.reason)
-                    capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
-                    self.assertEqual((0, "", ""), _run_codex_stop(capped))
+                for entry in (codex_hook.stop_main, claude_stop.stop_main):
+                    native_session = session_id if entry is codex_hook.stop_main else (session_id or "other-session")
+                    with self.subTest(entry=entry.__module__, checkout=checkout, message=message):
+                        payload = _codex_stop_payload(checkout, message, session_id=native_session)
+                        code, stdout, stderr = _run_native_stop(entry, payload, None)
+                        self.assertEqual((0, ""), (code, stderr))
+                        output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
+                        self.assertEqual("block", output.decision)
+                        self.assertIn("accept-checkpoint", output.reason)
+                        self.assertIn("next declared checkpoint", output.reason)
+                        capped = _codex_stop_payload(
+                            checkout, message, stop_hook_active=True, session_id=native_session
+                        )
+                        self.assertEqual((0, "", ""), _run_native_stop(entry, capped, None))
 
     def test_ready_terminal_stop_distinguishes_linear_and_diverged_moves_and_allows_questions(self) -> None:
         for kind in ("linear", "diverged"):

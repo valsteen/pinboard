@@ -1,5 +1,6 @@
 """Read-only Pinboard Stop evaluation shared by native host adapters."""
 
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,72 +11,49 @@ import msgspec
 from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
-from pinboard.application import decision_batches, queries, query_models, stored_state, unblockers, work_brief_models
+from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
-from pinboard.stop_framing import StopReply, stop_reply
 
-# A native event may carry unrelated host extensions. The evaluator only needs a bounded final reply.
-_MAX_EVENT_BYTES = 256 * 1024
-_MAX_REPLY_CHARS = 64 * 1024
+_WAITING_STATEMENT_RE = re.compile(
+    r"\b(?:"
+    r"waiting\s+for\s+your"
+    r"|awaiting\s+your"
+    r"|your\s+call"
+    r"|let\s+me\s+know"
+    r"|please\s+confirm"
+    r"|before\s+i\s+proceed"
+    r"|ready\s+when\s+you\s+are"
+    r"|need\s+your\s+(?:decision|approval|confirmation|input|go-ahead)"
+    r"|(?:pausing|paused|stopping)\s+here\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def read_stop_event[T: msgspec.Struct](event_type: type[T]) -> T | None:
-    """Read one bounded native Stop event without reporting input text or errors."""
+    """Read one native Stop event and fail open on unavailable or malformed input."""
     if len(sys.argv) != 1:
         return None
     try:
-        data = sys.stdin.buffer.read(_MAX_EVENT_BYTES + 1)
-        if len(data) <= _MAX_EVENT_BYTES:
-            return msgspec.json.decode(data, type=event_type)
+        return msgspec.json.decode(sys.stdin.buffer.read(), type=event_type)
     except OSError, msgspec.DecodeError:
         return None
-    return None
 
 
 def evaluate_stop(checkout_dir: Path, session_id: str | None, message: str | None) -> str | None:
-    if message is None or len(message) > _MAX_REPLY_CHARS or not message.strip():
+    if message is None or not message.strip():
         return None
+    reply_requests_input = _ends_with_question_or_waiting(message)
     try:
-        return _active_attempt_stop_reason(checkout_dir, session_id, stop_reply(message))
+        return _active_attempt_stop_reason(checkout_dir, session_id, reply_requests_input)
     except Exception:
         # Host hooks have no diagnostic channel for failed board or Git observations.
         return None
 
 
-def _framing_stop_reason(
-    attempt: query_models.ItemStatusAttempt,
-    review: hook_reminders.HookReview,
-    hold: unblockers.HoldStatus | None,
-    reply: StopReply,
-) -> str | None:
-    match review:
-        case hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE:
-            return None
-        case (
-            hook_reminders.ReviewPhase.PENDING
-            | hook_reminders.ReviewPhase.CONTINUED
-            | hook_reminders.ReviewPhase.NEXT_CHECKPOINT
-            | query_models.ReadyReviewVerdict()
-        ):
-            pass
-        case _ as unreachable:
-            assert_never(unreachable)
-    match attempt.state:
-        case work_models.AttemptState.ACTIVE | work_models.AttemptState.REVIEW:
-            return reply.framing_reason
-        case work_models.AttemptState.PAUSED:
-            match hold.unblocker if hold is not None else None:
-                case unblockers.HumanDecisionPayload():
-                    return reply.framing_reason
-                case unblockers.ItemsToFinishPayload() | unblockers.OutsideConditionPayload() | None:
-                    return None
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
+def _ends_with_question_or_waiting(message: str) -> bool:
+    return "?" in message or bool(_WAITING_STATEMENT_RE.search(message))
 
 
 def _review_covers_current_candidate_and_head(
@@ -265,7 +243,9 @@ def _reviewed_split_branch(
     )
 
 
-def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_id: str, reply: StopReply) -> str | None:
+def _session_attempt_stop_reason(
+    opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
+) -> str | None:
     """Fall back to live attempts whose accepted brief records owner_task_id == session_id."""
     snapshot = opened.store.read_current_action_snapshot(datetime.now(UTC))
     artifact_reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
@@ -298,7 +278,7 @@ def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_i
             branch_tip,
             review,
             status.merge_readiness,
-            reply.requests_input,
+            reply_requests_input,
         )
         if split is not None:
             return split
@@ -311,8 +291,8 @@ def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_i
             review,
             status.merge_readiness,
             False,
-            reply.requests_input,
-        ) or _framing_stop_reason(attempt, review, status.hold, reply)
+            reply_requests_input,
+        )
         if reason is not None:
             return reason
     return None
@@ -330,7 +310,7 @@ def _session_owns_attempt(opened: hook_reminders.CheckoutStore, item_id: str, at
     return False
 
 
-def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, reply: StopReply) -> str | None:
+def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, reply_requests_input: bool) -> str | None:
     """Perform a read-only local board and Git lookup for the current agent's work."""
     opened = hook_reminders.open_checkout_store(checkout_dir)
     if opened is None:
@@ -361,7 +341,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                         opened.head_revision,
                         review,
                         status.merge_readiness,
-                        reply.requests_input,
+                        reply_requests_input,
                     )
                 )
                 is not None
@@ -377,12 +357,12 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 review,
                 status.merge_readiness,
                 True,
-                reply.requests_input,
-            ) or _framing_stop_reason(attempt, review, status.hold, reply)
+                reply_requests_input,
+            )
             if reason is not None:
                 return reason
         if saw_live_owner:
             return None
     if session_id is None:
         return None
-    return _session_attempt_stop_reason(opened, session_id, reply)
+    return _session_attempt_stop_reason(opened, session_id, reply_requests_input)

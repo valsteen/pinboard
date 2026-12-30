@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from unittest.mock import patch
 
 import msgspec
@@ -487,7 +488,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
     def _predecessor_review_fixture(self, schema: str) -> CheckpointFixture:
         with patch(
             "tests.checkpoint_support.canonical_work_brief_bytes",
-            side_effect=lambda brief: self._predecessor_brief_bytes(brief, schema),
+            side_effect=partial(self._predecessor_brief_bytes, schema=schema),
         ):
             return self.checkpoint_fixture(review_condition="missing", candidate_form="current-head")
 

@@ -5,9 +5,9 @@ import json
 import subprocess
 import sys
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +15,10 @@ import msgspec
 from msgspec.structs import replace as replace_struct
 
 from pinboard import claude_stop, codex_hook, hook_reminders, stop_hook
+from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.application import query_models
 from pinboard.domain import work_models
+from pinboard.domain.identifiers import TaskId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
@@ -174,6 +177,79 @@ class SharedStopHookTest(CheckpointPackageSupport):
                             self.assertIn(f"{attempt} on {branch}", stdout)
                         else:
                             self.assertEqual("", stdout)
+
+    def test_native_publication_rejects_mixed_branch_and_caller_observations(self) -> None:
+        for host in ("codex", "claude"):
+            with self.subTest(host=host):
+                fixture = self.checkpoint_fixture(submitted=False)
+                subprocess.run(["git", "switch", "-c", "main"], cwd=fixture.project, check=True, capture_output=True)
+                argv = [f"pinboard-{host}-post-tool-use"]
+                payload = _post_tool_use_payload(fixture.project, "git push origin", agent_id="new-worker")
+                owner = _post_tool_use_payload(
+                    fixture.project, "git push origin", session_id=fixture.brief.owner_task_id
+                )
+                self.assertEqual((0, "", ""), _run_post_tool_use(payload, argv))
+                self.assertIn("Pinboard unbound branch reminder", _run_post_tool_use(owner, argv)[1])
+
+                read_branch_owners = SQLiteWorkStore.read_branch_owners
+
+                def bind_after_branch_read(store: SQLiteWorkStore, branch: str) -> query_models.BranchOwnersFacts:
+                    owners = read_branch_owners(store, branch)
+                    if not owners.owners:
+                        self._activate_sibling_attempt(fixture, branch)
+                        self.native_attempt_acquire(fixture, "new-worker")
+                    return owners
+
+                with (
+                    patch.object(hook_reminders, "datetime", wraps=datetime) as clock,
+                    patch.object(
+                        SQLiteWorkStore, "read_branch_owners", autospec=True, side_effect=bind_after_branch_read
+                    ),
+                ):
+                    clock.now.return_value = datetime.now(UTC)
+                    self.assertEqual((0, "", ""), _run_post_tool_use(payload, argv))
+                self.assertEqual((0, "", ""), _run_post_tool_use(payload, argv))
+                sibling = _post_tool_use_payload(fixture.project, "git push origin", session_id="other-owner")
+                self.assertIn("work-c-1 on main", _run_post_tool_use(sibling, argv)[1])
+                subprocess.run(
+                    ["git", "switch", fixture.brief.branch], cwd=fixture.project, check=True, capture_output=True
+                )
+                self.assertIn(f"work-a-1 on {fixture.brief.branch}", _run_post_tool_use(payload, argv)[1])
+
+    def test_native_stop_checks_current_checkout_bytes_after_caller_fallback(self) -> None:
+        for entry in (codex_hook.stop_main, claude_stop.stop_main):
+            with self.subTest(host=entry.__module__):
+                fixture = self.checkpoint_fixture()
+                self.record_commissioned_review(fixture, fixture.candidate_revision, "independent-reviewer")
+                event = _direct_event(fixture.project, "The review passed.") | {"agent_id": "new-worker"}
+                self.assertEqual((0, "", ""), _run_stop(entry, event))
+                tracked_file = fixture.project / "tracked.txt"
+                reviewed_bytes = tracked_file.read_bytes()
+                eligible_branch_attempts = hook_reminders.eligible_branch_attempts
+
+                def acquire_after_branch_selection(
+                    opened: hook_reminders.CheckoutStore,
+                    bindings: tuple[query_models.BranchOwnerFacts, ...],
+                    caller: TaskId | None,
+                    observed_at: datetime,
+                ) -> Iterator[hook_reminders.OpenHookAttempt]:
+                    yield from eligible_branch_attempts(opened, bindings, caller, observed_at)
+                    self.native_attempt_acquire(fixture, "new-worker")
+                    tracked_file.write_text("changed after review\n", encoding="utf-8")
+
+                with (
+                    patch.object(stop_hook, "datetime", wraps=datetime) as clock,
+                    patch.object(hook_reminders, "eligible_branch_attempts", acquire_after_branch_selection),
+                ):
+                    clock.now.return_value = datetime.now(UTC)
+                    code, stdout, stderr = _run_stop(entry, event)
+                self.assertEqual((0, ""), (code, stderr))
+                self.assertIn("no current ready candidate review", stdout)
+                self.assertIn("no current ready candidate review", _run_stop(entry, event)[1])
+                question = event | {"last_assistant_message": "Can you check this?"}
+                self.assertEqual((0, "", ""), _run_stop(entry, question))
+                tracked_file.write_bytes(reviewed_bytes)
+                self.assertIn("Pinboard continuing checkpoint ready", _run_stop(entry, event)[1])
 
 
 class NativeStopAdapterTest(unittest.TestCase):

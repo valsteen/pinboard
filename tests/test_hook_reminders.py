@@ -17,6 +17,7 @@ from msgspec.structs import replace as replace_struct
 
 from pinboard import hook_reminders
 from pinboard.application import work_brief_models
+from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
@@ -556,6 +557,28 @@ class PostToolUseHookTest(CheckpointPackageSupport):
                             self.assertEqual((0, ""), (code, stderr))
                             self.assertIn("Visible Git commands: rebase", stdout)
                             self.assertEqual(should_cue, expected in stdout, (session, agent, stdout))
+
+    def test_unbound_publication_requires_readable_brief_without_suppressing_sync(self) -> None:
+        fixture = self.checkpoint_fixture(submitted=False)
+        facts = fixture.store.read_item_status(WorkItemId(fixture.brief.item_id))
+        assert facts is not None
+        (attempt,) = facts.attempts
+        lease = self.native_attempt_acquire(fixture, "active-worker")
+        subprocess.run(["git", "switch", "-c", "follow-up"], cwd=fixture.project, check=True, capture_output=True)
+        payload = _post_tool_use_payload(
+            fixture.project, "git rebase main && git push origin", agent_id="active-worker"
+        )
+        with patch.object(hook_reminders, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(str(lease["acquired_at"]))
+            for readable in (True, False):
+                if not readable:
+                    (fixture.work / attempt.brief_reference.selector).unlink()
+                for host in ("codex", "claude"):
+                    with self.subTest(host=host, readable=readable):
+                        code, stdout, stderr = _run_post_tool_use(payload, [f"pinboard-{host}-post-tool-use"])
+                        self.assertEqual((0, ""), (code, stderr))
+                        self.assertIn("Visible Git commands: rebase", stdout)
+                        self.assertEqual(readable, "Pinboard unbound branch reminder" in stdout, stdout)
 
     def test_ready_reviewed_final_checkpoint_on_current_origin_main_supplies_the_reviewed_closing_line(self) -> None:
         for disposition in (

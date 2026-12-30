@@ -26,7 +26,7 @@ lazy from pinboard.application import (
     stored_state,
     work_brief_models,
 )
-lazy from pinboard.domain import authority_models, work_models
+lazy from pinboard.domain import authority_models
 lazy from pinboard.domain.errors import DecisionFailure
 lazy from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
 lazy from pinboard.mcp import common as mcp_common
@@ -138,12 +138,12 @@ def project_item_status(
     return status
 
 
-def open_branch_bindings(opened: CheckoutStore) -> tuple[query_models.BranchOwnerFacts, ...]:
-    """Find current open attempts on this exact branch, independently of the caller."""
+def open_branch_bindings(owners: query_models.BranchOwnersFacts) -> tuple[query_models.BranchOwnerFacts, ...]:
+    """Keep the observed branch's open attempts on live items, independently of the caller."""
     return tuple(
         binding
-        for binding in opened.store.read_branch_owners(opened.branch).owners
-        if binding.attempt_state is not work_models.AttemptState.DONE
+        for binding in owners.owners
+        if queries.open_attempt_state(binding.attempt_state) is not None
         and stored_state.live_work_state(binding.item_state) is not None
     )
 
@@ -204,7 +204,6 @@ class ReviewPhase(Enum):
     PENDING = "pending"
     CONTINUED = "continued"
     NEXT_CHECKPOINT = "next-checkpoint"
-    CHECKPOINT_UNREADABLE = "checkpoint-unreadable"
 
 
 type HookReview = ReviewPhase | query_models.ReadyReviewVerdict
@@ -219,9 +218,10 @@ def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: query_mode
         case query_models.AcceptedAndContinuedVerdict():
             return ReviewPhase.CONTINUED
         case query_models.CheckpointAcceptedVerdict(checkpoint=accepted):
-            if isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint):
-                return ReviewPhase.CHECKPOINT_UNREADABLE
-            if accepted == checkpoint.checkpoint_id:
+            if (
+                not isinstance(checkpoint, query_models.UnreadableCurrentCheckpoint)
+                and accepted == checkpoint.checkpoint_id
+            ):
                 return ReviewPhase.NEXT_CHECKPOINT
             return ReviewPhase.PENDING
         case query_models.ReadyReviewVerdict():
@@ -425,10 +425,10 @@ def _unbound_branch_reminder(opened: CheckoutStore, caller: TaskId, observed_at:
         if status is None or not isinstance(status.merge_readiness, query_models.UnreviewedMergeReadiness):
             continue
         attempt = next((entry for entry in status.attempts if entry.attempt_id == attempt_id), None)
-        if attempt is None:
+        if attempt is None or isinstance(attempt.current_checkpoint, query_models.UnreadableCurrentCheckpoint):
             continue
         review = review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-        if review in (ReviewPhase.NEXT_CHECKPOINT, ReviewPhase.CHECKPOINT_UNREADABLE):
+        if review is ReviewPhase.NEXT_CHECKPOINT:
             continue
         if review is ReviewPhase.CONTINUED:
             branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
@@ -449,9 +449,19 @@ def _merge_readiness_reminder(
     """Return PR guidance for a live attempt or a relevant command from an unbound branch."""
     opened = _open_resolved_checkout_store(source_checkout, durable)
     observed_at = datetime.now(UTC)
-    bindings = open_branch_bindings(opened)
+    branch_owners = opened.store.read_branch_owners(opened.branch)
+    bindings = open_branch_bindings(branch_owners)
     if not bindings:
-        return _unbound_branch_reminder(opened, caller, observed_at) if warn_unbound and caller is not None else None
+        if not warn_unbound or caller is None:
+            return None
+        reminder = _unbound_branch_reminder(opened, caller, observed_at)
+        # A board change can invalidate the unbound observation during the caller-work lookup.
+        if (
+            reminder is None
+            or opened.store.read_branch_owners(opened.branch).project_revision != branch_owners.project_revision
+        ):
+            return None
+        return reminder
     selected = next(eligible_branch_attempts(opened, bindings, caller, observed_at), None)
     if selected is None:
         return None

@@ -2,7 +2,9 @@
 
 import re
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import assert_never
 
@@ -255,59 +257,22 @@ def _attempt_for_stop(status: query_models.ItemStatus, attempt_id: str) -> query
             assert_never(unreachable)
 
 
-def _caller_attempt_stop_reason(
-    opened: hook_reminders.CheckoutStore, caller: TaskId, observed_at: datetime, reply_requests_input: bool
-) -> str | None:
-    """Search the caller's live work when the current branch has no eligible binding."""
-    for selected in hook_reminders.caller_open_attempts(opened, caller, observed_at):
-        item_id = selected.attempt.item_id
-        status = hook_reminders.project_item_status(opened, selected, observed_at)
-        if status is None:
-            continue
-        attempt = _attempt_for_stop(status, selected.attempt.attempt_id)
-        if attempt is None:
-            continue
-        branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
-        review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-        if _reviewed_split_branch(opened, attempt, branch_tip, review, status.merge_readiness):
-            continue
-        split = _split_branch_stop_reason(
-            opened,
-            item_id,
-            attempt,
-            branch_tip,
-            review,
-            status.merge_readiness,
-            reply_requests_input,
-        )
-        if split is not None:
-            return split
-        reason = _attempt_stop_reason(
-            item_id,
-            attempt.branch,
-            branch_tip,
-            opened.source_checkout,
-            attempt,
-            review,
-            status.merge_readiness,
-            False,
-            reply_requests_input,
-        )
-        if reason is not None:
-            return reason
-    return None
-
-
 def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply_requests_input: bool) -> str | None:
     """Perform a read-only local board and Git lookup for the current agent's work."""
     opened = hook_reminders.open_checkout_store(checkout_dir)
     if opened is None:
         return None
     observed_at = datetime.now(UTC)
-    bindings = hook_reminders.open_branch_bindings(opened)
-    saw_eligible_binding = False
-    for selected in hook_reminders.eligible_branch_attempts(opened, bindings, caller, observed_at):
-        saw_eligible_binding = True
+    bindings = hook_reminders.open_branch_bindings(opened.store.read_branch_owners(opened.branch))
+    eligible = hook_reminders.eligible_branch_attempts(opened, bindings, caller, observed_at)
+    selected_attempts: Iterator[hook_reminders.OpenHookAttempt]
+    if (first := next(eligible, None)) is not None:
+        selected_attempts = chain((first,), eligible)
+    elif caller is not None:
+        selected_attempts = hook_reminders.caller_open_attempts(opened, caller, observed_at)
+    else:
+        return None
+    for selected in selected_attempts:
         item_id = selected.attempt.item_id
         status = hook_reminders.project_item_status(opened, selected, observed_at)
         if status is None:
@@ -315,15 +280,21 @@ def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply
         attempt = _attempt_for_stop(status, selected.attempt.attempt_id)
         if attempt is None:
             continue
+        is_attempt_checkout = attempt.branch == opened.branch
+        branch_tip = (
+            opened.head_revision
+            if is_attempt_checkout
+            else git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+        )
         review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-        if _reviewed_split_branch(opened, attempt, opened.head_revision, review, status.merge_readiness):
+        if _reviewed_split_branch(opened, attempt, branch_tip, review, status.merge_readiness):
             continue
         if caller is not None:
             split = _split_branch_stop_reason(
                 opened,
                 item_id,
                 attempt,
-                opened.head_revision,
+                branch_tip,
                 review,
                 status.merge_readiness,
                 reply_requests_input,
@@ -332,17 +303,15 @@ def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply
                 return split
         reason = _attempt_stop_reason(
             item_id,
-            opened.branch,
-            opened.head_revision,
+            attempt.branch,
+            branch_tip,
             opened.source_checkout,
             attempt,
             review,
             status.merge_readiness,
-            True,
+            is_attempt_checkout,
             reply_requests_input,
         )
         if reason is not None:
             return reason
-    if saw_eligible_binding or caller is None:
-        return None
-    return _caller_attempt_stop_reason(opened, caller, observed_at, reply_requests_input)
+    return None

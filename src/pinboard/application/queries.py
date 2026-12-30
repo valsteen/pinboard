@@ -601,6 +601,25 @@ def select_resumed_review_operation(
             assert_never(unreachable)
 
 
+def _stale_definition_rebind_continuation(
+    context: query_models.NonterminalAttemptContextFacts,
+    actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
+) -> query_models.ReviewActionContinuation | None:
+    if (
+        context.work_item.current_definition_revision,
+        context.work_item.current_definition_digest,
+    ) == (context.accepted_scope_revision, context.accepted_scope_digest):
+        return None
+    for action in actions:
+        if isinstance(action, decision_models.RebindAttemptAction):
+            return query_models.ReviewActionContinuation(
+                action,
+                "Publish a brief matching the revised accepted definition and rebind this attempt to clear the "
+                "superseded protected candidate.",
+            )
+    return None
+
+
 def _select_review_operation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
@@ -615,6 +634,8 @@ def _select_review_operation(
         for action in actions:
             if isinstance(action, decision_models.ReturnForCorrectionAction):
                 return query_models.ReviewActionContinuation(action, work_briefs.READ_ONLY_BRIEF_RECOVERY)
+    if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
+        return stale_rebind
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,

@@ -29,7 +29,7 @@ from pinboard.adapters.sqlite.amendments import (
     read_amendments_by_history,
     read_attempt_amendments,
 )
-from pinboard.adapters.sqlite.artifact_blobs import read_verified_contents
+from pinboard.adapters.sqlite.artifact_blobs import read_selected_blob_results, read_verified_contents
 from pinboard.adapters.sqlite.artifacts import (
     decode_reference_rows,
     read_artifact_reference,
@@ -62,6 +62,7 @@ from pinboard.adapters.sqlite.database import (
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
 from pinboard.adapters.sqlite.decision_reads import (
+    SelectedBriefReader,
     pending_checkpoint_rebinds,
     read_current_snapshot,
     read_selected_decision_facts,
@@ -525,10 +526,13 @@ def _read_live_portfolio_facts(
     )
 
 
-def _read_live_board_records(connection: sqlite3.Connection, now: datetime) -> query_models.LiveBoardRecords:
+def _read_live_board_records(
+    connection: sqlite3.Connection, now: datetime, read_brief_payloads: SelectedBriefReader
+) -> query_models.LiveBoardRecords:
     snapshot = read_current_snapshot(
         connection,
         now,
+        read_brief_payloads,
         include_proposals=False,
         include_action_authorities=False,
         include_pause_reasons=False,
@@ -1066,7 +1070,9 @@ class SQLiteWorkStore:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             state = sqlite_state.read_state(connection)
             try:
-                payloads = read_verified_contents(connection, state.artifact_references)
+                payloads = read_verified_contents(
+                    connection, state.lifecycle, state.artifact_references, state.transition_receipts
+                )
             except ArtifactError as error:
                 return state, ArtifactPayloadFailure(error.code.value, str(error))
             return state, payloads
@@ -1074,7 +1080,9 @@ class SQLiteWorkStore:
     def read_project_export_snapshot(self) -> tuple[ProjectExportState, VerifiedArtifactContents]:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             state = sqlite_state.read_project_export_state(connection)
-            return state, read_verified_contents(connection, state.artifact_references)
+            return state, read_verified_contents(
+                connection, state.lifecycle, state.artifact_references, state.transition_receipts
+            )
 
     def read_project_export_batches(self) -> tuple[ProjectExportState, ...]:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1209,6 +1217,7 @@ class SQLiteWorkStore:
                 return read_current_snapshot(
                     connection,
                     now,
+                    lambda refs: read_selected_blob_results(connection, refs),
                     include_proposals=include_proposals,
                     include_action_authorities=True,
                     include_pause_reasons=True,
@@ -1315,7 +1324,9 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return _read_live_board_records(connection, now)
+                return _read_live_board_records(
+                    connection, now, lambda refs: read_selected_blob_results(connection, refs)
+                )
         finally:
             connection.close()
 
@@ -1324,14 +1335,15 @@ class SQLiteWorkStore:
         self, scope: hotspot_map.AggregateViewScope, now: datetime
     ) -> Generator[tuple[query_models.LiveBoardRecords | query_models.AggregateViewRecords, ports.BoardEvidenceReader]]:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            live = _read_live_board_records(connection, now)
+            evidence = BoardEvidenceReader(connection, {})
+            live = _read_live_board_records(connection, now, evidence.read_blob_results)
             match scope:
                 case hotspot_map.AggregateViewScope.BOARD_ONLY:
-                    yield live, BoardEvidenceReader(connection)
+                    yield live, evidence
                 case hotspot_map.AggregateViewScope.BOARD_AND_MAP:
                     yield (
                         query_models.AggregateViewRecords(live, hotspot_map_storage.read(connection)),
-                        BoardEvidenceReader(connection),
+                        evidence,
                     )
                 case _ as unreachable:
                     assert_never(unreachable)

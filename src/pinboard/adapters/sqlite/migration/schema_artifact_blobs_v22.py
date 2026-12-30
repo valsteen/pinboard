@@ -4,9 +4,11 @@ import sqlite3
 from pathlib import Path
 
 from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
-from pinboard.adapters.sqlite import artifact_blobs, artifact_reachability, artifacts, database
+from pinboard.adapters.sqlite import artifact_blobs, artifact_reachability, artifacts, database, state
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
+from pinboard.application import stored_state
+from pinboard.domain.identifiers import ArtifactRefId
 
 
 def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage: str | None) -> tuple[int, int]:
@@ -14,8 +16,17 @@ def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage
     with database.write_transaction(connection):
         database._verify_v22_schema(connection)
         database.verify_database_integrity(connection)
-        closed_only = artifact_reachability.closed_only_artifacts(connection)
         references = artifacts.read_artifacts(connection)
+        lifecycle, receipts = state.read_artifact_reachability_inputs(connection)
+        verified: dict[ArtifactRefId, bytes] = {}
+
+        def read(reference: stored_state.ArtifactReference) -> bytes:
+            identity = reference.artifact_ref_id
+            if identity not in verified:
+                verified[identity] = read_legacy_reference(work_root, reference)
+            return verified[identity]
+
+        closed_only = artifact_reachability.closed_only_artifacts(connection, lifecycle, references, receipts, read)
         statements = {name: sql for _, name, _, sql in database._build_expected_schema_signature()}
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v22")
         for table_name in ("project_meta", "artifact_blobs"):
@@ -35,7 +46,9 @@ def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage
                     (reference.artifact_ref_id,),
                 )
             else:
-                content = read_legacy_reference(work_root, reference)
+                content = verified.pop(reference.artifact_ref_id, None)
+                if content is None:
+                    content = read_legacy_reference(work_root, reference)
                 artifact_blobs.insert_blob(connection, reference.artifact_ref_id, reference, content)
         database._verify_current_schema(connection)
         database.verify_database_integrity(connection)

@@ -2,14 +2,14 @@
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 
 import msgspec
 
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite.amendments import read_attempt_amendments
-from pinboard.adapters.sqlite.artifact_blobs import read_blob
+from pinboard.adapters.sqlite.artifact_blobs import read_selected_blob_results
 from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
 from pinboard.adapters.sqlite.brief_lineage import (
     read_brief_derivations_for_attempts,
@@ -342,7 +342,7 @@ def _work_item_record(
     )
 
 
-class _CheckpointBinding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _AttemptBriefBinding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     attempt_id: AttemptId
     brief_artifact_ref_id: ArtifactRefId
 
@@ -351,10 +351,16 @@ class _PackageKey(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_key: str
 
 
-def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterable[AttemptId]) -> frozenset[AttemptId]:
-    """Only a readable binding to a different checkpoint clears the need to rebind after acceptance."""
-    bindings = tuple(
-        decode_row(row, _CheckpointBinding)
+type SelectedBriefReader = Callable[
+    [tuple[stored_state.ArtifactReference, ...]], dict[ArtifactRefId, bytes | ArtifactError]
+]
+
+
+def _checkpoint_bindings(
+    connection: sqlite3.Connection, attempts: Iterable[AttemptId]
+) -> tuple[_AttemptBriefBinding, ...]:
+    return tuple(
+        decode_row(row, _AttemptBriefBinding)
         for row in select_by_ids(
             connection,
             """SELECT a.attempt_id, a.brief_artifact_ref_id FROM attempts a
@@ -367,21 +373,39 @@ def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterabl
             attempts,
         )
     )
-    references = read_artifact_references_by_ids(connection, tuple(b.brief_artifact_ref_id for b in bindings))
+
+
+def _read_decision_briefs(
+    connection: sqlite3.Connection, bindings: Iterable[_AttemptBriefBinding], read_payloads: SelectedBriefReader
+) -> dict[AttemptId, work_brief_models.AcceptedBrief]:
+    selected = tuple(bindings)
+    references = read_artifact_references_by_ids(
+        connection, tuple(binding.brief_artifact_ref_id for binding in selected)
+    )
+    contents = read_payloads(tuple(references.values()))
+    briefs: dict[AttemptId, work_brief_models.AcceptedBrief] = {}
+    for binding in selected:
+        encoded = contents.get(binding.brief_artifact_ref_id)
+        if isinstance(encoded, bytes):
+            brief = work_briefs.decode_canonical_accepted_brief(encoded)
+            if not isinstance(brief, work_brief_models.WorkBriefFailure) and brief.attempt_id == binding.attempt_id:
+                briefs[binding.attempt_id] = brief
+    return briefs
+
+
+def _pending_checkpoint_rebinds(
+    connection: sqlite3.Connection,
+    bindings: tuple[_AttemptBriefBinding, ...],
+    briefs: Mapping[AttemptId, work_brief_models.AcceptedBrief],
+) -> frozenset[AttemptId]:
     pending: set[AttemptId] = set()
     packages: dict[str, AttemptId] = {}
     for binding in bindings:
-        try:
-            brief = work_briefs.decode_canonical_accepted_brief(
-                read_blob(connection, references[binding.brief_artifact_ref_id])
-            )
-        except ArtifactError:
+        brief = briefs.get(binding.attempt_id)
+        if brief is None:
             pending.add(binding.attempt_id)
-            continue
-        if isinstance(brief, work_brief_models.WorkBriefFailure) or brief.attempt_id != binding.attempt_id:
-            pending.add(binding.attempt_id)
-            continue
-        packages[work_briefs.checkpoint_package_key(brief)] = binding.attempt_id
+        else:
+            packages[work_briefs.checkpoint_package_key(brief)] = binding.attempt_id
     for row in select_by_ids(
         connection,
         """SELECT artifact_key FROM artifact_refs
@@ -392,13 +416,18 @@ def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterabl
     return frozenset(pending)
 
 
-def _attempts_requiring_brief_review(
-    connection: sqlite3.Connection,
+def pending_checkpoint_rebinds(connection: sqlite3.Connection, attempts: Iterable[AttemptId]) -> frozenset[AttemptId]:
+    """Only a readable binding to a different checkpoint clears the need to rebind after acceptance."""
+    bindings = _checkpoint_bindings(connection, attempts)
+    briefs = _read_decision_briefs(connection, bindings, lambda refs: read_selected_blob_results(connection, refs))
+    return _pending_checkpoint_rebinds(connection, bindings, briefs)
+
+
+def _select_review_brief_bindings(
     selected: tuple[_AttemptRow | _AttemptLineageRow, ...],
     definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
-) -> frozenset[AttemptId]:
-    """Identify attempts whose current brief is a standard cross-boundary brief requiring a brief review."""
-    candidates: list[_AttemptRow | _AttemptLineageRow] = []
+) -> tuple[_AttemptBriefBinding, ...]:
+    candidates: list[_AttemptBriefBinding] = []
     for attempt in selected:
         if attempt.state != work_models.AttemptState.REVIEW:
             continue
@@ -410,41 +439,34 @@ def _attempts_requiring_brief_review(
         )
         if route_facts is not None and not route_facts.size_class.requires_cross_boundary_brief_review:
             continue
-        candidates.append(attempt)
-    if not candidates:
-        return frozenset()
-    references = read_artifact_references_by_ids(
-        connection, tuple(attempt.brief_artifact_ref_id for attempt in candidates)
-    )
-    required: set[AttemptId] = set()
-    for attempt in candidates:
-        reference = references.get(attempt.brief_artifact_ref_id)
-        if reference is None:
-            continue
-        try:
-            brief = work_briefs.decode_canonical_accepted_brief(read_blob(connection, reference))
-        except ArtifactError:
-            continue
-        if isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief)) and isinstance(
-            brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint
-        ):
-            required.add(attempt.attempt_id)
-    return frozenset(required)
+        candidates.append(_AttemptBriefBinding(attempt.attempt_id, attempt.brief_artifact_ref_id))
+    return tuple(candidates)
 
 
 def _attempt_records(
     connection: sqlite3.Connection,
     attempts: Iterable[_AttemptRow | _AttemptLineageRow],
     definitions: Mapping[WorkItemId, stored_state.ItemDefinitionRevision],
+    read_brief_payloads: SelectedBriefReader,
     *,
     include_pause_reasons: bool,
     include_current_amendments: bool,
 ) -> tuple[work_models.AttemptRecord, ...]:
     selected = tuple(attempts)
-    pending = pending_checkpoint_rebinds(
+    checkpoint_bindings = _checkpoint_bindings(
         connection, (a.attempt_id for a in selected if a.result_artifact_ref_id is not None)
     )
-    requires_review = _attempts_requiring_brief_review(connection, selected, definitions)
+    review_bindings = _select_review_brief_bindings(selected, definitions)
+    briefs = _read_decision_briefs(connection, (*checkpoint_bindings, *review_bindings), read_brief_payloads)
+    pending = _pending_checkpoint_rebinds(connection, checkpoint_bindings, briefs)
+    requires_review = frozenset(
+        binding.attempt_id
+        for binding in review_bindings
+        if isinstance(
+            brief := briefs.get(binding.attempt_id), (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief)
+        )
+        and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+    )
     batches = (
         read_decision_batches(connection, (attempt.attempt_id for attempt in selected)) if include_pause_reasons else {}
     )
@@ -512,6 +534,7 @@ def _proposal_record(
 def read_current_snapshot(
     connection: sqlite3.Connection,
     now: datetime,
+    read_brief_payloads: SelectedBriefReader,
     *,
     include_proposals: bool,
     include_action_authorities: bool,
@@ -683,6 +706,7 @@ def read_current_snapshot(
             connection,
             attempt_rows,
             {value.item_id: value for value in definitions},
+            read_brief_payloads,
             include_pause_reasons=include_pause_reasons,
             include_current_amendments=False,
         ),
@@ -1057,6 +1081,7 @@ def read_selected_decision_facts(  # noqa: C901, PLR0912, PLR0915
             connection,
             attempts.values(),
             definitions,
+            lambda refs: read_selected_blob_results(connection, refs),
             include_pause_reasons=True,
             include_current_amendments=scope.read_current_amendments,
         ),

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import assert_never
+from typing import Literal, assert_never
 
 import msgspec
 
@@ -22,7 +22,7 @@ from pinboard.application.work_briefs import (
     decode_attempt_brief,
 )
 from pinboard.domain import history, work_models
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
 
 def _authorization_text(
@@ -436,6 +436,29 @@ def render_archive(archive: history_archives.HistoryArchive) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
+type AttemptArchiveView = history_archives.HistoryArchive | Literal["purged", "absent"]
+
+
+def render_attempt_history(
+    attempt: stored_state.StoredAttempt,
+    archive: AttemptArchiveView,
+    purged: frozenset[ArtifactRefId],
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> bytes | None:
+    """Select the historical override for rebuild and validation of the same attempt view."""
+    match archive:
+        case history_archives.HistoryArchive():
+            return render_archive(archive)
+        case "purged":
+            return render_closed_attempt_history(attempt, receipts)
+        case "absent":
+            if attempt.brief_artifact_ref_id in purged:
+                return render_closed_attempt_history(attempt, receipts)
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def render_closed_attempt_history(
     attempt: stored_state.StoredAttempt,
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
@@ -455,7 +478,7 @@ def render_closed_attempt_history(
         "",
     ]
     for receipt in receipts:
-        if receipt.subject_id != attempt.attempt_id:
+        if not history_archives.receipt_belongs_to_attempt(receipt, str(attempt.attempt_id)):
             continue
         if receipt.outcome_schema == "checkpoint-acceptance/v2":
             outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CheckpointAcceptanceOutcome)

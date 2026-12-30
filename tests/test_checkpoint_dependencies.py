@@ -250,7 +250,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 if route.startswith("resume"):
                     # An already active v17 attempt could have a live worker at upgrade.
                     with patch(
-                        "pinboard.adapters.sqlite.decision_reads.pending_checkpoint_rebinds", return_value=frozenset()
+                        "pinboard.adapters.sqlite.decision_reads._pending_checkpoint_rebinds", return_value=frozenset()
                     ):
                         lease = self.native_attempt_acquire(fixture, "existing-worker")
                 downgrade_to_v17(fixture.work / "state.sqlite3")

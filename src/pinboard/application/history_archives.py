@@ -483,6 +483,17 @@ def verify_archive(
     return supplied
 
 
+def archive_memberships(
+    reference: stored_state.ArtifactReference,
+) -> tuple[artifact_identity.AttemptMembership, ...]:
+    return tuple(
+        owner
+        for owner in reference.owners
+        if isinstance(owner, artifact_identity.AttemptMembership)
+        and owner.role == artifact_identity.AttemptRole.ARCHIVE
+    )
+
+
 def verify_archives(
     state: candidate_snapshots.CandidateSnapshotState,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
@@ -491,12 +502,7 @@ def verify_archives(
     archives: dict[AttemptId, HistoryArchive] = {}
     attempts = {str(value.attempt_id): value for value in state.lifecycle.attempts}
     for reference in state.artifact_references:
-        owners = tuple(
-            owner
-            for owner in reference.owners
-            if isinstance(owner, artifact_identity.AttemptMembership)
-            and owner.role == artifact_identity.AttemptRole.ARCHIVE
-        )
+        owners = archive_memberships(reference)
         if not owners:
             continue
         if len(owners) != 1:

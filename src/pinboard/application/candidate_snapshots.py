@@ -211,6 +211,12 @@ def decode_historical_working_tree_candidate_snapshot(value: bytes) -> Historica
     return decoded
 
 
+def read_retired_candidate_snapshot(value: bytes) -> HistoricalWorkingTreeCandidateSnapshotV1 | None:
+    if b'"candidate_kind":"working-tree"' in value and b'"schema":"pinboard-candidate-snapshot/v1"' in value:
+        return decode_historical_working_tree_candidate_snapshot(value)
+    return None
+
+
 def decode_candidate_snapshot(value: bytes) -> CandidateSnapshot:
     try:
         decoded = msgspec.json.decode(
@@ -378,11 +384,11 @@ def validate_candidate_snapshot_history(
             continue
         if attempt is None or reference is None or encoded is None:
             raise ValueError("Candidate snapshot history is missing its attempt, reference, or verified bytes.")
-        if b'"candidate_kind":"working-tree"' in encoded and b'"schema":"pinboard-candidate-snapshot/v1"' in encoded:
-            try:
-                historical_snapshot = decode_historical_working_tree_candidate_snapshot(encoded)
-            except (msgspec.DecodeError, ValueError) as error:
-                raise ValueError(f"Retired patch-only snapshot is invalid: {error}") from error
+        try:
+            historical_snapshot = read_retired_candidate_snapshot(encoded)
+        except (msgspec.DecodeError, ValueError) as error:
+            raise ValueError(f"Retired patch-only snapshot is invalid: {error}") from error
+        if historical_snapshot is not None:
             archive = archived.get(attempt_id)
             if (
                 receipt.input_schema != "pinboard-candidate-snapshot/v1"

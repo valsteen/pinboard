@@ -4,11 +4,13 @@ import contextlib
 import hashlib
 import json
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import msgspec
+from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters import artifact_repository, native_inputs
 from pinboard.adapters.artifact_repository import ArtifactRepository
@@ -16,6 +18,7 @@ from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifacts, database
 from pinboard.adapters.sqlite import store as sqlite_store
+from pinboard.adapters.sqlite.decision_reads import SelectedBriefReader
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -25,6 +28,8 @@ from pinboard.application import (
     project_export,
     query_models,
     stored_state,
+    work_brief_models,
+    work_briefs,
 )
 from pinboard.application.artifacts import ArtifactPayloadFailure, NewArtifact, VerifiedArtifactContents
 from pinboard.domain import work_models
@@ -56,6 +61,77 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual(prepared.content, repository.read(accepted.reference))
         self.assertFalse((fixture.work / prepared.selector).exists())
         return accepted.reference.artifact_ref_id
+
+    def _create_proposal(self, fixture: CheckpointFixture, item_id: str, evidence: tuple[str, ...]) -> None:
+        created = fixture.call_advertised_tool(
+            tool_names.PROPOSAL_CREATE_TOOL,
+            {
+                **self.roots(fixture),
+                "proposal": proposal_input() | {"proposal_id": item_id, "evidence": list(evidence)},
+                "actor_task_id": "proposal-author",
+                "actor_host_id": "local",
+            },
+        )
+        self.assertEqual("committed", created["status"], created)
+
+    def test_dropped_proposal_evidence_with_null_disposition_is_closed_only(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        shared = self._accept(fixture, "proposed-evidence", b"evidence for the new item")
+        self.complete(fixture, "Completed with an independently reviewed candidate.")
+        reference = fixture.store.read_artifact_reference_by_id(shared)
+        assert reference is not None
+        self._create_proposal(fixture, "citing-item", (reference.selector,))
+        path = fixture.work / "state.sqlite3"
+        live_copy = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        live_path = live_copy / "state.sqlite3"
+        with (
+            contextlib.closing(sqlite3.connect(path)) as source,
+            contextlib.closing(sqlite3.connect(live_path)) as target,
+        ):
+            source.backup(target)
+        downgrade_to_v22(live_path)
+        args = "--project-root", str(fixture.project), "--work-root", str(live_copy)
+        preview = self.run_json_cli(*args, "migrate-schema")
+        live_plan = self.json_object(preview["plan"])
+        self.assertEqual(1, live_plan["imported_artifact_count"])
+        self.run_json_cli(*args, "migrate-schema", "--apply", str(preview["plan_id"]))
+        self.assertEqual(b"evidence for the new item", read_artifact_bytes(live_copy, reference.selector))
+
+        request = self.roots(fixture) | {"item_id": "citing-item"}
+        cancellation = fixture.call_advertised_tool(
+            tool_names.CANCEL_TOOL, {"request": request | {"operation": "preview"}}
+        )
+        result = fixture.call_advertised_tool(
+            tool_names.CANCEL_TOOL,
+            {
+                "request": request
+                | {
+                    "operation": "confirm",
+                    "binding": cancellation["binding"],
+                    "human_confirmation": "Cancel the item after it stopped needing the evidence.",
+                    "actor_task_id": "human-coordinator",
+                    "actor_host_id": "local",
+                }
+            },
+        )
+        self.assertEqual("committed", result["status"], result)
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            self.assertEqual(
+                ("dropped", None),
+                connection.execute(
+                    "SELECT w.state, p.disposition FROM proposals p JOIN work_items w ON w.item_id = p.proposal_id "
+                    "WHERE p.proposal_id = 'citing-item'"
+                ).fetchone(),
+            )
+        downgrade_to_v22(path)
+        (fixture.work / reference.selector).unlink()
+        preview = self.run_json_cli(*fixture.common, "migrate-schema")
+        closed_plan = self.json_object(preview["plan"])
+        self.assertEqual(0, closed_plan["imported_artifact_count"])
+        self.assertEqual(int(str(live_plan["purged_artifact_count"])) + 1, closed_plan["purged_artifact_count"])
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_rolls_back_checkpoint_reference_blob_and_receipt_after_first_insert(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -396,9 +472,11 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         read_records = sqlite_store._read_live_board_records
         advanced = False
 
-        def interleave(connection: sqlite3.Connection, now: datetime) -> query_models.LiveBoardRecords:
+        def interleave(
+            connection: sqlite3.Connection, now: datetime, read_brief_payloads: SelectedBriefReader
+        ) -> query_models.LiveBoardRecords:
             nonlocal advanced
-            captured = read_records(connection, now)
+            captured = read_records(connection, now, read_brief_payloads)
             if advanced:
                 return captured
             advanced = True
@@ -427,6 +505,152 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         assert old_attempt is not None and new_attempt is not None
         self.assertIsInstance(old_attempt.condition, query_models.SubmittedForReviewCondition)
         self.assertIsInstance(new_attempt.condition, query_models.ReviewedReadyCondition)
+
+    def _add_selected_attempt(
+        self, fixture: CheckpointFixture, item: str, state: work_models.AttemptState, *, damaged: bool
+    ) -> tuple[AttemptId, ArtifactRefId]:
+        """Seed additional decision inputs with exact brief identities and the requested review state."""
+        self._create_proposal(fixture, item, ("source:board-evidence",))
+        item_id, attempt_id = WorkItemId(item), AttemptId(f"{item}-1")
+        definition = fixture.store.read_item_definition(item_id).definition
+        assert definition is not None
+        checkpoint = fixture.brief.checkpoint
+        assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+        authorization = work_brief_models.AcceptedScopeAuthorization(item_id, definition.revision)
+        brief = replace_struct(
+            fixture.brief,
+            item_id=item_id,
+            attempt_id=attempt_id,
+            accepted_scope=work_brief_models.AcceptedScope(definition.revision, definition.digest),
+            checkpoint=replace_struct(
+                checkpoint,
+                contracts=tuple(replace_struct(row, authorization_basis=authorization) for row in checkpoint.contracts),
+                verification=tuple(
+                    replace_struct(row, authorization_basis=authorization) for row in checkpoint.verification
+                ),
+            ),
+        )
+        repository = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
+        published = repository.publish(
+            NewArtifact(
+                work_models.ArtifactKind.BRIEF, attempt_id, 1, ".json", work_briefs.canonical_work_brief_bytes(brief)
+            )
+        ).reference
+        accepted = expect_success(
+            fixture.store.accept_artifact_reference(
+                published,
+                SQLITE_NOW,
+                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            )
+        ).reference
+        with fixture.store.write() as transaction:
+            connection = transaction.connection
+            connection.execute("UPDATE work_items SET state = ? WHERE item_id = ?", (state.value, item_id))
+            connection.execute(
+                """INSERT INTO attempts (
+                       attempt_id, item_id, state, branch, base_revision, provenance, brief_artifact_ref_id,
+                       brief_artifact_kind, result_artifact_ref_id, result_artifact_kind, candidate_revision,
+                       candidate_recorded_at, accepted_scope_revision, accepted_scope_digest, subject_revision,
+                       recorded_at, updated_at
+                   )
+                   SELECT ?, w.item_id, w.state, a.branch, a.base_revision, a.provenance, ?, 'brief',
+                          a.result_artifact_ref_id, a.result_artifact_kind,
+                          CASE w.state WHEN 'review' THEN ? END,
+                          CASE w.state WHEN 'review' THEN w.updated_at END,
+                          ?, ?, w.subject_revision, w.recorded_at, w.updated_at
+                   FROM attempts a, work_items w WHERE a.attempt_id = 'work-a-1' AND w.item_id = ?""",
+                (
+                    attempt_id,
+                    accepted.artifact_ref_id,
+                    fixture.candidate_revision,
+                    definition.revision,
+                    definition.digest,
+                    item_id,
+                ),
+            )
+            if state == work_models.AttemptState.ACTIVE:
+                connection.execute(
+                    """INSERT INTO transition_history (
+                           project_revision, action_id, action_kind, subject_id, authorization_kind,
+                           input_schema, input_json, outcome_schema, outcome_json, committed_at
+                       )
+                       SELECT (SELECT revision + 1 FROM project_meta), ?, h.action_kind, ?, h.authorization_kind,
+                              h.input_schema, h.input_json, h.outcome_schema, h.outcome_json, h.committed_at
+                       FROM transition_history h, work_items w
+                       WHERE h.subject_id = 'work-a-1' AND h.outcome_schema = 'checkpoint-acceptance/v2'
+                         AND w.item_id = ?""",
+                    (f"accept-checkpoint:{attempt_id}", attempt_id, item_id),
+                )
+                connection.execute("UPDATE project_meta SET revision = revision + 1")
+            if damaged:
+                connection.execute(
+                    "UPDATE artifact_blobs SET content_encoding = 'raw', payload = ? WHERE artifact_ref_id = ?",
+                    (b"incorrect bytes", accepted.artifact_ref_id),
+                )
+        return attempt_id, accepted.artifact_ref_id
+
+    def _board_blob_queries(self, fixture: CheckpointFixture) -> list[str]:
+        statements: list[str] = []
+        open_database = sqlite_store.open_database
+
+        def traced_open(path: Path, mode: database.OpenMode) -> sqlite3.Connection:
+            connection = open_database(path, mode)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(sqlite_store, "open_database", traced_open):
+            board_reader(fixture.work, fixture.store).read_aggregate_snapshot(
+                hotspot_map.AggregateViewScope.BOARD_ONLY, SQLITE_NOW
+            )
+        return [
+            statement
+            for statement in statements
+            if "FROM artifact_blobs" in statement or "JOIN artifact_blobs" in statement
+        ]
+
+    def test_board_batches_both_selected_brief_decisions_once_and_isolates_failed_payloads(self) -> None:
+        fixture = self.accepted_package_fixture()
+        baseline = self._board_blob_queries(fixture)
+        self.assertEqual(1, len(baseline), baseline)
+        expected: dict[AttemptId, tuple[bool, bool]] = {AttemptId("work-a-1"): (True, False)}
+        selected_ids: set[ArtifactRefId] = set()
+        for state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
+            for index in range(3):
+                damaged = index == 2
+                attempt_id, identity = self._add_selected_attempt(
+                    fixture, f"selected-{state.value}-{index}", state, damaged=damaged
+                )
+                selected_ids.add(identity)
+                expected[attempt_id] = (
+                    state == work_models.AttemptState.ACTIVE and damaged,
+                    state == work_models.AttemptState.REVIEW and not damaged,
+                )
+        scaled = self._board_blob_queries(fixture)
+        self.assertEqual(len(baseline), len(scaled), scaled)
+        self.assertEqual(
+            expected,
+            {
+                attempt.attempt: (attempt.checkpoint_requires_rebind, attempt.requires_brief_review)
+                for attempt in fixture.store.read_current_action_snapshot(SQLITE_NOW).attempts
+            },
+        )
+        keys = scaled[0].split(" IN (", 1)[1].split(")", 1)[0].split(", ")
+        self.assertEqual(len(selected_ids) + 1, len(keys))
+        self.assertTrue(selected_ids <= {ArtifactRefId(int(key)) for key in keys})
+        with fixture.store.write() as transaction:
+            connection = transaction.connection
+            revision = connection.execute("SELECT max(project_revision) FROM transition_history").fetchone()[0]
+            connection.executemany(
+                """INSERT INTO transition_history (
+                       project_revision, action_id, action_kind, subject_id, authorization_kind,
+                       input_schema, input_json, outcome_schema, outcome_json, committed_at
+                   )
+                   VALUES (?, 'inspect:unrelated', 'inspect', 'unrelated', 'project', 'decision/v1', '{}',
+                           'transition-receipt/v1', '{"evidence":"Unrelated","outcome":"inspect"}', ?)""",
+                ((value, SQLITE_NOW.isoformat()) for value in range(revision + 1, revision + 31)),
+            )
+            connection.execute("UPDATE project_meta SET revision = ?", (revision + 30,))
+        self.assertEqual(scaled, self._board_blob_queries(fixture))
 
     def test_whole_board_verifies_selected_blobs_with_one_query_for_a_small_batch(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

@@ -191,6 +191,29 @@ def _rebind_receipt_failure(
     return None
 
 
+def _apply_attempt_history_views(
+    state: stored_state.StoredWorkState,
+    archive_views: Mapping[AttemptId, history_archives.HistoryArchive],
+    purged: frozenset[ArtifactRefId],
+    all_attempt_briefs: dict[AttemptId, bytes],
+) -> None:
+    purged_archives = frozenset(
+        owner.attempt_id
+        for reference in state.artifact_references
+        if reference.artifact_ref_id in purged
+        for owner in history_archives.archive_memberships(reference)
+    )
+    for attempt in state.lifecycle.attempts:
+        archive_view: work_brief_views.AttemptArchiveView
+        if (verified_archive := archive_views.get(attempt.attempt_id)) is not None:
+            archive_view = verified_archive
+        else:
+            archive_view = "purged" if attempt.attempt_id in purged_archives else "absent"
+        view = work_brief_views.render_attempt_history(attempt, archive_view, purged, state.transition_receipts)
+        if view is not None:
+            all_attempt_briefs[attempt.attempt_id] = view
+
+
 def validate_loaded_work_state(
     work_root: Path,
     state: stored_state.StoredWorkState,
@@ -214,17 +237,14 @@ def validate_loaded_work_state(
     archived = history_archives.verify_archives(state, verified_artifacts, payloads.purged)
     if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
         diagnostics.append(_error_diagnostic(archived.code.value, work_root, archived.message))
+        archive_views: Mapping[AttemptId, history_archives.HistoryArchive] = {}
     else:
-        all_attempt_briefs.update(
-            (identity, work_brief_views.render_archive(archive)) for identity, archive in archived.items()
-        )
+        archive_views = archived
     try:
         candidate_snapshots.validate_candidate_snapshot_history(
             state,
             verified_artifacts,
-            {}
-            if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
-            else archived,
+            archive_views,
             payloads.purged,
         )
     except ValueError as error:
@@ -236,9 +256,7 @@ def validate_loaded_work_state(
         state.artifact_references,
         state.transition_receipts,
         verified_artifacts,
-        {}
-        if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
-        else archived,
+        archive_views,
         payloads.purged,
     )
     if isinstance(packages, work_brief_models.ReviewEvidenceFailure):
@@ -250,9 +268,7 @@ def validate_loaded_work_state(
             state.transition_receipts,
             verified_artifacts,
             packages,
-            {}
-            if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
-            else archived,
+            archive_views,
             payloads.purged,
         )
         if isinstance(completion_packages, work_brief_models.ReviewEvidenceFailure):
@@ -283,11 +299,7 @@ def validate_loaded_work_state(
         and (message := _rebind_receipt_failure(receipt, brief_bytes, payloads.purged)) is not None
     )
     view_root = work_root / "views"
-    for attempt in state.lifecycle.attempts:
-        if attempt.brief_artifact_ref_id in payloads.purged:
-            all_attempt_briefs[attempt.attempt_id] = work_brief_views.render_closed_attempt_history(
-                attempt, state.transition_receipts
-            )
+    _apply_attempt_history_views(state, archive_views, payloads.purged, all_attempt_briefs)
     try:
         expected_views = derive_expected_view_bytes(state, all_attempt_briefs, board_history, now=now)
     except hotspot_map.DeliveryReceiptDecodeError as error:

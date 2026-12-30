@@ -43,6 +43,7 @@ def read_generated_view_snapshot(
 @dataclass(frozen=True, slots=True)
 class BoardEvidenceReader:
     connection: sqlite3.Connection
+    payloads: dict[ArtifactRefId, bytes | ArtifactError]
 
     def read_candidate_review_references(self, keys: tuple[str, ...]) -> dict[str, stored_state.ArtifactReference]:
         rows = select_by_ids(
@@ -55,7 +56,17 @@ class BoardEvidenceReader:
         )
         return {reference.key: reference for reference in decode_reference_rows(self.connection, rows)}
 
-    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> SnapshotArtifactReader:
-        return SnapshotArtifactReader.from_references(
-            references, read_selected_blob_results(self.connection, references)
+    def read_blob_results(
+        self, references: tuple[stored_state.ArtifactReference, ...]
+    ) -> dict[ArtifactRefId, bytes | ArtifactError]:
+        """Reuse only results selected within this board snapshot."""
+        self.payloads.update(
+            read_selected_blob_results(
+                self.connection,
+                tuple(reference for reference in references if reference.artifact_ref_id not in self.payloads),
+            )
         )
+        return {reference.artifact_ref_id: self.payloads[reference.artifact_ref_id] for reference in references}
+
+    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> SnapshotArtifactReader:
+        return SnapshotArtifactReader.from_references(references, self.read_blob_results(references))

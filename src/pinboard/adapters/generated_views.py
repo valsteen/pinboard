@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import assert_never
 
 from pinboard.adapters import review_operations
 from pinboard.adapters.artifact_repository import SnapshotArtifactReader
@@ -36,14 +37,21 @@ class ComposedBoardReader:
         self, scope: hotspot_map.AggregateViewScope, now: datetime
     ) -> query_models.AggregateViewSnapshot:
         with self.store.board_projection(scope, now) as (selected, evidence):
-            live = selected.live if isinstance(selected, query_models.AggregateViewRecords) else selected
-            history = review_operations.read_board_history(
-                self.durable, evidence, live.records, evidence.read_artifacts
-            )
-        portfolio = queries.project_live_portfolio(live.portfolio, history, now)
-        if isinstance(selected, query_models.AggregateViewRecords):
-            return query_models.BoardAndMapSnapshot(portfolio, live.roadmap, selected.map_facts)
-        return query_models.BoardOnlySnapshot(portfolio, live.roadmap)
+            match selected:
+                case query_models.LiveBoardRecords() as live:
+                    return query_models.BoardOnlySnapshot(self._project_board(live, evidence, now), live.roadmap)
+                case query_models.AggregateViewRecords(live=live, map_facts=map_facts):
+                    return query_models.BoardAndMapSnapshot(
+                        self._project_board(live, evidence, now), live.roadmap, map_facts
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
+
+    def _project_board(
+        self, live: query_models.LiveBoardRecords, evidence: ports.BoardEvidenceReader, now: datetime
+    ) -> query_models.BoardPortfolio:
+        history = review_operations.read_board_history(self.durable, evidence, live.records, evidence.read_artifacts)
+        return queries.project_live_portfolio(live.portfolio, history, now)
 
 
 def affected_views_for_effect(effect: CommittedEffect) -> AffectedViews:
@@ -104,24 +112,24 @@ def archive_attempt_views(
     payloads = snapshot.payloads
     for selected in facts.attempts:
         attempt = selected.attempt
+        archive: work_brief_views.AttemptArchiveView
         if selected.archive is None:
-            if attempt.brief_artifact_ref_id in payloads.purged:
-                rendered[attempt.attempt_id] = work_brief_views.render_closed_attempt_history(
-                    attempt, tuple(value.receipt for value in facts.receipts)
+            archive = "absent"
+            receipts = tuple(value.receipt for value in facts.receipts)
+        else:
+            reference, original = selected.archive
+            receipts = original.transition_receipts
+            if reference.artifact_ref_id in payloads.purged:
+                archive = "purged"
+            else:
+                verified = history_archives.verify_archive(
+                    reference, payloads.available[reference.artifact_ref_id], original, payloads.available
                 )
-            continue
-        reference, original = selected.archive
-        if reference.artifact_ref_id in payloads.purged:
-            rendered[attempt.attempt_id] = work_brief_views.render_closed_attempt_history(
-                attempt, original.transition_receipts
-            )
-            continue
-        archive = history_archives.verify_archive(
-            reference, payloads.available[reference.artifact_ref_id], original, payloads.available
-        )
-        if isinstance(archive, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
-            return archive
-        rendered[attempt.attempt_id] = work_brief_views.render_archive(archive)
+                if isinstance(verified, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+                    return verified
+                archive = verified
+        if (view := work_brief_views.render_attempt_history(attempt, archive, payloads.purged, receipts)) is not None:
+            rendered[attempt.attempt_id] = view
     return rendered
 
 

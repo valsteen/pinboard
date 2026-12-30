@@ -4,6 +4,7 @@ import base64
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from types import MappingProxyType
+from typing import assert_never
 
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots
@@ -76,10 +77,17 @@ def _read_and_encode_artifacts(
         projected_references.append(
             project_export.project_artifact_reference(reference, media_type=media_type, availability=availability)
         )
-        if availability == project_export.ArtifactAvailability.AVAILABLE:
-            encoded_contents.append(
-                _encode_artifact_content(int(reference.artifact_ref_id), payloads.available[reference.artifact_ref_id])
-            )
+        match availability:
+            case project_export.ArtifactAvailability.AVAILABLE:
+                encoded_contents.append(
+                    _encode_artifact_content(
+                        int(reference.artifact_ref_id), payloads.available[reference.artifact_ref_id]
+                    )
+                )
+            case project_export.ArtifactAvailability.PURGED:
+                continue
+            case _ as unreachable:
+                assert_never(unreachable)
     return tuple(projected_references), tuple(encoded_contents)
 
 

@@ -49,15 +49,33 @@ def _framing_stop_reason(
     hold: unblockers.HoldStatus | None,
     reply: StopReply,
 ) -> str | None:
-    if review is hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE:
-        return None
-    if attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW} or (
-        attempt.state is work_models.AttemptState.PAUSED
-        and hold is not None
-        and isinstance(hold.unblocker, unblockers.HumanDecisionPayload)
-    ):
-        return reply.framing_reason
-    return None
+    match review:
+        case hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE:
+            return None
+        case (
+            hook_reminders.ReviewPhase.PENDING
+            | hook_reminders.ReviewPhase.CONTINUED
+            | hook_reminders.ReviewPhase.NEXT_CHECKPOINT
+            | query_models.ReadyReviewVerdict()
+        ):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    match attempt.state:
+        case work_models.AttemptState.ACTIVE | work_models.AttemptState.REVIEW:
+            return reply.framing_reason
+        case work_models.AttemptState.PAUSED:
+            match hold.unblocker if hold is not None else None:
+                case unblockers.HumanDecisionPayload():
+                    return reply.framing_reason
+                case unblockers.ItemsToFinishPayload() | unblockers.OutsideConditionPayload() | None:
+                    return None
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _review_covers_current_candidate_and_head(

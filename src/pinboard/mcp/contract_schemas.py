@@ -7,7 +7,7 @@ from typing import TypeAliasType, TypeForm, assert_never, get_args
 
 import msgspec
 
-from pinboard.application import action_models, dispatch_models
+from pinboard.application import action_models, decision_batches, dispatch_models
 from pinboard.domain import decision_models
 from pinboard.domain.history import CanonicalLine, Identity
 from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN, RuntimeIdentity
@@ -419,21 +419,6 @@ def _action_invocation_constraint(kind: decision_models.ActionKind) -> JsonSchem
     return {"type": "object", "properties": properties}
 
 
-def _apply_decision_view_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
-    decision = definitions.get("DecisionView")
-    if not isinstance(decision, dict):
-        return
-    required = decision["required"]
-    assert isinstance(required, list)
-    provenance = ("stop_kind", "conflicting_authorities")
-    decision["required"] = [field for field in required if field not in provenance]
-    # The producer supplies both fields explicitly. Encoding UNSET omits both for the historical shape.
-    decision["oneOf"] = [
-        {"required": list[JsonSchemaValue](provenance)},
-        {"properties": dict.fromkeys(provenance, False)},
-    ]
-
-
 def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
     alternatives: list[JsonSchemaValue] = [
         {
@@ -523,11 +508,21 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
             StorageRecoveryUnchanged,
             StorageRecoveryUnconfirmed,
         )
-    components = msgspec.json.schema_components(boundary_types)
+    decision_definitions: dict[str, JsonSchemaValue] = {}
+
+    def schema_hook(value_type: type) -> dict[str, JsonSchemaValue]:
+        if value_type is not decision_batches.DecisionViews:
+            raise TypeError(f"Unsupported MCP result type: {value_type!r}")
+        # msgspec cannot generate a union of untagged structs directly.
+        choices, definitions = msgspec.json.schema_components(get_args(decision_batches.DecisionView.__value__))
+        decision_definitions.update(definitions)
+        return {"type": "array", "items": {"oneOf": list[JsonSchemaValue](choices)}}
+
+    components = msgspec.json.schema_components(boundary_types, schema_hook=schema_hook)
     schemas: tuple[dict[str, JsonSchemaValue], ...] = components[0]
     definitions: dict[str, JsonSchemaValue] = components[1]
+    definitions.update(decision_definitions)
     _apply_action_constraints(definitions)
-    _apply_decision_view_constraints(definitions)
     _apply_transition_constraints(definitions)
     _apply_prompt_flag_constraints(definitions)
     inspection = definitions.get("NonterminalAttemptInspectionSuccess")

@@ -1,6 +1,7 @@
 """Recognize consequential questions in a bounded final reply."""
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import assert_never
@@ -20,18 +21,20 @@ _WAITING_STATEMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _HEADING_PREFIX = r"[ \t]*(?:(?:#{1,6}|[-*])[ \t]+)?(?:\*\*)?"
-_NUMBERED_DECISION = r"(?:decision[ \t]+)?\d+[.):][ \t]+"
 _AUTHORIZATION_LABEL = r"(?:authorization check|approval required)\b"
 _PRODUCT_LABEL = r"(?:genuine )?product (?:fork|choice|trade-off|tradeoff)\b"
-_PENDING_HEADING = re.compile(rf"^{_HEADING_PREFIX}pending decisions(?:\*\*)?[ \t]*:?[ \t]*(?:\n|$)", re.IGNORECASE)
-_DECISION_SECTION = re.compile(
-    rf"(?=^{_HEADING_PREFIX}(?:{_NUMBERED_DECISION}|{_AUTHORIZATION_LABEL}|{_PRODUCT_LABEL}"
-    r"|pending decisions(?:\*\*)?[ \t]*:?[ \t]*$))",
+_PENDING_HEADING = re.compile(
+    rf"^{_HEADING_PREFIX}pending decisions(?:\*\*)?[ \t]*:?[ \t]*(?:\n|$)", re.IGNORECASE | re.MULTILINE
+)
+_DECISION_START = re.compile(
+    rf"^{_HEADING_PREFIX}(?:"
+    r"(?P<call>❓[ \t]*(?:\*\*)?your call\b)(?:[ \t:]+(?P<call_number>\d+)\b)?[.): \t]*(?:\*\*)?[ \t]*"
+    r"|(?:decision[ \t]+)?(?P<number>\d+)[.):][ \t]+"
+    rf"|(?={_AUTHORIZATION_LABEL}|{_PRODUCT_LABEL}))",
     re.IGNORECASE | re.MULTILINE,
 )
-_DECISION_LABEL_PREFIX = rf"^{_HEADING_PREFIX}(?:{_NUMBERED_DECISION}(?:\*\*)?)?"
-_AUTHORIZATION_CHECK = re.compile(rf"{_DECISION_LABEL_PREFIX}{_AUTHORIZATION_LABEL}", re.IGNORECASE)
-_PRODUCT_CHOICE = re.compile(rf"{_DECISION_LABEL_PREFIX}{_PRODUCT_LABEL}", re.IGNORECASE)
+_AUTHORIZATION_CHECK = re.compile(rf"^(?:\*\*)?{_AUTHORIZATION_LABEL}", re.IGNORECASE)
+_PRODUCT_CHOICE = re.compile(rf"^(?:\*\*)?{_PRODUCT_LABEL}", re.IGNORECASE)
 _ACTIONABLE_APPROVAL = re.compile(
     r"\b(?:(?:do|would|will|can|could) you|please) (?:approve|authorize)\b"
     r"|\b(?:may|can|should) i (?:change|amend|expand) (?:the |our )?(?:(?:accepted|agreed|current) )?"
@@ -51,16 +54,21 @@ _OPTION = re.compile(
 _AFFIRMATIVE = r"(?:approve|yes|authorize)"
 _DECLINE = r"(?:keep current|skip|no|decline)"
 _MARK_RECOMMENDED = r"(?:[ \t]+\(recommended\))?"
-_BINARY_APPROVAL = re.compile(rf"\b{_AFFIRMATIVE}{_MARK_RECOMMENDED}[ \t]*/[ \t]*{_DECLINE}\b", re.IGNORECASE)
+_BINARY = rf"(?P<affirmative>{_AFFIRMATIVE}){_MARK_RECOMMENDED}[ \t]*/[ \t]*{_DECLINE}{_MARK_RECOMMENDED}"
+_BINARY_APPROVAL = re.compile(rf"\b{_BINARY}(?!\w)", re.IGNORECASE)
+_BINARY_REQUEST = re.compile(rf"(?:^|[.!?][ \t]+){_BINARY}[ \t]*\?", re.IGNORECASE | re.MULTILINE)
+_NUMBERED_ANSWER = re.compile(rf"{_HEADING_PREFIX}(\d+)[.):][ \t]+(.+)")
+_ANSWER_TRAILER = rf"(?:[ \t]+\((?:[A-Z]|{_AFFIRMATIVE}) recommended\))?[.!?]?"
 _ANSWER_KEYS = re.compile(
-    rf"(?:\d+[.):][ \t]+)?(?:[A-Z]|{_AFFIRMATIVE}){_MARK_RECOMMENDED}"
+    rf"((?:[A-Z]|{_AFFIRMATIVE}){_MARK_RECOMMENDED}"
     rf"(?:[ \t]*/[ \t]*(?:[A-Z]|{_DECLINE}){_MARK_RECOMMENDED})+"
-    rf"(?:[ \t]+\((?:[A-Z]|{_AFFIRMATIVE}) recommended\))?[.!?]?",
+    rf"){_ANSWER_TRAILER}",
     re.IGNORECASE,
 )
 _RECOMMENDATION = re.compile(
     r"\b(?:i recommend|my (?:recommendation|default|preference) is|i(?:['\u2019]d| would) (?:choose|pick)) +\S"
-    r"|\brecommendation(?:\*\*)? *: *\S|\(recommended\)|\brecommended (?:option|path|choice)(?: is|:) +\S",
+    rf"|\brecommendation(?:\*\*)? *: *\S|\((?:(?:[A-Z]|{_AFFIRMATIVE}) )?recommended\)"
+    r"|\brecommended (?:option|path|choice)(?: is|:) +\S",
     re.IGNORECASE,
 )
 _LOCATOR = re.compile(
@@ -102,40 +110,82 @@ class _Framing(Enum):
     NEEDS_NUDGE = "needs-nudge"
 
 
-def _decision_kind(
-    prose: str, *, pending: bool, binary: re.Match[str] | None, option_count: int
-) -> _DecisionKind | None:
+@dataclass(frozen=True, slots=True)
+class _Answer:
+    keys: str
+    text: str
+
+
+def _decision_kind(prose: str, *, addressed: bool, answer: _Answer | None, option_count: int) -> _DecisionKind | None:
     material = _MATERIAL_CHANGE.search(prose) is not None
     actionable = material and _ACTIONABLE_APPROVAL.search(prose) is not None
-    direct_approval = binary is not None and (material or not binary[0].lower().startswith("yes"))
-    if not (direct_approval or actionable or "?" in prose):
+    if binary_request := _BINARY_REQUEST.search(prose):
+        actionable = actionable or material or binary_request["affirmative"].casefold() != "yes"
+    if not (addressed or answer is not None or actionable or "?" in prose):
         return None
-    if direct_approval or actionable or _AUTHORIZATION_CHECK.match(prose):
-        return _DecisionKind.AUTHORIZATION
-    if _PRODUCT_CHOICE.match(prose) or (option_count >= 2 and material and _CONFLICT.search(prose)):
+    if _PRODUCT_CHOICE.match(prose):
         return _DecisionKind.PRODUCT
-    return _DecisionKind.UNSPECIFIED if pending else None
+    if actionable or _AUTHORIZATION_CHECK.match(prose):
+        return _DecisionKind.AUTHORIZATION
+    if option_count >= 2 and (addressed or answer is not None or (material and _CONFLICT.search(prose))):
+        return _DecisionKind.PRODUCT
+    if answer is not None and _BINARY_APPROVAL.fullmatch(answer.keys):
+        return _DecisionKind.AUTHORIZATION
+    return _DecisionKind.UNSPECIFIED if addressed or answer is not None else None
+
+
+def _numbered_sections(
+    body: str, answers: dict[str, _Answer], *, addressed: bool
+) -> Iterator[tuple[str, _Answer | None, bool]]:
+    start = 0
+    answer = None
+    is_addressed = addressed
+    boundaries = tuple(_DECISION_START.finditer(body))
+    for boundary in boundaries:
+        yield body[start : boundary.start()].strip(), answer, is_addressed
+        number = boundary["call_number"] or boundary["number"]
+        if number is None and len(boundaries) == len(answers) == 1:
+            # A single decision can leave its body unnumbered and still use the required numbered footer.
+            number = "1"
+        answer = answers.get(number) if number is not None else None
+        is_addressed = addressed or boundary["call"] is not None
+        start = boundary.end()
+    yield body[start:].strip(), answer, is_addressed
+
+
+def _decision_sections(prose: str) -> Iterator[tuple[str, _Answer | None, bool]]:
+    answers: dict[str, _Answer] = {}
+    pending_body: list[str] = []
+    heading = _PENDING_HEADING.search(prose)
+    if heading is not None:
+        for line in prose[heading.end() :].splitlines():
+            row = _NUMBERED_ANSWER.fullmatch(line.strip())
+            keys = None if row is None else _ANSWER_KEYS.fullmatch(row[2])
+            if row is not None and keys is not None:
+                answers[row[1]] = _Answer(keys[1], row[2])
+            else:
+                pending_body.append(line)
+        prose = prose[: heading.start()]
+    yield from _numbered_sections(prose, answers, addressed=False)
+    yield from _numbered_sections("\n".join(pending_body), {}, addressed=True)
 
 
 def _decision_framing(prose: str) -> _Framing:
-    pending = False
     framing = _Framing.NO_DECISION
-    for section in _DECISION_SECTION.split(prose):
-        section = section.strip()
-        if heading := _PENDING_HEADING.match(section):
-            pending = True
-            section = section[heading.end() :].strip()
-        if pending and framing is _Framing.FRAMED and _ANSWER_KEYS.fullmatch(section):
+    for section, answer, addressed in _decision_sections(prose):
+        if not section:
             continue
-        binary = _BINARY_APPROVAL.search(section)
-        option_count = len({label.casefold() for label in _OPTION.findall(section)})
-        match _decision_kind(section, pending=pending, binary=binary, option_count=option_count):
+        options = {label.casefold() for label in _OPTION.findall(section)}
+        match _decision_kind(section, addressed=addressed, answer=answer, option_count=len(options)):
             case None:
                 continue
             case _DecisionKind.AUTHORIZATION:
-                choice_shape = binary is not None and option_count == 0
+                binary = _BINARY_APPROVAL.search(section) if answer is None else _BINARY_APPROVAL.fullmatch(answer.keys)
+                choice_shape = binary is not None and not options
             case _DecisionKind.PRODUCT:
-                choice_shape = option_count >= 2
+                choice_shape = len(options) >= 2 and (
+                    answer is None or options == {key.split()[0].casefold() for key in answer.keys.split("/")}
+                )
             case _DecisionKind.UNSPECIFIED:
                 return _Framing.NEEDS_NUDGE
             case _ as unreachable:
@@ -144,7 +194,10 @@ def _decision_framing(prose: str) -> _Framing:
         if (
             not choice_shape
             or len(locators) < 2
-            or _RECOMMENDATION.search(section) is None
+            or (
+                _RECOMMENDATION.search(section) is None
+                and (answer is None or _RECOMMENDATION.search(answer.text) is None)
+            )
             or _STATUS_QUO_STRAWMAN.search(section)
         ):
             return _Framing.NEEDS_NUDGE
@@ -155,8 +208,12 @@ def _decision_framing(prose: str) -> _Framing:
 def stop_reply(message: str) -> StopReply:
     requests_input = "?" in message or bool(_WAITING_STATEMENT_RE.search(message))
     prose = _QUOTED_EXAMPLES.sub("", message)
-    framing = _decision_framing(prose)
-    return StopReply(
-        requests_input or framing is not _Framing.NO_DECISION,
-        _FRAMING_NUDGE if framing is _Framing.NEEDS_NUDGE else None,
-    )
+    match _decision_framing(prose):
+        case _Framing.NO_DECISION:
+            return StopReply(requests_input, None)
+        case _Framing.FRAMED:
+            return StopReply(True, None)
+        case _Framing.NEEDS_NUDGE:
+            return StopReply(True, _FRAMING_NUDGE)
+        case _ as unreachable:
+            assert_never(unreachable)

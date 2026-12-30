@@ -2,13 +2,11 @@
 
 from typing import assert_never
 
-import msgspec
-
 from pinboard.application import decision_batches
 from pinboard.domain import history
 
 
-def render_questions(decisions: tuple[decision_batches.DecisionView, ...]) -> str:
+def render_questions(decisions: decision_batches.DecisionViews) -> str:
     return "".join(
         f"### {decision.decision_id}\n\n{decision.question}\n\n"
         + "".join(f"- Option: {history.nest_record_text(option, '  ')}\n" for option in decision.options)
@@ -22,13 +20,15 @@ def render_questions(decisions: tuple[decision_batches.DecisionView, ...]) -> st
 
 
 def _render_decision_provenance(decision: decision_batches.DecisionView) -> str:
-    if isinstance(decision.stop_kind, msgspec.UnsetType) or isinstance(
-        decision.conflicting_authorities, msgspec.UnsetType
-    ):
-        return ""
-    return f"- Stop kind: {decision.stop_kind.value}\n- Conflicting authorities:\n" + "".join(
-        f"  - {history.nest_record_text(locator, '    ')}\n" for locator in decision.conflicting_authorities
-    )
+    match decision:
+        case decision_batches.HistoricalDecisionView():
+            return ""
+        case decision_batches.CurrentDecisionView(stop_kind=kind, conflicting_authorities=locators):
+            return f"- Stop kind: {kind.value}\n- Conflicting authorities:\n" + "".join(
+                f"  - {history.nest_record_text(locator, '    ')}\n" for locator in locators
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def render_resolutions(resolutions: tuple[decision_batches.DecisionResolution, ...]) -> str:

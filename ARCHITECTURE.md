@@ -61,7 +61,7 @@ The launcher performs no CLI capture and reads no trace settings. It rejects cap
 | `__init__.py`, `__main__.py` | Installed distribution version; `python -m pinboard` route to the CLI |
 | `claude_hook.py`, `claude_stop.py` | Claude-owned startup, permission and Stop envelopes, with attribution, allow or block output as the event permits |
 | `codex_hook.py` | Codex-owned Stop envelope and block output |
-| `stop_hook.py`, `stop_framing.py` | Shared local Stop lookup and reminder policy, with bounded recognition of consequential decision prompts |
+| `stop_hook.py`, `stop_framing.py` | Shared local Stop lookup and reminder policy. The framing check associates numbered decision bodies with their numbered answer footer before evaluating each decision. |
 | `hook_reminders.py` | Read-only Claude/Codex `PostToolUse` Bash reminders for Git sync and PR readiness, using local Git and initialized board discovery |
 | `antigravity_hook.py` | Antigravity-owned SessionStart and `call_mcp_tool` PreToolUse envelopes, with startup context and one decision for each well-formed MCP call |
 | `hook_values.py` | Hook text and identity values shared across hook adapters |
@@ -95,7 +95,7 @@ Startup and PreToolUse hook adapters depend only on the standard library and `ms
 | `application/action_models.py`, `application/actions.py`, `application/query_models.py`, `application/queries.py`, `application/planning.py` | Action payload records and schema selection, legal-action discovery, `DecisionScope`, overview, item status, parallel preview, attempt continuation, `AttemptReconciliation` and planning query selection and facts |
 | `application/agreed_work.py`, `application/rebind_guidance.py`, `application/merge_readiness.py` | Agreed-work comparison between briefs; rebind conditions; merge-readiness results and PR closing lines |
 | `application/authority_operations.py` | Preparation and attempt authority use cases |
-| `application/proposal_models.py`, `application/proposals.py`, `application/decision_batches.py` | Proposal records and intake conversion; structured pause and resume decision batches |
+| `application/proposal_models.py`, `application/proposals.py`, `application/decision_batches.py` | Proposal records and intake conversion; structured pause and resume receipts and the strict historical and current handoff projections |
 | `application/work_brief_models.py`, `application/work_briefs.py`, `application/work_brief_contract.py` | Briefs, brief reviews, candidate reviews, checkpoint and completion packages: decoding, canonical bytes, relational validation and the construction contract (re-exporting leaf failure types from `application/errors.py`). `application/work_brief_views.py` owns Markdown views and prompt labels |
 | `application/artifacts.py`, `application/artifact_publication.py`, `application/artifact_identity.py`, `application/dispatch_models.py`, `application/dispatch.py` | Artifact references and publication, checkpoint and completion addresses, dispatch selection, prompt references and launch recipes |
 | `application/candidate_identity.py`, `application/candidate_snapshots.py`, `application/checkpoint_packages.py`, `application/lifecycle_packages.py` | Working-tree identity and `candidate_diffs_match`, canonical snapshots, package closure and completion validation |

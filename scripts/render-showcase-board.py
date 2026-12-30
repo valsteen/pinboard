@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pinboard.adapters.files import views as views_module
+from pinboard.adapters.sqlite.database import APPLICATION, SCHEMA_VERSION
 from pinboard.application import (
     decision_batches,
     queries,
@@ -679,16 +680,18 @@ def build_showcase_state() -> tuple[  # noqa: PLR0915 - self-contained showcase 
         TaskId("worker-1"),
         HostId("Mac"),
         "Need human choice on meter ballistics default before finishing the companion meter widget.",
-        (
-            decision_batches.DecisionView(
-                "meter-peak-hold",
-                "Which default peak-hold duration should the companion meter panel use?",
-                ("1.5 seconds (Recommended)", "Infinite hold until clicked"),
-                "1.5 seconds (Recommended)",
-                "Unblocks hold-decision-item and studio-hud-overlay.",
-                "Deferring leaves peak hold unconfigured.",
-                work_models.PauseStopKind.PRODUCT_TRADEOFF,
-                ("Brief Contract 1", "Meter display spec, peak hold"),
+        decision_batches.DecisionViews(
+            (
+                decision_batches.CurrentDecisionView(
+                    "meter-peak-hold",
+                    "Which default peak-hold duration should the companion meter panel use?",
+                    ("1.5 seconds (Recommended)", "Infinite hold until clicked"),
+                    "1.5 seconds (Recommended)",
+                    "Unblocks hold-decision-item and studio-hud-overlay.",
+                    "Deferring leaves peak hold unconfigured.",
+                    work_models.PauseStopKind.PRODUCT_TRADEOFF,
+                    ("Brief Contract 1", "Meter display spec, peak hold"),
+                ),
             ),
         ),
         None,
@@ -750,12 +753,14 @@ def build_showcase_state() -> tuple[  # noqa: PLR0915 - self-contained showcase 
 
     state = stored_state.StoredWorkState(
         lifecycle=stored_state.LifecycleRecords(
-            project=stored_state.ProjectRecord("pinboard", 17, 42, 1, now - timedelta(days=14), now),
+            project=stored_state.ProjectRecord(APPLICATION, SCHEMA_VERSION, 42, 1, now - timedelta(days=14), now),
             decision_batch_references=(),
             checkpoint_acceptances=tuple(checkpoint_acceptances),
             unblockers=tuple(unblockers),
             amendments=(),
             released_holds=(),
+            brief_derivations=(),
+            brief_review_bindings=(),
             work_items=tuple(items),
             dependencies=tuple(dependencies),
             attempts=tuple(attempts),
@@ -775,6 +780,7 @@ def build_showcase_state() -> tuple[  # noqa: PLR0915 - self-contained showcase 
         transition_receipts=(),
         initiatives=initiatives_tuple,
         off_roadmap_episodes=off_roadmap_episodes,
+        design_notes=(),
     )
     return state, attempt_progress, now
 

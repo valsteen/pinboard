@@ -2031,7 +2031,7 @@ _BOARD_PAGE_TAIL = """<script>
       recordText(body, decision.question);
       decision.options.forEach(function (option) { recordText(body, "Option: " + option); });
       recordText(body, "Recommendation: " + decision.recommendation);
-      if (decision.stop_kind !== undefined && decision.conflicting_authorities !== undefined) {
+      if (decision.stop_kind !== undefined) {
         recordText(body, "Stop kind: " + decision.stop_kind);
         decision.conflicting_authorities.forEach(locator => recordText(body, "Conflicting authority: " + locator));
       }

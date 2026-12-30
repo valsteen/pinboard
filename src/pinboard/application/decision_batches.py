@@ -155,33 +155,65 @@ def read_pause_receipt(receipt: stored_state.StoredTransitionReceipt) -> PauseRe
     return payload
 
 
-class DecisionView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Live handoff projection. Provenance is absent only for a v1 receipt."""
-
+class _DecisionFields(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decision_id: Identity
     question: RecordText
     options: Annotated[tuple[RecordText, ...], msgspec.Meta(min_length=1)]
     recommendation: RecordText
     unblocks: RecordText
     deferral_cost: RecordText
-    stop_kind: work_models.PauseStopKind | msgspec.UnsetType
-    conflicting_authorities: ConflictLocators | msgspec.UnsetType
 
 
-def decisions_for_handoff(payload: PauseReceipt) -> tuple[DecisionView, ...]:
-    return tuple(
-        DecisionView(
-            decision.decision_id,
-            decision.question,
-            decision.options,
-            decision.recommendation,
-            decision.unblocks,
-            decision.deferral_cost,
-            decision.stop_kind if isinstance(decision, PauseDecisionV2) else msgspec.UNSET,
-            decision.conflicting_authorities if isinstance(decision, PauseDecisionV2) else msgspec.UNSET,
-        )
-        for decision in payload.decisions
-    )
+class HistoricalDecisionView(_DecisionFields, frozen=True, forbid_unknown_fields=True):
+    """A v1 handoff exposes only the recorded question and choices."""
+
+
+class CurrentDecisionView(_DecisionFields, frozen=True, forbid_unknown_fields=True):
+    """A v2 handoff also exposes the complete recorded conflict."""
+
+    stop_kind: work_models.PauseStopKind
+    conflicting_authorities: ConflictLocators
+
+
+type DecisionView = HistoricalDecisionView | CurrentDecisionView
+
+
+class DecisionViews(tuple[DecisionView, ...]):
+    """Encode as a JSON array, with separately generated schemas for the untagged items."""
+
+    __slots__ = ()
+
+
+def decisions_for_handoff(payload: PauseReceipt) -> DecisionViews:
+    match payload:
+        case pause_decisions_compatibility.PauseDecisionsInput():
+            return DecisionViews(
+                HistoricalDecisionView(
+                    decision.decision_id,
+                    decision.question,
+                    decision.options,
+                    decision.recommendation,
+                    decision.unblocks,
+                    decision.deferral_cost,
+                )
+                for decision in payload.decisions
+            )
+        case PauseDecisionsV2Input():
+            return DecisionViews(
+                CurrentDecisionView(
+                    decision.decision_id,
+                    decision.question,
+                    decision.options,
+                    decision.recommendation,
+                    decision.unblocks,
+                    decision.deferral_cost,
+                    decision.stop_kind,
+                    decision.conflicting_authorities,
+                )
+                for decision in payload.decisions
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 class ResolutionView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -198,7 +230,7 @@ class DecisionBatchView(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     actor_task_id: str | None
     actor_host_id: str | None
     reason: RecordText
-    decisions: tuple[DecisionView, ...]
+    decisions: DecisionViews
     resolution: ResolutionView | None
 
 

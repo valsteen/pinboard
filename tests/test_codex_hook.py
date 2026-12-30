@@ -102,16 +102,18 @@ def _sample_decision_batch() -> decision_batches.DecisionBatchView:
         "task-1",
         "Mac",
         "Need decision",
-        (
-            decision_batches.DecisionView(
-                "d1",
-                "Pick approach?",
-                ("Option A", "Option B"),
-                "Option A",
-                "Proceed",
-                "Blocks delivery",
-                work_models.PauseStopKind.PRODUCT_TRADEOFF,
-                ("Brief Contract 1", "tests/test_input.py:81"),
+        decision_batches.DecisionViews(
+            (
+                decision_batches.CurrentDecisionView(
+                    "d1",
+                    "Pick approach?",
+                    ("Option A", "Option B"),
+                    "Option A",
+                    "Proceed",
+                    "Blocks delivery",
+                    work_models.PauseStopKind.PRODUCT_TRADEOFF,
+                    ("Brief Contract 1", "tests/test_input.py:81"),
+                ),
             ),
         ),
         None,

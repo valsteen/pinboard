@@ -24,13 +24,13 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import queries, query_models, stored_state, work_brief_models
+from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
 from pinboard.domain import decision_models, decisions, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, CandidateId, TaskId, WorkItemId
 from pinboard.mcp import server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import call_advertised_tool
+from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import downgrade_to_v12, downgrade_to_v18, use_v1_pause_receipt
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 
@@ -230,6 +230,43 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 self.assertIn(answer.splitlines()[0], text, name)
         validated, stdout, stderr = self.run_cli(*fixture.common, "validate", "--json")
         self.assertEqual(0, validated, f"{stdout}\n{stderr}")
+
+    def assert_decision_handoff(self, fixture: CheckpointFixture, expected: JsonObject) -> None:
+        roots = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        inspect = fixture.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL, {**roots, "attempt_id": "work-a-1", "reconciliation": None}
+        )
+        status = fixture.call_advertised_tool(
+            server.ITEM_STATUS_TOOL, {"request": {**roots, "operation": "item", "item_id": "work-a"}}
+        )
+        for tool, response, owner in (
+            (server.ATTEMPT_INSPECT_TOOL, inspect, self.json_object(inspect["continuation"])),
+            (server.ITEM_STATUS_TOOL, status, self.json_object(self.json_array(status["attempts"])[0])),
+        ):
+            batch = self.json_object(owner["decision_batch"])
+            decision = self.json_object(self.json_array(batch["decisions"])[0])
+            self.assertEqual(expected, decision)
+            if "stop_kind" in decision:
+                for field in ("stop_kind", "conflicting_authorities"):
+                    known = decision.pop(field)
+                    with self.subTest(tool=tool, missing=field), self.assertRaises(RuntimeError):
+                        validate_advertised_result(tool, response)
+                    decision[field] = known
+
+        view_root = fixture.work / "views"
+        html = (view_root / "board.html").read_text()
+        data = html.split('<script id="board-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        item = next(item for item in json.loads(data)["items"] if item["item_id"] == "work-a")
+        self.assertEqual(expected, item["standing"]["decision_batch"]["decisions"][0])
+        for name in ("items/work-a.md", "board.md"):
+            lines = (line.strip() for line in (view_root / name).read_text().splitlines())
+            markdown = "\n".join(lines)
+            if "stop_kind" in expected:
+                self.assertIn("- Stop kind: product-tradeoff\n- Conflicting authorities:\n", markdown)
+                self.assertIn("- tests/test_input.py:81", markdown)
+            else:
+                self.assertNotIn("- Stop kind:", markdown)
+                self.assertNotIn("- Conflicting authorities:", markdown)
 
     def test_v12_preview_apply_reload_export_validate_and_exact_reversal(self) -> None:  # noqa: PLR0915 - one persisted migration, refresh and reversal journey
         fixture = self.checkpoint_fixture()
@@ -436,16 +473,17 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIsNone(batch.resolution)
         self.assert_current_batch(fixture, "Which input policy?", None)
         first = batch.decisions[0]
+        assert isinstance(first, decision_batches.CurrentDecisionView)
         self.assertEqual(work_models.PauseStopKind.PRODUCT_TRADEOFF, first.stop_kind)
         self.assertEqual(("Brief Contract 1", "tests/test_input.py:81"), first.conflicting_authorities)
-        self.assertIn("tests/test_input.py:81", (fixture.work / "views" / "items" / "work-a.md").read_text())
+        expected = self.json_object(self.json_array(payload["decisions"])[0])
+        self.assert_decision_handoff(fixture, expected)
 
         legacy_bytes = use_v1_pause_receipt(fixture.work / "state.sqlite3", batch.pause_history_id)
         legacy_batch = fresh.read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(legacy_batch, query_models.NonterminalAttemptContextFacts)
         assert legacy_batch.decision_batch is not None
-        self.assertIs(msgspec.UNSET, legacy_batch.decision_batch.decisions[0].stop_kind)
-        self.assertIs(msgspec.UNSET, legacy_batch.decision_batch.decisions[0].conflicting_authorities)
+        self.assertIsInstance(legacy_batch.decision_batch.decisions[0], decision_batches.HistoricalDecisionView)
         rebind = self.transition_result(
             fixture,
             self.project_action(fixture, "rebind-attempt:work-a-1"),
@@ -457,6 +495,10 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebind["status"], rebind)
         self.assert_current_batch(fixture, "Which input policy?", None)
+        self.assert_decision_handoff(
+            fixture,
+            {key: value for key, value in expected.items() if key not in {"stop_kind", "conflicting_authorities"}},
+        )
         before = fresh.validated_snapshot()
         resume = self.project_action(fixture, "resume:work-a")
         refused = self.transition_result(fixture, resume, {})
@@ -579,7 +621,9 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(fresh, query_models.NonterminalAttemptContextFacts) and fresh.decision_batch is not None
         self.assertEqual("batch-worker", fresh.decision_batch.actor_task_id)
-        self.assertEqual(work_models.PauseStopKind.PRODUCT_TRADEOFF, fresh.decision_batch.decisions[0].stop_kind)
+        first = fresh.decision_batch.decisions[0]
+        assert isinstance(first, decision_batches.CurrentDecisionView)
+        self.assertEqual(work_models.PauseStopKind.PRODUCT_TRADEOFF, first.stop_kind)
         paused_snapshot = fixture.store.validated_snapshot()
         replay = self.transition_result(fixture, own, pause_payload())
         self.assertEqual("rejected", replay["status"], replay)

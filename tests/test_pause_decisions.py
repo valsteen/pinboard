@@ -1207,3 +1207,78 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIn("unresolved planned replacement by 'work-b'", str(refused_rep["message"]))
         self.assertNotIn("item definition changed", str(refused_rep["message"]))
         self.assertNotIn("return-for-correction", str(refused_rep["message"]))
+
+    def test_attempt_inspect_steers_stale_definition_review_to_rebind(self) -> None:
+        # Unreviewed stale-definition REVIEW steers directly to rebind-attempt (not return-for-correction).
+        fixture_unrev, _, _, _ = self._review_pause_setup()
+        self._revise_item(fixture_unrev, objective="Revised objective while unreviewed in review.")
+        inspected_unrev = fixture_unrev.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture_unrev.project),
+                "work_root": str(fixture_unrev.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        next_unrev = self.json_object(self.json_object(inspected_unrev["continuation"])["next_operation"])
+        self.assertEqual("action", next_unrev["kind"], next_unrev)
+        self.assertEqual(
+            "rebind-attempt",
+            self.json_object(next_unrev["action"])["action_kind"],
+            next_unrev,
+        )
+
+        # Ready-reviewed stale-definition REVIEW also steers to rebind-attempt (not reconcile-repository).
+        fixture_ready, _, candidate_ready, _ = self._review_pause_setup()
+        self.record_commissioned_review(fixture_ready, candidate_ready, "reviewer-one")
+        self._revise_item(fixture_ready, objective="Revised objective after ready review.")
+        inspected_ready = fixture_ready.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture_ready.project),
+                "work_root": str(fixture_ready.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        next_ready = self.json_object(self.json_object(inspected_ready["continuation"])["next_operation"])
+        self.assertEqual("action", next_ready["kind"], next_ready)
+        self.assertEqual(
+            "rebind-attempt",
+            self.json_object(next_ready["action"])["action_kind"],
+            next_ready,
+        )
+
+        # When RebindAttemptAction is absent (unresolved planned replacement), fall back to return-for-correction.
+        fixture_rep, _, _, _ = self._review_pause_setup()
+        self._revise_item(fixture_rep, objective="Revised objective with unresolved replacement.")
+        replacement_recorded = self.transition_result(
+            fixture_rep,
+            self.project_action(fixture_rep, "record-replacement:work-a"),
+            {
+                "schema": "pinboard-planned-replacement/v1",
+                "expected_relation_revision": 0,
+                "replacement_item": "work-b",
+                "replacement_cost": "One owner.",
+                "status": "current",
+                "recorded_by": "review-owner",
+            },
+        )
+        self.assertEqual("committed", replacement_recorded["status"], replacement_recorded)
+        inspected_rep = fixture_rep.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture_rep.project),
+                "work_root": str(fixture_rep.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        next_rep = self.json_object(self.json_object(inspected_rep["continuation"])["next_operation"])
+        self.assertEqual("action", next_rep["kind"], next_rep)
+        self.assertEqual(
+            "return-for-correction",
+            self.json_object(next_rep["action"])["action_kind"],
+            next_rep,
+        )

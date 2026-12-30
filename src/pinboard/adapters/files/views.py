@@ -20,7 +20,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters.files import html_hold, initiative_history, map_page
+from pinboard.adapters.files import decision_views, html_hold, initiative_history, map_page
 from pinboard.adapters.files.errors import FileIOError, ViewRefreshError
 from pinboard.adapters.files.file_io import atomic_replace, ensure_child_directory, remove_replaceable_file
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult, ViewWarning
@@ -58,33 +58,6 @@ def _render_header(kind: str) -> str:
     return f"---\nkind: {kind}\nauthority: sqlite-v22\n---\n\n> {NOTICE}\n\n"
 
 
-def _render_decision_questions(decisions: tuple[decision_batches.PauseDecision, ...]) -> str:
-    return "".join(
-        f"### {decision.decision_id}\n\n{decision.question}\n\n"
-        + "".join(f"- Option: {history.nest_record_text(option, '  ')}\n" for option in decision.options)
-        + f"- Recommendation: {history.nest_record_text(decision.recommendation, '  ')}\n"
-        + f"- Unblocks: {history.nest_record_text(decision.unblocks, '  ')}\n"
-        + f"- Cost of deferring: {history.nest_record_text(decision.deferral_cost, '  ')}\n\n"
-        for decision in decisions
-    )
-
-
-def _render_decision_resolutions(resolutions: tuple[decision_batches.DecisionResolution, ...]) -> str:
-    rendered: list[str] = []
-    for resolution in resolutions:
-        match resolution:
-            case decision_batches.DecisionAnswer():
-                rendered.append(f"### {resolution.decision_id}: answered\n\n{resolution.human_decision}\n\n")
-            case decision_batches.DecisionDeferral():
-                rendered.append(
-                    f"### {resolution.decision_id}: deferred\n\n{resolution.human_decision}\n\n"
-                    + f"- Reopen when: {history.nest_record_text(resolution.reopen_condition, '  ')}\n\n"
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-    return "".join(rendered)
-
-
 def _render_decision_batch(batch: decision_batches.DecisionBatchView | None) -> str:
     if batch is None:
         return ""
@@ -94,14 +67,14 @@ def _render_decision_batch(batch: decision_batches.DecisionBatchView | None) -> 
         + f"{'Pending' if resolution is None else 'Resolved'}; pause receipt {batch.pause_history_id}, "
         + f"{_utc_label(batch.paused_at)}; recorded by {batch.actor_task_id or 'unrecorded'} "
         + f"on {batch.actor_host_id or 'unrecorded'}.\n\n{batch.reason}\n\n"
-        + _render_decision_questions(batch.decisions)
+        + decision_views.render_questions(batch.decisions)
         + (
             ""
             if resolution is None
             else f"Resolved in receipt {resolution.resume_history_id}, "
             + f"{_utc_label(resolution.resolved_at)}; recorded by {resolution.actor_task_id or 'unrecorded'} "
             + f"on {resolution.actor_host_id or 'unrecorded'}.\n\n"
-            + _render_decision_resolutions(resolution.resolutions)
+            + decision_views.render_resolutions(resolution.resolutions)
         )
     )
 
@@ -436,13 +409,14 @@ def _render_history(
     released_holds: tuple[stored_state.StoredReleasedHold, ...],
 ) -> bytes:
     decisions = "" if amendment is None else "\n## Amendment\n\n" + _render_amendment(amendment)
-    if receipt.input_schema == "pinboard-pause-decisions/v1":
-        pause = msgspec.json.decode(bytes(receipt.input_payload), type=decision_batches.PauseDecisionsInput)
-        decisions = f"\n## Decision batch\n\n{pause.reason}\n\n" + _render_decision_questions(pause.decisions)
+    if (pause := decision_batches.read_pause_receipt(receipt)) is not None:
+        decisions = f"\n## Decision batch\n\n{pause.reason}\n\n" + decision_views.render_questions(
+            decision_batches.decisions_for_handoff(pause)
+        )
     elif (resolved := decision_batches.read_resume_resolution(receipt)) is not None:
         decisions = (
             f"\n## Recorded decisions\n\nPause receipt [{resolved.pause_history_id}]({resolved.pause_history_id}.md).\n\n"
-            + _render_decision_resolutions(resolved.resolutions)
+            + decision_views.render_resolutions(resolved.resolutions)
         )
     if decisions:
         decisions += (
@@ -2057,6 +2031,10 @@ _BOARD_PAGE_TAIL = """<script>
       recordText(body, decision.question);
       decision.options.forEach(function (option) { recordText(body, "Option: " + option); });
       recordText(body, "Recommendation: " + decision.recommendation);
+      if (decision.stop_kind !== undefined) {
+        recordText(body, "Stop kind: " + decision.stop_kind);
+        decision.conflicting_authorities.forEach(locator => recordText(body, "Conflicting authority: " + locator));
+      }
       recordText(body, "Unblocks: " + decision.unblocks);
       recordText(body, "Cost of deferring: " + decision.deferral_cost);
     });

@@ -137,7 +137,7 @@ def _representative_transition_requests() -> tuple[dict[str, contracts.JsonValue
         "unblocker": {"kind": "human-decision", "question": "Which consumer comes first?"},
     }
     batch: dict[str, contracts.JsonValue] = {
-        "schema": "pinboard-pause-decisions/v1",
+        "schema": "pinboard-pause-decisions/v2",
         "reason": "Choose the input policy.",
         "decisions": [
             {
@@ -147,6 +147,8 @@ def _representative_transition_requests() -> tuple[dict[str, contracts.JsonValue
                 "recommendation": "Reject",
                 "unblocks": "Input handling",
                 "deferral_cost": "Input work waits.",
+                "stop_kind": "product-tradeoff",
+                "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
             }
         ],
     }
@@ -6579,7 +6581,7 @@ class ContinuationCueTest(CheckpointPackageSupport):
             fixture,
             self.project_action(fixture, "pause:work-a-1"),
             {
-                "schema": "pinboard-pause-decisions/v1",
+                "schema": "pinboard-pause-decisions/v2",
                 "reason": "Need choice.",
                 "decisions": [
                     {
@@ -6589,6 +6591,8 @@ class ContinuationCueTest(CheckpointPackageSupport):
                         "recommendation": "A",
                         "unblocks": "Continue",
                         "deferral_cost": "Blocks",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                     }
                 ],
             },

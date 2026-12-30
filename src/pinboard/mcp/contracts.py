@@ -1252,9 +1252,9 @@ type MergeProposalTransitionRequest = ProjectTransitionRequest[
 ]
 type PauseTransitionRequest = ProjectTransitionRequest[Literal["pause"], action_models.PlainPauseInputPayload]
 type WorkerPauseTransitionRequest = WorkerTransitionRequest[Literal["pause"], action_models.PlainPauseInputPayload]
-type DecisionPauseTransitionRequest = ProjectTransitionRequest[Literal["pause"], decision_batches.PauseDecisionsInput]
+type DecisionPauseTransitionRequest = ProjectTransitionRequest[Literal["pause"], decision_batches.PauseDecisionsV2Input]
 type WorkerDecisionPauseTransitionRequest = WorkerTransitionRequest[
-    Literal["pause"], decision_batches.PauseDecisionsInput
+    Literal["pause"], decision_batches.PauseDecisionsV2Input
 ]
 type RejectProposalTransitionRequest = ProjectTransitionRequest[
     Literal["reject-proposal"], action_models.RejectProposalInputPayload

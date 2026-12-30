@@ -25,7 +25,7 @@ from pinboard.mcp import server as mcp_server
 from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
-from tests.sqlite_support import advance_v19_to_current, downgrade_to_v17
+from tests.sqlite_support import advance_v19_to_current, downgrade_to_v17, use_v1_pause_receipt
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 from tests.test_record_text import RecordTextSupport
@@ -296,6 +296,34 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.assertEqual("rejected", stale["status"], stale)
                 self.assert_next_dispatch(fixture, self.rebind_after_checkpoint(fixture))
 
+    def _pause_v17_fixture(
+        self, fixture: CheckpointFixture, question: str, hold: JsonObject, *, structured: bool
+    ) -> None:
+        pause: JsonObject = {"reason": "Await a decision.", "unblocker": hold}
+        if structured:
+            pause = {
+                "schema": "pinboard-pause-decisions/v2",
+                "reason": "Need a choice.",
+                "decisions": [
+                    {
+                        "decision_id": "choice",
+                        "question": question,
+                        "options": ["Yes", "No"],
+                        "recommendation": "Yes",
+                        "unblocks": "Proceed",
+                        "deferral_cost": "Wait",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
+                    }
+                ],
+            }
+        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause)
+        self.assertEqual("committed", paused["status"], paused)
+        if structured:
+            history_id = paused["history_id"]
+            assert isinstance(history_id, int)
+            use_v1_pause_receipt(fixture.work / "state.sqlite3", history_id)
+
     def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:
         for case in ("direct", "rebound", "explicit", "ambiguous", "pending"):
             with self.subTest(case=case):
@@ -305,24 +333,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 question = f"Checkpoint {checkpoint} is accepted; should work on work-a continue with its recorded remaining work?"
                 hold: JsonObject = {"kind": "human-decision", "question": question}
                 if case in {"explicit", "pending"}:
-                    pause: JsonObject = {"reason": "Await a decision.", "unblocker": hold}
-                    if case == "pending":
-                        pause = {
-                            "schema": "pinboard-pause-decisions/v1",
-                            "reason": "Need a choice.",
-                            "decisions": [
-                                {
-                                    "decision_id": "choice",
-                                    "question": question,
-                                    "options": ["Yes", "No"],
-                                    "recommendation": "Yes",
-                                    "unblocks": "Proceed",
-                                    "deferral_cost": "Wait",
-                                }
-                            ],
-                        }
-                    paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause)
-                    self.assertEqual("committed", paused["status"], paused)
+                    self._pause_v17_fixture(fixture, question, hold, structured=case == "pending")
                 else:
                     if case == "ambiguous":
                         hold["question"] = "Do we need a second release?"

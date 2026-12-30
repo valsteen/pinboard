@@ -1,3 +1,5 @@
+import asyncio
+import io
 import re
 import sys
 import tomllib
@@ -6,6 +8,8 @@ from typing import Annotated, Final, Literal
 
 import msgspec
 import yaml
+
+from pinboard.mcp import execution, server
 
 ROOT: Final = Path(__file__).resolve().parent.parent
 PLUGIN_NAME: Final = "pinboard"
@@ -68,6 +72,7 @@ EXPECTED_ENTRY_POINTS: Final = {
     "pinboard-claude-post-tool-use": "pinboard.hook_reminders:post_tool_use_main",
     "pinboard-codex-post-tool-use": "pinboard.hook_reminders:post_tool_use_main",
     "pinboard-codex-stop": "pinboard.codex_hook:stop_main",
+    "pinboard-claude-stop": "pinboard.claude_stop:stop_main",
     "pinboard-antigravity-session-start": "pinboard.antigravity_hook:session_start_main",
     "pinboard-antigravity-pre-tool-use": "pinboard.antigravity_hook:pre_tool_use_main",
 }
@@ -206,6 +211,15 @@ class ClaudePostToolUseMatcher(msgspec.Struct, frozen=True, forbid_unknown_field
     hooks: Annotated[tuple[ClaudePostToolUseCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
 
 
+class ClaudeStopCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    type: Literal["command"]
+    command: Literal['"${CLAUDE_PLUGIN_ROOT}/scripts/pinboard" --claude-stop']
+
+
+class ClaudeStopMatcher(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    hooks: Annotated[tuple[ClaudeStopCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
+
+
 class ClaudeHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     session_start: Annotated[tuple[ClaudeParentStartupMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="SessionStart")
@@ -221,6 +235,9 @@ class ClaudeHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     )
     post_tool_use_failure: Annotated[tuple[ClaudePostToolUseMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="PostToolUseFailure")
+    )
+    stop: Annotated[tuple[ClaudeStopMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = msgspec.field(
+        name="Stop"
     )
 
 
@@ -463,11 +480,24 @@ def validate_antigravity_plugin() -> None:
 
 
 def validate_mcp_configuration() -> None:
-    msgspec.json.decode((ROOT / "mcp-codex.json").read_bytes(), type=CodexMcpConfiguration)
+    codex = msgspec.json.decode((ROOT / "mcp-codex.json").read_bytes(), type=CodexMcpConfiguration)
     msgspec.json.decode((ROOT / "mcp-claude.json").read_bytes(), type=ClaudeMcpConfiguration)
     launcher = ROOT / "scripts" / "pinboard"
     if not launcher.is_file() or not launcher.stat().st_mode & 0o111:
         raise ValueError("configured MCP launcher must exist and be executable")
+
+    limit = codex.mcp_servers.pinboard.tool_input_schema_max_bytes
+    executor = execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
+    try:
+        registered = server.create_server(executor, execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256))
+        tools = asyncio.run(registered.list_tools())
+    finally:
+        executor.shutdown()
+    transition = next(tool for tool in tools if tool.name == server.TRANSITION_TOOL)
+    size_bytes = len(msgspec.json.encode(transition.input_schema))
+    if size_bytes > limit:
+        raise ValueError(f"{transition.name} input schema is {size_bytes} UTF-8 bytes; the Codex limit is {limit}")
+    print(f"{transition.name} input schema: {size_bytes} UTF-8 bytes (Codex limit {limit})")
 
 
 def validate_project_metadata() -> None:

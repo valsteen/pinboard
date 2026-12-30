@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard import codex_hook, hook_reminders
+from pinboard import hook_reminders, stop_hook
 from pinboard.adapters import lifecycle_operations, review_diff_shape, review_operations, review_prompts
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
@@ -591,7 +591,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             fixture,
             self.project_action(fixture, f"pause:{attempt_id}"),
             {
-                "schema": "pinboard-pause-decisions/v1",
+                "schema": "pinboard-pause-decisions/v2",
                 "reason": "Escalating review loop to human.",
                 "decisions": [
                     {
@@ -601,6 +601,8 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                         "recommendation": "Continue",
                         "unblocks": "Review loop",
                         "deferral_cost": "Correction waits.",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                     }
                 ],
             },
@@ -617,7 +619,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         )
         assert isinstance(paused_status, query_models.ItemStatus)
         self.assertIsNone(
-            codex_hook._attempt_stop_reason(
+            stop_hook._attempt_stop_reason(
                 fixture.brief.item_id,
                 paused_status.attempts[0].branch,
                 candidate_4,

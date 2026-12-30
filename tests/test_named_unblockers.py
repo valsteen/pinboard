@@ -189,6 +189,8 @@ class HoldingDecisionTest(unittest.TestCase):
                     "Users",
                     "Scope",
                     "Delay",
+                    work_models.PauseStopKind.PRODUCT_TRADEOFF,
+                    ("Brief Contract 1", "tests/test_input.py:81"),
                 ),
             ),
         )

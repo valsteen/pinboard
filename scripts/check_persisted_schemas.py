@@ -34,6 +34,7 @@ from pinboard.application import (
     definition_compatibility,
     design_notes,
     history_archives,
+    pause_decisions_compatibility,
     pr_reviews,
     project_export,
     proposal_models,
@@ -118,7 +119,8 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-item-revision/v1": (action_models.ReviseItemInputPayload,),
     "pinboard-live-order/v1": (ordering.OrderRequest,),
     "pinboard-live-order-placement-receipt/v1": (ordering.PlaceOrderReceipt,),
-    "pinboard-pause-decisions/v1": (decision_batches.PauseDecisionsInput,),
+    "pinboard-pause-decisions/v1": (pause_decisions_compatibility.PauseDecisionsInput,),
+    "pinboard-pause-decisions/v2": (decision_batches.PauseDecisionsV2Input,),
     "pinboard-plain-pause/v1": (unblockers.PlainPauseReceiptInput,),
     "pinboard-planned-replacement/v1": (action_models.RecordPlannedReplacementInputPayload,),
     "pinboard-replacement-disposition/v1": (action_models.RetainTemporarilyInputPayload,),
@@ -390,6 +392,9 @@ def schema_entry_for_models(structs: StructTuple) -> dict[str, SchemaJsonValue]:
         components["WorkBrief"] = released
         schemas[0]["$ref"] = schemas[0]["$ref"].replace("CompatibilityWorkBriefV5", "WorkBrief")
         model_names = ["pinboard.application.work_brief_models.WorkBrief"]
+    if structs == (pause_decisions_compatibility.PauseDecisionsInput,):
+        # Keep the released manifest identity after moving the unchanged decoder to its compatibility owner.
+        model_names = ["pinboard.application.decision_batches.PauseDecisionsInput"]
     raw_entry: SchemaJsonValue = {
         "models": model_names,
         "schemas": list(schemas),

@@ -25,9 +25,40 @@ from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrad
 from pinboard.adapters.sqlite.migration.schema_review_pause_v21 import _upgrade_v21_connection
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
-from pinboard.application import stored_state, unblockers
+from pinboard.application import decision_batches, pause_decisions_compatibility, stored_state, unblockers
 from pinboard.domain import work_models
 from tests.domain_support import TEST_HOLD
+
+
+def use_v1_pause_receipt(path: Path, history_id: int) -> bytes:
+    """Supply released v1 bytes to a scratch ledger that set up its pause through the current route."""
+    with contextlib.closing(sqlite3.connect(path)) as connection, connection:
+        (raw,) = connection.execute(
+            "SELECT input_json FROM transition_history WHERE history_id = ? AND input_schema = ?",
+            (history_id, decision_batches.PAUSE_DECISIONS_SCHEMA),
+        ).fetchone()
+        payload = msgspec.json.decode(raw, type=decision_batches.PauseDecisionsV2Input)
+        historical = pause_decisions_compatibility.PauseDecisionsInput(
+            pause_decisions_compatibility.SCHEMA,
+            payload.reason,
+            tuple(
+                pause_decisions_compatibility.PauseDecision(
+                    decision.decision_id,
+                    decision.question,
+                    decision.options,
+                    decision.recommendation,
+                    decision.unblocks,
+                    decision.deferral_cost,
+                )
+                for decision in payload.decisions
+            ),
+        )
+        encoded = msgspec.json.encode(historical, order="sorted")
+        connection.execute(
+            "UPDATE transition_history SET input_schema = ?, input_json = ? WHERE history_id = ?",
+            (historical.schema, encoded.decode(), history_id),
+        )
+    return encoded
 
 
 def downgrade_to_v21(path: Path) -> None:

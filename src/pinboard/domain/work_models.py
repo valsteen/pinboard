@@ -427,6 +427,13 @@ class ResumeInput:
     supersessions: tuple[AmendmentSupersession, ...]
 
 
+class PauseStopKind(Enum):
+    PRODUCT_TRADEOFF = "product-tradeoff"
+    BRIEF_OR_CONTRACT_AMENDMENT = "brief-or-contract-amendment"
+    SCOPE_EXPANSION = "scope-expansion"
+    EXTERNAL_CEILING = "external-ceiling"
+
+
 @dataclass(frozen=True, slots=True)
 class PauseDecision:
     decision_id: DecisionId
@@ -435,6 +442,8 @@ class PauseDecision:
     recommendation: str
     unblocks: str
     deferral_cost: str
+    stop_kind: PauseStopKind
+    conflicting_authorities: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,7 +479,7 @@ class ResolveDecisionsInput:
 class PendingDecisionBatch:
     attempt_id: AttemptId
     pause_history_id: HistoryId
-    decisions: tuple[PauseDecision, ...]
+    decision_ids: tuple[DecisionId, ...]
 
 
 @dataclass(frozen=True, slots=True)

@@ -525,7 +525,7 @@ type InputPayload = (
     | pr_reviews.ReviewRound
     | pr_reviews.ReviewClose
     | ResumeInputPayload
-    | decision_batches.PauseDecisionsInput
+    | decision_batches.PauseDecisionsV2Input
     | decision_batches.ResolveDecisionsInput
     | RebindAttemptInputPayload
     | RefreshBaseInputPayload
@@ -627,7 +627,7 @@ def action_payload_schema(kind: decision_models.ActionKind) -> JsonSchema | None
             PlainPauseInputPayload if kind == decision_models.ActionKind.PAUSE else ResumeInputPayload
         )
         batch = msgspec.json.schema(
-            decision_batches.PauseDecisionsInput
+            decision_batches.PauseDecisionsV2Input
             if kind == decision_models.ActionKind.PAUSE
             else decision_batches.ResolveDecisionsInput
         )

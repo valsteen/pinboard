@@ -16,6 +16,7 @@ import msgspec
 from msgspec.structs import replace as replace_struct
 
 from pinboard import claude_stop, codex_hook, hook_reminders, stop_hook
+from pinboard.adapters.files.root import read_working_tree_candidate
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import query_models
 from pinboard.domain import work_models
@@ -239,9 +240,32 @@ class SharedStopHookTest(CheckpointPackageSupport):
 
         for entry in (codex_hook.stop_main, claude_stop.stop_main):
             with self.subTest(host=entry.__module__):
-                fixture = self.checkpoint_fixture()
-                self.record_commissioned_review(fixture, fixture.candidate_revision, "independent-reviewer")
-                event = _direct_event(fixture.project, "The review passed.") | {"agent_id": "new-worker"}
+                fixture = self.checkpoint_fixture(submitted=False)
+                candidate = read_working_tree_candidate(fixture.project).identity
+                lease = self.native_attempt_acquire(fixture, "submission-worker")
+                action = self.native_actions(
+                    fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease
+                )
+                submitted = self.transition_result(fixture, action, {"candidate": candidate})
+                self.assertEqual("committed", submitted["status"], submitted)
+                released = fixture.call_advertised_tool(
+                    mcp_server.ATTEMPT_AUTHORITY_TOOL,
+                    {
+                        "request": {
+                            "project_root": str(fixture.project),
+                            "work_root": str(fixture.work),
+                            "attempt_id": fixture.brief.attempt_id,
+                            "operation": "release",
+                            "lease_id": lease["lease_id"],
+                            "generation": lease["generation"],
+                        }
+                    },
+                )
+                self.assertEqual("released", released["authority_status"], released)
+                self.record_commissioned_review(fixture, candidate, "independent-reviewer")
+                owner = _direct_event(fixture.project, "The review passed.", session_id=fixture.brief.owner_task_id)
+                self.assertIn("Pinboard continuing checkpoint ready", _run_stop(entry, owner)[1])
+                event = owner | {"agent_id": "new-worker"}
                 self.assertEqual((0, "", ""), _run_stop(entry, event))
                 tracked_file = fixture.project / "tracked.txt"
                 reviewed_bytes = tracked_file.read_bytes()

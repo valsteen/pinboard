@@ -39,7 +39,7 @@ class Exemption:
 
 EXEMPTIONS = (
     Exemption(
-        MatchSite("adapters/files/root.py", "_default_target_branch", "result.returncode"),
+        MatchSite("adapters/files/root.py", "default_target_branch", "result.returncode"),
         "git symbolic-ref can fail with statuses other than the recognized absent-ref status.",
     ),
     Exemption(

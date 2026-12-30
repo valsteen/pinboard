@@ -30,7 +30,7 @@ def _codex_stop_payload(
     last_assistant_message: str | None,
     *,
     stop_hook_active: bool = False,
-    session_id: str | None = "codex-session-1",
+    session_id: str | None = None,
 ) -> bytes:
     payload: dict[str, object] = {
         "cwd": str(cwd),
@@ -83,6 +83,9 @@ def _link_default_board(fixture: CheckpointFixture) -> None:
         default_board.symlink_to(fixture.work)
 
 
+_SAMPLE_CHECKPOINT = query_models.TerminalCurrentCheckpoint("cp-1", "Checkpoint 1")
+
+
 def _sample_attempt(
     state: work_models.AttemptState,
     *,
@@ -96,7 +99,7 @@ def _sample_attempt(
         candidate_revision,
         None,
         decision_batch,
-        query_models.TerminalCurrentCheckpoint("cp-1", "Checkpoint 1"),
+        _SAMPLE_CHECKPOINT,
         (),
     )
 
@@ -146,7 +149,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(state=state):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    "feature/work-a",
+                    _SAMPLE_CHECKPOINT,
                     head,
                     checkout,
                     _sample_attempt(state, candidate_revision=head),
@@ -166,7 +169,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                "feature/work-a",
+                _SAMPLE_CHECKPOINT,
                 head,
                 checkout,
                 _sample_attempt(
@@ -185,7 +188,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                "feature/work-a",
+                _SAMPLE_CHECKPOINT,
                 head,
                 checkout,
                 _sample_attempt(
@@ -215,7 +218,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(resolved_state=state):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    "feature/work-a",
+                    _SAMPLE_CHECKPOINT,
                     head,
                     checkout,
                     _sample_attempt(
@@ -292,9 +295,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         )
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
-                review = hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint)
+                review = hook_reminders.review_for_hooks(verdict, _SAMPLE_CHECKPOINT)
                 reason = stop_hook._attempt_stop_reason(
-                    "work-a", "feature/work-a", head, checkout, attempt, review, None, True, False
+                    "work-a", _SAMPLE_CHECKPOINT, head, checkout, attempt, review, None, True, False
                 )
                 self.assertIsNotNone(reason)
                 assert reason is not None
@@ -304,20 +307,28 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", head, checkout, attempt, matching_ready, None, True, False
+                "work-a", _SAMPLE_CHECKPOINT, head, checkout, attempt, matching_ready, None, True, False
             )
         )
 
         # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
         stale_head_reason = stop_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, None, True, False
+            "work-a", _SAMPLE_CHECKPOINT, other_head, checkout, attempt, matching_ready, None, True, False
         )
         self.assertIsNotNone(stale_head_reason)
 
         # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
         mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
         mismatched_reason = stop_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, None, True, False
+            "work-a",
+            _SAMPLE_CHECKPOINT,
+            head,
+            checkout,
+            mismatched_candidate_attempt,
+            matching_ready,
+            None,
+            True,
+            False,
         )
         self.assertIsNotNone(mismatched_reason)
 
@@ -327,7 +338,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         wt_ready = query_models.ReadyReviewVerdict(wt_candidate, _sample_review_artifact())
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, None, False, False
+                "work-a", _SAMPLE_CHECKPOINT, None, checkout, wt_attempt, wt_ready, None, False, False
             )
         )
 
@@ -344,11 +355,11 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(verdict=type(verdict).__name__):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    attempt.branch,
+                    _SAMPLE_CHECKPOINT,
                     "a" * 40,
                     Path("/nonexistent/checkout"),
                     attempt,
-                    hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint),
+                    hook_reminders.review_for_hooks(verdict, _SAMPLE_CHECKPOINT),
                     None,
                     True,
                     False,
@@ -386,14 +397,16 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True, False),
         ):
             with self.subTest(case=label):
+                checkpoint = hook_reminders.readable_checkpoint(status.current_checkpoint)
+                assert checkpoint is not None
                 for reply_requests_input, blocks in ((False, blocks_on_status), (True, blocks_on_question)):
                     reason = stop_hook._attempt_stop_reason(
                         "work-a",
-                        status.branch,
+                        checkpoint,
                         "a" * 40,
                         Path("/nonexistent/checkout"),
                         status,
-                        hook_reminders.review_for_hooks(verdict, status.current_checkpoint),
+                        hook_reminders.review_for_hooks(verdict, checkpoint),
                         None,
                         True,
                         reply_requests_input,
@@ -429,6 +442,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         review_payload = _codex_stop_payload(
             fixture.project,
             "Checkpoint 1 candidate is submitted. Next step is independent review.",
+            session_id=fixture.brief.owner_task_id,
         )
         code, stdout, stderr = _run_codex_stop(review_payload)
         self.assertEqual(0, code)
@@ -445,6 +459,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         second_payload = _codex_stop_payload(
             fixture.project,
             "Checkpoint 1 candidate is submitted.",
+            session_id=fixture.brief.owner_task_id,
             stop_hook_active=True,
         )
         self.assertEqual((0, "", ""), _run_codex_stop(second_payload))
@@ -458,6 +473,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         active_payload = _codex_stop_payload(
             fixture.project,
             "Returned work-a-1 to active state.",
+            session_id=fixture.brief.owner_task_id,
         )
         code, stdout, stderr = _run_codex_stop(active_payload)
         self.assertEqual(0, code)
@@ -466,7 +482,10 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual("block", decoded.decision)
         self.assertIn("active", decoded.reason)
         for message in ("Should I continue?", "Waiting for your go-ahead."):
-            self.assertEqual((0, "", ""), _run_codex_stop(_codex_stop_payload(fixture.project, message)))
+            self.assertEqual(
+                (0, "", ""),
+                _run_codex_stop(_codex_stop_payload(fixture.project, message, session_id=fixture.brief.owner_task_id)),
+            )
 
     def test_review_with_ready_verdict_stays_silent_on_conversational_handover_summary_and_draft_pr_replies(
         self,
@@ -483,14 +502,18 @@ class CodexStopHookTest(CheckpointPackageSupport):
             with self.subTest(reply_kind=label):
                 self.assertEqual(
                     (0, "", ""),
-                    _run_codex_stop(_codex_stop_payload(fixture.project, message)),
+                    _run_codex_stop(
+                        _codex_stop_payload(fixture.project, message, session_id=fixture.brief.owner_task_id)
+                    ),
                 )
         self.assertEqual(db_before, (fixture.work / "state.sqlite3").read_bytes())
 
         # Advancing HEAD past the reviewed commit makes the verdict stale, so bare status reports block again.
         _commit_change(fixture.project, "tracked.txt", "unreviewed follow-up\n", "Advance HEAD past review")
         code, stdout, stderr = _run_codex_stop(
-            _codex_stop_payload(fixture.project, "Pushed a follow-up commit to the branch.")
+            _codex_stop_payload(
+                fixture.project, "Pushed a follow-up commit to the branch.", session_id=fixture.brief.owner_task_id
+            )
         )
         self.assertEqual(0, code)
         self.assertEqual("", stderr)
@@ -525,13 +548,18 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 _codex_stop_payload(
                     fixture.project,
                     "Summary: working-tree candidate passed independent review and is ready for disposition.",
+                    session_id=fixture.brief.owner_task_id,
                 )
             ),
         )
 
         # Modifying a tracked file after ready review invalidates working-tree coverage and blocks again.
         (fixture.project / "tracked.txt").write_text("drifted after review\n", encoding="utf-8")
-        code, stdout, stderr = _run_codex_stop(_codex_stop_payload(fixture.project, "Adjusted tracked.txt locally."))
+        code, stdout, stderr = _run_codex_stop(
+            _codex_stop_payload(
+                fixture.project, "Adjusted tracked.txt locally.", session_id=fixture.brief.owner_task_id
+            )
+        )
         self.assertEqual(0, code)
         self.assertEqual("", stderr)
         decoded = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
@@ -556,7 +584,9 @@ class CodexStopHookTest(CheckpointPackageSupport):
             with self.subTest(message=message):
                 self.assertEqual(
                     (0, "", ""),
-                    _run_codex_stop(_codex_stop_payload(fixture.project, message)),
+                    _run_codex_stop(
+                        _codex_stop_payload(fixture.project, message, session_id=fixture.brief.owner_task_id)
+                    ),
                 )
 
         # Malformed JSON, extra argv, and non-Pinboard directories fail open silently.
@@ -601,7 +631,9 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual("committed", paused["status"], paused)
         self.assertEqual(
             (0, "", ""),
-            _run_codex_stop(_codex_stop_payload(fixture.project, "Paused work-a-1.")),
+            _run_codex_stop(
+                _codex_stop_payload(fixture.project, "Paused work-a-1.", session_id=fixture.brief.owner_task_id)
+            ),
         )
 
         # Blocked attempt also allows stop silently (use a fresh fixture in active state).
@@ -621,7 +653,11 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual("committed", blocked["status"], blocked)
         self.assertEqual(
             (0, "", ""),
-            _run_codex_stop(_codex_stop_payload(blocked_fixture.project, "Blocked work-a-1.")),
+            _run_codex_stop(
+                _codex_stop_payload(
+                    blocked_fixture.project, "Blocked work-a-1.", session_id=blocked_fixture.brief.owner_task_id
+                )
+            ),
         )
 
     def _linked_worktree_fixture(self, fixture: CheckpointFixture) -> tuple[CheckpointFixture, Path]:
@@ -702,9 +738,8 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 "Waiting for your go-ahead on the next checkpoint.",
             ):
                 for entry in (codex_hook.stop_main, claude_stop.stop_main):
-                    native_session = session_id if entry is codex_hook.stop_main else (session_id or "other-session")
                     with self.subTest(entry=entry.__module__, checkout=checkout, message=message):
-                        payload = _codex_stop_payload(checkout, message, session_id=native_session)
+                        payload = _codex_stop_payload(checkout, message, session_id=session_id)
                         code, stdout, stderr = _run_native_stop(entry, payload, None)
                         self.assertEqual((0, ""), (code, stderr))
                         output = msgspec.json.decode(stdout.encode("utf-8"), type=codex_hook.CodexStopOutput)
@@ -712,9 +747,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
                         self.assertIn(fixture.brief.attempt_id, output.reason)
                         self.assertIn(fixture.brief.branch, output.reason)
                         self.assertIn("next declared brief", output.reason)
-                        capped = _codex_stop_payload(
-                            checkout, message, stop_hook_active=True, session_id=native_session
-                        )
+                        capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
                         self.assertEqual((0, "", ""), _run_native_stop(entry, capped, None))
 
         for session_id in ("unrelated-codex-session", None):
@@ -788,18 +821,20 @@ class CodexStopHookTest(CheckpointPackageSupport):
         original_ledger = fixture.store.validated_snapshot()
         observed: list[query_models.ItemStatus | None] = []
 
-        def read_without_brief(opened: hook_reminders.CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
-            # The session path has already read the brief to establish ownership.
+        def read_without_brief(
+            opened: hook_reminders.CheckoutStore, selected: hook_reminders.OpenHookAttempt, observed_at: datetime
+        ) -> query_models.ItemStatus | None:
+            # Selection has already read the brief to establish ownership.
             replace_artifact_payload(fixture.work, selector, None)
             try:
-                status = project_item_status(opened, item_id)
+                status = project_item_status(opened, selected, observed_at)
             finally:
                 replace_artifact_payload(fixture.work, selector, content)
             observed.append(status)
             return status
 
         for checkout, session, missing_branch, reminder in (
-            (worktree_dir, "unrelated-session", False, "active work reminder"),
+            (worktree_dir, fixture.brief.owner_task_id, False, "active work reminder"),
             (fixture.project, fixture.brief.owner_task_id, False, "active work reminder"),
             (fixture.project, fixture.brief.owner_task_id, True, "is missing locally"),
         ):
@@ -956,18 +991,15 @@ class CodexStopHookTest(CheckpointPackageSupport):
                 "Waiting for your go-ahead.",
             ):
                 for entry in (codex_hook.stop_main, claude_stop.stop_main):
-                    native_session = session_id if entry is codex_hook.stop_main else (session_id or "other-session")
                     with self.subTest(entry=entry.__module__, checkout=checkout, message=message):
-                        payload = _codex_stop_payload(checkout, message, session_id=native_session)
+                        payload = _codex_stop_payload(checkout, message, session_id=session_id)
                         code, stdout, stderr = _run_native_stop(entry, payload, None)
                         self.assertEqual((0, ""), (code, stderr))
                         output = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
                         self.assertEqual("block", output.decision)
                         self.assertIn("accept-checkpoint", output.reason)
                         self.assertIn("next declared checkpoint", output.reason)
-                        capped = _codex_stop_payload(
-                            checkout, message, stop_hook_active=True, session_id=native_session
-                        )
+                        capped = _codex_stop_payload(checkout, message, stop_hook_active=True, session_id=session_id)
                         self.assertEqual((0, "", ""), _run_native_stop(entry, capped, None))
 
     def test_ready_terminal_stop_distinguishes_linear_and_diverged_moves_and_allows_questions(self) -> None:

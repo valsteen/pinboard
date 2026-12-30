@@ -764,6 +764,8 @@ class CheckpointPackageSupport(unittest.TestCase):
             definition,
             configure_brief,
         )
+        if brief.branch != "codex/work-a":
+            subprocess.run(["git", "branch", "-m", brief.branch], cwd=project, check=True, capture_output=True)
         for relative, contents in base_files:
             (project / relative).parent.mkdir(parents=True, exist_ok=True)
             (project / relative).write_text(contents, encoding="utf-8")
@@ -808,6 +810,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                         value,
                         candidate_revision=candidate_revision if submitted else None,
                         base_revision=brief_base_revision,
+                        branch=brief.branch,
                     )
                     if value.attempt_id == AttemptId("work-a-1")
                     else value

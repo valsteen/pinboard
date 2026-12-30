@@ -630,7 +630,8 @@ def is_ancestor(cwd: Path, ancestor: str, descendant: str) -> bool:
     return _git_ancestry(cwd, ancestor, descendant, None).returncode == 0
 
 
-def _default_target_branch(cwd: Path) -> str | None:
+def default_target_branch(cwd: Path) -> str | None:
+    """Read the local origin default branch, using main when origin/HEAD is absent."""
     origin_prefix = "refs/remotes/origin/"
     result = subprocess.run(
         ["git", "--no-optional-locks", "symbolic-ref", "--quiet", f"{origin_prefix}HEAD"],
@@ -652,7 +653,7 @@ def _default_target_branch(cwd: Path) -> str | None:
 
 def default_target_revisions(cwd: Path, attempt_branch: str) -> tuple[str, ...]:
     """Resolve the default target's local and remote-tracking refs, independent of the attempt branch."""
-    target = _default_target_branch(cwd)
+    target = default_target_branch(cwd)
     if target is None or attempt_branch == target:
         return ()
     return tuple(
@@ -710,7 +711,7 @@ def observe_target_base_freshness(
     """Compare the reviewed base with local target refs using only available Git objects."""
     try:
         _verify_checkout_directory_links(cwd, RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE)
-        default_branch = _default_target_branch(cwd)
+        default_branch = default_target_branch(cwd)
         if default_branch is None:
             return TargetBaseUnknown()
         remote_ref = f"refs/remotes/origin/{default_branch}"

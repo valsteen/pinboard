@@ -2,18 +2,19 @@
 
 import re
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import assert_never
 
 import msgspec
 
 from pinboard import hook_reminders
-from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
-from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
+from pinboard.application import decision_batches, query_models
 from pinboard.domain import rebind_decisions, work_models
-from pinboard.domain.identifiers import AttemptId, WorkItemId
+from pinboard.domain.identifiers import AttemptId, TaskId
 
 _WAITING_STATEMENT_RE = re.compile(
     r"\b(?:"
@@ -41,12 +42,12 @@ def read_stop_event[T: msgspec.Struct](event_type: type[T]) -> T | None:
         return None
 
 
-def evaluate_stop(checkout_dir: Path, session_id: str | None, message: str | None) -> str | None:
+def evaluate_stop(checkout_dir: Path, caller: TaskId | None, message: str | None) -> str | None:
     if message is None or not message.strip():
         return None
     reply_requests_input = _ends_with_question_or_waiting(message)
     try:
-        return _active_attempt_stop_reason(checkout_dir, session_id, reply_requests_input)
+        return _active_attempt_stop_reason(checkout_dir, caller, reply_requests_input)
     except Exception:
         # Host hooks have no diagnostic channel for failed board or Git observations.
         return None
@@ -74,7 +75,7 @@ def _review_covers_current_candidate_and_head(
 
 def _attempt_stop_reason(
     item_id: str,
-    branch: str,
+    checkpoint: hook_reminders.ReadableHookCheckpoint,
     head_revision: str | None,
     source_checkout: Path,
     attempt: query_models.ItemStatusAttempt,
@@ -89,13 +90,13 @@ def _attempt_stop_reason(
                 return None
             if review is hook_reminders.ReviewPhase.NEXT_CHECKPOINT:
                 return (
-                    f"Pinboard checkpoint accepted ({item_id} / {attempt.attempt_id} on {branch}). "
+                    f"Pinboard checkpoint accepted ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
                     f"{hook_reminders.NEXT_CHECKPOINT_GUIDANCE}"
                 )
             if reply_requests_input:
                 return None
             return (
-                f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {branch}, "
+                f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {attempt.branch}, "
                 f"state '{attempt.state.value}'): no user decision is pending. Continue the next authorized step "
                 "in this turn rather than stopping on a status report; if you genuinely need user input, ask an "
                 "explicit question or state what you are waiting for."
@@ -111,12 +112,12 @@ def _attempt_stop_reason(
                 is_attempt_checkout,
             ):
                 return _ready_review_stop_reason(
-                    item_id, attempt, source_checkout, head_revision, merge_readiness, reply_requests_input
+                    item_id, attempt, checkpoint, source_checkout, head_revision, merge_readiness, reply_requests_input
                 )
             if reply_requests_input:
                 return None
             return (
-                f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {branch}, "
+                f"Pinboard active work reminder ({item_id} / {attempt.attempt_id} on {attempt.branch}, "
                 f"state '{attempt.state.value}'): no current ready candidate review covers the current candidate "
                 "and HEAD. Continue the next authorized step in this turn rather than stopping on a status report; "
                 "if you genuinely need user input, ask an explicit question or state what you are waiting for."
@@ -130,24 +131,29 @@ def _attempt_stop_reason(
 def _ready_review_stop_reason(
     item_id: str,
     attempt: query_models.ItemStatusAttempt,
+    checkpoint: hook_reminders.ReadableHookCheckpoint,
     source_checkout: Path,
     head_revision: str | None,
     merge_readiness: query_models.MergeReadiness | None,
     reply_requests_input: bool,
 ) -> str | None:
-    if isinstance(attempt.current_checkpoint, query_models.ContinuingCurrentCheckpoint):
-        return (
-            f"Pinboard continuing checkpoint ready ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
-            "Item authority covers accept-checkpoint and advancing to the next declared checkpoint "
-            "in this turn. Continue unless an explicit hold, unresolved product or contract decision, "
-            "or missing resource permission stops that step."
-        )
-    if (
-        reply_requests_input
-        or head_revision is None
-        or not isinstance(merge_readiness, query_models.ReadyReviewedMergeReadiness)
-    ):
-        return None
+    match checkpoint:
+        case query_models.ContinuingCurrentCheckpoint():
+            return (
+                f"Pinboard continuing checkpoint ready ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
+                "Item authority covers accept-checkpoint and advancing to the next declared checkpoint "
+                "in this turn. Continue unless an explicit hold, unresolved product or contract decision, "
+                "or missing resource permission stops that step."
+            )
+        case query_models.TerminalCurrentCheckpoint() | query_models.FinalHumanStepsCurrentCheckpoint():
+            if (
+                reply_requests_input
+                or head_revision is None
+                or not isinstance(merge_readiness, query_models.ReadyReviewedMergeReadiness)
+            ):
+                return None
+        case _ as unreachable:
+            assert_never(unreachable)
     base_revision = merge_readiness.base_revision
     observation = git_root.observe_target_base_freshness(
         source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision
@@ -239,143 +245,70 @@ def _reviewed_split_branch(
     )
 
 
-def _attempt_for_stop(status: query_models.ItemStatus, attempt_id: str) -> query_models.ItemStatusAttempt | None:
-    attempt = next((entry for entry in status.attempts if entry.attempt_id == attempt_id), None)
-    if attempt is None:
+def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply_requests_input: bool) -> str | None:
+    """Perform a read-only local board and Git lookup for the current agent's work."""
+    opened = hook_reminders.open_checkout_store(checkout_dir)
+    if opened is None:
         return None
-    match attempt.current_checkpoint:
-        case query_models.UnreadableCurrentCheckpoint():
-            return None
-        case (
-            query_models.ContinuingCurrentCheckpoint()
-            | query_models.TerminalCurrentCheckpoint()
-            | query_models.FinalHumanStepsCurrentCheckpoint()
-        ):
-            return attempt
-        case _ as unreachable:
-            assert_never(unreachable)
+    observed_at = datetime.now(UTC)
+    observation = opened.store.read_branch_owners(opened.branch)
+    bindings = hook_reminders.open_branch_bindings(observation)
+    reason = _selected_attempt_stop_reason(opened, bindings, caller, observed_at, reply_requests_input)
+    return hook_reminders.current_attempt_reminder(opened, observation, reason)
 
 
-def _session_attempt_stop_reason(
-    opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
+def _selected_attempt_stop_reason(
+    opened: hook_reminders.CheckoutStore,
+    bindings: tuple[query_models.BranchOwnerFacts, ...],
+    caller: TaskId | None,
+    observed_at: datetime,
+    reply_requests_input: bool,
 ) -> str | None:
-    """Fall back to live attempts whose accepted brief records owner_task_id == session_id."""
-    snapshot = opened.store.read_current_action_snapshot(datetime.now(UTC))
-    artifact_reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
-    for attempt_record in snapshot.attempts:
-        facts = opened.store.read_item_status(attempt_record.work_item_id)
-        if facts is None:
-            continue
-        status_attempt_facts = next(
-            (entry for entry in facts.attempts if entry.attempt_id == attempt_record.attempt), None
-        )
-        if status_attempt_facts is None:
-            continue
-        brief = artifact_reader.read_attempt_brief(status_attempt_facts)
-        if isinstance(brief, work_brief_models.WorkBriefFailure) or brief.owner_task_id != session_id:
-            continue
-        status = hook_reminders.project_item_status(opened, str(attempt_record.work_item_id))
+    eligible = hook_reminders.eligible_branch_attempts(opened, bindings, caller, observed_at)
+    selected_attempts: Iterator[hook_reminders.OpenHookAttempt]
+    if (first := next(eligible, None)) is not None:
+        selected_attempts = chain((first,), eligible)
+    elif caller is not None:
+        selected_attempts = hook_reminders.caller_open_attempts(opened, caller, observed_at)
+    else:
+        return None
+    for selected in selected_attempts:
+        item_id = selected.attempt.item_id
+        status = hook_reminders.project_hook_attempt(opened, selected, observed_at)
         if status is None:
             continue
-        attempt = _attempt_for_stop(status, str(attempt_record.attempt))
-        if attempt is None:
-            continue
-        branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
-        review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-        if _reviewed_split_branch(opened, attempt, branch_tip, review, status.merge_readiness):
-            continue
-        split = _split_branch_stop_reason(
-            opened,
-            str(attempt_record.work_item_id),
-            attempt,
-            branch_tip,
-            review,
-            status.merge_readiness,
-            reply_requests_input,
+        attempt, checkpoint, review, readiness = status
+        is_attempt_checkout = attempt.branch == opened.branch
+        branch_tip = (
+            opened.head_revision
+            if is_attempt_checkout
+            else git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
         )
-        if split is not None:
-            return split
+        if _reviewed_split_branch(opened, attempt, branch_tip, review, readiness):
+            continue
+        if caller is not None:
+            split = _split_branch_stop_reason(
+                opened,
+                item_id,
+                attempt,
+                branch_tip,
+                review,
+                readiness,
+                reply_requests_input,
+            )
+            if split is not None:
+                return split
         reason = _attempt_stop_reason(
-            str(attempt_record.work_item_id),
-            attempt.branch,
+            item_id,
+            checkpoint,
             branch_tip,
             opened.source_checkout,
             attempt,
             review,
-            status.merge_readiness,
-            False,
+            readiness,
+            is_attempt_checkout,
             reply_requests_input,
         )
         if reason is not None:
             return reason
     return None
-
-
-def _session_owns_attempt(opened: hook_reminders.CheckoutStore, item_id: str, attempt_id: str, session_id: str) -> bool:
-    facts = opened.store.read_item_status(WorkItemId(item_id))
-    if facts is None:
-        return False
-    reader = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store)
-    for candidate in facts.attempts:
-        if candidate.attempt_id == attempt_id:
-            brief = reader.read_attempt_brief(candidate)
-            return not isinstance(brief, work_brief_models.WorkBriefFailure) and brief.owner_task_id == session_id
-    return False
-
-
-def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, reply_requests_input: bool) -> str | None:
-    """Perform a read-only local board and Git lookup for the current agent's work."""
-    opened = hook_reminders.open_checkout_store(checkout_dir)
-    if opened is None:
-        return None
-    owners = queries.project_branch_owners(opened.store, opened.branch)
-    if owners is not None:
-        saw_live_owner = False
-        for owner in owners.owners:
-            if stored_state.live_work_state(owner.item_state) is None:
-                continue
-            saw_live_owner = True
-            status = hook_reminders.project_item_status(opened, owner.item_id)
-            if status is None:
-                continue
-            attempt = _attempt_for_stop(status, owner.attempt_id)
-            if attempt is None:
-                continue
-            review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)
-            if _reviewed_split_branch(opened, attempt, opened.head_revision, review, status.merge_readiness):
-                continue
-            if (
-                session_id is not None
-                and (
-                    split := _split_branch_stop_reason(
-                        opened,
-                        owner.item_id,
-                        attempt,
-                        opened.head_revision,
-                        review,
-                        status.merge_readiness,
-                        reply_requests_input,
-                    )
-                )
-                is not None
-                and _session_owns_attempt(opened, owner.item_id, owner.attempt_id, session_id)
-            ):
-                return split
-            reason = _attempt_stop_reason(
-                owner.item_id,
-                opened.branch,
-                opened.head_revision,
-                opened.source_checkout,
-                attempt,
-                review,
-                status.merge_readiness,
-                True,
-                reply_requests_input,
-            )
-            if reason is not None:
-                return reason
-        if saw_live_owner:
-            return None
-    if session_id is None:
-        return None
-    return _session_attempt_stop_reason(opened, session_id, reply_requests_input)

@@ -687,10 +687,10 @@ def _select_held_operation(
         if isinstance(action, decision_models.ResumeAction):
             if context.candidate_revision is not None:
                 pending = decision_batches.is_pending(context.decision_batch)
-                reference = "brief_artifact_ref_id: null" if pending else "the brief reference omitted"
+                reference = "Send brief_artifact_ref_id: null." if pending else "Omit the brief reference."
                 return query_models.HeldActionContinuation(
                     action,
-                    f"Resume with {reference} to keep the protected candidate. "
+                    f"{reference} Resume with the bound brief and protected candidate. "
                     "If scope changed, rebind from review with a matching revised brief.",
                 )
             return query_models.HeldActionContinuation(

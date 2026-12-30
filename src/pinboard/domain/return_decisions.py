@@ -93,8 +93,9 @@ def _validate_return_decisions(
             "Lead the human handoff and recorded pause reason with the observed trigger above. Pause this project "
             "review with a structured v3 decision_batch using stop_kind='review-loop-circuit-breaker'. "
             "Keep the protected candidate and record the selected return evidence. After the human answers, "
-            "resume with the same brief. To continue corrections, rediscover the fresh return-for-correction "
-            "action and supply human_continue for that subject revision and the exact protected candidate. "
+            "resume with brief_artifact_ref_id: null to use the bound brief. To continue corrections, rediscover "
+            "the fresh return-for-correction action and supply human_continue for that subject revision and the exact "
+            "protected candidate. "
             "If the answer changes the accepted definition, use stale-definition rebind-attempt after resume. "
             "Follow existing scope authority for any scope change.",
             assessment.observed,

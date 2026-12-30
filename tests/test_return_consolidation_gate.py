@@ -602,6 +602,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         rejected_4 = self._assert_return_rejected(fixture, action_4, payload)
         self.assertIn("decision_batch", str(rejected_4["message"]))
         self.assertIn("rediscover the fresh return-for-correction", str(rejected_4["message"]))
+        self.assertIn("brief_artifact_ref_id: null", str(rejected_4["message"]))
         preview = self._preview_return(
             fixture, action_4["subject_revision"], self.json_object(payload["consolidation_decision"])
         )

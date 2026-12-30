@@ -34,7 +34,7 @@ from tests.artifact_support import write_revision
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, call_advertised_tool, native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
-from tests.test_codex_hook import _link_default_board
+from tests.test_item_integration import git
 from tests.test_pause_decisions import pause_payload
 from tests.work_brief_support import work_c_brief
 
@@ -402,7 +402,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 self.assert_recovery_from_read_only_brief(schema)
 
     def assert_recovery_from_read_only_brief(self, schema: str) -> None:
-        fixture = self._predecessor_review_fixture(schema)
+        fixture = self._predecessor_review_fixture(schema, checkout_selection=work_models.CheckoutSelection.MAIN)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
 
         def inspect() -> JsonObject:
@@ -485,18 +485,23 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             raw["non_goals"] = ["Old note"]
         return msgspec.json.encode(raw, order="sorted") + b"\n"
 
-    def _predecessor_review_fixture(self, schema: str) -> CheckpointFixture:
+    def _predecessor_review_fixture(
+        self, schema: str, *, checkout_selection: work_models.CheckoutSelection
+    ) -> CheckpointFixture:
         with patch(
             "tests.checkpoint_support.canonical_work_brief_bytes",
             side_effect=partial(self._predecessor_brief_bytes, schema=schema),
         ):
-            return self.checkpoint_fixture(review_condition="missing", candidate_form="current-head")
+            return self.checkpoint_fixture(
+                review_condition="missing", candidate_form="current-head", checkout_selection=checkout_selection
+            )
 
     def _assert_predecessor_review_resume(
         self, brief_version: str, pause_version: str, explicit_reference: bool, stale: bool
     ) -> None:
         fixture = dataclasses.replace(
-            self._predecessor_review_fixture(brief_version), call_native_tool=call_advertised_tool
+            self._predecessor_review_fixture(brief_version, checkout_selection=work_models.CheckoutSelection.ISOLATED),
+            call_native_tool=call_advertised_tool,
         )
         self.run_json_cli(
             *fixture.common,
@@ -511,7 +516,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             "--host-id",
             "local",
         )
-        _link_default_board(fixture)
+        target_checkout = fixture.work.parent
+        git(target_checkout, "switch", "-c", "main", fixture.brief.base_revision)
         database_path = fixture.work / "state.sqlite3"
         attempt = AttemptId("work-a-1")
 
@@ -573,6 +579,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual(payload["schema"], pause_receipt.input_schema)
         self.assertIn(pause_receipt, after.transition_receipts)
         self.assertEqual("pinboard-same-brief-resume/v1", after.transition_receipts[-1].input_schema)
+        git(target_checkout, "merge", "--ff-only", fixture.candidate_revision)
+        self.assertEqual(fixture.candidate_revision, git(target_checkout, "rev-parse", "HEAD"))
         current = inspect()
         self.assertEqual(original, current["accepted_brief"])
         operation = self.json_object(self.json_object(current["continuation"])["next_operation"])
@@ -592,11 +600,13 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
 
     def _assert_restored_review_upgrade(self, fixture: CheckpointFixture, stale: bool, replacement: int) -> None:
-        reminder = stop_hook.evaluate_stop(fixture.project, None, "The review candidate is available.")
-        assert reminder is not None
-        self.assertIn(
-            "stale-definition rebind-attempt" if stale else "return a protected candidate for correction", reminder
-        )
+        owner = TaskId(fixture.brief.owner_task_id)
+        expected = "stale-definition rebind-attempt" if stale else "return a protected candidate for correction"
+        for checkout in (fixture.project, fixture.work.parent):
+            with self.subTest(checkout=checkout):
+                reminder = stop_hook.evaluate_stop(checkout, owner, "The review candidate is available.")
+                self.assertIn(expected, reminder or "")
+                self.assertIsNone(stop_hook.evaluate_stop(checkout, TaskId("unrelated"), "Candidate available."))
         self.assertIsNone(stop_hook.evaluate_stop(fixture.project, None, "Which option should we use?"))
         attempt = fixture.brief.attempt_id
         if stale:

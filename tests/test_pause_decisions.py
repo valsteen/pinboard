@@ -1365,24 +1365,13 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         moved_target = self.commit_all(fixture_rev.project, "Advance local target")
         _git(fixture_rev.project, "checkout", fixture_rev.brief.branch)
         self.assertIsNone(stop_hook.evaluate_stop(fixture_rev.project, None, "Current candidate is held."))
-        resumed = self.transition_result(
-            fixture_rev,
-            self.project_action(fixture_rev, "resume:work-a"),
-            {
-                "schema": "pinboard-resolve-pause-decisions/v1",
-                "brief_artifact_ref_id": None,
-                "resolutions": [
-                    {"kind": "answer", "decision_id": "input-policy", "human_decision": "Redesign."},
-                    {
-                        "kind": "defer",
-                        "decision_id": "queue-placement",
-                        "human_decision": "Defer.",
-                        "reopen_condition": "After redesign.",
-                    },
-                ],
-            },
-        )
-        self.assertEqual("committed", resumed["status"], resumed)
+        inspect_arguments: JsonObject = {
+            "project_root": str(fixture_rev.project),
+            "work_root": str(fixture_rev.work),
+            "attempt_id": "work-a-1",
+            "reconciliation": None,
+        }
+        self._resolve_stale_protected_pause(fixture_rev, inspect_arguments)
         resumed_context = SQLiteWorkStore(db_rev).read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(resumed_context, query_models.NonterminalAttemptContextFacts)
         assert resumed_context.decision_batch is not None
@@ -1390,12 +1379,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertIsNotNone(resumed_context.decision_batch.resolution)
         inspected = fixture_rev.call_advertised_tool(
             server.ATTEMPT_INSPECT_TOOL,
-            {
-                "project_root": str(fixture_rev.project),
-                "work_root": str(fixture_rev.work),
-                "attempt_id": "work-a-1",
-                "reconciliation": {"relation": "target-stale", "target_revision": moved_target},
-            },
+            inspect_arguments | {"reconciliation": {"relation": "target-stale", "target_revision": moved_target}},
         )
         continuation = self.json_object(inspected["continuation"])
         action = self.json_object(self.json_object(continuation["next_operation"])["action"])
@@ -1435,6 +1419,33 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebound_rev["status"], rebound_rev)
         self.assertEqual(("active", None, None), self._attempt_candidate_row(db_rev, "work-a-1"))
+
+    def _resolve_stale_protected_pause(self, fixture: CheckpointFixture, inspect_arguments: JsonObject) -> None:
+        held = fixture.call_advertised_tool(server.ATTEMPT_INSPECT_TOOL, inspect_arguments)
+        held_operation = self.json_object(self.json_object(held["continuation"])["next_operation"])
+        self.assertEqual("resume", self.json_object(held_operation["action"])["action_kind"])
+        self.assertIn("brief_artifact_ref_id: null", str(held_operation["condition"]))
+        bound_ref = self.json_object(held["accepted_brief"])["artifact_ref_id"]
+        answers: JsonObject = {
+            "schema": "pinboard-resolve-pause-decisions/v1",
+            "brief_artifact_ref_id": None,
+            "resolutions": [
+                {"kind": "answer", "decision_id": "input-policy", "human_decision": "Redesign."},
+                {
+                    "kind": "defer",
+                    "decision_id": "queue-placement",
+                    "human_decision": "Defer.",
+                    "reopen_condition": "After redesign.",
+                },
+            ],
+        }
+        before = fixture.store.validated_snapshot()
+        resume_action = self.project_action(fixture, "resume:work-a")
+        refused = self.transition_result(fixture, resume_action, answers | {"brief_artifact_ref_id": bound_ref})
+        self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
+        self.assertEqual(before, fixture.store.validated_snapshot())
+        resumed = self.transition_result(fixture, resume_action, answers)
+        self.assertEqual("committed", resumed["status"], resumed)
 
     def test_stale_definition_rebind_from_review_and_paused_clears_protected_candidate(self) -> None:
         # Path 2a: unresolved decision_batch refuses stale-definition rebind-attempt while PAUSED.

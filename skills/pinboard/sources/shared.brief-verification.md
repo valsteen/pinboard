@@ -1,0 +1,1 @@
+Prefer focused checks. List the available change-scoped verifier (e.g. `verify-changed`) and targeted checks for uncovered requirements. Omit package runs it covers. Justify broad local checks by coverage gaps or repository requirements. Keep required local coverage from the repository and scope. Leave other broad coverage to hosted CI where available.

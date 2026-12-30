@@ -82,6 +82,9 @@ def _link_default_board(fixture: CheckpointFixture) -> None:
         default_board.symlink_to(fixture.work)
 
 
+_SAMPLE_CHECKPOINT = query_models.TerminalCurrentCheckpoint("cp-1", "Checkpoint 1")
+
+
 def _sample_attempt(
     state: work_models.AttemptState,
     *,
@@ -95,7 +98,7 @@ def _sample_attempt(
         candidate_revision,
         None,
         decision_batch,
-        query_models.TerminalCurrentCheckpoint("cp-1", "Checkpoint 1"),
+        _SAMPLE_CHECKPOINT,
         (),
     )
 
@@ -145,7 +148,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(state=state):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    "feature/work-a",
+                    _SAMPLE_CHECKPOINT,
                     head,
                     checkout,
                     _sample_attempt(state, candidate_revision=head),
@@ -165,7 +168,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                "feature/work-a",
+                _SAMPLE_CHECKPOINT,
                 head,
                 checkout,
                 _sample_attempt(
@@ -184,7 +187,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
                 "work-a",
-                "feature/work-a",
+                _SAMPLE_CHECKPOINT,
                 head,
                 checkout,
                 _sample_attempt(
@@ -214,7 +217,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(resolved_state=state):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    "feature/work-a",
+                    _SAMPLE_CHECKPOINT,
                     head,
                     checkout,
                     _sample_attempt(
@@ -291,9 +294,9 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         )
         for verdict in non_ready_verdicts:
             with self.subTest(verdict=type(verdict).__name__):
-                review = hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint)
+                review = hook_reminders.review_for_hooks(verdict, _SAMPLE_CHECKPOINT)
                 reason = stop_hook._attempt_stop_reason(
-                    "work-a", "feature/work-a", head, checkout, attempt, review, None, True, False
+                    "work-a", _SAMPLE_CHECKPOINT, head, checkout, attempt, review, None, True, False
                 )
                 self.assertIsNotNone(reason)
                 assert reason is not None
@@ -303,20 +306,28 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         matching_ready = query_models.ReadyReviewVerdict(head, _sample_review_artifact())
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", head, checkout, attempt, matching_ready, None, True, False
+                "work-a", _SAMPLE_CHECKPOINT, head, checkout, attempt, matching_ready, None, True, False
             )
         )
 
         # ReadyReviewVerdict when HEAD moved past reviewed candidate blocks.
         stale_head_reason = stop_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", other_head, checkout, attempt, matching_ready, None, True, False
+            "work-a", _SAMPLE_CHECKPOINT, other_head, checkout, attempt, matching_ready, None, True, False
         )
         self.assertIsNotNone(stale_head_reason)
 
         # ReadyReviewVerdict when attempt candidate differs from reviewed candidate blocks.
         mismatched_candidate_attempt = _sample_attempt(work_models.AttemptState.REVIEW, candidate_revision=other_head)
         mismatched_reason = stop_hook._attempt_stop_reason(
-            "work-a", "feature/work-a", head, checkout, mismatched_candidate_attempt, matching_ready, None, True, False
+            "work-a",
+            _SAMPLE_CHECKPOINT,
+            head,
+            checkout,
+            mismatched_candidate_attempt,
+            matching_ready,
+            None,
+            True,
+            False,
         )
         self.assertIsNotNone(mismatched_reason)
 
@@ -326,7 +337,7 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
         wt_ready = query_models.ReadyReviewVerdict(wt_candidate, _sample_review_artifact())
         self.assertIsNone(
             stop_hook._attempt_stop_reason(
-                "work-a", "feature/work-a", None, checkout, wt_attempt, wt_ready, None, False, False
+                "work-a", _SAMPLE_CHECKPOINT, None, checkout, wt_attempt, wt_ready, None, False, False
             )
         )
 
@@ -343,11 +354,11 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             with self.subTest(verdict=type(verdict).__name__):
                 reason = stop_hook._attempt_stop_reason(
                     "work-a",
-                    attempt.branch,
+                    _SAMPLE_CHECKPOINT,
                     "a" * 40,
                     Path("/nonexistent/checkout"),
                     attempt,
-                    hook_reminders.review_for_hooks(verdict, attempt.current_checkpoint),
+                    hook_reminders.review_for_hooks(verdict, _SAMPLE_CHECKPOINT),
                     None,
                     True,
                     False,
@@ -385,14 +396,16 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
             ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True, False),
         ):
             with self.subTest(case=label):
+                checkpoint = hook_reminders.readable_checkpoint(status.current_checkpoint)
+                assert checkpoint is not None
                 for reply_requests_input, blocks in ((False, blocks_on_status), (True, blocks_on_question)):
                     reason = stop_hook._attempt_stop_reason(
                         "work-a",
-                        status.branch,
+                        checkpoint,
                         "a" * 40,
                         Path("/nonexistent/checkout"),
                         status,
-                        hook_reminders.review_for_hooks(verdict, status.current_checkpoint),
+                        hook_reminders.review_for_hooks(verdict, checkpoint),
                         None,
                         True,
                         reply_requests_input,

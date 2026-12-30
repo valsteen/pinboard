@@ -10,6 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import msgspec
@@ -20,11 +21,13 @@ from pinboard.adapters.files.root import read_working_tree_candidate
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import query_models
 from pinboard.domain import work_models
-from pinboard.domain.identifiers import TaskId
+from pinboard.domain.identifiers import TaskId, WorkItemId
+from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.support import JsonObject
+from tests.support import SQLITE_NOW, JsonObject
 from tests.test_hook_reminders import _post_tool_use_payload, _run_post_tool_use
+from tests.test_item_integration import git
 from tests.work_brief_support import work_c_brief
 
 CONVERSATION = "conversation-id"
@@ -223,7 +226,96 @@ class SharedStopHookTest(CheckpointPackageSupport):
                 )
                 self.assertIn(f"work-a-1 on {fixture.brief.branch}", _run_post_tool_use(payload, argv)[1])
 
-    def test_native_stop_checks_current_checkout_bytes_after_caller_fallback(self) -> None:
+    def test_native_hooks_skip_reminders_when_binding_and_lease_change_during_lookup(self) -> None:
+        for entry, host in ((codex_hook.stop_main, "codex"), (claude_stop.stop_main, "claude")):
+            for route in ("bound-stop", "caller-stop", "bound-publication"):
+                with self.subTest(host=host, route=route):
+                    self._assert_rebind_between_item_and_lease_reads(entry, host, route)
+
+    def _assert_rebind_between_item_and_lease_reads(
+        self,
+        entry: Callable[[], int],
+        host: str,
+        route: Literal["bound-stop", "caller-stop", "bound-publication"],
+    ) -> None:
+        fixture = self.checkpoint_fixture(
+            submitted=False, configure_brief=lambda brief: replace_struct(brief, branch="main")
+        )
+        followup = "rebind-followup"
+        git(fixture.project, "branch", followup)
+        if route == "caller-stop":
+            git(fixture.project, "switch", "-c", "unbound-checkout")
+        brief = replace_struct(fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, branch=followup)
+        published = fixture.call_advertised_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "brief": self.json_object(msgspec.to_builtins(brief)),
+            },
+        )
+        self.assertEqual("committed", published["status"], published)
+        action = self.project_action(fixture, f"rebind-attempt:{brief.attempt_id}")
+        payload: JsonObject = {
+            "branch": followup,
+            "base_revision": brief.base_revision,
+            "brief_artifact_ref_id": self.json_object(published["reference"])["artifact_ref_id"],
+        }
+        read_item_status = SQLiteWorkStore.read_item_status
+        rebound = False
+
+        def rebind_after_item_read(store: SQLiteWorkStore, item_id: WorkItemId) -> query_models.ItemStatusFacts | None:
+            nonlocal rebound
+            facts = read_item_status(store, item_id)
+            if not rebound and item_id == brief.item_id:
+                rebound = True
+                result = self.transition_result(fixture, action, payload)
+                self.assertEqual("committed", result["status"], result)
+                self.native_attempt_acquire(fixture, "new-worker")
+            return facts
+
+        def run_hook(*, worker: bool) -> tuple[int, str, str]:
+            if route == "bound-publication":
+                event = _post_tool_use_payload(
+                    fixture.project,
+                    "git merge origin/main && gh pr view",
+                    session_id=brief.owner_task_id,
+                    agent_id="new-worker" if worker else None,
+                )
+                return _run_post_tool_use(event, [f"pinboard-{host}-post-tool-use"])
+            stop_event = _direct_event(fixture.project, "Checks passed.", session_id=brief.owner_task_id)
+            if worker:
+                stop_event["agent_id"] = "new-worker"
+            return _run_stop(entry, stop_event)
+
+        def assert_no_attempt_cue(result: tuple[int, str, str]) -> None:
+            code, stdout, stderr = result
+            self.assertEqual((0, ""), (code, stderr))
+            if route == "bound-publication":
+                self.assertIn("Visible Git commands: merge.", stdout)
+                self.assertNotIn("merge-readiness reminder", stdout)
+            else:
+                self.assertEqual("", stdout)
+
+        with (
+            patch.object(mcp_mutations, "datetime", wraps=datetime) as clock,
+            patch.object(hook_reminders, "datetime", clock),
+            patch.object(stop_hook, "datetime", clock),
+        ):
+            clock.now.return_value = SQLITE_NOW
+            self.assertIn("work-a-1 on main", run_hook(worker=False)[1])
+            assert_no_attempt_cue(run_hook(worker=True))
+            with patch.object(SQLiteWorkStore, "read_item_status", autospec=True, side_effect=rebind_after_item_read):
+                assert_no_attempt_cue(run_hook(worker=True))
+            self.assertTrue(rebound)
+            if route == "bound-publication":
+                assert_no_attempt_cue(run_hook(worker=True))
+            else:
+                self.assertIn(f"work-a-1 on {followup}", run_hook(worker=True)[1])
+            git(fixture.project, "switch", followup)
+            self.assertIn(f"work-a-1 on {followup}", run_hook(worker=True)[1])
+
+    def test_native_stop_skips_stale_fallback_and_checks_the_attempt_checkout_bytes(self) -> None:
         eligible_branch_attempts = hook_reminders.eligible_branch_attempts
 
         def acquire_after_branch_selection(
@@ -279,9 +371,7 @@ class SharedStopHookTest(CheckpointPackageSupport):
                     ),
                 ):
                     clock.now.return_value = datetime.now(UTC)
-                    code, stdout, stderr = _run_stop(entry, event)
-                self.assertEqual((0, ""), (code, stderr))
-                self.assertIn("no current ready candidate review", stdout)
+                    self.assertEqual((0, "", ""), _run_stop(entry, event))
                 self.assertIn("no current ready candidate review", _run_stop(entry, event)[1])
                 question = event | {"last_assistant_message": "Can you check this?"}
                 self.assertEqual((0, "", ""), _run_stop(entry, question))

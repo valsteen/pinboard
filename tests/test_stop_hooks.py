@@ -3,14 +3,13 @@
 import io
 import json
 import sys
-import tempfile
 import unittest
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from pinboard import antigravity_stop, claude_stop, codex_hook, stop_hook
+from pinboard import claude_stop, codex_hook, stop_hook
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.support import JsonObject
 
@@ -61,33 +60,6 @@ def _direct_event(cwd: Path, reply: str) -> JsonObject:
     }
 
 
-def _antigravity_event(cwd: Path, transcript: Path) -> JsonObject:
-    return {
-        "cwd": str(cwd),
-        "hookEventName": "Stop",
-        "conversationId": CONVERSATION,
-        "transcriptPath": str(transcript),
-        "executionNum": 0,
-        "terminationReason": "NO_TOOL_CALL",
-        "fullyIdle": True,
-        "continuationActive": False,
-    }
-
-
-def _transcript(root: Path) -> Path:
-    path = root / "brain" / CONVERSATION / ".system_generated" / "logs" / "transcript_full.jsonl"
-    path.parent.mkdir(parents=True)
-    return path
-
-
-def _step(reply: str) -> JsonObject:
-    return {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": reply}
-
-
-def _line(step: JsonObject) -> bytes:
-    return json.dumps(step).encode() + b"\n"
-
-
 class SharedStopHookTest(CheckpointPackageSupport):
     def test_owned_attempt_applies_the_same_framing_to_each_native_stop(self) -> None:
         fixture = self.active_fixture()
@@ -96,8 +68,6 @@ class SharedStopHookTest(CheckpointPackageSupport):
             default_board.symlink_to(fixture.work)
         db_path = fixture.work / "state.sqlite3"
         before = db_path.read_bytes()
-        transcript = _transcript(fixture.work)
-        antigravity = _antigravity_event(fixture.project, transcript)
         for reply, nudge in (
             (BROKEN_FORK, True),
             (VALID_FORK, False),
@@ -133,23 +103,19 @@ class SharedStopHookTest(CheckpointPackageSupport):
             ("May I expand the accepted scope?", True),
             ("> Pending decisions\n> Is this a test example?\nCould you clarify the label?", False),
         ):
-            transcript.write_bytes(_line(_step(reply)))
-            for entry, event, decision, continuation in (
-                (codex_hook.stop_main, _direct_event(fixture.project, reply), "block", {"stop_hook_active": True}),
-                (claude_stop.stop_main, _direct_event(fixture.project, reply), "block", {"stop_hook_active": True}),
-                (antigravity_stop.stop_main, antigravity, "continue", {"continuationActive": True}),
-            ):
+            event = _direct_event(fixture.project, reply)
+            for entry in (codex_hook.stop_main, claude_stop.stop_main):
                 with self.subTest(entry=entry.__module__, reply=reply):
                     code, stdout, stderr = _run_stop(entry, event)
                     self.assertEqual((0, ""), (code, stderr))
                     if nudge:
                         outcome = json.loads(stdout)
-                        self.assertEqual(decision, outcome["decision"])
+                        self.assertEqual("block", outcome["decision"])
                         self.assertIn("both conflicting authorities", outcome["reason"])
                         self.assertNotIn(reply, stdout)
                     else:
                         self.assertEqual("", stdout)
-                    self.assertEqual((0, "", ""), _run_stop(entry, event | continuation))
+                    self.assertEqual((0, "", ""), _run_stop(entry, event | {"stop_hook_active": True}))
         self.assertEqual(before, db_path.read_bytes())
 
 
@@ -166,47 +132,3 @@ class NativeStopAdapterTest(unittest.TestCase):
             for changes in ({"hook_event_name": "SessionStart"}, {"stop_hook_active": "false"}):
                 self.assertEqual((0, "", ""), _run_stop(claude_stop.stop_main, event | changes))
             evaluate.assert_not_called()
-
-    def test_antigravity_reads_only_a_final_current_response_from_the_selected_transcript(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            cwd = Path(temporary)
-            transcript = _transcript(cwd)
-            event = _antigravity_event(cwd, transcript)
-            latest = "Current turn response."
-            previous = _line(_step(BROKEN_FORK))
-            transcript.write_bytes(
-                b"x" * (300 * 1024)
-                + b"\n"
-                + previous
-                + _line({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "New turn"})
-                + _line(_step(latest) | {"type": "MODEL_RESPONSE"})
-            )
-            with patch.object(stop_hook, "evaluate_stop", return_value="Native stop reason") as evaluate:
-                self.assertEqual(
-                    (0, '{"decision":"continue","reason":"Native stop reason"}\n', ""),
-                    _run_stop(antigravity_stop.stop_main, event),
-                )
-                evaluate.assert_called_once_with(cwd, CONVERSATION, latest)
-            with patch.object(stop_hook, "evaluate_stop") as evaluate:
-                for newer in (
-                    _line({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "New turn"}),
-                    _line(_step("Tool only.") | {"tool_calls": [{"name": "read_file"}]}),
-                    _line(_step("Truncated.") | {"truncated_fields": ["content"]}),
-                    _line(_step(latest) | {"source": "SYSTEM"}),
-                    _line(_step(latest) | {"status": "ERROR"}),
-                    _line(_step(latest)).removesuffix(b"\n"),
-                    b'{"bad current":\n',
-                ):
-                    transcript.write_bytes(previous + newer)
-                    self.assertEqual((0, "", ""), _run_stop(antigravity_stop.stop_main, event))
-                transcript.write_bytes(_line(_step(latest)))
-                for changes in (
-                    {"executionNum": 1},
-                    {"fullyIdle": False},
-                    {"terminationReason": "USER_CANCELED"},
-                    {"terminationReason": "ERROR"},
-                    {"conversationId": "another-conversation"},
-                    {"transcriptPath": str(cwd / "missing.jsonl")},
-                ):
-                    self.assertEqual((0, "", ""), _run_stop(antigravity_stop.stop_main, event | changes))
-                evaluate.assert_not_called()

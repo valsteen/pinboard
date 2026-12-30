@@ -47,7 +47,6 @@ check_runtime_entries() {
         'pinboard-codex-post-tool-use|Codex PostToolUse|Codex post-tool reminder' \
         'pinboard-codex-stop|Codex Stop|Codex stop reminder' \
         'pinboard-claude-stop|Claude Stop|Claude stop reminder' \
-        'pinboard-antigravity-stop|Antigravity Stop|Antigravity stop reminder' \
         'pinboard-antigravity-session-start|Antigravity SessionStart|Antigravity startup' \
         'pinboard-antigravity-pre-tool-use|Antigravity PreToolUse|Antigravity permission'
     for runtime_row; do
@@ -225,7 +224,7 @@ emit_session_start_message() {
 
 if ! resolve_external_runtime; then
     case "$entry_name" in
-        pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop|pinboard-claude-stop|pinboard-antigravity-stop)
+        pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop|pinboard-claude-stop)
             exit 0
             ;;
     esac
@@ -440,7 +439,7 @@ case "$entry_name" in
         preparation_required '["Pinboard has no ready private runtime; run the returned same-launcher preparation action before retrying the original command."]'
         emit_antigravity_pre_tool_use_unprepared
         ;;
-    pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop|pinboard-claude-stop|pinboard-antigravity-stop)
+    pinboard-claude-post-tool-use|pinboard-codex-post-tool-use|pinboard-codex-stop|pinboard-claude-stop)
         # Non-blocking fail-open reminder: an unprepared runtime exits 0 silently without touching stdout or stderr.
         exit 0
         ;;

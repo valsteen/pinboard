@@ -73,7 +73,6 @@ EXPECTED_ENTRY_POINTS: Final = {
     "pinboard-codex-post-tool-use": "pinboard.hook_reminders:post_tool_use_main",
     "pinboard-codex-stop": "pinboard.codex_hook:stop_main",
     "pinboard-claude-stop": "pinboard.claude_stop:stop_main",
-    "pinboard-antigravity-stop": "pinboard.antigravity_stop:stop_main",
     "pinboard-antigravity-session-start": "pinboard.antigravity_hook:session_start_main",
     "pinboard-antigravity-pre-tool-use": "pinboard.antigravity_hook:pre_tool_use_main",
 }
@@ -315,20 +314,12 @@ class AntigravityPermissionMatcher(msgspec.Struct, frozen=True, forbid_unknown_f
     hooks: Annotated[tuple[AntigravityPermissionCommand, ...], msgspec.Meta(min_length=1, max_length=1)]
 
 
-class AntigravityStopCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    type: Literal["command"]
-    command: Literal["./scripts/pinboard --antigravity-stop"]
-
-
 class AntigravityHooks(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     session_start: Annotated[tuple[AntigravityStartupCommand, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="SessionStart")
     )
     pre_tool_use: Annotated[tuple[AntigravityPermissionMatcher, ...], msgspec.Meta(min_length=1, max_length=1)] = (
         msgspec.field(name="PreToolUse")
-    )
-    stop: Annotated[tuple[AntigravityStopCommand, ...], msgspec.Meta(min_length=1, max_length=1)] = msgspec.field(
-        name="Stop"
     )
 
 

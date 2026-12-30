@@ -121,7 +121,6 @@ class LauncherTest(unittest.TestCase):
             ("--codex-post-tool-use", "pinboard-codex-post-tool-use"),
             ("--codex-stop", "pinboard-codex-stop"),
             ("--claude-stop", "pinboard-claude-stop"),
-            ("--antigravity-stop", "pinboard-antigravity-stop"),
             ("--antigravity-session-start", "pinboard-antigravity-session-start"),
             ("--antigravity-pre-tool-use", "pinboard-antigravity-pre-tool-use"),
         ):
@@ -310,7 +309,6 @@ class LauncherTest(unittest.TestCase):
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-stop"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-stop"\n'
-            'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-stop"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
             'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n'
         )
@@ -399,7 +397,6 @@ class LauncherTest(unittest.TestCase):
                 "--codex-post-tool-use",
                 "--codex-stop",
                 "--claude-stop",
-                "--antigravity-stop",
             ):
                 with self.subTest(selector=selector):
                     post_tool = self.run_launcher(launcher, selector, path="/usr/bin:/bin")
@@ -571,7 +568,6 @@ class LauncherTest(unittest.TestCase):
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-stop"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-stop"\n'
-                    'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-stop"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                     'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
                 )
@@ -747,7 +743,6 @@ class LauncherTest(unittest.TestCase):
                 "pinboard-codex-post-tool-use",
                 "pinboard-codex-stop",
                 "pinboard-claude-stop",
-                "pinboard-antigravity-stop",
                 "pinboard-antigravity-session-start",
                 "pinboard-antigravity-pre-tool-use",
             )
@@ -890,7 +885,6 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-stop"\n'
-                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )
@@ -931,7 +925,6 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-stop"\n'
-                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )
@@ -1064,7 +1057,6 @@ class LauncherTest(unittest.TestCase):
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-post-tool-use"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-codex-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-claude-stop"\n'
-                'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-stop"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-session-start"\n'
                 'cp "$UV_PROJECT_ENVIRONMENT/bin/pinboard-mcp" "$UV_PROJECT_ENVIRONMENT/bin/pinboard-antigravity-pre-tool-use"\n',
             )

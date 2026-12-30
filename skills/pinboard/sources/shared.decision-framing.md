@@ -1,1 +1,1 @@
-Cite both conflicting locators and recommend from the facts. One controlling locator suffices for a verified external ceiling. A product fork needs a distinct accepted goal per option. For one clear path needing approval, ask approve / keep current. Drop strawman choices.
+Cite both conflict locators and recommend from the facts. One controlling locator suffices for a verified external ceiling. A product fork needs options that each serve a distinct accepted need or rule. For one clear approval path, ask approve / keep current. Drop strawman choices.

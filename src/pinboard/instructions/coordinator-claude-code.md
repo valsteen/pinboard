@@ -9,7 +9,7 @@ Keep four facts true: agreed outcome and destination; current activity, next act
 Reuse authority and decide reversible details. State output and destination, plus surfaces, scale and surprising exclusions for broad work. Escalate consequential product, architecture, scope, compatibility, verification or effect choices. Honor agreements and waits. Saving cannot backdate authority or narrow history; recover earlier effects. Check invocation, source, evidence and external destinations. WorkItemDefinition governs intent; WorkBrief governs its checkpoint.
 
 
-Cite both conflicting locators and recommend from the facts. One controlling locator suffices for a verified external ceiling. A product fork needs a distinct accepted goal per option. For one clear path needing approval, ask approve / keep current. Drop strawman choices.
+Cite both conflict locators and recommend from the facts. One controlling locator suffices for a verified external ceiling. A product fork needs options that each serve a distinct accepted need or rule. For one clear approval path, ask approve / keep current. Drop strawman choices.
 
 
 Distinguish three decision roles: required product goals, hard constraints verified read-only at the owning boundary, and instrumental mechanisms or experiments.

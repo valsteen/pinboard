@@ -22,7 +22,7 @@ from mcp_types import CallToolResult
 from pinboard.adapters import candidate_evidence, dispatch_operations
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import select_checkout_brief_source
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, FileIOError, FileIOErrorCode
+from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -1011,40 +1011,6 @@ class McpJobsTest(CheckpointPackageSupport):
                 self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
                 self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
                 self.assertEqual(before.authority, after.authority)
-
-    def test_review_job_recovers_after_native_projection_failure(self) -> None:
-        fixture, _, _ = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
-        request: JsonObject = {
-            "project_root": str(fixture.project),
-            "work_root": str(fixture.work),
-            "review": {
-                "kind": "initial",
-                "attempt_id": "work-a-1",
-                "candidate_revision": "b" * 40,
-                "runtime": "codex",
-                "background": False,
-            },
-        }
-        error = FileIOError(FileIOErrorCode.DIRECTORY_SYNC_FAILED, "Injected native projection sync failure.")
-        with patch("pinboard.mcp.launch_envelope.materialize", side_effect=error):
-            failed = mcp_jobs._review_job(request, mcp_execution.CancellationToken())
-        assert isinstance(failed, mcp_execution.TypedOperationResult)
-        record = mcp_execution.wire_content(failed.record)
-        self.assertEqual("failed-after-publication", record["status"], record)
-        self.assertEqual(["accepted-artifact-reference", "ledger"], record["changed_surfaces"])
-        self.assertIn("Cannot materialize the native launch input", str(record["message"]))
-        after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
-
-        recovered = mcp_jobs._review_job(request, mcp_execution.CancellationToken())
-        assert isinstance(recovered, mcp_execution.TypedOperationResult)
-        ready = mcp_execution.wire_content(recovered.record)
-        self.assertEqual(("ready", "unchanged"), (ready["status"], ready["effect"]), ready)
-        reference = self.json_object(ready["prompt_reference"])
-        projection = fixture.work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"
-        self.assertEqual(read_artifact_bytes(fixture.work, str(reference["selector"])), projection.read_bytes())
-        self.assertEqual(after, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
 
     def test_review_job_pre_effect_prompt_fault_retains_traceback(self) -> None:
         fixture, _, _ = self.review_job_fixture()

@@ -567,48 +567,53 @@ class ArtifactBlobRestorePlan(
     backup_sha256: str
 
 
-type SchemaPlan = (
-    CompatibilityForwardPlan
-    | CompatibilityUnchangedPlan
-    | CompatibilityReversePlan
-    | CompatibilityAdvancePlanV2
-    | CompatibilityCurrentPlanV2
-    | CompatibilityRestorePlanV2
+AdvancePlan = (
+    CompatibilityAdvancePlanV2
     | OwnershipAdvancePlan
-    | OwnershipCurrentPlan
-    | OwnershipRestorePlan
     | DependencyAdvancePlan
-    | DependencyCurrentPlan
-    | DependencyRestorePlan
     | DecisionBatchAdvancePlan
-    | DecisionBatchCurrentPlan
-    | DecisionBatchRestorePlan
     | MembershipAdvancePlan
-    | MembershipCurrentPlan
-    | MembershipRestorePlan
     | UnblockerAdvancePlan
-    | UnblockerCurrentPlan
-    | UnblockerRestorePlan
     | AmendmentAdvancePlan
-    | AmendmentCurrentPlan
-    | AmendmentRestorePlan
     | HoldReleaseAdvancePlan
-    | HoldReleaseCurrentPlan
-    | HoldReleaseRestorePlan
     | AmendmentLifetimeAdvancePlan
-    | AmendmentLifetimeCurrentPlan
-    | AmendmentLifetimeRestorePlan
     | BehavioralAmendmentAdvancePlan
     | CheckpointHoldAdvancePlan
-    | BehavioralAmendmentCurrentPlan
-    | CheckpointHoldCurrentPlan
-    | BehavioralAmendmentRestorePlan
-    | CheckpointHoldRestorePlan
     | BriefLineageAdvancePlan
     | QueueRevisionAdvancePlan
     | DesignNoteAdvancePlan
     | ReviewPauseAdvancePlan
     | ArtifactBlobAdvancePlan
+)
+
+
+type SchemaPlan = (
+    CompatibilityForwardPlan
+    | CompatibilityUnchangedPlan
+    | CompatibilityReversePlan
+    | AdvancePlan
+    | CompatibilityCurrentPlanV2
+    | CompatibilityRestorePlanV2
+    | OwnershipCurrentPlan
+    | OwnershipRestorePlan
+    | DependencyCurrentPlan
+    | DependencyRestorePlan
+    | DecisionBatchCurrentPlan
+    | DecisionBatchRestorePlan
+    | MembershipCurrentPlan
+    | MembershipRestorePlan
+    | UnblockerCurrentPlan
+    | UnblockerRestorePlan
+    | AmendmentCurrentPlan
+    | AmendmentRestorePlan
+    | HoldReleaseCurrentPlan
+    | HoldReleaseRestorePlan
+    | AmendmentLifetimeCurrentPlan
+    | AmendmentLifetimeRestorePlan
+    | BehavioralAmendmentCurrentPlan
+    | CheckpointHoldCurrentPlan
+    | BehavioralAmendmentRestorePlan
+    | CheckpointHoldRestorePlan
     | BriefLineageCurrentPlan
     | QueueRevisionCurrentPlan
     | DesignNoteCurrentPlan
@@ -988,27 +993,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
         forward = _read_plan(folder, reverse_forward_id)
         if isinstance(forward, CompatibilityForwardPlan):
             return _preview_v6_compatibility(path, reverse_forward_id)
-        if not isinstance(
-            forward,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-                ArtifactBlobAdvancePlan,
-            ),
-        ) or forward.database_path != str(path):
+        if not isinstance(forward, AdvancePlan) or forward.database_path != str(path):
             return SchemaProcedureFailure(
                 "The selected current forward schema plan is unavailable at this work root.", (), "correct-input"
             )
@@ -1191,27 +1176,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     "The unchanged current-schema plan no longer matches the database.", (), "correct-input"
                 )
             return AppliedSchema(plan_id, "unchanged", (), expected_version)
-        if isinstance(
-            selected,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-                ArtifactBlobAdvancePlan,
-            ),
-        ):
+        if isinstance(selected, AdvancePlan):
             selected_labels: LabelInput | None = None
             if isinstance(selected, UnblockerAdvancePlan):
                 read = _read_selected_labels(labels)
@@ -1321,27 +1286,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 "The reverse schema plan no longer matches its predecessor; preserve later writes.", (), "correct-input"
             )
         forward = _read_plan(folder, selected.forward_plan_id)
-        if not isinstance(
-            forward,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-                ArtifactBlobAdvancePlan,
-            ),
-        ):
+        if not isinstance(forward, AdvancePlan):
             return SchemaProcedureFailure("The original forward migration is unavailable.", (), "correct-input")
         if version == forward.source_version and source == selected.backup_sha256:
             return AppliedSchema(plan_id, "reverse", (), forward.source_version)

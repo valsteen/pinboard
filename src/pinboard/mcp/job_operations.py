@@ -22,6 +22,7 @@ from pinboard.adapters import (
     early_continuations,
     lifecycle_artifacts,
     review_operations,
+    review_prompts,
 )
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io
@@ -887,7 +888,10 @@ def _dispatch_job(
         None if choice.prompt is None else choice.prompt.encode(),
         prepared.choice,
     )
-    if isinstance(publication, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+    if isinstance(
+        publication,
+        (DecisionFailure, dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure),
+    ):
         return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, publication)
     return _worker_launch_result(source_checkout, durable, store, request.project_root, attempt_id, choice, publication)
 
@@ -1117,9 +1121,11 @@ def _commission_landing_difference(
     artifacts = ArtifactRepository(durable)
     subject = observation.subject
     now = datetime.now(UTC)
-    prompt = review_operations.build_landing_difference_prompt(
+    prompt = review_prompts.build_landing_difference_prompt(
         source_checkout, artifacts, selected, observation, choice.candidate_review_ref_id
     )
+    if isinstance(prompt, DecisionFailure):
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, prompt, None)
     publication = dispatch_models.publish_agent_prompt(
         store,
         artifacts,

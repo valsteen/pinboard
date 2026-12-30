@@ -46,7 +46,8 @@ def replace_artifact_payload(work_root: Path, selector: str, content: bytes | No
             connection.execute("DELETE FROM artifact_blobs WHERE artifact_ref_id = ?", (artifact_ref_id,))
         else:
             connection.execute(
-                """INSERT INTO artifact_blobs (artifact_ref_id, encoding, payload) VALUES (?, 'raw', ?)
-                   ON CONFLICT(artifact_ref_id) DO UPDATE SET encoding = 'raw', payload = excluded.payload""",
+                """INSERT INTO artifact_blobs (artifact_ref_id, availability, content_encoding, payload) VALUES (?, 'available', 'raw', ?)
+                   ON CONFLICT(artifact_ref_id) DO UPDATE SET availability = excluded.availability,
+                   content_encoding = excluded.content_encoding, payload = excluded.payload""",
                 (artifact_ref_id, content),
             )

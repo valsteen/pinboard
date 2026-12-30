@@ -122,7 +122,7 @@ def read_validation_report(
             ValidationReport((Diagnostic(payloads.code, Severity.ERROR, durable.database_path, payloads.message),)),
             current_state,
         )
-    artifacts = SnapshotArtifactReader(current_state.artifact_references, payloads.available)
+    artifacts = SnapshotArtifactReader.from_references(current_state.artifact_references, payloads.available)
     brief_diagnostic: Diagnostic | None = None
     attempt_briefs: Mapping[AttemptId, bytes]
     try:

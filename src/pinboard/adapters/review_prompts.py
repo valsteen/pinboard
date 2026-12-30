@@ -1,16 +1,22 @@
 """Render candidate review sections for diff shape and base reconciliation."""
 
 from pathlib import Path
-from typing import assert_never
+from typing import TYPE_CHECKING, assert_never
 
 import msgspec
 
+from pinboard.adapters.native_inputs import NativeInputUnavailable, project_native_prerequisites
 from pinboard.application import action_models, base_advances, work_brief_models
 from pinboard.application.diff_shape import (
     DiffShapeElevated,
     DiffShapeSummary,
     format_diff_shape_summary,
 )
+from pinboard.domain.errors import DecisionFailure
+
+if TYPE_CHECKING:
+    from pinboard.adapters.artifact_repository import ArtifactRepository
+    from pinboard.adapters.review_operations import LandingReviewContext, ObservedLandingDifference
 
 CANDIDATE_REVIEW_RETURN = (
     "Return a complete verdict for this exact candidate, acceptance-criterion evidence, required verification, "
@@ -100,7 +106,38 @@ def base_advance_prompt(context: base_advances.ReviewBaseContext | None) -> str:
     )
 
 
-def landing_difference_prompt(
+def build_landing_difference_prompt(
+    source_checkout: Path,
+    artifacts: ArtifactRepository,
+    context: LandingReviewContext,
+    observation: ObservedLandingDifference,
+    candidate_review_ref_id: int,
+) -> str | NativeInputUnavailable:
+    evidence = context.evidence
+    projected = project_native_prerequisites(
+        artifacts.work_root,
+        (
+            (evidence.ready.review.accepted_brief.selector, context.brief_bytes),
+            (evidence.ready.reference.selector, artifacts.read(evidence.ready.reference)),
+            (evidence.candidate.reference.selector, artifacts.read(evidence.candidate.reference)),
+        ),
+    )
+    if isinstance(projected, DecisionFailure):
+        return projected
+    brief_path, review_path, snapshot_path = projected
+    return _landing_difference_prompt(
+        observation.subject,
+        source_checkout,
+        brief_path,
+        review_path,
+        snapshot_path,
+        observation.target_revision,
+        observation.target_depths,
+        candidate_review_ref_id,
+    )
+
+
+def _landing_difference_prompt(
     subject: work_brief_models.LandingDifferenceSubject,
     source_checkout: Path,
     brief_path: Path,

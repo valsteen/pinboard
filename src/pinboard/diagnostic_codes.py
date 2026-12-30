@@ -193,14 +193,11 @@ type ArtifactReferenceMismatchCode = Annotated[
 ]
 
 type ArtifactBytesInvalidCode = Annotated[
-    Literal["ARTIFACT_BYTES_INVALID", "ARTIFACT_PURGED"],
-    CodeMeanings(
-        (
-            (0, "SQLite artifact bytes differ from the accepted digest or size."),
-            (1, ARTIFACT_PURGED_MEANING),
-        )
-    ),
+    Literal["ARTIFACT_BYTES_INVALID"],
+    CodeMeanings(((0, "SQLite artifact bytes differ from the accepted digest or size."),)),
 ]
+
+type ArtifactPurgedCode = Annotated[Literal["ARTIFACT_PURGED"], CodeMeanings(((0, ARTIFACT_PURGED_MEANING),))]
 
 type TracePreflightResultCode = Annotated[
     Literal["TRACE_PREFLIGHT_FAILED"],

@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pinboard.application import (
     artifact_identity,
@@ -37,6 +37,9 @@ from pinboard.domain import consolidation, decision_models, initiatives, work_mo
 from pinboard.domain.errors import DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, LeaseId, WorkItemId
 from pinboard.domain.ledger import LedgerSnapshot
+
+if TYPE_CHECKING:
+    from pinboard.application.artifact_publication import ArtifactReader
 
 # A compare-and-set write whose recorded state changed after the transaction read it.
 type StaleWriteCode = Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]
@@ -147,10 +150,20 @@ class CandidateReviewReferenceReader(Protocol):
     ) -> Mapping[str, stored_state.ArtifactReference]: ...
 
 
-class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
-    """Read the shared aggregate snapshot and the keyed ready-review references."""
+class BoardEvidenceReader(CandidateReviewReferenceReader, Protocol):
+    """Read board-selected references and payloads on the board's open read snapshot."""
 
-    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords: ...
+    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> ArtifactReader: ...
+
+
+class BoardStore(BoardRecordReader, Protocol):
+    """Read the aggregate board facts and their selected evidence from one SQLite snapshot."""
+
+    def board_projection(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> AbstractContextManager[
+        tuple[query_models.LiveBoardRecords | query_models.AggregateViewRecords, BoardEvidenceReader]
+    ]: ...
 
 
 class BoardReader(Protocol):

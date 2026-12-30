@@ -1754,6 +1754,14 @@ class ArtifactBytesInvalid(_ReadEvidenceUnavailable, frozen=True):
     retry: Literal["do-not-retry"]
 
 
+class ArtifactPayloadPurged(_UnchangedReadRejection, frozen=True):
+    schema: Literal["pinboard-mcp-artifact-verification-result/v1"]
+    code: diagnostic_codes.ArtifactPurgedCode
+    retry: Literal["do-not-retry"]
+    observed: Annotated[tuple[FailureObservation, ...], msgspec.Meta(min_length=1)]
+    mismatches: Empty
+
+
 class BriefLookupInvalid(_InvalidReadRequest, frozen=True):
     schema: Literal["pinboard-mcp-brief-lookup-result/v1"]
     code: diagnostic_codes.BriefLookupInvalidCode
@@ -4268,9 +4276,15 @@ type AttemptInspectionResult = (
     | AttemptActionUnavailable
 )
 type ArtifactVerificationResult = (
-    ArtifactVerified | ArtifactVerificationInvalid | ArtifactReferenceMismatch | ArtifactBytesInvalid
+    ArtifactVerified
+    | ArtifactVerificationInvalid
+    | ArtifactReferenceMismatch
+    | ArtifactBytesInvalid
+    | ArtifactPayloadPurged
 )
-type BriefLookupResult = ArtifactVerified | BriefLookupInvalid | BriefNotFound | ArtifactBytesInvalid
+type BriefLookupResult = (
+    ArtifactVerified | BriefLookupInvalid | BriefNotFound | ArtifactBytesInvalid | ArtifactPayloadPurged
+)
 type ProposalResult = ProposalCommitted | ProposalCommittedWithWarning | ProposalRejected | ProposalDuplicate
 
 type BriefPublicationResult = (

@@ -40,7 +40,6 @@ from pinboard.adapters.dispatch_failures import (
     DispatchResult as DispatchResult,
 )
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
     observe_checkout_brief_source,
@@ -48,6 +47,7 @@ from pinboard.adapters.files.brief_sources import (
     select_base_brief_source,
 )
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
+from pinboard.adapters.native_inputs import project_native_prerequisite
 from pinboard.application import (
     action_models,
     candidate_snapshots,
@@ -2159,7 +2159,15 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             "candidate review. Corrections are made inline the same way.",
             None,
         )
-    accepted_brief_path = materialize(artifacts.work_root, accepted_brief_bytes, ".json")
+    if isinstance(
+        accepted_brief_path := project_native_prerequisite(
+            artifacts.work_root, accepted_brief_reference.selector, accepted_brief_bytes
+        ),
+        DecisionFailure,
+    ):
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE, accepted_brief_path.message, accepted_brief_path.details
+        )
     early = store.read_early_continuation(
         attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
     )

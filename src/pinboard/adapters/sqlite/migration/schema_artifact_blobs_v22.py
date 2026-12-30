@@ -31,7 +31,7 @@ def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage
         for reference in references:
             if reference.artifact_ref_id in closed_only:
                 connection.execute(
-                    "INSERT INTO artifact_blobs (artifact_ref_id, encoding, payload) VALUES (?, 'purged', NULL)",
+                    "INSERT INTO artifact_blobs (artifact_ref_id, availability) VALUES (?, 'purged')",
                     (reference.artifact_ref_id,),
                 )
             else:

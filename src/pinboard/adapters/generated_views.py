@@ -3,10 +3,9 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import assert_never
 
 from pinboard.adapters import review_operations
-from pinboard.adapters.artifact_repository import ArtifactRepository, SnapshotArtifactReader
+from pinboard.adapters.artifact_repository import SnapshotArtifactReader
 from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.files.file_io import DurableRoots
@@ -36,22 +35,15 @@ class ComposedBoardReader:
     def read_aggregate_snapshot(
         self, scope: hotspot_map.AggregateViewScope, now: datetime
     ) -> query_models.AggregateViewSnapshot:
-        match scope:
-            case hotspot_map.AggregateViewScope.BOARD_ONLY:
-                live = self.store.read_board_records(now)
-                return query_models.BoardOnlySnapshot(self._portfolio(live, now), live.roadmap)
-            case hotspot_map.AggregateViewScope.BOARD_AND_MAP:
-                selected = self.store.read_aggregate_view_records(now)
-                live = selected.live
-                return query_models.BoardAndMapSnapshot(self._portfolio(live, now), live.roadmap, selected.map_facts)
-            case _ as unreachable:
-                assert_never(unreachable)
-
-    def _portfolio(self, live: query_models.LiveBoardRecords, now: datetime) -> query_models.BoardPortfolio:
-        history = review_operations.read_board_history(
-            self.durable, self.store, live.records, ArtifactRepository(self.durable)
-        )
-        return queries.project_live_portfolio(live.portfolio, history, now)
+        with self.store.board_projection(scope, now) as (selected, evidence):
+            live = selected.live if isinstance(selected, query_models.AggregateViewRecords) else selected
+            history = review_operations.read_board_history(
+                self.durable, evidence, live.records, evidence.read_artifacts
+            )
+        portfolio = queries.project_live_portfolio(live.portfolio, history, now)
+        if isinstance(selected, query_models.AggregateViewRecords):
+            return query_models.BoardAndMapSnapshot(portfolio, live.roadmap, selected.map_facts)
+        return query_models.BoardOnlySnapshot(portfolio, live.roadmap)
 
 
 def affected_views_for_effect(effect: CommittedEffect) -> AffectedViews:
@@ -136,7 +128,7 @@ def archive_attempt_views(
 def read_attempt_views(snapshot: query_models.GeneratedViewSnapshot) -> Mapping[AttemptId, bytes] | ViewWarning:
     """Render one selected ledger snapshot and its verified evidence."""
 
-    artifacts = SnapshotArtifactReader(snapshot.references, snapshot.payloads.available)
+    artifacts = SnapshotArtifactReader.from_references(snapshot.references, snapshot.payloads.available)
     briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)
     if isinstance(briefs, work_brief_models.WorkBriefFailure):
         return ViewWarning(briefs.message, "Resolve the accepted work-brief problem and run 'pinboard views rebuild'.")

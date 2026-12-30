@@ -75,7 +75,7 @@ def initialize_work_state(
 
         def load() -> work_brief_models.BriefEvidenceResult[ViewInputs]:
             snapshot = store.read_all_generated_view_snapshot(operation_time)
-            artifacts = SnapshotArtifactReader(snapshot.references, snapshot.payloads.available)
+            artifacts = SnapshotArtifactReader.from_references(snapshot.references, snapshot.payloads.available)
             briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)
             if isinstance(briefs, work_brief_models.WorkBriefFailure):
                 return briefs

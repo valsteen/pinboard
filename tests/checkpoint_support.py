@@ -1079,7 +1079,7 @@ class CheckpointPackageSupport(unittest.TestCase):
                 (hashlib.sha256(content).hexdigest(), len(content), int(reference.artifact_ref_id)),
             )
             connection.execute(
-                "UPDATE artifact_blobs SET encoding = 'raw', payload = ? WHERE artifact_ref_id = ?",
+                "UPDATE artifact_blobs SET content_encoding = 'raw', payload = ? WHERE artifact_ref_id = ?",
                 (content, reference.artifact_ref_id),
             )
             connection.commit()

@@ -2,7 +2,7 @@
 
 Read methods own only their read connection. Write methods delegate to the
 SQLite persistence owner, which owns transaction lifetime and effects. This
-module never obtains time, reads artifact bytes directly, or invokes callbacks.
+module never obtains time or invokes callbacks.
 """
 
 import sqlite3
@@ -112,6 +112,8 @@ from pinboard.adapters.sqlite.proposals import (
     read_proposals_by_ids,
 )
 from pinboard.adapters.sqlite.replacements import read_current_replacements
+from pinboard.adapters.sqlite.view_artifacts import BoardEvidenceReader
+from pinboard.adapters.sqlite.view_artifacts import read_generated_view_snapshot as select_generated_view_snapshot
 from pinboard.application import (
     amendments,
     artifact_identity,
@@ -120,6 +122,7 @@ from pinboard.application import (
     candidate_snapshots,
     consolidation_models,
     history_archives,
+    hotspot_map,
     initiative_records,
     landing_decisions,
     obligation_coverage,
@@ -984,19 +987,6 @@ def _read_all_generated_view_facts(connection: sqlite3.Connection, now: datetime
     return _read_generated_view_facts(connection, item_ids, attempt_ids, history_ids, now)
 
 
-def _read_generated_view_snapshot(
-    connection: sqlite3.Connection, facts: query_models.GeneratedViewFacts
-) -> query_models.GeneratedViewSnapshot:
-    reference_ids = dict.fromkeys(selected.attempt.brief_artifact_ref_id for selected in facts.attempts)
-    for selected in facts.attempts:
-        if selected.archive is not None:
-            certificate, original = selected.archive
-            reference_ids[certificate.artifact_ref_id] = None
-            reference_ids.update(dict.fromkeys(source.artifact_ref_id for source in original.artifact_references))
-    references = tuple(read_artifact_references_by_ids(connection, tuple(reference_ids)).values())
-    return query_models.GeneratedViewSnapshot(facts, references, read_verified_contents(connection, references))
-
-
 class SQLiteWorkStore:
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1329,34 +1319,22 @@ class SQLiteWorkStore:
         finally:
             connection.close()
 
-    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords:
-        """Add the map metadata only for aggregate view publication, under the board's read transaction."""
-
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return query_models.AggregateViewRecords(
-                    _read_live_board_records(connection, now), hotspot_map_storage.read(connection)
-                )
-        finally:
-            connection.close()
-
-    def read_candidate_review_references(self, keys: tuple[str, ...]) -> dict[str, stored_state.ArtifactReference]:
-        """Read each accepted candidate-review reference by its exact key: one keyed statement per key."""
-
-        if not keys:
-            return {}
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return {
-                    key: reference
-                    for key in keys
-                    if (reference := read_artifact_reference(connection, work_models.ArtifactKind.EVIDENCE, key, 1))
-                    is not None
-                }
-        finally:
-            connection.close()
+    @contextmanager
+    def board_projection(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> Generator[tuple[query_models.LiveBoardRecords | query_models.AggregateViewRecords, ports.BoardEvidenceReader]]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            live = _read_live_board_records(connection, now)
+            match scope:
+                case hotspot_map.AggregateViewScope.BOARD_ONLY:
+                    yield live, BoardEvidenceReader(connection)
+                case hotspot_map.AggregateViewScope.BOARD_AND_MAP:
+                    yield (
+                        query_models.AggregateViewRecords(live, hotspot_map_storage.read(connection)),
+                        BoardEvidenceReader(connection),
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
 
     def read_generated_view_facts(
         self,
@@ -1385,11 +1363,11 @@ class SQLiteWorkStore:
     ) -> query_models.GeneratedViewSnapshot:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             facts = _read_generated_view_facts(connection, work_item_ids, attempt_ids, history_ids, now)
-            return _read_generated_view_snapshot(connection, facts)
+            return select_generated_view_snapshot(connection, facts)
 
     def read_all_generated_view_snapshot(self, now: datetime) -> query_models.GeneratedViewSnapshot:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            return _read_generated_view_snapshot(connection, _read_all_generated_view_facts(connection, now))
+            return select_generated_view_snapshot(connection, _read_all_generated_view_facts(connection, now))
 
     def read_attempt_authority_status(self, attempt_id: AttemptId) -> query_models.AttemptAuthorityStatus | None:
         connection = open_database(self._path, OpenMode.READ_ONLY)

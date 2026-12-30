@@ -49,7 +49,7 @@ def read_loaded_board_history(
             }
         ),
         queries.select_board_records(state),
-        artifacts,
+        lambda _selected: artifacts,
     )
 
 

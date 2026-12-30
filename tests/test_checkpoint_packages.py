@@ -1036,7 +1036,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 },
             )
         self.assertEqual("ready", job["status"])
-        self.assertEqual(4, transactions.call_count)  # Selected review plus single-snapshot post-commit view refresh.
+        self.assertEqual(3, transactions.call_count)  # Review selection, scoped refresh, and one aggregate snapshot.
         note_reads.assert_called_once()
         selected_note = note_reads.call_args
         assert selected_note is not None

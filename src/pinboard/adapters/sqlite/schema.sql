@@ -35,9 +35,11 @@ CREATE TABLE artifact_refs (
 
 CREATE TABLE artifact_blobs (
     artifact_ref_id INTEGER PRIMARY KEY REFERENCES artifact_refs(artifact_ref_id),
-    encoding TEXT NOT NULL CHECK (encoding IN ('raw', 'zlib', 'purged')),
+    availability TEXT NOT NULL CHECK (availability IN ('available', 'purged')),
+    content_encoding TEXT CHECK (content_encoding IN ('raw', 'zlib')),
     payload BLOB,
-    CHECK ((encoding = 'purged') = (payload IS NULL))
+    CHECK ((availability = 'available' AND content_encoding IS NOT NULL AND payload IS NOT NULL)
+        OR (availability = 'purged' AND content_encoding IS NULL AND payload IS NULL))
 ) STRICT;
 
 CREATE TABLE artifact_ownership (

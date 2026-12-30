@@ -1,5 +1,7 @@
 """Compose current accepted artifact access around SQLite."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
@@ -62,15 +64,25 @@ class ArtifactRepository:
 class SnapshotArtifactReader:
     """Resolve artifact bytes already verified on the snapshot that read the references."""
 
-    references: tuple[stored_state.ArtifactReference, ...]
-    contents: Mapping[ArtifactRefId, bytes]
+    references: Mapping[str, stored_state.ArtifactReference]
+    contents: Mapping[ArtifactRefId, bytes | ArtifactError]
+
+    @classmethod
+    def from_references(
+        cls,
+        references: tuple[stored_state.ArtifactReference, ...],
+        contents: Mapping[ArtifactRefId, bytes | ArtifactError],
+    ) -> SnapshotArtifactReader:
+        return cls({reference.selector: reference for reference in references}, contents)
 
     def read(self, reference: ArtifactIdentity) -> bytes:
-        selected = next((value for value in self.references if value.selector == reference.selector), None)
+        selected = self.references.get(reference.selector)
         if selected is None or (data := self.contents.get(selected.artifact_ref_id)) is None:
             raise ArtifactError(
                 ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
                 f"Artifact '{reference.selector}' has no verified bytes in the selected snapshot.",
             )
+        if isinstance(data, ArtifactError):
+            raise data
         verify_bytes(reference, data)
         return data

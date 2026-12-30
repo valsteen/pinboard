@@ -2959,11 +2959,11 @@ def _mcp_candidate_recovery(
             context.candidate_revision if isinstance(context, query_models.NonterminalAttemptContextFacts) else None
         )
         evidence = candidate_snapshots.verify_candidate_snapshot_context(snapshot_context, candidate, snapshot_bytes)
-    except ArtifactPurgedError:
-        return contracts.CandidateRecoveryPurged(
-            int(snapshot_context.reference.artifact_ref_id), snapshot_context.reference.selector
-        )
     except (ArtifactError, ValueError) as error:
+        if isinstance(error, ArtifactPurgedError) and isinstance(context, query_models.TerminalAttemptContextFacts):
+            return contracts.CandidateRecoveryPurged(
+                int(snapshot_context.reference.artifact_ref_id), snapshot_context.reference.selector
+            )
         return _attempt_brief_invalid(
             f"Accepted candidate snapshot '{durable.work_root / snapshot_context.reference.selector}' could not be verified: {error}. Report this accepted reference and defect to the human; do not retry unchanged, reconstruct or overwrite the snapshot.",
             FailureDetails(
@@ -3593,7 +3593,7 @@ def _verify_artifact_reference(
     durable: DurableRoots,
     reference: stored_state.ArtifactReference,
     token: execution.CancellationToken,
-) -> contracts.ArtifactVerified | contracts.ArtifactBytesInvalid:
+) -> contracts.ArtifactVerified | contracts.ArtifactBytesInvalid | contracts.ArtifactPayloadPurged:
     observations = (
         contracts.FailureObservation("artifact_ref_id", int(reference.artifact_ref_id)),
         contracts.FailureObservation("selector", reference.selector),
@@ -3603,7 +3603,7 @@ def _verify_artifact_reference(
     try:
         read_reference(durable.work_root, reference)
     except ArtifactPurgedError as error:
-        return contracts.ArtifactBytesInvalid(
+        return contracts.ArtifactPayloadPurged(
             "pinboard-mcp-artifact-verification-result/v1",
             "rejected",
             "ARTIFACT_PURGED",

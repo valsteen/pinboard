@@ -8,6 +8,7 @@ after an explicitly authorized recoverable migration or retirement of the suppor
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from typing import assert_never
 
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import WorkItemId
@@ -19,6 +20,16 @@ class HistoricalActionKind(Enum):
     RETURN_PROPOSAL = "return-proposal"
     DEFER = "defer"
     REOPEN = "reopen"
+
+
+def historical_action_subject(kind: HistoricalActionKind) -> decision_models.ActionSubjectKind:
+    match kind:
+        case HistoricalActionKind.ACCEPT_PROPOSAL | HistoricalActionKind.RETURN_PROPOSAL:
+            return decision_models.ActionSubjectKind.PROPOSAL
+        case HistoricalActionKind.MARK_READY | HistoricalActionKind.DEFER | HistoricalActionKind.REOPEN:
+            return decision_models.ActionSubjectKind.ITEM
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def decode_released_action_kind(value: str) -> decision_models.ActionKind | HistoricalActionKind:

@@ -4,13 +4,13 @@ import sqlite3
 import zlib
 from hashlib import sha256
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, assert_never
 
 import msgspec
 
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite.artifact_reachability import closed_only_artifacts
-from pinboard.adapters.sqlite.database import decode_row
+from pinboard.adapters.sqlite.database import decode_row, select_by_ids
 from pinboard.application import stored_state
 from pinboard.application.artifacts import (
     ArtifactRef,
@@ -32,7 +32,7 @@ type ArtifactIdentity = (
 
 
 class ArtifactPurgedError(ArtifactError):
-    """The selected identity exists and its closed-only content was intentionally purged."""
+    """The selected identity exists and its SQLite payload has an explicit purge marker."""
 
     def __init__(self, selector: str) -> None:
         super().__init__(ArtifactErrorCode.ARTIFACT_PURGED, f"Artifact '{selector}' was intentionally purged.")
@@ -40,7 +40,8 @@ class ArtifactPurgedError(ArtifactError):
 
 class _BlobRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: ArtifactRefId
-    encoding: Literal["raw", "zlib", "purged"] | None
+    availability: Literal["available", "purged"] | None
+    content_encoding: Literal["raw", "zlib"] | None
     payload: bytes | None
 
 
@@ -60,15 +61,76 @@ def insert_blob(
     compressed = zlib.compress(content)
     encoding, payload = ("zlib", compressed) if len(compressed) < len(content) else ("raw", content)
     connection.execute(
-        "INSERT INTO artifact_blobs (artifact_ref_id, encoding, payload) VALUES (?, ?, ?)",
+        """INSERT INTO artifact_blobs (artifact_ref_id, availability, content_encoding, payload)
+           VALUES (?, 'available', ?, ?)""",
         (artifact_ref_id, encoding, payload),
     )
 
 
-def _read_payload(connection: sqlite3.Connection, reference: ArtifactIdentity) -> bytes | ArtifactRefId:
+def _decode_payload(blob: _BlobRow | None, reference: ArtifactIdentity) -> bytes | ArtifactError:
+    if blob is None or blob.availability is None:
+        return ArtifactError(
+            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+            f"Artifact '{reference.selector}' has no stored SQLite payload.",
+        )
+    match blob.availability:
+        case "purged":
+            if blob.content_encoding is not None or blob.payload is not None:
+                return ArtifactError(
+                    ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+                    f"Purged artifact '{reference.selector}' has stored content.",
+                )
+            return ArtifactPurgedError(reference.selector)
+        case "available":
+            content = _decode_available_payload(blob, reference)
+        case _ as unreachable:
+            assert_never(unreachable)
+    if isinstance(content, ArtifactError):
+        return content
+    try:
+        verify_bytes(reference, content)
+    except ArtifactError as error:
+        return error
+    return content
+
+
+def _decode_available_payload(blob: _BlobRow, reference: ArtifactIdentity) -> bytes | ArtifactError:
+    if blob.payload is None:
+        return ArtifactError(
+            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+            f"Available artifact '{reference.selector}' has no stored SQLite payload.",
+        )
+    match blob.content_encoding:
+        case "raw":
+            return blob.payload
+        case "zlib":
+            try:
+                # Bound decoding to the size originally accepted plus an overflow byte.
+                decoder = zlib.decompressobj()
+                content = decoder.decompress(blob.payload, reference.size_bytes + 1)
+                if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                    raise zlib.error("expected one complete compressed payload")
+            except (zlib.error, OverflowError) as error:
+                return ArtifactError(
+                    ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+                    f"Artifact '{reference.selector}' has invalid compressed bytes: {error}",
+                )
+            return content
+        case None:
+            return ArtifactError(
+                ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+                f"Available artifact '{reference.selector}' has no content encoding.",
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def read_blob(connection: sqlite3.Connection, reference: ArtifactIdentity) -> bytes:
+    """Read an exact identity and its explicit availability without scanning ownership or history."""
+
     row = connection.execute(
         """
-        SELECT refs.artifact_ref_id, blobs.encoding, blobs.payload
+        SELECT refs.artifact_ref_id, blobs.availability, blobs.content_encoding, blobs.payload
         FROM artifact_refs AS refs LEFT JOIN artifact_blobs AS blobs USING (artifact_ref_id)
         WHERE refs.kind = ? AND refs.artifact_key = ? AND refs.artifact_revision = ?
           AND refs.relative_path = ? AND refs.content_sha256 = ? AND refs.size_bytes = ?
@@ -87,61 +149,56 @@ def _read_payload(connection: sqlite3.Connection, reference: ArtifactIdentity) -
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
             f"Artifact '{reference.selector}' does not match an accepted reference.",
         )
-    blob = decode_row(row, _BlobRow)
-    if blob.encoding == "purged":
-        return blob.artifact_ref_id
-    if blob.payload is None:
-        raise ArtifactError(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifact '{reference.selector}' has no stored SQLite payload.",
-        )
-    try:
-        # max_length bounds decoding to the size originally accepted plus an overflow byte.
-        if blob.encoding == "zlib":
-            decoder = zlib.decompressobj()
-            content = decoder.decompress(blob.payload, reference.size_bytes + 1)
-            if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-                raise zlib.error("expected one complete compressed payload")
+    selected = _decode_payload(decode_row(row, _BlobRow), reference)
+    if isinstance(selected, ArtifactError):
+        raise selected
+    return selected
+
+
+def read_selected_blob_results(
+    connection: sqlite3.Connection, references: tuple[stored_state.ArtifactReference, ...]
+) -> dict[ArtifactRefId, bytes | ArtifactError]:
+    """Batch-verify exact references already selected on this connection, with individual read failures."""
+
+    selected = select_by_ids(
+        connection,
+        """SELECT artifact_ref_id, availability, content_encoding, payload
+           FROM artifact_blobs WHERE artifact_ref_id IN ({ids})""",
+        (reference.artifact_ref_id for reference in references),
+    )
+    rows = {row.artifact_ref_id: row for row in (decode_row(stored, _BlobRow) for stored in selected)}
+    return {
+        reference.artifact_ref_id: _decode_payload(rows.get(reference.artifact_ref_id), reference)
+        for reference in references
+    }
+
+
+def read_selected_contents(
+    connection: sqlite3.Connection, references: tuple[stored_state.ArtifactReference, ...]
+) -> VerifiedArtifactContents:
+    """Verify selected projection bytes, preserving explicit purge markers for historical projections."""
+
+    available: dict[ArtifactRefId, bytes] = {}
+    purged: set[ArtifactRefId] = set()
+    for identity, selected in read_selected_blob_results(connection, references).items():
+        if isinstance(selected, ArtifactPurgedError):
+            purged.add(identity)
+        elif isinstance(selected, ArtifactError):
+            raise selected
         else:
-            content = blob.payload
-    except (zlib.error, OverflowError) as error:
-        raise ArtifactError(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifact '{reference.selector}' has invalid compressed bytes: {error}",
-        ) from error
-    verify_bytes(reference, content)
-    return content
-
-
-def _require_closed_only(connection: sqlite3.Connection, purged: set[ArtifactRefId]) -> None:
-    wrongly_purged = purged - closed_only_artifacts(connection)
-    if wrongly_purged:
-        raise ArtifactError(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifacts {sorted(wrongly_purged)} are reachable from live or unbound evidence and cannot be purged.",
-        )
-
-
-def read_blob(connection: sqlite3.Connection, reference: ArtifactIdentity) -> bytes:
-    selected = _read_payload(connection, reference)
-    if isinstance(selected, bytes):
-        return selected
-    _require_closed_only(connection, {selected})
-    raise ArtifactPurgedError(reference.selector)
+            available[identity] = selected
+    return VerifiedArtifactContents(MappingProxyType(available), frozenset(purged))
 
 
 def read_verified_contents(
     connection: sqlite3.Connection, references: tuple[stored_state.ArtifactReference, ...]
 ) -> VerifiedArtifactContents:
-    """Validate all available blobs and prove every purged row is closed-only."""
-    available: dict[ArtifactRefId, bytes] = {}
-    purged: set[ArtifactRefId] = set()
-    for reference in references:
-        selected = _read_payload(connection, reference)
-        if isinstance(selected, bytes):
-            available[reference.artifact_ref_id] = selected
-        else:
-            purged.add(selected)
-    if purged:
-        _require_closed_only(connection, purged)
-    return VerifiedArtifactContents(MappingProxyType(available), frozenset(purged))
+    """Verify complete-state bytes and prove every purged row is closed-only."""
+
+    selected = read_selected_contents(connection, references)
+    if selected.purged and (wrongly_purged := selected.purged - closed_only_artifacts(connection)):
+        raise ArtifactError(
+            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
+            f"Artifacts {sorted(wrongly_purged)} are reachable from live or unbound evidence and cannot be purged.",
+        )
+    return selected

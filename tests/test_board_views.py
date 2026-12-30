@@ -2046,7 +2046,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
 
         self.assertEqual(before, after)
         self.assertEqual(len(before_sql), len(after_sql))
-        self.assertEqual(1, sum("artifact_key = 'candidate-review-" in sql for sql in after_sql))
+        self.assertEqual(1, sum("('candidate-review-" in sql for sql in after_sql))
         self.assertTrue(
             {"transition_history", "artifact_refs", "work_item_definition_revisions", "preparation_leases"} <= tables
         )
@@ -2203,7 +2203,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         kept = result.read_bytes()
         result.unlink()
         _board, statements, _tables = self.traced_board_read(fixture)
-        self.assertEqual([], [value for value in statements if "artifact_key = 'candidate-review-" in value])
+        self.assertEqual([], [value for value in statements if "('candidate-review-" in value])
         self.rebuild(fixture)
         self.assertEqual("submitted", self.condition(fixture)["kind"])
         result.write_bytes(kept)

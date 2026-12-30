@@ -36,27 +36,26 @@ class PauseDecisionV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     conflicting_authorities: ConflictLocators
 
     def __post_init__(self) -> None:
+        match self.stop_kind:
+            case work_models.PauseStopKind.PRODUCT_TRADEOFF:
+                minimum_locators, minimum_options = 2, 2
+            case work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT | work_models.PauseStopKind.SCOPE_EXPANSION:
+                minimum_locators, minimum_options = 2, 1
+            case work_models.PauseStopKind.EXTERNAL_CEILING:
+                minimum_locators, minimum_options = 1, 1
+            case _ as unreachable:
+                assert_never(unreachable)
         if len(set(self.options)) != len(self.options):
             raise ValueError(f"Decision '{self.decision_id}' options must be unique.")
-        if self.stop_kind is work_models.PauseStopKind.PRODUCT_TRADEOFF and len(self.options) < 2:
+        if len(self.options) < minimum_options:
             raise ValueError(
-                f"Decision '{self.decision_id}' options must contain at least 2 choices for product-tradeoff."
+                f"Decision '{self.decision_id}' options must contain at least {minimum_options} choices "
+                f"for {self.stop_kind.value}."
             )
         if self.recommendation not in self.options:
             raise ValueError(f"Decision '{self.decision_id}' recommendation must name one option.")
         if len(set(self.conflicting_authorities)) != len(self.conflicting_authorities):
             raise ValueError(f"Decision '{self.decision_id}' conflicting_authorities must be unique.")
-        match self.stop_kind:
-            case (
-                work_models.PauseStopKind.PRODUCT_TRADEOFF
-                | work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT
-                | work_models.PauseStopKind.SCOPE_EXPANSION
-            ):
-                minimum_locators = 2
-            case work_models.PauseStopKind.EXTERNAL_CEILING:
-                minimum_locators = 1
-            case _ as unreachable:
-                assert_never(unreachable)
         if len(self.conflicting_authorities) < minimum_locators:
             raise ValueError(
                 f"Decision '{self.decision_id}' conflicting_authorities must contain at least {minimum_locators} locators "

@@ -85,11 +85,7 @@ def _attempt_stop_reason(
 ) -> str | None:
     match attempt.state:
         case work_models.AttemptState.ACTIVE:
-            if (
-                decision_batches.is_pending(attempt.decision_batch)
-                or attempt.pause_reason is not None
-                or review is hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE
-            ):
+            if decision_batches.is_pending(attempt.decision_batch) or attempt.pause_reason is not None:
                 return None
             if review is hook_reminders.ReviewPhase.NEXT_CHECKPOINT:
                 return (
@@ -243,6 +239,23 @@ def _reviewed_split_branch(
     )
 
 
+def _attempt_for_stop(status: query_models.ItemStatus, attempt_id: str) -> query_models.ItemStatusAttempt | None:
+    attempt = next((entry for entry in status.attempts if entry.attempt_id == attempt_id), None)
+    if attempt is None:
+        return None
+    match attempt.current_checkpoint:
+        case query_models.UnreadableCurrentCheckpoint():
+            return None
+        case (
+            query_models.ContinuingCurrentCheckpoint()
+            | query_models.TerminalCurrentCheckpoint()
+            | query_models.FinalHumanStepsCurrentCheckpoint()
+        ):
+            return attempt
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _session_attempt_stop_reason(
     opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
 ) -> str | None:
@@ -264,7 +277,7 @@ def _session_attempt_stop_reason(
         status = hook_reminders.project_item_status(opened, str(attempt_record.work_item_id))
         if status is None:
             continue
-        attempt = next((entry for entry in status.attempts if entry.attempt_id == str(attempt_record.attempt)), None)
+        attempt = _attempt_for_stop(status, str(attempt_record.attempt))
         if attempt is None:
             continue
         branch_tip = git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
@@ -325,7 +338,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
             status = hook_reminders.project_item_status(opened, owner.item_id)
             if status is None:
                 continue
-            attempt = next((entry for entry in status.attempts if entry.attempt_id == owner.attempt_id), None)
+            attempt = _attempt_for_stop(status, owner.attempt_id)
             if attempt is None:
                 continue
             review = hook_reminders.review_for_hooks(status.review_verdict, attempt.current_checkpoint)

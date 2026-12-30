@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -357,9 +357,6 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
     def test_checkpoint_reminder_respects_explicit_pauses_and_known_checkpoint_identity(self) -> None:
         attempt = _sample_attempt(work_models.AttemptState.ACTIVE)
         accepted = query_models.CheckpointAcceptedVerdict("cp-1")
-        unreadable = msgspec.structs.replace(
-            attempt, current_checkpoint=query_models.UnreadableCurrentCheckpoint("Brief unavailable.")
-        )
         for label, status, verdict, blocks_on_status, blocks_on_question in (
             ("matching", attempt, accepted, True, True),
             (
@@ -386,14 +383,6 @@ class CodexStopBranchCoverageTest(unittest.TestCase):
                 False,
             ),
             ("missing accepted identity", attempt, query_models.CheckpointAcceptedVerdict(None), True, False),
-            ("unreadable current checkpoint", unreadable, accepted, False, False),
-            (
-                "unreadable current checkpoint and missing accepted identity",
-                unreadable,
-                query_models.CheckpointAcceptedVerdict(None),
-                False,
-                False,
-            ),
         ):
             with self.subTest(case=label):
                 for reply_requests_input, blocks in ((False, blocks_on_status), (True, blocks_on_question)):
@@ -782,6 +771,63 @@ class CodexStopHookTest(CheckpointPackageSupport):
         self.assertEqual("active", status["state"])
         self.assertEqual("unreadable", self.json_object(status["current_checkpoint"])["kind"])
         self.assertEqual((0, "", ""), _run_codex_stop(payload))
+
+    def test_native_stops_fail_open_when_selected_checkpoint_is_unreadable(self) -> None:
+        for state in (work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW):
+            self._assert_unreadable_checkpoint_stays_quiet(state)
+
+    def _assert_unreadable_checkpoint_stays_quiet(self, state: work_models.AttemptState) -> None:
+        project_item_status = hook_reminders.project_item_status
+        fixture = self.checkpoint_fixture(submitted=state is work_models.AttemptState.REVIEW)
+        _, worktree_dir = self._linked_worktree_fixture(fixture)
+        facts = fixture.store.read_item_status(WorkItemId(fixture.brief.item_id))
+        assert facts is not None
+        (attempt,) = facts.attempts
+        brief_path = fixture.work / attempt.brief_reference.selector
+        missing_path = brief_path.with_suffix(".missing")
+        db_path = fixture.work / "state.sqlite3"
+        original_ledger = db_path.read_bytes()
+        observed: list[query_models.ItemStatus | None] = []
+
+        def read_without_brief(opened: hook_reminders.CheckoutStore, item_id: str) -> query_models.ItemStatus | None:
+            # The session path has already read the brief to establish ownership.
+            brief_path.rename(missing_path)
+            try:
+                status = project_item_status(opened, item_id)
+            finally:
+                missing_path.rename(brief_path)
+            observed.append(status)
+            return status
+
+        for checkout, session, missing_branch, reminder in (
+            (worktree_dir, "unrelated-session", False, "active work reminder"),
+            (fixture.project, fixture.brief.owner_task_id, False, "active work reminder"),
+            (fixture.project, fixture.brief.owner_task_id, True, "is missing locally"),
+        ):
+            branch_tip = (
+                patch.object(stop_hook.git_root, "resolve_local_ref_revision", return_value=None)
+                if missing_branch
+                else nullcontext()
+            )
+            with branch_tip:
+                payload = _codex_stop_payload(checkout, "The checks passed.", session_id=session)
+                for entry in (codex_hook.stop_main, claude_stop.stop_main):
+                    with self.subTest(state=state, entry=entry.__module__, checkout=checkout, reminder=reminder):
+                        code, stdout, stderr = _run_native_stop(entry, payload, None)
+                        self.assertEqual((0, ""), (code, stderr))
+                        control = msgspec.json.decode(stdout, type=codex_hook.CodexStopOutput)
+                        self.assertEqual("block", control.decision)
+                        self.assertIn(reminder, control.reason)
+
+                        with patch.object(hook_reminders, "project_item_status", side_effect=read_without_brief):
+                            self.assertEqual((0, "", ""), _run_native_stop(entry, payload, None))
+                        (status,) = observed
+                        observed.clear()
+                        assert status is not None
+                        (selected,) = status.attempts
+                        self.assertEqual(state, selected.state)
+                        self.assertIsInstance(selected.current_checkpoint, query_models.UnreadableCurrentCheckpoint)
+        self.assertEqual(original_ledger, db_path.read_bytes())
 
     def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
         fixture = self.checkpoint_fixture()

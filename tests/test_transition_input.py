@@ -119,12 +119,16 @@ class TransitionInputTest(unittest.TestCase):
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
         self.assertIn("conflicting_authorities", rejected.message)
 
-        for kind in work_models.PauseStopKind:
-            is_tradeoff = kind is work_models.PauseStopKind.PRODUCT_TRADEOFF
-            minimum_options = ["Approve", "Keep current"] if is_tradeoff else ["Approve"]
-            minimum_locators = ["Brief Contract 3"]
-            if kind is not work_models.PauseStopKind.EXTERNAL_CEILING:
-                minimum_locators.append("tests/test_input.py:81")
+        minima = (
+            (work_models.PauseStopKind.PRODUCT_TRADEOFF, 2, 2),
+            (work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT, 2, 1),
+            (work_models.PauseStopKind.SCOPE_EXPANSION, 2, 1),
+            (work_models.PauseStopKind.EXTERNAL_CEILING, 1, 1),
+        )
+        self.assertCountEqual([kind for kind, _, _ in minima], work_models.PauseStopKind)
+        for kind, locator_count, option_count in minima:
+            minimum_locators = ["Brief Contract 3", "tests/test_input.py:81"][:locator_count]
+            minimum_options = ["Approve", "Keep current"][:option_count]
             for locators, options, diagnostic in (
                 (minimum_locators, minimum_options, None),
                 (["Brief Contract 3", "Brief Contract 3"], minimum_options, "conflicting_authorities must be unique"),

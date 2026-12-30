@@ -680,13 +680,15 @@ def build_showcase_state() -> tuple[  # noqa: PLR0915 - self-contained showcase 
         HostId("Mac"),
         "Need human choice on meter ballistics default before finishing the companion meter widget.",
         (
-            decision_batches.PauseDecision(
+            decision_batches.DecisionView(
                 "meter-peak-hold",
                 "Which default peak-hold duration should the companion meter panel use?",
                 ("1.5 seconds (Recommended)", "Infinite hold until clicked"),
                 "1.5 seconds (Recommended)",
                 "Unblocks hold-decision-item and studio-hud-overlay.",
                 "Deferring leaves peak hold unconfigured.",
+                work_models.PauseStopKind.PRODUCT_TRADEOFF,
+                ("Brief Contract 1", "Meter display spec, peak hold"),
             ),
         ),
         None,

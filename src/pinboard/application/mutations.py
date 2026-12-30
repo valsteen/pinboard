@@ -235,7 +235,7 @@ def _transition_receipt[SubjectT: SubjectId](
 def _pause_receipt_input(change: decision_models.AttemptStateChange) -> tuple[str, work_models.CanonicalJson]:
     match change.pause_input:
         case work_models.DecisionBatchInput() as batch:
-            return "pinboard-pause-decisions/v1", work_models.CanonicalJson(
+            return decision_batches.PAUSE_DECISIONS_SCHEMA, work_models.CanonicalJson(
                 msgspec.json.encode(decision_batches.pause_payload(batch), order="sorted")
             )
         case work_models.PlainPauseInput(reason=reason, unblocker=unblocker):

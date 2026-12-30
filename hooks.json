@@ -17,6 +17,12 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/pinboard --antigravity-stop"
+      }
     ]
   }
 }

@@ -283,7 +283,9 @@ See [MCP architecture](ARCHITECTURE.md#mcp) for the tool and schema boundary.
 
 Refresh the installed code through the client's supported plugin update or reload mechanism. Codex loads a cached copy; marketplace refresh can replace files for configured plugins, including disabled ones. See [Codex plugin refresh](https://developers.openai.com/plugins/build/plugins#enable-or-disable-a-plugin-for-a-repo). In Claude Code, use `claude plugin update pinboard@pinboard`. In Antigravity, [reinstall from the updated clone](#upgrade-or-remove).
 
-After updating, follow [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and check whether you need to [reconnect](#reconnect-when-pinboard-stays-unavailable). A missing working directory by itself gives no cause for its removal.
+After updating, follow [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and check whether you need to [reconnect](#reconnect-when-pinboard-stays-unavailable). Codex, Claude Code and Antigravity register local Stop reminders through their native plugin hooks. The reminders are silent until the matching launcher entry is ready. A missing working directory by itself gives no cause for its removal.
+
+Before anyone records a v2 structured pause, stop older sessions on that board, update every client that reads or writes it, prepare their runtimes and reconnect or restart them. An old v22 client can record provenance-free v1 pauses or fail on v2 history. This update keeps SQLite at v22 and reads historical v1 decisions as originally recorded. A board already at v22 needs no migration for structured pause provenance.
 
 Update every writer sharing a board before the new installation enables WAL. Plugin updates and data migrations are separate operations. For an authorized project migration, stop every Pinboard process using that ledger before preview or apply. Use the same exact selected project and work roots for both commands:
 

@@ -2,10 +2,11 @@
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 
 import msgspec
 
-from pinboard.application import decision_batches, stored_state
+from pinboard.application import decision_batches, pause_decisions_compatibility, stored_state
 from pinboard.domain import work_models
 from pinboard.domain.history import RecordText
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, WorkItemId
@@ -19,8 +20,23 @@ class LandingApproval(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     human_decision: RecordText
 
 
+class DecisionBatchView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Frozen decision projection for sealed landing evidence.
+
+    Keep the released schema name and fields. The linked pause receipt owns any v2 provenance.
+    """
+
+    pause_history_id: decision_batches.PositiveInt
+    paused_at: datetime
+    actor_task_id: str | None
+    actor_host_id: str | None
+    reason: RecordText
+    decisions: tuple[pause_decisions_compatibility.PauseDecision, ...]
+    resolution: decision_batches.ResolutionView | None
+
+
 class LandingDecisionBasis(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    resolutions: tuple[decision_batches.DecisionBatchView, ...]
+    resolutions: tuple[DecisionBatchView, ...]
     approvals: tuple[LandingApproval, ...]
 
 
@@ -45,18 +61,37 @@ def decision_basis(
     pauses: Mapping[HistoryId, stored_state.StoredTransitionReceipt],
     approvals: Iterable[stored_state.StoredAttemptAmendment],
 ) -> LandingDecisionBasis:
-    batches: list[decision_batches.DecisionBatchView] = []
+    batches: list[DecisionBatchView] = []
     for resume, resolution in resumes:
         pause_id = HistoryId(resolution.pause_history_id)
         pause = pauses[pause_id]
         if pause.subject_id == attempt_id:
+            batch = decision_batches.project_batch_with_resolution(
+                stored_state.DecisionBatchReference(attempt_id, pause_id, resume.history_id),
+                pause,
+                resume,
+                item_id,
+                resolution,
+            )
             batches.append(
-                decision_batches.project_batch_with_resolution(
-                    stored_state.DecisionBatchReference(attempt_id, pause_id, resume.history_id),
-                    pause,
-                    resume,
-                    item_id,
-                    resolution,
+                DecisionBatchView(
+                    batch.pause_history_id,
+                    batch.paused_at,
+                    batch.actor_task_id,
+                    batch.actor_host_id,
+                    batch.reason,
+                    tuple(
+                        pause_decisions_compatibility.PauseDecision(
+                            decision.decision_id,
+                            decision.question,
+                            decision.options,
+                            decision.recommendation,
+                            decision.unblocks,
+                            decision.deferral_cost,
+                        )
+                        for decision in batch.decisions
+                    ),
+                    batch.resolution,
                 )
             )
     return LandingDecisionBasis(

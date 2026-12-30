@@ -22,10 +22,10 @@ import msgspec
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
-from pinboard.application import decision_batches, stored_state, unblockers
+from pinboard.application import pause_decisions_compatibility, stored_state, unblockers
 from pinboard.domain import decisions, work_models
 from pinboard.domain.history import CheckpointAcceptanceOutcome, TransitionReceiptOutcome
-from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
+from pinboard.domain.identifiers import AttemptId, CheckpointId, DecisionId, WorkItemId
 
 type Identity = Annotated[str, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
@@ -151,9 +151,11 @@ def _pending_batch_unblocker(
     if row is None:
         return None
     pause = msgspec.json.decode(
-        database.decode_row(row, _PendingBatchRow).input_json, type=decision_batches.PauseDecisionsInput, strict=True
+        database.decode_row(row, _PendingBatchRow).input_json,
+        type=pause_decisions_compatibility.PauseDecisionsInput,
+        strict=True,
     )
-    return decisions.decision_batch_unblocker(decision_batches.decisions_from_payload(pause).decisions)
+    return decisions.decision_batch_unblocker(tuple(DecisionId(decision.decision_id) for decision in pause.decisions))
 
 
 def _unfinished_dependencies(connection: sqlite3.Connection, item_id: WorkItemId) -> tuple[WorkItemId, ...]:

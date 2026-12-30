@@ -561,7 +561,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             "pause",
             fixture.brief.attempt_id,
             {
-                "schema": "pinboard-pause-decisions/v1",
+                "schema": "pinboard-pause-decisions/v2",
                 "reason": "Need human decision before landing.",
                 "decisions": [
                     {
@@ -571,6 +571,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                         "recommendation": "Yes",
                         "unblocks": "Unblocks completion",
                         "deferral_cost": "Blocks landing",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                     }
                 ],
             },

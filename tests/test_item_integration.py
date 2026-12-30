@@ -1110,7 +1110,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             fixture,
             "pause:work-a-1",
             {
-                "schema": "pinboard-pause-decisions/v1",
+                "schema": "pinboard-pause-decisions/v2",
                 "reason": "Choose how the landed implementation should handle invalid input.",
                 "decisions": [
                     {
@@ -1120,6 +1120,8 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                         "recommendation": "Reject invalid input.",
                         "unblocks": "Review the changed input handling.",
                         "deferral_cost": "Landing review waits.",
+                        "stop_kind": "product-tradeoff",
+                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                     }
                 ],
             },
@@ -1236,6 +1238,23 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         package = self.json_object(self.json_array(exported["completion_packages"])[0])
         self.assertEqual(historic["acceptance_history_id"], package["continued_acceptance_history_id"])
         self.assertEqual(decision_basis, self.json_object(package["landing"])["decisions"])
+        self.assert_frozen_resolution_provenance(exported, batches)
+
+    def assert_frozen_resolution_provenance(self, exported: JsonObject, batches: list[JsonObject]) -> None:
+        receipts = {
+            int(str(row["history_id"])): row
+            for value in self.json_array(exported["transitions"])
+            if (row := self.json_object(value))["input_schema"] == "pinboard-pause-decisions/v2"
+        }
+        for batch in batches:
+            (frozen,) = self.json_array(batch["decisions"])
+            self.assertNotIn("stop_kind", self.json_object(frozen))
+            self.assertNotIn("conflicting_authorities", self.json_object(frozen))
+            pause = self.json_object(receipts[int(str(batch["pause_history_id"]))]["input"])
+            (decision,) = self.json_array(pause["decisions"])
+            self.assertEqual(
+                ["Brief Contract 1", "tests/test_input.py:81"], self.json_object(decision)["conflicting_authorities"]
+            )
 
     def test_empty_recorded_diff_is_no_change_without_a_content_check(self) -> None:
         fixture = self.checkpoint_fixture()

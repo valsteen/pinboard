@@ -875,10 +875,7 @@ def append_history(
         ),
     )
     for receipt in records:
-        if receipt.input_schema == "pinboard-pause-decisions/v1":
-            msgspec.json.decode(bytes(receipt.input_payload), type=decision_batches.PauseDecisionsInput)
-            if receipt.action_kind != decision_models.ActionKind.PAUSE:
-                raise StorageError(StorageErrorCode.INVALID_STATE, "A decision batch must be recorded by pause.")
+        if decision_batches.read_pause_receipt(receipt) is not None:
             connection.execute(
                 """INSERT INTO attempt_decision_batches(attempt_id, pause_history_id, resume_history_id)
                    VALUES (?, ?, NULL) ON CONFLICT(attempt_id) DO UPDATE

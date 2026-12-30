@@ -9,7 +9,9 @@ import msgspec
 
 from pinboard.application import action_models, dispatch_models
 from pinboard.domain import decision_models
-from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN
+from pinboard.domain.history import CanonicalLine, Identity
+from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN, RuntimeIdentity
+from pinboard.mcp.contract_values import PathComponent, RootPath
 from pinboard.mcp.contracts import (
     ActionsRequest,
     BriefPublishRequest,
@@ -198,7 +200,36 @@ def actions_request_schema() -> dict[str, JsonSchemaValue]:
 
 @cache
 def _cached_transition_request_schema() -> dict[str, JsonSchemaValue]:
-    return _wrapped_request_schema(*get_args(TransitionRequest.__value__))
+    schema = _wrapped_request_schema(*get_args(TransitionRequest.__value__))
+    # Share exact field definitions across the typed leaves before projecting their regexes to the host dialect.
+    shared_fields = {
+        "RuntimeIdentity": msgspec.json.schema(RuntimeIdentity),
+        "CanonicalLine": msgspec.json.schema(CanonicalLine),
+        "PathComponent": msgspec.json.schema(PathComponent),
+        "RootPath": msgspec.json.schema(RootPath),
+        "Identity": msgspec.json.schema(Identity),
+    }
+
+    def share(value: JsonSchemaValue) -> JsonSchemaValue:
+        if isinstance(value, dict):
+            for name, field in shared_fields.items():
+                if value == field:
+                    return {"$ref": f"#/$defs/{name}"}
+            return {
+                key: child if key in {"const", "enum", "default", "examples"} else share(child)
+                for key, child in value.items()
+            }
+        if isinstance(value, list):
+            return [share(child) for child in value]
+        return value
+
+    result = share(schema)
+    assert isinstance(result, dict)
+    definitions = result["$defs"]
+    assert isinstance(definitions, dict)
+    assert shared_fields.keys().isdisjoint(definitions)
+    definitions.update(shared_fields)
+    return result
 
 
 def transition_request_schema() -> dict[str, JsonSchemaValue]:
@@ -388,6 +419,21 @@ def _action_invocation_constraint(kind: decision_models.ActionKind) -> JsonSchem
     return {"type": "object", "properties": properties}
 
 
+def _apply_decision_view_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
+    decision = definitions.get("DecisionView")
+    if not isinstance(decision, dict):
+        return
+    required = decision["required"]
+    assert isinstance(required, list)
+    provenance = ("stop_kind", "conflicting_authorities")
+    decision["required"] = [field for field in required if field not in provenance]
+    # The producer supplies both fields explicitly. Encoding UNSET omits both for the historical shape.
+    decision["oneOf"] = [
+        {"required": list[JsonSchemaValue](provenance)},
+        {"properties": dict.fromkeys(provenance, False)},
+    ]
+
+
 def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
     alternatives: list[JsonSchemaValue] = [
         {
@@ -481,6 +527,7 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
     schemas: tuple[dict[str, JsonSchemaValue], ...] = components[0]
     definitions: dict[str, JsonSchemaValue] = components[1]
     _apply_action_constraints(definitions)
+    _apply_decision_view_constraints(definitions)
     _apply_transition_constraints(definitions)
     _apply_prompt_flag_constraints(definitions)
     inspection = definitions.get("NonterminalAttemptInspectionSuccess")

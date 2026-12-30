@@ -9,23 +9,31 @@ from typing import Annotated, Literal, assert_never
 
 import msgspec
 
-from pinboard.application import stored_state
+from pinboard.application import pause_decisions_compatibility, stored_state
 from pinboard.application.amendment_supersessions import AmendmentSupersessionPayload
 from pinboard.domain import decision_models, work_models
-from pinboard.domain.history import RecordText
+from pinboard.domain.history import CanonicalLine, RecordText
 from pinboard.domain.identifiers import AttemptId, DecisionId, HistoryId, WorkItemId
 
 type Identity = Annotated[str, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type PositiveInt = Annotated[int, msgspec.Meta(ge=1)]
 
 
-class PauseDecision(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+PAUSE_DECISIONS_SCHEMA = "pinboard-pause-decisions/v2"
+
+
+type ConflictLocators = Annotated[tuple[CanonicalLine, ...], msgspec.Meta(min_length=1)]
+
+
+class PauseDecisionV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decision_id: Identity
     question: RecordText
     options: Annotated[tuple[RecordText, ...], msgspec.Meta(min_length=1)]
     recommendation: RecordText
     unblocks: RecordText
     deferral_cost: RecordText
+    stop_kind: work_models.PauseStopKind
+    conflicting_authorities: ConflictLocators
 
     def __post_init__(self) -> None:
         if len(set(self.options)) != len(self.options):
@@ -34,15 +42,18 @@ class PauseDecision(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError(f"Decision '{self.decision_id}' recommendation must name one option.")
 
 
-class PauseDecisionsInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-pause-decisions/v1"]
+class PauseDecisionsV2Input(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-pause-decisions/v2"]
     reason: RecordText
-    decisions: Annotated[tuple[PauseDecision, ...], msgspec.Meta(min_length=1)]
+    decisions: Annotated[tuple[PauseDecisionV2, ...], msgspec.Meta(min_length=1)]
 
     def __post_init__(self) -> None:
         identities = tuple(decision.decision_id for decision in self.decisions)
         if len(set(identities)) != len(identities):
             raise ValueError("Pause decision IDs must be unique.")
+
+
+type PauseReceipt = PauseDecisionsV2Input | pause_decisions_compatibility.PauseDecisionsInput
 
 
 class DecisionAnswer(msgspec.Struct, tag="answer", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -125,6 +136,54 @@ def read_resume_resolution(receipt: stored_state.StoredTransitionReceipt) -> Res
     return payload
 
 
+def read_pause_receipt(receipt: stored_state.StoredTransitionReceipt) -> PauseReceipt | None:
+    """Read either released structured pause from its exact schema and canonical bytes."""
+    schema = receipt.input_schema
+    if schema not in (pause_decisions_compatibility.SCHEMA, PAUSE_DECISIONS_SCHEMA):
+        return None
+    content = bytes(receipt.input_payload)
+    payload = (
+        msgspec.json.decode(content, type=pause_decisions_compatibility.PauseDecisionsInput)
+        if schema == pause_decisions_compatibility.SCHEMA
+        else msgspec.json.decode(content, type=PauseDecisionsV2Input)
+    )
+    if (
+        receipt.action_kind != decision_models.ActionKind.PAUSE
+        or msgspec.json.encode(payload, order="sorted") != content
+    ):
+        raise ValueError(f"Decision batch pause receipt {receipt.history_id} is not canonical.")
+    return payload
+
+
+class DecisionView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Live handoff projection. Provenance is absent only for a v1 receipt."""
+
+    decision_id: Identity
+    question: RecordText
+    options: Annotated[tuple[RecordText, ...], msgspec.Meta(min_length=1)]
+    recommendation: RecordText
+    unblocks: RecordText
+    deferral_cost: RecordText
+    stop_kind: work_models.PauseStopKind | msgspec.UnsetType
+    conflicting_authorities: ConflictLocators | msgspec.UnsetType
+
+
+def decisions_for_handoff(payload: PauseReceipt) -> tuple[DecisionView, ...]:
+    return tuple(
+        DecisionView(
+            decision.decision_id,
+            decision.question,
+            decision.options,
+            decision.recommendation,
+            decision.unblocks,
+            decision.deferral_cost,
+            decision.stop_kind if isinstance(decision, PauseDecisionV2) else msgspec.UNSET,
+            decision.conflicting_authorities if isinstance(decision, PauseDecisionV2) else msgspec.UNSET,
+        )
+        for decision in payload.decisions
+    )
+
+
 class ResolutionView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     resume_history_id: PositiveInt
     resolved_at: datetime
@@ -139,11 +198,11 @@ class DecisionBatchView(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     actor_task_id: str | None
     actor_host_id: str | None
     reason: RecordText
-    decisions: tuple[PauseDecision, ...]
+    decisions: tuple[DecisionView, ...]
     resolution: ResolutionView | None
 
 
-def decisions_from_payload(payload: PauseDecisionsInput) -> work_models.DecisionBatchInput:
+def decisions_from_payload(payload: PauseDecisionsV2Input) -> work_models.DecisionBatchInput:
     return work_models.DecisionBatchInput(
         payload.reason,
         tuple(
@@ -154,6 +213,8 @@ def decisions_from_payload(payload: PauseDecisionsInput) -> work_models.Decision
                 decision.recommendation,
                 decision.unblocks,
                 decision.deferral_cost,
+                decision.stop_kind,
+                decision.conflicting_authorities,
             )
             for decision in payload.decisions
         ),
@@ -173,18 +234,20 @@ def resolutions_from_payload(resolutions: tuple[DecisionResolution, ...]) -> tup
     return tuple(converted)
 
 
-def pause_payload(value: work_models.DecisionBatchInput) -> PauseDecisionsInput:
-    return PauseDecisionsInput(
-        "pinboard-pause-decisions/v1",
+def pause_payload(value: work_models.DecisionBatchInput) -> PauseDecisionsV2Input:
+    return PauseDecisionsV2Input(
+        PAUSE_DECISIONS_SCHEMA,
         value.reason,
         tuple(
-            PauseDecision(
+            PauseDecisionV2(
                 str(decision.decision_id),
                 decision.question,
                 decision.options,
                 decision.recommendation,
                 decision.unblocks,
                 decision.deferral_cost,
+                decision.stop_kind,
+                decision.conflicting_authorities,
             )
             for decision in value.decisions
         ),
@@ -217,17 +280,7 @@ def pending_batch(attempt_id: AttemptId, view: DecisionBatchView) -> work_models
     return work_models.PendingDecisionBatch(
         attempt_id,
         HistoryId(view.pause_history_id),
-        tuple(
-            work_models.PauseDecision(
-                DecisionId(row.decision_id),
-                row.question,
-                row.options,
-                row.recommendation,
-                row.unblocks,
-                row.deferral_cost,
-            )
-            for row in view.decisions
-        ),
+        tuple(DecisionId(row.decision_id) for row in view.decisions),
     )
 
 
@@ -250,16 +303,21 @@ def project_batch_with_resolution(
     item_id: WorkItemId,
     resolved: ResolvedDecisionsReceipt | None,
 ) -> DecisionBatchView:
-    if (
-        pause.history_id != reference.pause_history_id
-        or pause.subject_id != reference.attempt_id
-        or pause.action_kind != decision_models.ActionKind.PAUSE
-        or pause.input_schema != "pinboard-pause-decisions/v1"
-    ):
+    if (payload := read_pause_receipt(pause)) is None:
+        raise ValueError(f"Decision batch for '{reference.attempt_id}' does not name a structured pause receipt.")
+    return _project_batch(reference, pause, payload, resume, item_id, resolved)
+
+
+def _project_batch(
+    reference: stored_state.DecisionBatchReference,
+    pause: stored_state.StoredTransitionReceipt,
+    payload: PauseReceipt,
+    resume: stored_state.StoredTransitionReceipt | None,
+    item_id: WorkItemId,
+    resolved: ResolvedDecisionsReceipt | None,
+) -> DecisionBatchView:
+    if pause.history_id != reference.pause_history_id or pause.subject_id != reference.attempt_id:
         raise ValueError(f"Decision batch for '{reference.attempt_id}' does not name its structured pause receipt.")
-    payload = msgspec.json.decode(bytes(pause.input_payload), type=PauseDecisionsInput)
-    if msgspec.json.encode(payload, order="sorted") != bytes(pause.input_payload):
-        raise ValueError(f"Decision batch pause receipt {pause.history_id} is not canonical.")
     resolution = None
     if reference.resume_history_id is not None:
         if (
@@ -291,7 +349,7 @@ def project_batch_with_resolution(
         pause.actor_task_id,
         pause.actor_host_id,
         payload.reason,
-        payload.decisions,
+        decisions_for_handoff(payload),
         resolution,
     )
 
@@ -315,26 +373,26 @@ def validate_batch_history(
 ) -> None:
     """Validate complete retained receipt history against its latest-reference projection; defects raise ValueError."""
     attempts = {attempt.attempt_id: attempt for attempt in lifecycle.attempts}
-    pauses: dict[HistoryId, stored_state.StoredTransitionReceipt] = {}
+    pauses: dict[HistoryId, tuple[stored_state.StoredTransitionReceipt, PauseReceipt]] = {}
     expected: dict[AttemptId, stored_state.DecisionBatchReference] = {}
     for receipt in receipts:
-        if receipt.input_schema == "pinboard-pause-decisions/v1":
+        if (payload := read_pause_receipt(receipt)) is not None:
             attempt_id = AttemptId(receipt.subject_id)
             attempt = attempts[attempt_id]
             reference = stored_state.DecisionBatchReference(attempt_id, receipt.history_id, None)
-            project_batch(reference, receipt, None, attempt.item_id)
+            _project_batch(reference, receipt, payload, None, attempt.item_id, None)
             if (previous := expected.get(attempt_id)) is not None and previous.resume_history_id is None:
                 raise ValueError(f"Attempt '{attempt_id}' replaced an unresolved decision batch.")
-            pauses[receipt.history_id] = receipt
+            pauses[receipt.history_id] = (receipt, payload)
             expected[attempt_id] = reference
         elif (resolved := read_resume_resolution(receipt)) is not None:
-            pause = pauses[HistoryId(resolved.pause_history_id)]
+            pause, payload = pauses[HistoryId(resolved.pause_history_id)]
             attempt_id = AttemptId(pause.subject_id)
             previous = expected[attempt_id]
             if previous.pause_history_id != pause.history_id or previous.resume_history_id is not None:
                 raise ValueError(f"Resume receipt {receipt.history_id} does not resolve the current pending batch.")
             reference = stored_state.DecisionBatchReference(attempt_id, pause.history_id, receipt.history_id)
-            project_batch(reference, pause, receipt, attempts[attempt_id].item_id)
+            _project_batch(reference, pause, payload, receipt, attempts[attempt_id].item_id, resolved)
             expected[attempt_id] = reference
     actual = {reference.attempt_id: reference for reference in lifecycle.decision_batch_references}
     if len(actual) != len(lifecycle.decision_batch_references) or actual != expected:

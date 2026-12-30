@@ -85,7 +85,18 @@ DECISION_BATCH = decision_batches.DecisionBatchView(
     "task-1",
     "Mac",
     "Need decision",
-    (decision_batches.PauseDecision("d1", "Pick approach?", ("A", "B"), "A", "Proceed", "Blocks delivery"),),
+    (
+        decision_batches.DecisionView(
+            "d1",
+            "Pick approach?",
+            ("A", "B"),
+            "A",
+            "Proceed",
+            "Blocks delivery",
+            work_models.PauseStopKind.PRODUCT_TRADEOFF,
+            ("Brief Contract 1", "tests/test_input.py:81"),
+        ),
+    ),
     None,
 )
 

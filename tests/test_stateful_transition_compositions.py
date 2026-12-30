@@ -89,7 +89,7 @@ def _pause_and_resume_with_decision(
         "pause",
         fixture.brief.attempt_id,
         {
-            "schema": "pinboard-pause-decisions/v1",
+            "schema": "pinboard-pause-decisions/v2",
             "reason": f"Pause for decision {decision_id}.",
             "decisions": [
                 {
@@ -99,6 +99,8 @@ def _pause_and_resume_with_decision(
                     "recommendation": "Proceed",
                     "unblocks": "Continues delivery.",
                     "deferral_cost": "Holds attempt.",
+                    "stop_kind": "product-tradeoff",
+                    "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
                 }
             ],
         },

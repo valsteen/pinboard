@@ -1577,7 +1577,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             {self.json_object(value)["action_kind"] for value in self.json_array(continuation["legal_actions"])},
         )
         reminder = stop_hook.evaluate_stop(fixture_rev.project, None, "The review candidate is available.")
-        self.assertIsNotNone(reminder)
+        assert reminder is not None
         self.assertIn("stale-definition rebind-attempt", reminder)
         self.assertNotIn("refresh-base", reminder)
         status = fixture_rev.call_advertised_tool(

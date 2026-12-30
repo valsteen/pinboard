@@ -123,7 +123,7 @@ class McpInputDiagnosticsTest(unittest.TestCase):
             ),
             (
                 mcp_server.ITEM_DEFINITION_TOOL,
-                {"request": paths | {"item_id": "work-a"}},
+                {"request": paths | {"operation": "current"}},
                 "ITEM_DEFINITION_REQUEST_INVALID",
                 contracts.ItemDefinitionEnvelope,
             ),
@@ -147,7 +147,7 @@ class McpInputDiagnosticsTest(unittest.TestCase):
             ),
             (
                 mcp_server.OVERVIEW_TOOL,
-                paths | {"max_items": 1, "continuation": {"after_position": 1, "work_root": paths["work_root"]}},
+                paths | {"max_items": 1},
                 "OVERVIEW_INVALID",
                 contracts.OverviewRequest,
             ),
@@ -204,37 +204,48 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                 mcp_server.ITEM_DEFINITION_TOOL,
                 "ITEM_DEFINITION_REQUEST_INVALID",
                 contracts.ItemDefinitionEnvelope,
-                contracts.ItemDefinitionCurrentRequest,
             ),
             (
                 mcp_server.ITEM_STATUS_TOOL,
                 "ITEM_STATUS_INVALID",
                 contracts.ItemStatusEnvelope,
-                contracts.ItemStatusItemRequest,
             ),
             (
                 mcp_server.BRIEF_REVIEW_TOOL,
                 "BRIEF_REVIEW_REQUEST_INVALID",
                 contracts.BriefReviewEnvelope,
-                contracts.BriefReviewStatusRequest,
             ),
         )
-        for name, code, envelope, default in cases:
+        for name, code, envelope in cases:
             envelope_info = msgspec.inspect.type_info(envelope)
             assert isinstance(envelope_info, msgspec.inspect.StructType)
             requests = next(field.type for field in envelope_info.fields if field.name == "request")
             assert isinstance(requests, msgspec.inspect.UnionType)
-            cases_by_operation: list[tuple[dict[str, contracts.JsonValue], type[msgspec.Struct]]] = [
-                ({}, default),
-                ({"operation": "unknown-operation"}, default),
-            ]
+            expected_tags: list[str] = []
             for leaf in requests.types:
                 assert isinstance(leaf, msgspec.inspect.StructType)
                 assert leaf.tag_field == "operation" and isinstance(leaf.tag, str)
-                cases_by_operation.append(({"operation": leaf.tag}, leaf.cls))
-            for request, expected_leaf in cases_by_operation:
+                expected_tags.append(leaf.tag)
+            unrecognized_requests: tuple[dict[str, contracts.JsonValue], ...] = (
+                {},
+                {"operation": "unknown-operation"},
+            )
+            for request in unrecognized_requests:
                 with self.subTest(tool=name, request=request):
                     result = call_advertised_tool(name, {"request": request})
+                    self.assertEqual(code, result["code"])
+                    self.assertEqual("correct-input", result["retry"])
+                    self.assertEqual("unchanged", result["effect"])
+                    message = str(result["message"])
+                    self.assertNotIn("Minimal argument shape", message)
+                    self.assertNotIn("Unexpected field(s) in request", message)
+                    self.assertNotIn("Missing required field(s) in request", message)
+                    self.assertIn(f"Valid request.operation values: {', '.join(expected_tags)}.", message)
+            for leaf in requests.types:
+                assert isinstance(leaf, msgspec.inspect.StructType)
+                assert leaf.tag_field == "operation" and isinstance(leaf.tag, str)
+                with self.subTest(tool=name, operation=leaf.tag):
+                    result = call_advertised_tool(name, {"request": {"operation": leaf.tag}})
                     self.assertEqual(code, result["code"])
                     self.assertEqual("correct-input", result["retry"])
                     self.assertEqual("unchanged", result["effect"])
@@ -242,7 +253,7 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                     label, separator, example = message.splitlines()[-1].partition(": ")
                     self.assertTrue(separator and label.startswith("Minimal argument shape"))
                     shape = msgspec.json.decode(example, type=envelope)
-                    self.assertIs(type(shape.request), expected_leaf)
+                    self.assertIs(type(shape.request), leaf.cls)
 
     def test_all_37_tools_matrix_missing_unknown_wrapper_and_outer_types(self) -> None:
         all_tools = set(input_diagnostics._REQUEST_CONTRACTS.keys()) | {tool_names.TRANSITION_TOOL}
@@ -296,8 +307,13 @@ class McpInputDiagnosticsTest(unittest.TestCase):
         self.assertIn("work_root", def_message)
 
     def test_multi_envelope_shapes_and_transition_close_precedence(self) -> None:
+        self.assertIsNone(
+            input_diagnostics.minimal_argument_shape(
+                tool_names.ACTIONS_TOOL, {"request": {"subject": {"kind": "item", "item_id": "x"}}}
+            )
+        )
         actions_shape = input_diagnostics.minimal_argument_shape(
-            tool_names.ACTIONS_TOOL, {"request": {"subject": {"kind": "item", "item_id": "x"}}}
+            tool_names.ACTIONS_TOOL, {"request": {"role": "observer", "subject": {"kind": "item", "item_id": "x"}}}
         )
         assert actions_shape is not None
         msgspec.json.decode(actions_shape.partition(": ")[2], type=contracts.SubjectActionsEnvelope, strict=True)
@@ -638,28 +654,309 @@ class McpInputDiagnosticsTest(unittest.TestCase):
         self.assertIn("Cannot decode selected review", str(file["message"]))
         self.assertNotIn("Minimal argument shape", str(file["message"]))
 
-    def test_brief_review_omitted_operation_uses_default_status_leaf(self) -> None:
-        cases: tuple[tuple[dict[str, contracts.JsonValue], tuple[str, ...]], ...] = (
-            ({"project_root": "/p", "work_root": "/w"}, ("operation", "brief_artifact_ref_id")),
-            ({}, ("operation", "project_root", "work_root", "brief_artifact_ref_id")),
+    def test_missing_or_unknown_union_tag_lists_valid_values_without_guessing_branch(self) -> None:
+        paths = self.paths
+        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str, tuple[str, ...]], ...] = (
+            (
+                tool_names.ATTEMPT_AUTHORITY_TOOL,
+                paths
+                | {
+                    "operation": "acquir",
+                    "attempt_id": "work-a-1",
+                    "task_id": "task-1",
+                    "host_id": "Mac",
+                    "ttl_seconds": 60,
+                },
+                "operation",
+                ("status", "acquire", "renew", "release", "revoke"),
+            ),
+            (
+                tool_names.BRIEF_REVIEW_TOOL,
+                paths | {"brief_artifact_ref_id": 1, "artifact_revision": 1, "review": {}},
+                "operation",
+                ("publish", "publish-file", "status"),
+            ),
+            (
+                tool_names.INITIATIVE_TOOL,
+                paths | {"initiative_id": "init-a"},
+                "operation",
+                (
+                    "create",
+                    "revise",
+                    "member-add",
+                    "member-remove",
+                    "mark-off-roadmap",
+                    "clear-off-roadmap",
+                    "decision",
+                    "assess",
+                    "read",
+                    "roadmap",
+                    "live-summary",
+                ),
+            ),
+            (
+                tool_names.DESIGN_NOTE_TOOL,
+                paths | {"operation": "get", "item_id": "work-a"},
+                "operation",
+                ("publish", "publish-file", "read", "history"),
+            ),
+            (
+                tool_names.CONSOLIDATE_TOOL,
+                paths | {"selection": {}, "binding": {}, "human_confirmation": "yes"},
+                "operation",
+                ("preview", "confirm"),
+            ),
+            (
+                tool_names.PR_REVIEW_TOOL,
+                paths | {"operation": "review", "item_id": "work-a", "round": {}},
+                "operation",
+                (
+                    "status",
+                    "actions",
+                    "start",
+                    "start-file",
+                    "review-brief",
+                    "review-brief-file",
+                    "observe",
+                    "round",
+                    "round-file",
+                    "close",
+                ),
+            ),
+            (
+                tool_names.ACTIONS_TOOL,
+                paths | {"role": "admin"},
+                "role",
+                ("observer", "project", "worker", "preparer"),
+            ),
+            (
+                tool_names.ACTIONS_TOOL,
+                paths,
+                "role",
+                ("observer", "project", "worker", "preparer"),
+            ),
         )
-        for request, expected_missing in cases:
-            with self.subTest(request=request):
-                record = _assert_clean_rejection(
-                    self,
-                    tool_names.BRIEF_REVIEW_TOOL,
-                    {"request": request},
-                    require_shape=True,
-                )
+        for tool, request, tag_field, expected_tags in cases:
+            with self.subTest(tool=tool, tag_field=tag_field, supplied_tag=request.get(tag_field)):
+                record = _assert_clean_rejection(self, tool, {"request": request}, require_shape=False)
                 message = str(record["message"])
-                self.assertNotIn("review", message)
-                missing_line = next(
-                    line for line in message.splitlines() if line.startswith("Missing required field(s) in request: ")
+                self.assertNotIn("Unexpected field(s) in request", message)
+                self.assertNotIn("Missing required field(s) in request", message)
+                self.assertNotIn("Minimal argument shape", message)
+                self.assertIn(f"Valid request.{tag_field} values: {', '.join(expected_tags)}.", message)
+
+    def test_transition_preparer_and_unrecognized_role_examples(self) -> None:
+        paths = self.paths
+        preparer_record = _assert_clean_rejection(
+            self,
+            tool_names.TRANSITION_TOOL,
+            {
+                "request": paths
+                | {
+                    "role": "preparer",
+                    "receipt": {
+                        "action_id": {"kind": "activate", "subject": "work-a"},
+                        "subject_revision": "1",
+                    },
+                    "payload": {"brief_artifact_ref_id": 1},
+                    "actor_task_id": "task-1",
+                }
+            },
+            require_shape=True,
+        )
+        preparer_message = str(preparer_record["message"])
+        shape = preparer_message.splitlines()[-1].partition(": ")[2]
+        self.assertNotIn('"role":"project"', shape)
+        self.assertNotIn('"actor_task_id"', shape)
+        self.assertIn('"role":"preparer"', shape)
+        self.assertIn('"lease_id"', shape)
+        self.assertIn('"generation"', shape)
+
+        for bad_role in ("observer", "bogus"):
+            with self.subTest(role=bad_role):
+                bad_record = _assert_clean_rejection(
+                    self,
+                    tool_names.TRANSITION_TOOL,
+                    {
+                        "request": paths
+                        | {
+                            "role": bad_role,
+                            "receipt": {
+                                "action_id": {"kind": "pause", "subject": "work-a-1"},
+                                "subject_revision": "1",
+                            },
+                            "payload": {},
+                        }
+                    },
+                    require_shape=False,
                 )
-                self.assertEqual(
-                    f"Missing required field(s) in request: {', '.join(expected_missing)}.",
-                    missing_line,
-                )
-                example = message.splitlines()[-1].partition(": ")[2]
-                decoded = msgspec.json.decode(example, type=contracts.BriefReviewEnvelope, strict=True)
-                self.assertIs(type(decoded.request), contracts.BriefReviewStatusRequest)
+                bad_message = str(bad_record["message"])
+                self.assertNotIn("Minimal argument shape", bad_message)
+                self.assertNotIn('"role":"project"', bad_message)
+                self.assertIn("Valid request.role values: project, worker, preparer.", bad_message)
+
+    def test_deep_nested_errors_omit_minimal_argument_shape(self) -> None:
+        paths = self.paths
+        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str, tuple[str, ...]], ...] = (
+            (
+                tool_names.TRANSITION_TOOL,
+                {
+                    "request": paths
+                    | {
+                        "role": "project",
+                        "receipt": {
+                            "action_id": {"kind": "pause", "subject": "work-a-1"},
+                            "subject_revision": "1",
+                        },
+                        "payload": {"reason": "Waiting on human."},
+                        "actor_task_id": "task-1",
+                        "actor_host_id": "Mac",
+                    }
+                },
+                "unblocker",
+                ("Minimal argument shape", "accept-checkpoint"),
+            ),
+            (
+                tool_names.TRANSITION_TOOL,
+                {
+                    "request": paths
+                    | {
+                        "role": "project",
+                        "receipt": {
+                            "action_id": {"kind": "return-for-correction", "subject": "work-a-1"},
+                            "subject_revision": "1",
+                        },
+                        "payload": {"reason": "Fix issue.", "unexpected_nested": True},
+                        "actor_task_id": "task-1",
+                        "actor_host_id": "Mac",
+                    }
+                },
+                "unexpected_nested",
+                ("Minimal argument shape", "accept-checkpoint"),
+            ),
+            (
+                tool_names.BRIEF_PUBLISH_TOOL,
+                paths
+                | {
+                    "brief": {
+                        "schema": "pinboard-work-brief/v6",
+                        "item_id": "work-a",
+                        "attempt_id": "work-a-1",
+                        "artifact_revision": 1,
+                        "title": "Title",
+                        "accepted_scope": {"revision": 1, "digest": "0" * 64},
+                        "checkout_selection": "main",
+                        "branch": "main",
+                        "base_revision": "0" * 40,
+                        "owner_task_id": "task-1",
+                        "product_decision_and_provenance": "Provenance",
+                        "outcome": "Outcome",
+                        "supported_production_roots": ["src"],
+                        "bootstrap": [],
+                        "compatibility": [],
+                        "edit_boundaries": [],
+                        "scope": ["Scope"],
+                        "exclusions": [],
+                        "testing_strategy": "Tests",
+                        "obligation_correspondence": [
+                            {"obligation_id": "ob-1", "target": {"kind": "criterion", "number": 1}}
+                        ],
+                        "checkpoint": {"checkpoint_id": "delivery"},
+                    }
+                },
+                "$.brief.checkpoint",
+                ("Minimal argument shape", '"base_revision":"example"'),
+            ),
+            (
+                tool_names.ATTEMPT_INSPECT_TOOL,
+                paths
+                | {
+                    "attempt_id": "work-a-1",
+                    "reconciliation": {"target_revision": "0" * 40},
+                },
+                "relation",
+                ("Minimal argument shape", '"reconciliation":null'),
+            ),
+            (
+                tool_names.PROPOSAL_CREATE_TOOL,
+                paths
+                | {
+                    "proposal": proposal_input() | {"extra_nested": True},
+                    "actor_task_id": "task-1",
+                    "actor_host_id": "Mac",
+                },
+                "extra_nested",
+                ("Minimal argument shape", '"base_revision":"example"'),
+            ),
+            (
+                tool_names.OVERVIEW_TOOL,
+                paths | {"max_items": 1, "continuation": {"after_position": 1, "work_root": paths["work_root"]}},
+                "$.continuation",
+                ("Minimal argument shape",),
+            ),
+            (
+                tool_names.CONSOLIDATE_TOOL,
+                {
+                    "request": paths
+                    | {
+                        "operation": "preview",
+                        "actor_task_id": "task-1",
+                        "selection": {},
+                    }
+                },
+                "$.request.selection",
+                ("Minimal argument shape",),
+            ),
+        )
+        for tool, arguments, expected_token, forbidden_tokens in cases:
+            with self.subTest(tool=tool, expected_token=expected_token):
+                record = _assert_clean_rejection(self, tool, arguments, require_shape=False)
+                message = str(record["message"])
+                self.assertIn(expected_token, message)
+                for forbidden in forbidden_tokens:
+                    self.assertNotIn(forbidden, message)
+
+    def test_read_operations_lead_with_actual_error_before_guidance(self) -> None:
+        paths = self.paths
+        cases: tuple[tuple[str, dict[str, contracts.JsonValue], str, str, str], ...] = (
+            (
+                tool_names.ROOT_DISCOVERY_TOOL,
+                {"project_root": "bad\x00root", "work_root": None},
+                "Cannot discover Pinboard roots: ",
+                "nonempty string without NUL characters",
+                "Supply an existing Git checkout",
+            ),
+            (
+                tool_names.ATTEMPT_INSPECT_TOOL,
+                paths | {"attempt_id": "a/b", "reconciliation": None},
+                "Cannot inspect attempt: ",
+                "one path component without slashes",
+                "Use reconciliation:null",
+            ),
+            (
+                tool_names.ARTIFACT_VERIFY_TOOL,
+                paths
+                | {
+                    "artifact_ref_id": 1,
+                    "selector": "artifacts/example/1.txt",
+                    "sha256": "not-a-digest",
+                    "size_bytes": 1,
+                },
+                "Cannot verify artifact request: ",
+                "64 lowercase hexadecimal characters",
+                "Compare supplied project_root",
+            ),
+            (
+                tool_names.BRIEF_LOOKUP_TOOL,
+                paths | {"attempt_id": "a/b", "artifact_revision": 1},
+                "Cannot look up brief for ",
+                "one path component without slashes",
+                "Correct the named input or root condition",
+            ),
+        )
+        for tool, arguments, prefix, error_text, guidance_text in cases:
+            with self.subTest(tool=tool):
+                record = _assert_clean_rejection(self, tool, arguments, require_shape=False)
+                message = str(record["message"])
+                self.assertTrue(message.startswith(prefix), message)
+                self.assertLess(message.index(error_text), message.index(guidance_text), message)

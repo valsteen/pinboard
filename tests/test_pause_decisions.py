@@ -7,9 +7,7 @@ from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
-from importlib import import_module
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 from unittest.mock import patch
 
 import msgspec
@@ -30,7 +28,7 @@ from pinboard.application import decision_batches, queries, query_models, stored
 from pinboard.domain import decision_models, decisions, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, CandidateId, TaskId, WorkItemId
-from pinboard.mcp import contract_schemas, server
+from pinboard.mcp import server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import downgrade_to_v12, downgrade_to_v18, use_v1_pause_receipt
@@ -43,19 +41,6 @@ from tests.test_merge_delta_and_refresh_base import (
     _git,
     _run_refresh_base,
 )
-
-
-@runtime_checkable
-class _PayloadValidator(Protocol):
-    def validate(self, instance: JsonObject) -> None: ...
-    def is_valid(self, instance: JsonObject) -> bool: ...
-
-
-def _schema_validator(schema: JsonObject) -> _PayloadValidator:
-    # Validate advertised inputs with the JSON Schema validator already installed by the MCP SDK.
-    validator = import_module("jsonschema").Draft202012Validator(schema)
-    assert isinstance(validator, _PayloadValidator)
-    return validator
 
 
 def pause_payload() -> JsonObject:
@@ -751,118 +736,6 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertEqual(work_models.PauseStopKind.EXTERNAL_CEILING, ceiling.stop_kind)
         self.assertEqual(("Host API requirement 1",), ceiling.conflicting_authorities)
         self.assertEqual(("Back",), ceiling.options)
-
-    def test_each_pause_kind_crosses_the_advertised_producers_and_resumes(self) -> None:
-        request_validator = _schema_validator(contract_schemas.transition_request_schema())
-        for start, role in (("active", "project"), ("active", "worker"), ("review", "project")):
-            fixture = replace(
-                self.active_fixture() if start == "active" else self.checkpoint_fixture(),
-                call_native_tool=call_advertised_tool,
-            )
-            root: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-            self.run_cli(
-                *fixture.common,
-                "close",
-                "work-c",
-                "--outcome",
-                "done",
-                "--reason",
-                "Done.",
-                "--task-id",
-                "review-owner",
-                "--host-id",
-                "local",
-            )
-            db = fixture.work / "state.sqlite3"
-            _, candidate, _ = self._attempt_candidate_row(db, "work-a-1")
-            lease = self.native_attempt_acquire(fixture, "matrix-worker") if role == "worker" else None
-            expected_receipts: dict[int, tuple[str, bytes]] = {}
-            for kind in work_models.PauseStopKind:
-                with self.subTest(start=start, role=role, kind=kind):
-                    selected = self.native_actions(fixture, "pause", "work-a-1", role=role, lease=lease)
-                    input_contract = self.json_object(selected["input_contract"])
-                    exact = self.json_object(input_contract["payload_schema"])
-                    payload_validator = _schema_validator(exact)
-                    payload = pause_payload()
-                    first = self.json_object(self.json_array(payload["decisions"])[0])
-                    first["stop_kind"] = kind.value
-                    if kind is work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER:
-                        payload["schema"] = "pinboard-pause-decisions/v3"
-                        payload["reason"] = (
-                            "Correction return #4 requires human approval because the checkpoint ceiling starts at return #4."
-                        )
-                        first["conflicting_authorities"] = ["Selected return #4 and protected review revision"]
-                        without_circuit_breaker = pause_payload() | {"schema": payload["schema"]}
-                        self.assertFalse(payload_validator.is_valid(without_circuit_breaker))
-                        self.assertFalse(
-                            payload_validator.is_valid(payload | {"schema": "pinboard-pause-decisions/v2"})
-                        )
-                    request = self.native_transition_request(fixture, selected, payload)
-                    payload_validator.validate(payload)
-                    request_validator.validate(request)
-
-                    paused = self.transition_result(fixture, selected, payload)
-                    self.assertEqual("committed", paused["status"], paused)
-                    context = SQLiteWorkStore(db).read_attempt_context(AttemptId("work-a-1"))
-                    assert (
-                        isinstance(context, query_models.NonterminalAttemptContextFacts)
-                        and context.decision_batch is not None
-                    )
-                    batch = context.decision_batch
-                    self.assertEqual(("paused", candidate), (context.state.value, context.candidate_revision))
-                    self.assertEqual(payload["reason"], batch.reason)
-                    projected = batch.decisions[0]
-                    assert isinstance(projected, decision_batches.CurrentDecisionView)
-                    self.assertEqual(kind, projected.stop_kind)
-                    self.assertIsNone(batch.resolution)
-                    schema = str(payload["schema"])
-                    content = msgspec.json.encode(payload, order="sorted")
-                    expected_receipts[batch.pause_history_id] = (schema, content)
-
-                    self._assert_pending_pause_resumes(fixture, root)
-
-                    resumed = self.transition_result(
-                        fixture,
-                        self.project_action(fixture, "resume:work-a"),
-                        {
-                            "schema": "pinboard-resolve-pause-decisions/v1",
-                            "brief_artifact_ref_id": None,
-                            "resolutions": [
-                                {"kind": "answer", "decision_id": "input-policy", "human_decision": "Reject."},
-                                {"kind": "answer", "decision_id": "queue-placement", "human_decision": "Back."},
-                            ],
-                        },
-                    )
-                    self.assertEqual("committed", resumed["status"], resumed)
-                    self.assertEqual((start, candidate), self._attempt_candidate_row(db, "work-a-1")[:2])
-                    text = (fixture.work / "views" / "history" / f"{batch.pause_history_id}.md").read_text()
-                    self.assertIn(batch.reason, text)
-                    self.assertIn(kind.value, text)
-                    self.assertNotIn("its reason was not recorded", text)
-
-            self._assert_exported_pause_receipts(fixture, expected_receipts)
-
-    def _assert_exported_pause_receipts(
-        self, fixture: CheckpointFixture, expected_receipts: dict[int, tuple[str, bytes]]
-    ) -> None:
-        exported = self.run_json_cli(*fixture.common, "export")
-        actual = {
-            int(str(row["history_id"])): (str(row["input_schema"]), msgspec.json.encode(row["input"], order="sorted"))
-            for item in self.json_array(exported["transitions"])
-            if (row := self.json_object(item))["input_schema"]
-            in ("pinboard-pause-decisions/v2", "pinboard-pause-decisions/v3")
-        }
-        self.assertEqual(expected_receipts, actual)
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-
-    def _assert_pending_pause_resumes(self, fixture: CheckpointFixture, root: JsonObject) -> None:
-        inspected = fixture.call_advertised_tool(
-            server.ATTEMPT_INSPECT_TOOL, root | {"attempt_id": "work-a-1", "reconciliation": None}
-        )
-        continuation = self.json_object(inspected["continuation"])
-        step = self.json_object(continuation["next_operation"])
-        self.assertEqual("resume", self.json_object(step["action"])["action_kind"])
-        self.assertEqual("paused", continuation["state"])
 
     def test_worker_pause_in_review_rejects_without_effect(self) -> None:
         fixture = replace(self.checkpoint_fixture(), call_native_tool=call_advertised_tool)

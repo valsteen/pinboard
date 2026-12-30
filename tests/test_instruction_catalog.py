@@ -30,6 +30,15 @@ CHECKPOINT_ACCEPTANCE_ROUTES = (
     "accept-checkpoint-{runtime}-*-checkpoints",
     "accept-review-and-continue-{runtime}-*-checkpoints",
 )
+PAUSE_PROCEDURE_ROUTES = (
+    "pause-{runtime}-*",
+    "block-{runtime}-*",
+    "resume-{runtime}-*",
+    "rebind-attempt-{runtime}-*",
+    "return-for-correction-{runtime}-*",
+    "accept-checkpoint-{runtime}-*",
+    "accept-review-and-continue-{runtime}-*",
+)
 REVIEW_COORDINATOR_ROUTES = (
     *CHECKPOINT_ACCEPTANCE_ROUTES,
     "review-candidate-{runtime}-*",
@@ -49,6 +58,11 @@ ROLES = ("coordinator-{runtime}", "worker-{runtime}", "reviewer-{runtime}")
 SHARED_RULE_ROUTES = {
     "shared.questions": (ALL_RUNTIMES, ("coordinator-{runtime}", "worker-{runtime}")),
     "shared.decision-roles": (ALL_RUNTIMES, ROLES),
+    "shared.decision-framing": (
+        ALL_RUNTIMES,
+        ("coordinator-{runtime}", "worker-{runtime}", *PAUSE_PROCEDURE_ROUTES),
+    ),
+    "shared.pause-provenance": (ALL_RUNTIMES, ("worker-{runtime}", *PAUSE_PROCEDURE_ROUTES)),
     "shared.falsified-mechanisms": (ALL_RUNTIMES, (*ROLES, *PREPARE_PROCEDURE_ROUTES)),
     "shared.platform-ceilings": (ALL_RUNTIMES, (*ROLES, *BRIEF_ROUTES)),
     "shared.technical-limits": (ALL_RUNTIMES, (*ROLES, *BRIEF_ROUTES)),

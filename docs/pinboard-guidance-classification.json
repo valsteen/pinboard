@@ -33,7 +33,9 @@
         "coordinator"
       ],
       "kind": "host-core",
-      "includes": [],
+      "includes": [
+        "shared.decision-framing"
+      ],
       "source": "skills/pinboard/sources/core.scope.md",
       "implementing_tests": []
     },
@@ -290,6 +292,7 @@
         "worker"
       ],
       "includes": [
+        "shared.decision-framing",
         "shared.pause-provenance"
       ],
       "source": "skills/pinboard/sources/role.worker.md",
@@ -2045,6 +2048,7 @@
       ],
       "kind": "action-attached",
       "includes": [
+        "shared.decision-framing",
         "shared.pause-provenance"
       ],
       "source": "skills/pinboard/sources/procedure.decisions.md",
@@ -2055,7 +2059,18 @@
       "kind": "delete-or-fold",
       "includes": [],
       "source": "skills/pinboard/sources/shared.pause-provenance.md",
-      "implementing_tests": []
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
+    },
+    "shared.decision-framing": {
+      "consumers": [],
+      "kind": "delete-or-fold",
+      "includes": [],
+      "source": "skills/pinboard/sources/shared.decision-framing.md",
+      "implementing_tests": [
+        "tests/test_instruction_catalog.py::GuidanceMetadataTest.test_shared_rules_reach_every_carrying_route_once"
+      ]
     }
   }
 }

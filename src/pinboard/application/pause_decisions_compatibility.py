@@ -1,9 +1,7 @@
-"""Decode released v1 structured pauses without adding provenance to their evidence.
+"""Freeze the original v1 receipt and the v2 stop vocabulary for supported ledgers."""
 
-Keep this decoder while supported ledgers can contain v1 pause receipts.
-"""
-
-from typing import Annotated, Literal
+from enum import Enum
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -38,3 +36,24 @@ class PauseDecisionsInput(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
         identities = tuple(decision.decision_id for decision in self.decisions)
         if len(set(identities)) != len(identities):
             raise ValueError("Pause decision IDs must be unique.")
+
+
+class PauseStopKind(Enum):
+    """The released v2 stop vocabulary, independent of the current domain enum."""
+
+    PRODUCT_TRADEOFF = "product-tradeoff"
+    BRIEF_OR_CONTRACT_AMENDMENT = "brief-or-contract-amendment"
+    SCOPE_EXPANSION = "scope-expansion"
+    EXTERNAL_CEILING = "external-ceiling"
+
+    def minimum_provenance(self) -> tuple[int, int]:
+        """Return the released minimum numbers of authority locators and options."""
+        match self:
+            case PauseStopKind.PRODUCT_TRADEOFF:
+                return 2, 2
+            case PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT | PauseStopKind.SCOPE_EXPANSION:
+                return 2, 1
+            case PauseStopKind.EXTERNAL_CEILING:
+                return 1, 1
+            case _ as unreachable:
+                assert_never(unreachable)

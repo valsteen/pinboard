@@ -256,6 +256,45 @@ def _attempt_for_stop(status: query_models.ItemStatus, attempt_id: str) -> query
             assert_never(unreachable)
 
 
+def _selected_attempt_stop_reason(
+    opened: hook_reminders.CheckoutStore,
+    status: query_models.ItemStatus,
+    attempt: query_models.ItemStatusAttempt,
+    tip: str | None,
+    review: hook_reminders.HookReview,
+    is_attempt_checkout: bool,
+    reply_requests_input: bool,
+) -> str | None:
+    if attempt.state is work_models.AttemptState.REVIEW:
+        context = opened.store.read_attempt_context(AttemptId(attempt.attempt_id))
+        if (
+            not isinstance(context, query_models.NonterminalAttemptContextFacts)
+            or str(context.project_revision) != status.revision
+            or context.state is not work_models.AttemptState.REVIEW
+            or context.candidate_revision != attempt.candidate_revision
+            or not context.work_item.replacement_resolved
+        ):
+            return None
+        if queries.review_definition_is_stale(context):
+            if reply_requests_input:
+                return None
+            return (
+                f"Pinboard review for {status.item_id} uses an earlier definition. "
+                f"{queries.STALE_REVIEW_DEFINITION_REBIND}"
+            )
+    return _attempt_stop_reason(
+        status.item_id,
+        attempt.branch,
+        tip,
+        opened.source_checkout,
+        attempt,
+        review,
+        status.merge_readiness,
+        is_attempt_checkout,
+        reply_requests_input,
+    )
+
+
 def _session_attempt_stop_reason(
     opened: hook_reminders.CheckoutStore, session_id: str, reply_requests_input: bool
 ) -> str | None:
@@ -295,17 +334,7 @@ def _session_attempt_stop_reason(
         )
         if split is not None:
             return split
-        reason = _attempt_stop_reason(
-            str(attempt_record.work_item_id),
-            attempt.branch,
-            branch_tip,
-            opened.source_checkout,
-            attempt,
-            review,
-            status.merge_readiness,
-            False,
-            reply_requests_input,
-        )
+        reason = _selected_attempt_stop_reason(opened, status, attempt, branch_tip, review, False, reply_requests_input)
         if reason is not None:
             return reason
     return None
@@ -361,16 +390,8 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 and _session_owns_attempt(opened, owner.item_id, owner.attempt_id, session_id)
             ):
                 return split
-            reason = _attempt_stop_reason(
-                owner.item_id,
-                opened.branch,
-                opened.head_revision,
-                opened.source_checkout,
-                attempt,
-                review,
-                status.merge_readiness,
-                True,
-                reply_requests_input,
+            reason = _selected_attempt_stop_reason(
+                opened, status, attempt, opened.head_revision, review, True, reply_requests_input
             )
             if reason is not None:
                 return reason

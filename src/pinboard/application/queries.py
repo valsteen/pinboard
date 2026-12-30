@@ -601,22 +601,27 @@ def select_resumed_review_operation(
             assert_never(unreachable)
 
 
+STALE_REVIEW_DEFINITION_REBIND = (
+    "Publish a brief matching the revised accepted definition and use stale-definition rebind-attempt "
+    "to clear the superseded protected candidate."
+)
+
+
+def review_definition_is_stale(context: query_models.NonterminalAttemptContextFacts) -> bool:
+    return (context.work_item.current_definition_revision, context.work_item.current_definition_digest) != (
+        context.accepted_scope_revision,
+        context.accepted_scope_digest,
+    )
+
+
 def _stale_definition_rebind_continuation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
 ) -> query_models.ReviewActionContinuation | None:
-    if (
-        context.work_item.current_definition_revision,
-        context.work_item.current_definition_digest,
-    ) == (context.accepted_scope_revision, context.accepted_scope_digest):
-        return None
-    for action in actions:
-        if isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ReviewActionContinuation(
-                action,
-                "Publish a brief matching the revised accepted definition and rebind this attempt to clear the "
-                "superseded protected candidate.",
-            )
+    if review_definition_is_stale(context):
+        for action in actions:
+            if isinstance(action, decision_models.RebindAttemptAction):
+                return query_models.ReviewActionContinuation(action, STALE_REVIEW_DEFINITION_REBIND)
     return None
 
 
@@ -683,9 +688,8 @@ def _select_held_operation(
             if context.candidate_revision is not None:
                 return query_models.HeldActionContinuation(
                     action,
-                    "Resolve the recorded pause condition and resume back to review with the protected candidate "
-                    "intact (do not supply a revised brief on resume; revise the item definition and rebind if scope "
-                    "changed).",
+                    "Resolve the recorded pause condition and resume with the same brief and protected candidate. "
+                    "If scope changed, rebind from review using the revised definition and a matching brief.",
                 )
             return query_models.HeldActionContinuation(
                 action,
@@ -1774,11 +1778,17 @@ def presented_item_state(value: stored_state.StoredWorkItemState) -> stored_stat
 
 def _merge_readiness(
     attempt: query_models.ItemStatusAttemptFacts | None,
+    definition: query_models.ItemStatusDefinition,
     verdict: query_models.ReviewVerdict,
     disposition: work_brief_models.CheckpointDisposition | None,
     followup_preimage: str | None,
 ) -> query_models.MergeReadiness | None:
-    if attempt is None:
+    if attempt is None or attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}:
+        return None
+    if attempt.state is work_models.AttemptState.REVIEW and (
+        attempt.accepted_scope_revision,
+        attempt.accepted_scope_digest,
+    ) != (definition.revision, definition.digest):
         return None
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
@@ -1818,7 +1828,7 @@ def project_item_status(
     if facts is None:
         return DecisionFailure(DecisionFailureCode.ITEM_NOT_FOUND, f"Item '{work_item_id}' was not found.", None)
     item = facts.work_item
-    if facts.definition_title is None:
+    if (definition := facts.definition) is None:
         return DecisionFailure(
             DecisionFailureCode.ITEM_DEFINITION_INVALID, f"Item '{work_item_id}' has no definition.", None
         )
@@ -1893,7 +1903,7 @@ def project_item_status(
         "sqlite-v22",
         str(facts.project_revision),
         str(item.work_item_id),
-        facts.definition_title,
+        definition.title,
         presented_item_state(item.state),
         item.timing,
         item.outcome_evidence,
@@ -1902,7 +1912,7 @@ def project_item_status(
         query_models.IntakeContext("original-context", item.next_action, item.notes),
         tuple(attempts),
         verdict,
-        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict, disposition, followup_preimage),
+        _merge_readiness(attempt, definition, verdict, disposition, followup_preimage),
         _project_closure(facts.closure),
         _project_selected_preparation_status(facts.preparation, now),
         board,

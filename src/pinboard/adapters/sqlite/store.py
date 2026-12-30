@@ -1434,7 +1434,7 @@ class SQLiteWorkStore:
                 return query_models.ItemStatusFacts(
                     lifecycle.project_revision,
                     lifecycle.work_item,
-                    lifecycle.definition_title,
+                    lifecycle.definition,
                     lifecycle.attempts,
                     lifecycle.closure,
                     preparation,

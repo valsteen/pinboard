@@ -239,11 +239,10 @@ class GuidanceMetadataTest(unittest.TestCase):
                 self.assertNotIn(f"shared.runtime.{runtime}.waiting", owners)
                 self.assertNotIn("shared question rules", text)
                 self.assertNotIn("Renew a live preparation or worker lease", text)
-                self.assertIn("run a targeted check or exercise a counterexample", text)
+                self.assertIn("Exercise affected contracts and production entries", text)
                 self.assertIn("the command, outcome, relevant coverage and exact reviewed Git commit", text)
                 self.assertIn(
-                    "For `amendment-delta` and `merge-delta`, follow the exact commissioned prompt "
-                    "for which checks to run and when to widen them.",
+                    "Follow the exact delta commission for checks and allowed widening.",
                     text,
                 )
                 if runtime == "antigravity":
@@ -307,7 +306,7 @@ class GuidanceMetadataTest(unittest.TestCase):
         compiled = instruction_catalog.compile_documents(table)
         sizes = instruction_catalog.validate_startup_composition()
         owners = {"procedure.review-coordinator", "shared.consolidation-pause"}
-        sections = (b"\n**Architect**\n", b"\n**Process metadata**\n")
+        sections = (b"lead the human handoff and recorded reason with the observed trigger", b"\n**Architect**\n")
         for runtime in ALL_RUNTIMES:
             with self.subTest(runtime=runtime):
                 startup, startup_owners = compiled[f"coordinator-{runtime}"]
@@ -323,7 +322,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                         self.assertEqual([1, 1], [body.count(section) for section in sections])
                         self.assertLess(body.index(sections[0]), body.index(sections[1]))
                         self.assertNotIn(b"**Pending decisions**", body)
-                        self.assertIn(b"immediately before asking the human to decide", body[body.index(sections[1]) :])
+                        self.assertIn(b"review-loop-circuit-breaker", body[body.index(sections[1]) :])
 
     def test_preparation_and_completion_documents_have_their_own_size_limit(self) -> None:
         table = instruction_catalog.source()
@@ -694,9 +693,14 @@ class GuidanceMetadataTest(unittest.TestCase):
                 text = body.decode()
                 self.assertIn("core.recommendation-rubric", owners)
                 self.assertEqual(1, text.count(rubric))
-                self.assertIn("behavior-preserving non-contract cleanup inside files this attempt already edits", text)
-                self.assertIn("Stop at pre-existing code outside edited files and at contract or scope changes", text)
-                self.assertIn("Never recommend a standalone micro-item", text)
+                self.assertIn("Product truth and live behavior come first", text)
+                self.assertIn("Undecided product fork", text)
+                self.assertIn("Settled-rule defect", text)
+                self.assertIn("Routine local choice", text)
+            for role in ("worker", "reviewer"):
+                body, owners = compiled[f"{role}-{runtime}"]
+                self.assertIn("core.recommendation-rubric", owners)
+                self.assertEqual(1, body.decode().count(rubric))
             for route in (
                 f"prepare-{runtime}-standard-single",
                 f"prepare-{runtime}-standard-checkpoints",
@@ -775,12 +779,11 @@ class GuidanceMetadataTest(unittest.TestCase):
                 text = body.decode()
                 self.assertIn("falsified exploratory mechanism carries zero independent authority", text)
                 self.assertIn(
-                    "Autonomous removal of a falsified mechanism under a pre-authorized fallback that documents the "
-                    "verified pre-existing external platform ceiling legitimately discharges the bounded probe "
-                    "without a redundant pause.",
+                    "A falsified probe closes under its pre-authorized fallback when the external ceiling is "
+                    "verified and documented.",
                     text,
                 )
-                self.assertIn("silent abandonment of a required product goal", text)
+                self.assertIn("Block abandoned goals, unapproved prototypes and introduced or widened limits.", text)
                 self.assertIn("newly exposed pre-existing external platform ceiling", text)
                 self.assertIn("introduced or widened limitation", text)
 

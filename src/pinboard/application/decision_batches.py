@@ -20,47 +20,79 @@ type PositiveInt = Annotated[int, msgspec.Meta(ge=1)]
 
 
 PAUSE_DECISIONS_SCHEMA = "pinboard-pause-decisions/v2"
+CIRCUIT_BREAKER_PAUSE_SCHEMA = "pinboard-pause-decisions/v3"
 
 
 type ConflictLocators = Annotated[tuple[CanonicalLine, ...], msgspec.Meta(min_length=1)]
 
 
-class PauseDecisionV2(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _DecisionFields(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     decision_id: Identity
     question: RecordText
     options: Annotated[tuple[RecordText, ...], msgspec.Meta(min_length=1)]
     recommendation: RecordText
     unblocks: RecordText
     deferral_cost: RecordText
+
+
+def _validate_provenance(
+    decision: _DecisionFields,
+    stop_kind: str,
+    locators: ConflictLocators,
+    minima: tuple[int, int],
+) -> None:
+    minimum_locators, minimum_options = minima
+    if len(set(decision.options)) != len(decision.options):
+        raise ValueError(f"Decision '{decision.decision_id}' options must be unique.")
+    if len(decision.options) < minimum_options:
+        raise ValueError(
+            f"Decision '{decision.decision_id}' options must contain at least {minimum_options} choices for {stop_kind}."
+        )
+    if decision.recommendation not in decision.options:
+        raise ValueError(f"Decision '{decision.decision_id}' recommendation must name one option.")
+    if len(set(locators)) != len(locators):
+        raise ValueError(f"Decision '{decision.decision_id}' conflicting_authorities must be unique.")
+    if len(locators) < minimum_locators:
+        raise ValueError(
+            f"Decision '{decision.decision_id}' conflicting_authorities must contain at least {minimum_locators} locators "
+            f"for {stop_kind}."
+        )
+
+
+class PauseDecisionV2(_DecisionFields, frozen=True, forbid_unknown_fields=True):
+    stop_kind: pause_decisions_compatibility.PauseStopKind
+    conflicting_authorities: ConflictLocators
+
+    def __post_init__(self) -> None:
+        _validate_provenance(
+            self, self.stop_kind.value, self.conflicting_authorities, self.stop_kind.minimum_provenance()
+        )
+
+
+class PauseDecisionV3(_DecisionFields, frozen=True, forbid_unknown_fields=True):
     stop_kind: work_models.PauseStopKind
     conflicting_authorities: ConflictLocators
 
     def __post_init__(self) -> None:
         match self.stop_kind:
-            case work_models.PauseStopKind.PRODUCT_TRADEOFF:
-                minimum_locators, minimum_options = 2, 2
-            case work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT | work_models.PauseStopKind.SCOPE_EXPANSION:
-                minimum_locators, minimum_options = 2, 1
-            case work_models.PauseStopKind.EXTERNAL_CEILING:
-                minimum_locators, minimum_options = 1, 1
+            case work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER:
+                minima = 1, 1
+            case (
+                work_models.PauseStopKind.PRODUCT_TRADEOFF
+                | work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT
+                | work_models.PauseStopKind.SCOPE_EXPANSION
+                | work_models.PauseStopKind.EXTERNAL_CEILING
+            ) as ordinary:
+                minima = pause_decisions_compatibility.PauseStopKind(ordinary.value).minimum_provenance()
             case _ as unreachable:
                 assert_never(unreachable)
-        if len(set(self.options)) != len(self.options):
-            raise ValueError(f"Decision '{self.decision_id}' options must be unique.")
-        if len(self.options) < minimum_options:
-            raise ValueError(
-                f"Decision '{self.decision_id}' options must contain at least {minimum_options} choices "
-                f"for {self.stop_kind.value}."
-            )
-        if self.recommendation not in self.options:
-            raise ValueError(f"Decision '{self.decision_id}' recommendation must name one option.")
-        if len(set(self.conflicting_authorities)) != len(self.conflicting_authorities):
-            raise ValueError(f"Decision '{self.decision_id}' conflicting_authorities must be unique.")
-        if len(self.conflicting_authorities) < minimum_locators:
-            raise ValueError(
-                f"Decision '{self.decision_id}' conflicting_authorities must contain at least {minimum_locators} locators "
-                f"for {self.stop_kind.value}."
-            )
+        _validate_provenance(self, self.stop_kind.value, self.conflicting_authorities, minima)
+
+
+def _require_unique_decision_ids(decisions: tuple[PauseDecisionV2 | PauseDecisionV3, ...]) -> None:
+    identities = tuple(decision.decision_id for decision in decisions)
+    if len(set(identities)) != len(identities):
+        raise ValueError("Pause decision IDs must be unique.")
 
 
 class PauseDecisionsV2Input(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -69,12 +101,32 @@ class PauseDecisionsV2Input(msgspec.Struct, frozen=True, forbid_unknown_fields=T
     decisions: Annotated[tuple[PauseDecisionV2, ...], msgspec.Meta(min_length=1)]
 
     def __post_init__(self) -> None:
-        identities = tuple(decision.decision_id for decision in self.decisions)
-        if len(set(identities)) != len(identities):
-            raise ValueError("Pause decision IDs must be unique.")
+        _require_unique_decision_ids(self.decisions)
 
 
-type PauseReceipt = PauseDecisionsV2Input | pause_decisions_compatibility.PauseDecisionsInput
+class PauseDecisionsV3Input(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-pause-decisions/v3"]
+    reason: RecordText
+    decisions: Annotated[
+        tuple[PauseDecisionV3, ...],
+        msgspec.Meta(
+            min_length=1,
+            extra_json_schema={
+                "contains": {
+                    "properties": {"stop_kind": {"const": work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER.value}}
+                }
+            },
+        ),
+    ]
+
+    def __post_init__(self) -> None:
+        _require_unique_decision_ids(self.decisions)
+        if not any(row.stop_kind is work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER for row in self.decisions):
+            raise ValueError("Structured pause v3 requires a review-loop-circuit-breaker decision.")
+
+
+type CurrentPausePayload = PauseDecisionsV2Input | PauseDecisionsV3Input
+type PauseReceipt = CurrentPausePayload | pause_decisions_compatibility.PauseDecisionsInput
 
 
 class DecisionAnswer(msgspec.Struct, tag="answer", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -158,16 +210,16 @@ def read_resume_resolution(receipt: stored_state.StoredTransitionReceipt) -> Res
 
 
 def read_pause_receipt(receipt: stored_state.StoredTransitionReceipt) -> PauseReceipt | None:
-    """Read either released structured pause from its exact schema and canonical bytes."""
-    schema = receipt.input_schema
-    if schema not in (pause_decisions_compatibility.SCHEMA, PAUSE_DECISIONS_SCHEMA):
+    """Read a structured pause from its exact schema and canonical bytes."""
+    content = receipt.input_payload
+    if receipt.input_schema == pause_decisions_compatibility.SCHEMA:
+        payload = msgspec.json.decode(content, type=pause_decisions_compatibility.PauseDecisionsInput)
+    elif receipt.input_schema == PAUSE_DECISIONS_SCHEMA:
+        payload = msgspec.json.decode(content, type=PauseDecisionsV2Input)
+    elif receipt.input_schema == CIRCUIT_BREAKER_PAUSE_SCHEMA:
+        payload = msgspec.json.decode(content, type=PauseDecisionsV3Input)
+    else:
         return None
-    content = bytes(receipt.input_payload)
-    payload = (
-        msgspec.json.decode(content, type=pause_decisions_compatibility.PauseDecisionsInput)
-        if schema == pause_decisions_compatibility.SCHEMA
-        else msgspec.json.decode(content, type=PauseDecisionsV2Input)
-    )
     if (
         receipt.action_kind != decision_models.ActionKind.PAUSE
         or msgspec.json.encode(payload, order="sorted") != content
@@ -176,21 +228,12 @@ def read_pause_receipt(receipt: stored_state.StoredTransitionReceipt) -> PauseRe
     return payload
 
 
-class _DecisionFields(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    decision_id: Identity
-    question: RecordText
-    options: Annotated[tuple[RecordText, ...], msgspec.Meta(min_length=1)]
-    recommendation: RecordText
-    unblocks: RecordText
-    deferral_cost: RecordText
-
-
 class HistoricalDecisionView(_DecisionFields, frozen=True, forbid_unknown_fields=True):
     """A v1 handoff exposes only the recorded question and choices."""
 
 
 class CurrentDecisionView(_DecisionFields, frozen=True, forbid_unknown_fields=True):
-    """A v2 handoff also exposes the complete recorded conflict."""
+    """A structured handoff with the recorded stop kind and authority locators."""
 
     stop_kind: work_models.PauseStopKind
     conflicting_authorities: ConflictLocators
@@ -219,7 +262,7 @@ def decisions_for_handoff(payload: PauseReceipt) -> DecisionViews:
                 )
                 for decision in payload.decisions
             )
-        case PauseDecisionsV2Input():
+        case PauseDecisionsV2Input() | PauseDecisionsV3Input():
             return DecisionViews(
                 CurrentDecisionView(
                     decision.decision_id,
@@ -228,7 +271,7 @@ def decisions_for_handoff(payload: PauseReceipt) -> DecisionViews:
                     decision.recommendation,
                     decision.unblocks,
                     decision.deferral_cost,
-                    decision.stop_kind,
+                    work_models.PauseStopKind(decision.stop_kind.value),
                     decision.conflicting_authorities,
                 )
                 for decision in payload.decisions
@@ -255,7 +298,7 @@ class DecisionBatchView(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     resolution: ResolutionView | None
 
 
-def decisions_from_payload(payload: PauseDecisionsV2Input) -> work_models.DecisionBatchInput:
+def decisions_from_payload(payload: CurrentPausePayload) -> work_models.DecisionBatchInput:
     return work_models.DecisionBatchInput(
         payload.reason,
         tuple(
@@ -266,7 +309,7 @@ def decisions_from_payload(payload: PauseDecisionsV2Input) -> work_models.Decisi
                 decision.recommendation,
                 decision.unblocks,
                 decision.deferral_cost,
-                decision.stop_kind,
+                work_models.PauseStopKind(decision.stop_kind.value),
                 decision.conflicting_authorities,
             )
             for decision in payload.decisions
@@ -287,24 +330,43 @@ def resolutions_from_payload(resolutions: tuple[DecisionResolution, ...]) -> tup
     return tuple(converted)
 
 
-def pause_payload(value: work_models.DecisionBatchInput) -> PauseDecisionsV2Input:
-    return PauseDecisionsV2Input(
-        PAUSE_DECISIONS_SCHEMA,
-        value.reason,
-        tuple(
-            PauseDecisionV2(
-                str(decision.decision_id),
-                decision.question,
-                decision.options,
-                decision.recommendation,
-                decision.unblocks,
-                decision.deferral_cost,
-                decision.stop_kind,
-                decision.conflicting_authorities,
-            )
-            for decision in value.decisions
-        ),
+def _decision_fields(value: work_models.PauseDecision) -> tuple[str, str, tuple[str, ...], str, str, str]:
+    return (
+        str(value.decision_id),
+        value.question,
+        value.options,
+        value.recommendation,
+        value.unblocks,
+        value.deferral_cost,
     )
+
+
+def encode_pause_receipt(value: work_models.DecisionBatchInput) -> tuple[str, work_models.CanonicalJson]:
+    """Choose one canonical label and payload together at the receipt boundary."""
+    payload: CurrentPausePayload
+    if any(row.stop_kind is work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER for row in value.decisions):
+        payload = PauseDecisionsV3Input(
+            CIRCUIT_BREAKER_PAUSE_SCHEMA,
+            value.reason,
+            tuple(
+                PauseDecisionV3(*_decision_fields(row), row.stop_kind, row.conflicting_authorities)
+                for row in value.decisions
+            ),
+        )
+    else:
+        payload = PauseDecisionsV2Input(
+            PAUSE_DECISIONS_SCHEMA,
+            value.reason,
+            tuple(
+                PauseDecisionV2(
+                    *_decision_fields(row),
+                    pause_decisions_compatibility.PauseStopKind(row.stop_kind.value),
+                    row.conflicting_authorities,
+                )
+                for row in value.decisions
+            ),
+        )
+    return payload.schema, work_models.CanonicalJson(msgspec.json.encode(payload, order="sorted"))
 
 
 def resolution_payload(value: work_models.ResolvedPauseDecisions) -> ResolvedDecisionsReceipt:

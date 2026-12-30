@@ -831,7 +831,9 @@ def read_item_status(
     return query_models.ItemStatusLifecycleFacts(
         project_revision,
         item,
-        None if definition is None else definition.definition.title,
+        None
+        if definition is None
+        else query_models.ItemStatusDefinition(definition.definition.title, definition.revision, definition.digest),
         attempts,
         closure,
         tuple(

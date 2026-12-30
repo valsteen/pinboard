@@ -750,26 +750,40 @@ def _preview_proposed_return(
             None,
         )
     assessment = context.assessment
-    return execution.TypedOperationResult(
-        contracts.ProposedReturnContextReady(
+    observed = tuple(
+        contracts.FailureObservation(fact.field, fact.value) for fact in assessment.return_facts + assessment.loop_facts
+    )
+    record: contracts.ProposedReturnContextReady | contracts.ProposedReturnContextRequiresHuman
+    if assessment.pause_reason is None:
+        record = contracts.ProposedReturnContextReady(
             schema,
             "ready",
             request.attempt_id,
             selection.subject_revision,
             context.candidate,
-            bool(assessment.trigger_explanations),
-            tuple(
-                contracts.FailureObservation(fact.field, fact.value)
-                for fact in assessment.return_facts + assessment.loop_facts
-            ),
+            observed,
             False,
             "unchanged",
             "safe-to-repeat",
             (),
-        ),
-        "read",
-        None,
-    )
+            False,
+        )
+    else:
+        record = contracts.ProposedReturnContextRequiresHuman(
+            schema,
+            "ready",
+            request.attempt_id,
+            selection.subject_revision,
+            context.candidate,
+            observed,
+            False,
+            "unchanged",
+            "safe-to-repeat",
+            (),
+            True,
+            assessment.pause_reason,
+        )
+    return execution.TypedOperationResult(record, "read", None)
 
 
 def _brief_contract(

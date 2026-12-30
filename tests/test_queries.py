@@ -432,7 +432,7 @@ class SQLiteQueriesTest(unittest.TestCase):
                     1,
                     4,
                 ),
-                "Selected work",
+                query_models.ItemStatusDefinition("Selected work", 1, "digest"),
                 attempts,
                 None,
                 None,
@@ -514,7 +514,7 @@ class SQLiteQueriesTest(unittest.TestCase):
             facts = query_models.ItemStatusFacts(
                 12,
                 selected_item,
-                "Selected work",
+                query_models.ItemStatusDefinition("Selected work", 1, "digest"),
                 attempts,
                 None,
                 None,

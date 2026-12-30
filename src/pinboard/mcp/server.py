@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 import itertools
 import sys
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache, partial
 from pathlib import Path
-from typing import Any, TypedDict, TypeForm, Unpack, assert_never, cast  # noqa: TID251 - SDK middleware exposes raw protocol mappings
+from typing import Any, TypedDict, TypeForm, Unpack, assert_never, override  # noqa: TID251 - SDK middleware exposes raw protocol mappings
 
 import anyio
 import msgspec
@@ -20,7 +19,6 @@ from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetad
 from mcp.types import ToolAnnotations
 
 from pinboard import __version__
-from pinboard.application import proposal_models, work_brief_models
 from pinboard.mcp import (
     cancellation_operations,
     common,
@@ -33,7 +31,6 @@ from pinboard.mcp import (
     host_profiles,
     initiative_contracts,
     initiative_operations,
-    input_diagnostics,
     job_operations,
     mutation_operations,
     obligation_operations,
@@ -86,8 +83,6 @@ from pinboard.mcp.tool_names import (
 from pinboard.mcp.tool_names import (
     CONSOLIDATE_TOOL as CONSOLIDATE_TOOL,
 )
-
-type IntegerBoundaryValue = bool | int | float | str | None
 
 LOCAL_AUTHORITY_ANNOTATIONS: ToolAnnotations = ToolAnnotations(
     read_only_hint=False,
@@ -576,6 +571,7 @@ class _ToolRegistration:
     description: str
     callback: ToolCallback
     presentation: _ToolPresentation
+    needs_context: bool
 
 
 def _register_tool(
@@ -583,13 +579,32 @@ def _register_tool(
     *,
     name: str,
     description: str,
+    needs_context: bool = False,
     **presentation: Unpack[_ToolPresentation],
 ) -> Callable[[ToolCallback], ToolCallback]:
     def register(callback: ToolCallback) -> ToolCallback:
-        registrations.append(_ToolRegistration(name, description, callback, presentation))
+        registrations.append(_ToolRegistration(name, description, callback, presentation, needs_context))
         return callback
 
     return register
+
+
+def _preflight_capture(
+    capture: execution.SemanticCapture | execution.AutomaticCapture | None,
+    arguments: dict[str, JsonValue],
+    *,
+    envelope: bool,
+) -> execution.SemanticCapture | execution.AutomaticCapture | None:
+    if isinstance(capture, execution.AutomaticCapture) and not execution.has_preflight_roots(
+        arguments, envelope=envelope
+    ):
+        return None
+    return capture
+
+
+def _operation(arguments: dict[str, JsonValue]) -> JsonValue | None:
+    selected = execution.request_target(arguments, envelope=True)
+    return selected.get("operation") if selected is not None else None
 
 
 def _register_preview_and_confirm[Request: msgspec.Struct, Result: msgspec.Struct](
@@ -600,21 +615,21 @@ def _register_preview_and_confirm[Request: msgspec.Struct, Result: msgspec.Struc
     request_ids: Iterator[int],
     capture: execution.SemanticCapture | execution.AutomaticCapture | None,
 ) -> None:
-    async def apply(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"request": request}
+    async def apply(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        is_preview = _operation(arguments) == "preview"
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             contract.name,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             partial(contract.operate, arguments),
             arguments=arguments,
-            capture=None if request.get("operation") == "preview" else capture,
-            target_read_only=request.get("operation") == "preview",
+            capture=None if is_preview else _preflight_capture(capture, arguments, envelope=True),
+            target_read_only=is_preview,
         )
 
-    registrations.append(_ToolRegistration(contract.name, contract.description, apply, {}))
+    registrations.append(_ToolRegistration(contract.name, contract.description, apply, {}, False))
 
 
 def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registration
@@ -628,16 +643,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
 
     # Async SDK callbacks let cancellation reach _run_request and its queued or running executor checkpoints.
     @tool(name=ORDER.name, description=ORDER.description)
-    async def order(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def order(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ORDER.name,
-            str(request.get("project_root", "")),
-            partial(ORDER.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(ORDER.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=False,
         )
 
@@ -645,16 +660,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=PARALLEL_PREVIEW.name,
         description=PARALLEL_PREVIEW.description,
     )
-    async def parallel_preview(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def parallel_preview(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             PARALLEL_PREVIEW.name,
-            str(request.get("project_root", "")),
-            partial(PARALLEL_PREVIEW.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(PARALLEL_PREVIEW.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
@@ -662,16 +677,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_CONTRACT.name,
         description=BRIEF_CONTRACT.description,
     )
-    async def brief_contract(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def brief_contract(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_CONTRACT.name,
-            str(request.get("project_root", "")),
-            partial(BRIEF_CONTRACT.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(BRIEF_CONTRACT.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
@@ -680,14 +695,13 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=OBLIGATION_COVERAGE.description,
         annotations=READ_ONLY_ANNOTATIONS,
     )
-    async def obligation_coverage(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"request": request}
+    async def obligation_coverage(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             OBLIGATION_COVERAGE.name,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             partial(OBLIGATION_COVERAGE.operate, arguments),
             arguments=arguments,
             capture=None,
@@ -698,17 +712,18 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_SOURCES.name,
         description=BRIEF_SOURCES.description,
         annotations=READ_ONLY_ANNOTATIONS,
+        needs_context=True,
     )
-    async def source_preparation(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+    async def source_preparation(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_SOURCES.name,
-            str(request.get("project_root", "")),
-            lambda token: BRIEF_SOURCES.operate({"request": request}, token, profile),
-            arguments={"request": request},
+            execution.outer_project_root(arguments, envelope=True),
+            lambda token: BRIEF_SOURCES.operate(arguments, token, profile),
+            arguments=arguments,
             capture=None,
             target_read_only=True,
         )
@@ -717,17 +732,18 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=EVIDENCE_READ.name,
         description=EVIDENCE_READ.description,
         annotations=READ_ONLY_ANNOTATIONS,
+        needs_context=True,
     )
-    async def evidence_page_read(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+    async def evidence_page_read(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             EVIDENCE_READ.name,
-            str(request.get("project_root", "")),
-            lambda token: EVIDENCE_READ.operate({"request": request}, token, profile),
-            arguments={"request": request},
+            execution.outer_project_root(arguments, envelope=True),
+            lambda token: EVIDENCE_READ.operate(arguments, token, profile),
+            arguments=arguments,
             capture=None,
             target_read_only=True,
         )
@@ -737,15 +753,15 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=FIXTURE_REVIEW.description,
         annotations=READ_ONLY_ANNOTATIONS,
     )
-    async def fixture_review(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def fixture_review(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             FIXTURE_REVIEW.name,
-            str(request.get("project_root", "")),
-            partial(FIXTURE_REVIEW.operate, {"request": request}),
-            arguments={"request": request},
+            execution.outer_project_root(arguments, envelope=True),
+            partial(FIXTURE_REVIEW.operate, arguments),
+            arguments=arguments,
             capture=None,
             target_read_only=True,
         )
@@ -754,17 +770,18 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_SOURCE_PLAN_OUTPUT.name,
         description=BRIEF_SOURCE_PLAN_OUTPUT.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
+        needs_context=True,
     )
-    async def source_plan_output(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+    async def source_plan_output(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_SOURCE_PLAN_OUTPUT.name,
-            str(request.get("project_root", "")),
-            lambda token: BRIEF_SOURCE_PLAN_OUTPUT.operate({"request": request}, token, profile),
-            arguments={"request": request},
+            execution.outer_project_root(arguments, envelope=True),
+            lambda token: BRIEF_SOURCE_PLAN_OUTPUT.operate(arguments, token, profile),
+            arguments=arguments,
             capture=None,
             target_read_only=False,
         )
@@ -773,16 +790,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=ITEM_DEFINITION.name,
         description=ITEM_DEFINITION.description,
     )
-    async def item_definition(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def item_definition(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ITEM_DEFINITION.name,
-            str(request.get("project_root", "")),
-            partial(ITEM_DEFINITION.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(ITEM_DEFINITION.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
@@ -790,79 +807,65 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_REVIEW.name,
         description=BRIEF_REVIEW.description,
     )
-    async def brief_review(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def brief_review(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_REVIEW.name,
-            str(request.get("project_root", "")),
-            partial(BRIEF_REVIEW.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
-            target_read_only=request.get("operation") == "status",
+            execution.outer_project_root(arguments, envelope=True),
+            partial(BRIEF_REVIEW.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) == "status",
         )
 
     @tool(
         name=ITEM_STATUS.name,
         description=ITEM_STATUS.description,
     )
-    async def item_status(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def item_status(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ITEM_STATUS.name,
-            str(request.get("project_root", "")),
-            partial(ITEM_STATUS.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(ITEM_STATUS.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
-    @tool(name=PR_REVIEW.name, description=PR_REVIEW.description)
-    async def pr_review(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
+    @tool(name=PR_REVIEW.name, description=PR_REVIEW.description, needs_context=True)
+    async def pr_review(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
-        arguments: dict[str, JsonValue] = {"request": request}
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             PR_REVIEW.name,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             lambda token: PR_REVIEW.operate(arguments, token, profile),
             arguments=arguments,
-            capture=capture,
-            target_read_only=request.get("operation") in ("status", "actions"),
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) in ("status", "actions"),
         )
 
     @tool(
         name=PROPOSAL_CREATE.name,
         description=PROPOSAL_CREATE.description,
     )
-    async def proposal_create(
-        project_root: str,
-        work_root: str,
-        proposal: dict[str, proposal_models.ProposalJsonValue],
-        actor_task_id: str,
-        actor_host_id: str,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "proposal": proposal,
-            "actor_task_id": actor_task_id,
-            "actor_host_id": actor_host_id,
-        }
+    async def proposal_create(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             PROPOSAL_CREATE.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(PROPOSAL_CREATE.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
@@ -870,21 +873,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_PUBLISH.name,
         description=BRIEF_PUBLISH.description,
     )
-    async def brief_publish(
-        project_root: str,
-        work_root: str,
-        brief: dict[str, work_brief_models.WorkBriefJsonValue],
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root, "brief": brief}
+    async def brief_publish(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_PUBLISH.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(BRIEF_PUBLISH.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
@@ -892,21 +890,7 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=BRIEF_PUBLISH_FILE.name,
         description=BRIEF_PUBLISH_FILE.description,
     )
-    async def brief_publish_file(
-        project_root: str,
-        work_root: str,
-        brief_path: str,
-        brief_sha256: str,
-        source_plan: dict[str, JsonValue] | None = None,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "brief_path": brief_path,
-            "brief_sha256": brief_sha256,
-            "source_plan": source_plan,
-        }
-
+    async def brief_publish_file(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         @cache
         def read_brief() -> mutation_operations.SelectedBrief:
             return mutation_operations._read_brief_file(arguments)
@@ -917,17 +901,18 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
             brief = read_brief()
             return None if isinstance(brief, execution.TypedOperationResult) else brief.item_id
 
+        preflight_capture = _preflight_capture(capture, arguments, envelope=False)
         selected_capture = (
             execution.AutomaticCapture(select_brief_item)
-            if isinstance(capture, execution.AutomaticCapture)
-            else capture
+            if isinstance(preflight_capture, execution.AutomaticCapture)
+            else preflight_capture
         )
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_PUBLISH_FILE.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             lambda token: BRIEF_PUBLISH_FILE.operate(arguments, token, read_brief),
             arguments=arguments,
             capture=selected_capture,
@@ -939,16 +924,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=BRIEF_DRAFT_EXPORT.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
     )
-    async def brief_draft_export(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    async def brief_draft_export(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_DRAFT_EXPORT.name,
-            str(request.get("project_root", "")),
-            partial(BRIEF_DRAFT_EXPORT.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(BRIEF_DRAFT_EXPORT.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=False,
         )
 
@@ -957,14 +942,13 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=ROOT_DISCOVERY.description,
         annotations=READ_ONLY_ANNOTATIONS,
     )
-    async def root_discovery(project_root: str, work_root: str | None) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root}
+    async def root_discovery(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ROOT_DISCOVERY.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(ROOT_DISCOVERY.operate, arguments),
             arguments=arguments,
             capture=None,
@@ -975,63 +959,58 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=OVERVIEW.name,
         description=OVERVIEW.description,
         meta=OVERVIEW.meta,
+        needs_context=True,
     )
-    async def overview(
-        project_root: str, work_root: str, max_items: int, continuation: dict[str, JsonValue] | None, ctx: Context
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "max_items": max_items,
-            "continuation": continuation,
-        }
+    async def overview(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             OVERVIEW.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             lambda token: OVERVIEW.operate(arguments, token, profile),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
-    @tool(name=QUERY.name, description=QUERY.description, annotations=READ_ONLY_ANNOTATIONS)
-    async def query(request: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"request": request}
+    @tool(
+        name=QUERY.name,
+        description=QUERY.description,
+        annotations=READ_ONLY_ANNOTATIONS,
+        needs_context=True,
+    )
+    async def query(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             QUERY.name,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             lambda token: QUERY.operate(arguments, token, profile),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
     @tool(
         name=ACTIONS.name,
         description=ACTIONS.description,
+        needs_context=True,
     )
-    async def action_discovery(
-        request: dict[str, JsonValue],
-        ctx: Context,
-    ) -> dict[str, JsonValue]:
+    async def action_discovery(arguments: dict[str, JsonValue], ctx: Context) -> dict[str, JsonValue]:
         profile = _client_profile(ctx)
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ACTIONS.name,
-            str(request.get("project_root", "")),
-            lambda token: ACTIONS.operate({"request": request}, token, profile),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            lambda token: ACTIONS.operate(arguments, token, profile),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=True,
         )
 
@@ -1039,27 +1018,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=ATTEMPT_INSPECT.name,
         description=ATTEMPT_INSPECT.description,
     )
-    async def attempt_inspect(
-        project_root: str,
-        work_root: str,
-        attempt_id: str,
-        reconciliation: dict[str, JsonValue] | None,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-            "reconciliation": reconciliation,
-        }
+    async def attempt_inspect(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ATTEMPT_INSPECT.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(ATTEMPT_INSPECT.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
@@ -1067,24 +1035,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=RETURN_CONTEXT.name,
         description=RETURN_CONTEXT.description,
     )
-    async def return_context(
-        project_root: str, work_root: str, attempt_id: str, selection: dict[str, JsonValue]
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-            "selection": selection,
-        }
+    async def return_context(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             RETURN_CONTEXT.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(RETURN_CONTEXT.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
@@ -1092,27 +1052,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=CORRECTION_CONTEXT.name,
         description=CORRECTION_CONTEXT.description,
     )
-    async def correction_context(
-        project_root: str,
-        work_root: str,
-        attempt_id: str,
-        correction_history_id: IntegerBoundaryValue,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-            "correction_history_id": correction_history_id,
-        }
+    async def correction_context(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             CORRECTION_CONTEXT.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(CORRECTION_CONTEXT.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
@@ -1121,24 +1070,13 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=BRIEF_LOOKUP.description,
         annotations=READ_ONLY_ANNOTATIONS,
     )
-    async def brief_lookup(
-        project_root: str,
-        work_root: str,
-        attempt_id: str,
-        artifact_revision: IntegerBoundaryValue,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-            "artifact_revision": artifact_revision,
-        }
+    async def brief_lookup(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             BRIEF_LOOKUP.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(BRIEF_LOOKUP.operate, arguments),
             arguments=arguments,
             capture=None,
@@ -1149,31 +1087,16 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         name=ARTIFACT_VERIFY.name,
         description=ARTIFACT_VERIFY.description,
     )
-    async def artifact_verify(
-        project_root: str,
-        work_root: str,
-        artifact_ref_id: IntegerBoundaryValue,
-        selector: str,
-        sha256: str,
-        size_bytes: IntegerBoundaryValue,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "artifact_ref_id": artifact_ref_id,
-            "selector": selector,
-            "sha256": sha256,
-            "size_bytes": size_bytes,
-        }
+    async def artifact_verify(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ARTIFACT_VERIFY.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(ARTIFACT_VERIFY.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
@@ -1182,19 +1105,17 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=PREPARATION_AUTHORITY.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
     )
-    async def preparation_authority(
-        request: dict[str, JsonValue],
-    ) -> dict[str, JsonValue]:
+    async def preparation_authority(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             PREPARATION_AUTHORITY.name,
-            str(request.get("project_root", "")),
-            partial(PREPARATION_AUTHORITY.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
-            target_read_only=request.get("operation") == "status",
+            execution.outer_project_root(arguments, envelope=True),
+            partial(PREPARATION_AUTHORITY.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) == "status",
         )
 
     @tool(
@@ -1202,37 +1123,33 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=ATTEMPT_AUTHORITY.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
     )
-    async def attempt_authority(
-        request: dict[str, JsonValue],
-    ) -> dict[str, JsonValue]:
+    async def attempt_authority(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             ATTEMPT_AUTHORITY.name,
-            str(request.get("project_root", "")),
-            partial(ATTEMPT_AUTHORITY.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
-            target_read_only=request.get("operation") == "status",
+            execution.outer_project_root(arguments, envelope=True),
+            partial(ATTEMPT_AUTHORITY.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) == "status",
         )
 
     @tool(
         name=TRANSITION.name,
         description=TRANSITION.description,
     )
-    async def lifecycle_transition(
-        request: dict[str, JsonValue],
-    ) -> dict[str, JsonValue]:
+    async def lifecycle_transition(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             TRANSITION.name,
-            str(request.get("project_root", "")),
-            partial(TRANSITION.operate, {"request": request}),
-            arguments={"request": request},
-            capture=capture,
+            execution.outer_project_root(arguments, envelope=True),
+            partial(TRANSITION.operate, arguments),
+            arguments=arguments,
+            capture=_preflight_capture(capture, arguments, envelope=True),
             target_read_only=False,
         )
 
@@ -1241,102 +1158,72 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         description=CLOSE.description,
         meta=CLOSE.meta,
     )
-    async def close(
-        project_root: str,
-        work_root: str,
-        receipt: dict[str, JsonValue],
-        payload: dict[str, JsonValue],
-        actor_task_id: str,
-        actor_host_id: str,
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "receipt": receipt,
-            "payload": payload,
-            "actor_task_id": actor_task_id,
-            "actor_host_id": actor_host_id,
-        }
+    async def close(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             CLOSE.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(CLOSE.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
     @tool(name=DISPATCH.name, description=DISPATCH.description)
-    async def dispatch_job(project_root: str, work_root: str, dispatch: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root, "dispatch": dispatch}
+    async def dispatch_job(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             DISPATCH.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(DISPATCH.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
     @tool(name=CANDIDATE_OBSERVE.name, description=CANDIDATE_OBSERVE.description)
-    async def candidate_observe(project_root: str, work_root: str, attempt_id: str) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-        }
+    async def candidate_observe(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             CANDIDATE_OBSERVE.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(CANDIDATE_OBSERVE.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=True,
         )
 
     @tool(name=CANDIDATE_RESTORE.name, description=CANDIDATE_RESTORE.description)
-    async def candidate_restore(
-        project_root: str, work_root: str, attempt_id: str, candidate: str
-    ) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {
-            "project_root": project_root,
-            "work_root": work_root,
-            "attempt_id": attempt_id,
-            "candidate": candidate,
-        }
+    async def candidate_restore(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             CANDIDATE_RESTORE.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(CANDIDATE_RESTORE.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
     @tool(name=REVIEW_JOB.name, description=REVIEW_JOB.description)
-    async def review_job(project_root: str, work_root: str, review: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"project_root": project_root, "work_root": work_root, "review": review}
+    async def review_job(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             REVIEW_JOB.name,
-            project_root,
+            execution.outer_project_root(arguments, envelope=False),
             partial(REVIEW_JOB.operate, arguments),
             arguments=arguments,
-            capture=capture,
+            capture=_preflight_capture(capture, arguments, envelope=False),
             target_read_only=False,
         )
 
@@ -1349,39 +1236,37 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
     )
 
     @tool(name=design_note_operations.DESIGN_NOTE.name, description=design_note_operations.DESIGN_NOTE.description)
-    async def design_note(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"request": request}
+    async def design_note(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             DESIGN_NOTE_TOOL,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             partial(design_note_operations.DESIGN_NOTE.operate, arguments),
             arguments=arguments,
-            capture=capture,
-            target_read_only=request.get("operation") in ("read", "history"),
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) in ("read", "history"),
         )
 
     @tool(
         name=INITIATIVE.name,
         description=INITIATIVE.description,
     )
-    async def initiative(request: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        arguments: dict[str, JsonValue] = {"request": request}
+    async def initiative(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         return await execution._run_request(
             executor,
             diagnostics,
             next(request_ids),
             INITIATIVE.name,
-            str(request.get("project_root", "")),
+            execution.outer_project_root(arguments, envelope=True),
             partial(INITIATIVE.operate, arguments),
             arguments=arguments,
-            capture=capture,
-            target_read_only=request.get("operation") in ("read", "roadmap", "live-summary"),
+            capture=_preflight_capture(capture, arguments, envelope=True),
+            target_read_only=_operation(arguments) in ("read", "roadmap", "live-summary"),
         )
 
-    return input_diagnostics.InputDiagnosticServer(
+    return MCPServer(
         "pinboard",
         version=__version__,
         tools=_install_boundary_contracts(registrations),
@@ -1461,28 +1346,28 @@ def _projected_result_schema(
     return msgspec.json.encode(schema)
 
 
-class _StrictToolArguments(ArgModelBase, extra="forbid"):
-    """Build the SDK's argument models with strict outer fields from the start."""
+class _RawToolArguments(ArgModelBase):
+    """Placeholder model; Pinboard decodes raw tool arguments directly with msgspec."""
 
 
-def _tool_argument_model(
-    callback: ToolCallback,
-) -> tuple[type[ArgModelBase], str | None]:
-    assert inspect.isfunction(callback)
-    fields = inspect.signature(callback, eval_str=True).parameters
-    context = next((name for name, field in fields.items() if field.annotation is Context), None)
-    annotations = {name: field.annotation for name, field in fields.items() if name != context}
-    defaults = {
-        name: field.default
-        for name, field in fields.items()
-        if name != context and field.default is not inspect.Parameter.empty
-    }
-    model = type(
-        f"{callback.__name__}Arguments",
-        (_StrictToolArguments,),
-        {"__module__": callback.__module__, "__annotations__": annotations, **defaults},
-    )
-    return cast(type[ArgModelBase], model), context
+class _RawFuncMetadata(FuncMetadata):
+    """Pass raw tool arguments as one positional mapping without Pydantic validation."""
+
+    @override
+    def validate_arguments(self, arguments_to_validate: dict[str, Any]) -> dict[str, Any]:
+        return arguments_to_validate
+
+    @override
+    async def call_fn(
+        self,
+        fn: Callable[..., Any | Awaitable[Any]],
+        fn_is_async: bool,
+        arguments: dict[str, Any],
+        arguments_to_pass_directly: dict[str, Any] | None = None,
+    ) -> Any:
+        if arguments_to_pass_directly is not None:
+            return await fn(arguments, **arguments_to_pass_directly)
+        return await fn(arguments)
 
 
 def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[Tool]:
@@ -1679,10 +1564,9 @@ def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[
     tools: list[Tool] = []
     for registration in registrations:
         input_schema, output_schema = schemas[registration.name]
-        argument_model, context = _tool_argument_model(registration.callback)
-        # Give each SDK registration its own schemas; the SDK validates arguments and converts results.
-        metadata = FuncMetadata(
-            arg_model=argument_model,
+        # Give each SDK registration its own schemas; msgspec decodes raw arguments and the SDK converts results.
+        metadata = _RawFuncMetadata(
+            arg_model=_RawToolArguments,
             output_schema=msgspec.json.decode(output_schema),
             output_model=dict[str, JsonValue],
         )
@@ -1694,7 +1578,7 @@ def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[
                 parameters=msgspec.json.decode(input_schema),
                 fn_metadata=metadata,
                 is_async=True,
-                context_kwarg=context,
+                context_kwarg="ctx" if registration.needs_context else None,
                 annotations=registration.presentation.get("annotations"),
                 meta=registration.presentation.get("meta"),
             )

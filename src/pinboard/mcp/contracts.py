@@ -1347,38 +1347,31 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
     `ValueError`, which the transition tool returns as a typed request rejection.
     """
 
+    receipt_hint = (
+        "no action identity was decoded (placeholder action_id 'inspect'/'invalid'). "
+        "Pass request.receipt: {'action_id': {'kind': '<action>', 'subject': '<id>'}, "
+        "'subject_revision': '<revision>'} from pinboard_actions."
+    )
     inner = raw.get("request")
-    receipt = inner.get("receipt") if isinstance(inner, dict) else None
-    if isinstance(inner, dict) and not isinstance(receipt, dict):
+    if not isinstance(inner, dict):
+        raise ValueError(f"Transition request must supply a 'request' object; {receipt_hint}")
+    receipt = inner.get("receipt")
+    if not isinstance(receipt, dict):
         if "action" in inner:
             raise ValueError(
-                "Transition request supplied 'request.action' instead of 'request.receipt'; no action identity was "
-                "decoded (placeholder action_id 'inspect'/'invalid'). Pass request.receipt: "
-                "{'action_id': {'kind': '<action>', 'subject': '<id>'}, 'subject_revision': '<revision>'} "
-                "containing only action_id and subject_revision from pinboard_actions, not the whole action."
+                f"Transition request supplied 'request.action' instead of 'request.receipt'; {receipt_hint}"
             )
         if "action_id" in inner or "subject_revision" in inner:
             misplaced = ", ".join(f"request.{key}" for key in ("action_id", "subject_revision") if key in inner)
             raise ValueError(
-                f"Transition request placed receipt fields at the top of request ({misplaced}) instead of inside "
-                "'request.receipt'; no action identity was decoded (placeholder action_id 'inspect'/'invalid'). "
-                "Pass request.receipt: {'action_id': {'kind': '<action>', 'subject': '<id>'}, "
-                "'subject_revision': '<revision>'} containing only action_id and subject_revision from pinboard_actions."
+                f"Transition request placed receipt fields at the top of request ({misplaced}) "
+                f"instead of inside 'request.receipt'; {receipt_hint}"
             )
-        raise ValueError(
-            "Transition request is missing 'request.receipt'; no action identity was decoded (placeholder action_id "
-            "'inspect'/'invalid'). Pass request.receipt: {'action_id': {'kind': '<action>', 'subject': '<id>'}, "
-            "'subject_revision': '<revision>'} containing only action_id and subject_revision from pinboard_actions."
-        )
-    action_id = receipt.get("action_id") if isinstance(receipt, dict) else None
+        raise ValueError(f"Transition request is missing 'request.receipt'; {receipt_hint}")
+    action_id = receipt.get("action_id")
     kind = action_id.get("kind") if isinstance(action_id, dict) else None
-    if isinstance(receipt, dict) and (not isinstance(action_id, dict) or not isinstance(kind, str)):
-        raise ValueError(
-            "Transition request 'request.receipt' is missing a valid 'action_id'; no action identity was decoded "
-            "(placeholder action_id 'inspect'/'invalid'). Pass request.receipt: {'action_id': {'kind': '<action>', "
-            "'subject': '<id>'}, 'subject_revision': '<revision>'} containing only action_id and subject_revision "
-            "from pinboard_actions."
-        )
+    if not isinstance(action_id, dict) or not isinstance(kind, str):
+        raise ValueError(f"Transition request 'request.receipt' is missing a valid 'action_id'; {receipt_hint}")
     request: TransitionRequest
     match kind:
         case "accept-checkpoint":
@@ -1396,7 +1389,7 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
         case "block-item":
             request = msgspec.convert(raw, type=TransitionEnvelope[BlockItemTransitionRequest], strict=True).request
         case "complete":
-            payload = inner.get("payload") if isinstance(inner, dict) else None
+            payload = inner.get("payload")
             schema = payload.get("schema") if isinstance(payload, dict) else None
             if schema is not None:
                 request = msgspec.convert(
@@ -1409,9 +1402,9 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
         case "merge-proposal":
             request = msgspec.convert(raw, type=TransitionEnvelope[MergeProposalTransitionRequest], strict=True).request
         case "pause":
-            payload = inner.get("payload") if isinstance(inner, dict) else None
+            payload = inner.get("payload")
             schema = payload.get("schema") if isinstance(payload, dict) else None
-            role = inner.get("role") if isinstance(inner, dict) else None
+            role = inner.get("role")
             if schema is not None:
                 if role == "worker":
                     request = msgspec.convert(
@@ -1444,7 +1437,7 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
         case "refresh-base":
             request = msgspec.convert(raw, type=TransitionEnvelope[RefreshBaseTransitionRequest], strict=True).request
         case "resume":
-            payload = inner.get("payload") if isinstance(inner, dict) else None
+            payload = inner.get("payload")
             schema = payload.get("schema") if isinstance(payload, dict) else None
             if schema is not None:
                 request = msgspec.convert(
@@ -1463,7 +1456,7 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
         case "revise-item":
             request = msgspec.convert(raw, type=TransitionEnvelope[ReviseItemTransitionRequest], strict=True).request
         case "submit-review":
-            payload = inner.get("payload") if isinstance(inner, dict) else None
+            payload = inner.get("payload")
             schema = payload.get("schema") if isinstance(payload, dict) else None
             if schema is None:
                 request = msgspec.convert(

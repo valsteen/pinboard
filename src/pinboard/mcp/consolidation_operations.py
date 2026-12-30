@@ -4,15 +4,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal, assert_never
 
-import msgspec
-
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.generated_views import affected_views_for_effect
 from pinboard.application import consolidation
 from pinboard.domain.consolidation import ConsolidationDecisionCode
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, RetryDisposition
 from pinboard.domain.identifiers import HostId, TaskId
-from pinboard.mcp import common, execution
+from pinboard.mcp import common, execution, input_diagnostics
 from pinboard.mcp import consolidation_contracts as contracts
 from pinboard.mcp.contracts import JsonValue, WarningResult
 from pinboard.mcp.tool_names import CONSOLIDATE_TOOL
@@ -45,14 +43,14 @@ def rejected(
 def operate(
     arguments: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.Result]:
-    try:
-        request = msgspec.convert(arguments, type=contracts.Envelope, strict=True).request
-    except (msgspec.ValidationError, ValueError) as error:
+    envelope = input_diagnostics.decode_request_envelope(arguments, contracts.Envelope, CONSOLIDATE_TOOL)
+    if isinstance(envelope, input_diagnostics.InputDecodeFailure):
         return rejected(
             DecisionFailureCode.TRANSITION_INPUT_INVALID,
-            f"Cannot decode consolidation request: {error}",
+            f"Cannot decode consolidation request: {envelope.message}",
             "correct-input",
         )
+    request = envelope.request
     token.checkpoint()
     try:
         durable = common._resolve_durable(request.project_root, request.work_root)

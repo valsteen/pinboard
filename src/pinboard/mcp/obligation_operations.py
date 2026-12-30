@@ -9,7 +9,7 @@ from pinboard.adapters.files.errors import RootError
 from pinboard.application import obligation_coverage
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import WorkItemId
-from pinboard.mcp import common, contracts, execution
+from pinboard.mcp import common, contracts, execution, input_diagnostics, tool_names
 from pinboard.mcp.contracts import JsonValue
 
 
@@ -19,8 +19,22 @@ def read(
     token.checkpoint()
     try:
         request = msgspec.convert(arguments, type=contracts.ObligationCoverageEnvelope, strict=True).request
+    except (msgspec.ValidationError, ValueError) as error:
+        result = contracts.ObligationCoverageRejected(
+            "pinboard-obligation-coverage-result/v1",
+            "rejected",
+            DecisionFailureCode.TRANSITION_INPUT_INVALID,
+            "Correct the request and exact initialized roots; nothing was changed. "
+            f"Cannot read obligation coverage: {input_diagnostics.describe_request_error(error, tool_names.OBLIGATION_COVERAGE_TOOL, arguments)}",
+            False,
+            "unchanged",
+            "correct-input",
+            (),
+        )
+        return execution.TypedOperationResult(result, "rejected", None)
+    try:
         durable = common._resolve_durable(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError, RootError) as error:
+    except (ValueError, OSError, RootError) as error:
         result = contracts.ObligationCoverageRejected(
             "pinboard-obligation-coverage-result/v1",
             "rejected",

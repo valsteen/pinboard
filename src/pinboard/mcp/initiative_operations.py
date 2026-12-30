@@ -16,7 +16,7 @@ from pinboard.application.ports import GeneratedViewReader
 from pinboard.domain import history
 from pinboard.domain import initiatives as models
 from pinboard.domain.identifiers import HostId, TaskId, WorkItemId
-from pinboard.mcp import common, execution
+from pinboard.mcp import common, execution, input_diagnostics, tool_names
 from pinboard.mcp import initiative_contracts as contracts
 from pinboard.mcp.contracts import JsonValue
 
@@ -39,10 +39,13 @@ def rejected(code: models.RejectionCode, message: str) -> execution.TypedOperati
 def operate(  # noqa: C901, PLR0912 - exact leaf conversion and outer effects
     arguments: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.Result]:
-    try:
-        request = msgspec.convert(arguments, type=contracts.Envelope, strict=True).request
-    except (msgspec.ValidationError, ValueError) as error:
-        return rejected(models.RejectionCode.INITIATIVE_INPUT_INVALID, f"Cannot decode initiative request: {error}")
+    envelope = input_diagnostics.decode_request_envelope(arguments, contracts.Envelope, tool_names.INITIATIVE_TOOL)
+    if isinstance(envelope, input_diagnostics.InputDecodeFailure):
+        return rejected(
+            models.RejectionCode.INITIATIVE_INPUT_INVALID,
+            f"Cannot decode initiative request: {envelope.message}",
+        )
+    request = envelope.request
     token.checkpoint()
     try:
         source_checkout, durable = common._resolve_source_and_durable(request.project_root, request.work_root)

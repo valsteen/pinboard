@@ -137,19 +137,23 @@ def _ready_review_stop_reason(
     merge_readiness: query_models.MergeReadiness | None,
     reply_requests_input: bool,
 ) -> str | None:
-    if isinstance(checkpoint, query_models.ContinuingCurrentCheckpoint):
-        return (
-            f"Pinboard continuing checkpoint ready ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
-            "Item authority covers accept-checkpoint and advancing to the next declared checkpoint "
-            "in this turn. Continue unless an explicit hold, unresolved product or contract decision, "
-            "or missing resource permission stops that step."
-        )
-    if (
-        reply_requests_input
-        or head_revision is None
-        or not isinstance(merge_readiness, query_models.ReadyReviewedMergeReadiness)
-    ):
-        return None
+    match checkpoint:
+        case query_models.ContinuingCurrentCheckpoint():
+            return (
+                f"Pinboard continuing checkpoint ready ({item_id} / {attempt.attempt_id} on {attempt.branch}). "
+                "Item authority covers accept-checkpoint and advancing to the next declared checkpoint "
+                "in this turn. Continue unless an explicit hold, unresolved product or contract decision, "
+                "or missing resource permission stops that step."
+            )
+        case query_models.TerminalCurrentCheckpoint() | query_models.FinalHumanStepsCurrentCheckpoint():
+            if (
+                reply_requests_input
+                or head_revision is None
+                or not isinstance(merge_readiness, query_models.ReadyReviewedMergeReadiness)
+            ):
+                return None
+        case _ as unreachable:
+            assert_never(unreachable)
     base_revision = merge_readiness.base_revision
     observation = git_root.observe_target_base_freshness(
         source_checkout, attempt_branch=attempt.branch, base_revision=base_revision, head_revision=head_revision

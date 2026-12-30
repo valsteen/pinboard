@@ -2,16 +2,25 @@
 
 import io
 import json
+import subprocess
 import sys
 import unittest
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import msgspec
+from msgspec.structs import replace as replace_struct
+
 from pinboard import claude_stop, codex_hook, hook_reminders, stop_hook
-from tests.checkpoint_support import CheckpointPackageSupport
+from pinboard.domain import work_models
+from pinboard.mcp import server as mcp_server
+from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.support import JsonObject
+from tests.test_hook_reminders import _post_tool_use_payload, _run_post_tool_use
+from tests.work_brief_support import work_c_brief
 
 CONVERSATION = "conversation-id"
 
@@ -29,15 +38,17 @@ def _run_stop(entry: Callable[[], int], event: JsonObject) -> tuple[int, str, st
     return code, stdout.getvalue(), stderr.getvalue()
 
 
-def _direct_event(cwd: Path, reply: str) -> JsonObject:
-    return {
+def _direct_event(cwd: Path, reply: str, *, session_id: str | None = CONVERSATION) -> JsonObject:
+    event: JsonObject = {
         "cwd": str(cwd),
         "hook_event_name": "Stop",
-        "session_id": CONVERSATION,
         "stop_hook_active": False,
         "last_assistant_message": reply,
         "transcript_path": "/unavailable/do-not-read.jsonl",
     }
+    if session_id is not None:
+        event["session_id"] = session_id
+    return event
 
 
 class SharedStopHookTest(CheckpointPackageSupport):
@@ -51,7 +62,7 @@ class SharedStopHookTest(CheckpointPackageSupport):
         for entry in (codex_hook.stop_main, claude_stop.stop_main):
             with self.subTest(entry=entry.__module__):
                 for reply in ("The checks passed.", "Progress recorded.\n" * 15000):
-                    event = _direct_event(fixture.project, reply)
+                    event = _direct_event(fixture.project, reply, session_id=fixture.brief.owner_task_id)
                     code, stdout, stderr = _run_stop(entry, event)
                     self.assertEqual((0, ""), (code, stderr))
                     outcome = self.json_object(json.loads(stdout))
@@ -65,9 +76,104 @@ class SharedStopHookTest(CheckpointPackageSupport):
                     "Waiting for your approval.",
                     "Do you approve applying the patch that exceeds the agreed scope?",
                 ):
-                    self.assertEqual((0, "", ""), _run_stop(entry, _direct_event(fixture.project, reply)))
+                    event = _direct_event(fixture.project, reply, session_id=fixture.brief.owner_task_id)
+                    self.assertEqual((0, "", ""), _run_stop(entry, event))
 
         self.assertEqual(before, db_path.read_bytes())
+
+    def test_native_stops_isolate_callers_on_main_and_the_origin_default(self) -> None:
+        for branch in ("main", "trunk"):
+            fixture = self.checkpoint_fixture(
+                submitted=False, configure_brief=lambda brief, branch=branch: replace_struct(brief, branch=branch)
+            )
+            if branch == "trunk":
+                subprocess.run(
+                    ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"],
+                    cwd=fixture.project,
+                    check=True,
+                    capture_output=True,
+                )
+            for entry in (codex_hook.stop_main, claude_stop.stop_main):
+                with self.subTest(branch=branch, host=entry.__module__):
+                    owner = _direct_event(fixture.project, "Tests passed.", session_id=fixture.brief.owner_task_id)
+                    absent = _direct_event(fixture.project, "Tests passed.", session_id=None)
+                    self.assertIn("Pinboard active work reminder", _run_stop(entry, owner)[1])
+                    self.assertEqual((0, "", ""), _run_stop(entry, absent))
+                    self.assertEqual((0, "", ""), _run_stop(entry, owner | {"session_id": "another-session"}))
+                    self.assertEqual((0, "", ""), _run_stop(entry, owner | {"agent_id": "reviewer-agent"}))
+
+    def test_native_stops_check_worker_authority_at_evaluation_time_in_a_linked_worktree(self) -> None:
+        fixture = self.checkpoint_fixture(submitted=False, checkout_selection=work_models.CheckoutSelection.ISOLATED)
+        lease = self.native_attempt_acquire(fixture, "active-worker")
+        acquired = datetime.fromisoformat(str(lease["acquired_at"]))
+        expires = datetime.fromisoformat(str(lease["expires_at"]))
+        owner = _direct_event(fixture.project, "Tests passed.", session_id=fixture.brief.owner_task_id)
+        worker = owner | {"agent_id": "active-worker"}
+        absent = _direct_event(fixture.project, "Tests passed.", session_id=None)
+        for entry in (codex_hook.stop_main, claude_stop.stop_main):
+            with self.subTest(host=entry.__module__), patch.object(stop_hook, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = acquired
+                self.assertIn("Pinboard active work reminder", _run_stop(entry, worker)[1])
+                self.assertIn("Pinboard active work reminder", _run_stop(entry, absent)[1])
+                self.assertEqual((0, "", ""), _run_stop(entry, owner | {"agent_id": "reviewer-agent"}))
+                clock.now.return_value = expires
+                self.assertEqual((0, "", ""), _run_stop(entry, worker))
+                self.assertIn("Pinboard active work reminder", _run_stop(entry, owner)[1])
+
+    def _activate_sibling_attempt(self, fixture: CheckpointFixture, branch: str) -> str:
+        brief = replace_struct(
+            work_c_brief(), branch=branch, base_revision=fixture.brief.base_revision, owner_task_id="other-owner"
+        )
+        roots = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        prepared = fixture.call_advertised_tool(
+            mcp_server.PREPARATION_AUTHORITY_TOOL,
+            {
+                "request": {
+                    **roots,
+                    "operation": "start",
+                    "item_id": brief.item_id,
+                    "task_id": brief.owner_task_id,
+                    "host_id": "local",
+                    "ttl_seconds": 300,
+                }
+            },
+        )
+        self.assertEqual("committed", prepared["status"], prepared)
+        published = fixture.call_advertised_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {**roots, "brief": self.json_object(json.loads(msgspec.json.encode(brief)))},
+        )
+        self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])["artifact_ref_id"]
+        action = self.native_actions(fixture, "activate", brief.item_id, role="preparer", lease=prepared)
+        invocation = self.json_object(action["invocation"])
+        request = self.json_object(self.json_object(invocation["arguments"])["request"])
+        activated = fixture.call_advertised_tool(
+            mcp_server.TRANSITION_TOOL, {"request": request | {"payload": {"brief_artifact_ref_id": reference}}}
+        )
+        self.assertEqual("committed", activated["status"], activated)
+        return brief.owner_task_id
+
+    def test_hooks_consider_all_live_bindings_before_using_unbound_or_cross_branch_work(self) -> None:
+        for shares_branch in (True, False):
+            fixture = self.checkpoint_fixture(submitted=False)
+            branch = fixture.brief.branch if shares_branch else "main"
+            if not shares_branch:
+                subprocess.run(["git", "switch", "-c", branch], cwd=fixture.project, check=True, capture_output=True)
+            sibling = self._activate_sibling_attempt(fixture, branch)
+            for entry, host in ((codex_hook.stop_main, "codex"), (claude_stop.stop_main, "claude")):
+                with self.subTest(host=host, shares_branch=shares_branch):
+                    argv = [f"pinboard-{host}-post-tool-use"]
+                    for caller, attempt in ((fixture.brief.owner_task_id, "work-a-1"), (sibling, "work-c-1")):
+                        stop = _direct_event(fixture.project, "Tests passed.", session_id=caller)
+                        self.assertIn(attempt, _run_stop(entry, stop)[1])
+                        publication = _post_tool_use_payload(fixture.project, "git push origin", session_id=caller)
+                        code, stdout, stderr = _run_post_tool_use(publication, argv)
+                        self.assertEqual((0, ""), (code, stderr))
+                        if shares_branch or caller == sibling:
+                            self.assertIn(f"{attempt} on {branch}", stdout)
+                        else:
+                            self.assertEqual("", stdout)
 
 
 class NativeStopAdapterTest(unittest.TestCase):

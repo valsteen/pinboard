@@ -6,15 +6,16 @@ from typing import Literal
 import msgspec
 
 from pinboard import stop_hook
-from pinboard.hook_values import NativeIdentity, NativeText
+from pinboard.hook_values import NativeIdentity, NativeText, calling_task
 
 
 class ClaudeStop(msgspec.Struct, frozen=True):
     cwd: NativeText
     hook_event_name: Literal["Stop"]
-    session_id: NativeIdentity
     stop_hook_active: bool
     last_assistant_message: str | None
+    session_id: NativeIdentity | None = None
+    agent_id: NativeIdentity | None = None
 
 
 class ClaudeStopOutput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -27,7 +28,11 @@ def stop_main() -> int:
     if (
         event is not None
         and not event.stop_hook_active
-        and (reason := stop_hook.evaluate_stop(Path(event.cwd), event.session_id, event.last_assistant_message))
+        and (
+            reason := stop_hook.evaluate_stop(
+                Path(event.cwd), calling_task(event.session_id, event.agent_id), event.last_assistant_message
+            )
+        )
         is not None
     ):
         print(msgspec.json.encode(ClaudeStopOutput("block", reason)).decode())

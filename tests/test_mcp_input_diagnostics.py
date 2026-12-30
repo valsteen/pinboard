@@ -1,3 +1,4 @@
+import asyncio
 import io
 import unittest
 from hashlib import sha256
@@ -12,7 +13,7 @@ from pinboard.domain import decision_models
 from pinboard.mcp import common, contracts, execution, input_diagnostics, tool_names
 from pinboard.mcp import server as mcp_server
 from tests import test_mcp
-from tests.native_support import NativeTools, advertised_reply, call_advertised_tool
+from tests.native_support import NativeTools, advertised_reply, call_advertised_tool, shared_native_tools
 from tests.test_proposals import proposal as proposal_input
 
 _FORBIDDEN_LEAK_SUBSTRINGS = (
@@ -245,6 +246,8 @@ class McpInputDiagnosticsTest(unittest.TestCase):
 
     def test_all_37_tools_matrix_missing_unknown_wrapper_and_outer_types(self) -> None:
         all_tools = set(input_diagnostics._REQUEST_CONTRACTS.keys()) | {tool_names.TRANSITION_TOOL}
+        listed_tools = {tool.name for tool in asyncio.run(shared_native_tools().server.list_tools())}
+        self.assertEqual(listed_tools, all_tools)
         self.assertEqual(37, len(all_tools))
         for tool in sorted(all_tools):
             with self.subTest(tool=tool, case="empty-missing"):
@@ -634,3 +637,29 @@ class McpInputDiagnosticsTest(unittest.TestCase):
         self.assertEqual("BRIEF_REVIEW_REQUEST_INVALID", file["code"])
         self.assertIn("Cannot decode selected review", str(file["message"]))
         self.assertNotIn("Minimal argument shape", str(file["message"]))
+
+    def test_brief_review_omitted_operation_uses_default_status_leaf(self) -> None:
+        cases: tuple[tuple[dict[str, contracts.JsonValue], tuple[str, ...]], ...] = (
+            ({"project_root": "/p", "work_root": "/w"}, ("operation", "brief_artifact_ref_id")),
+            ({}, ("operation", "project_root", "work_root", "brief_artifact_ref_id")),
+        )
+        for request, expected_missing in cases:
+            with self.subTest(request=request):
+                record = _assert_clean_rejection(
+                    self,
+                    tool_names.BRIEF_REVIEW_TOOL,
+                    {"request": request},
+                    require_shape=True,
+                )
+                message = str(record["message"])
+                self.assertNotIn("review", message)
+                missing_line = next(
+                    line for line in message.splitlines() if line.startswith("Missing required field(s) in request: ")
+                )
+                self.assertEqual(
+                    f"Missing required field(s) in request: {', '.join(expected_missing)}.",
+                    missing_line,
+                )
+                example = message.splitlines()[-1].partition(": ")[2]
+                decoded = msgspec.json.decode(example, type=contracts.BriefReviewEnvelope, strict=True)
+                self.assertIs(type(decoded.request), contracts.BriefReviewStatusRequest)

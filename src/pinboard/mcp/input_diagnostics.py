@@ -457,6 +457,7 @@ def _envelope_shape_info(
 def _selected_request_leaf(
     info: msgspec.inspect.StructType | None,
     inner: Mapping[str, JsonValue],
+    default_tag: str | None,
 ) -> msgspec.inspect.StructType | None:
     if info is None or len(info.fields) != 1 or info.fields[0].encode_name != "request":
         return None
@@ -464,7 +465,7 @@ def _selected_request_leaf(
     if isinstance(field_type, msgspec.inspect.StructType):
         return field_type
     if isinstance(field_type, msgspec.inspect.UnionType):
-        selected = _select_union_branch(field_type.types, inner)
+        selected = _select_union_branch(field_type.types, inner, default_tag)
         return selected if isinstance(selected, msgspec.inspect.StructType) else None
     return None
 
@@ -484,7 +485,10 @@ def _field_summary(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:
             parts.append("Top-level field request must be an object.")
         if unknown:
             parts.append(f"Unexpected top-level field(s): {', '.join(unknown)}.")
-        if isinstance(inner, dict) and (leaf := _selected_request_leaf(info, inner)) is not None:
+        if (
+            isinstance(inner, dict)
+            and (leaf := _selected_request_leaf(info, inner, _DEFAULT_UNION_TAGS.get(tool))) is not None
+        ):
             leaf_required = tuple(
                 field.encode_name for field in leaf.fields if field.required and field.encode_name != leaf.tag_field
             )

@@ -8,6 +8,7 @@ import unittest
 from collections.abc import Callable, Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -179,6 +180,17 @@ class SharedStopHookTest(CheckpointPackageSupport):
                             self.assertEqual("", stdout)
 
     def test_native_publication_rejects_mixed_branch_and_caller_observations(self) -> None:
+        read_branch_owners = SQLiteWorkStore.read_branch_owners
+
+        def bind_after_branch_read(
+            fixture: CheckpointFixture, store: SQLiteWorkStore, branch: str
+        ) -> query_models.BranchOwnersFacts:
+            owners = read_branch_owners(store, branch)
+            if not owners.owners:
+                self._activate_sibling_attempt(fixture, branch)
+                self.native_attempt_acquire(fixture, "new-worker")
+            return owners
+
         for host in ("codex", "claude"):
             with self.subTest(host=host):
                 fixture = self.checkpoint_fixture(submitted=False)
@@ -191,19 +203,13 @@ class SharedStopHookTest(CheckpointPackageSupport):
                 self.assertEqual((0, "", ""), _run_post_tool_use(payload, argv))
                 self.assertIn("Pinboard unbound branch reminder", _run_post_tool_use(owner, argv)[1])
 
-                read_branch_owners = SQLiteWorkStore.read_branch_owners
-
-                def bind_after_branch_read(store: SQLiteWorkStore, branch: str) -> query_models.BranchOwnersFacts:
-                    owners = read_branch_owners(store, branch)
-                    if not owners.owners:
-                        self._activate_sibling_attempt(fixture, branch)
-                        self.native_attempt_acquire(fixture, "new-worker")
-                    return owners
-
                 with (
                     patch.object(hook_reminders, "datetime", wraps=datetime) as clock,
                     patch.object(
-                        SQLiteWorkStore, "read_branch_owners", autospec=True, side_effect=bind_after_branch_read
+                        SQLiteWorkStore,
+                        "read_branch_owners",
+                        autospec=True,
+                        side_effect=partial(bind_after_branch_read, fixture),
                     ),
                 ):
                     clock.now.return_value = datetime.now(UTC)
@@ -217,6 +223,20 @@ class SharedStopHookTest(CheckpointPackageSupport):
                 self.assertIn(f"work-a-1 on {fixture.brief.branch}", _run_post_tool_use(payload, argv)[1])
 
     def test_native_stop_checks_current_checkout_bytes_after_caller_fallback(self) -> None:
+        eligible_branch_attempts = hook_reminders.eligible_branch_attempts
+
+        def acquire_after_branch_selection(
+            fixture: CheckpointFixture,
+            tracked_file: Path,
+            opened: hook_reminders.CheckoutStore,
+            bindings: tuple[query_models.BranchOwnerFacts, ...],
+            caller: TaskId | None,
+            observed_at: datetime,
+        ) -> Iterator[hook_reminders.OpenHookAttempt]:
+            yield from eligible_branch_attempts(opened, bindings, caller, observed_at)
+            self.native_attempt_acquire(fixture, "new-worker")
+            tracked_file.write_text("changed after review\n", encoding="utf-8")
+
         for entry in (codex_hook.stop_main, claude_stop.stop_main):
             with self.subTest(host=entry.__module__):
                 fixture = self.checkpoint_fixture()
@@ -225,21 +245,14 @@ class SharedStopHookTest(CheckpointPackageSupport):
                 self.assertEqual((0, "", ""), _run_stop(entry, event))
                 tracked_file = fixture.project / "tracked.txt"
                 reviewed_bytes = tracked_file.read_bytes()
-                eligible_branch_attempts = hook_reminders.eligible_branch_attempts
-
-                def acquire_after_branch_selection(
-                    opened: hook_reminders.CheckoutStore,
-                    bindings: tuple[query_models.BranchOwnerFacts, ...],
-                    caller: TaskId | None,
-                    observed_at: datetime,
-                ) -> Iterator[hook_reminders.OpenHookAttempt]:
-                    yield from eligible_branch_attempts(opened, bindings, caller, observed_at)
-                    self.native_attempt_acquire(fixture, "new-worker")
-                    tracked_file.write_text("changed after review\n", encoding="utf-8")
 
                 with (
                     patch.object(stop_hook, "datetime", wraps=datetime) as clock,
-                    patch.object(hook_reminders, "eligible_branch_attempts", acquire_after_branch_selection),
+                    patch.object(
+                        hook_reminders,
+                        "eligible_branch_attempts",
+                        partial(acquire_after_branch_selection, fixture, tracked_file),
+                    ),
                 ):
                     clock.now.return_value = datetime.now(UTC)
                     code, stdout, stderr = _run_stop(entry, event)

@@ -909,10 +909,11 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(baseline, fixture.store.validated_snapshot())
         payload: JsonObject = {"reason": "Current finding.", "consolidation_decision": consolidation}
         refusal = self._assert_return_rejected(fixture, action, payload)
-        self.assertEqual(preview["observed"], refusal["observed"])
+        observations = self.json_array(preview["observed"])
+        self.assertEqual(observations[1:], refusal["observed"])
         message = str(refusal["message"])
         lead, _, next_steps = message.partition("\n\n")
-        self.assertEqual({"field": "pause_reason", "value": lead}, self.json_array(preview["observed"])[0])
+        self.assertEqual({"field": "pause_reason", "value": lead}, observations[0])
         self.assertTrue(lead.startswith("Correction return #4 requires human approval"))
         for trigger in (
             "checkpoint ceiling starts at return #4",

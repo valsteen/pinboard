@@ -156,7 +156,6 @@ def assess_correction_return(
         if explanations
         else None
     )
-    pause_facts = () if pause_reason is None else (FailureFact("pause_reason", pause_reason),)
     return_facts = (
         FailureFact("return_kind", "defect-return"),
         FailureFact("checkpoint_return_number", number),
@@ -169,7 +168,7 @@ def assess_correction_return(
         number,
         pause_reason,
         return_facts,
-        (*pause_facts, *return_facts, *loop_facts, *round_facts),
+        (*return_facts, *loop_facts, *round_facts),
     )
 
 

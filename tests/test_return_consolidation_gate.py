@@ -66,6 +66,22 @@ from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
 
 
+class _ReleasedProposedReturn(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """The proposed preview reader released at 7519ae37."""
+
+    schema: Literal["pinboard-proposed-return-context/v1"]
+    status: Literal["ready"]
+    attempt_id: contracts.PathComponent
+    subject_revision: contracts.NonEmptyText
+    candidate: contracts.NonEmptyText
+    requires_human_continue: bool
+    observed: tuple[contracts.FailureObservation, ...]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: tuple[()]
+
+
 def _hunks(path: str, count: int) -> bytes:
     header = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
     body = "".join(f"@@ -{index} +{index} @@\n-old\n+new\n" for index in range(1, count * 5, 5))
@@ -589,8 +605,8 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         preview = self._preview_return(
             fixture, action_4["subject_revision"], self.json_object(payload["consolidation_decision"])
         )
-        cause = str(preview["pause_reason"])
-        self.assertEqual(cause, str(rejected_4["message"]).splitlines()[0])
+        cause = str(rejected_4["message"]).splitlines()[0]
+        self.assertEqual([cause], self._fact_values(preview, "pause_reason"))
 
         paused = self.transition_result(
             fixture,
@@ -811,9 +827,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
     def _preview_return(
         self, fixture: CheckpointFixture, subject_revision: contracts.JsonValue, consolidation: JsonObject | None
     ) -> JsonObject:
-        return fixture.call_advertised_tool(
+        result = fixture.call_advertised_tool(
             server.RETURN_CONTEXT_TOOL, self._preview_request(fixture, subject_revision, consolidation)
         )
+        if result["status"] == "ready":
+            msgspec.json.decode(msgspec.json.encode(result), type=_ReleasedProposedReturn)
+        return result
 
     def test_exact_return_action_delivers_preemptive_pause_procedure(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -838,6 +857,22 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(procedure.size_bytes, len(body))
         shared = Path("skills/pinboard/sources/shared.consolidation-pause.md").read_bytes()
         self.assertIn(shared, body)
+
+    def test_ordinary_second_return_refusal_does_not_escalate(self) -> None:
+        fixture = self.checkpoint_fixture()
+        attempt = fixture.brief.attempt_id
+        self.return_for_correction(fixture, "First finding.", "first")
+        self.submit_review(fixture, "Round two candidate", "worker-two")
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        preview = self._preview_return(fixture, action["subject_revision"], None)
+        refusal = self._assert_return_rejected(fixture, action, {"reason": "Missing decision."})
+        self.assertIs(preview["requires_human_continue"], False)
+        for result in (preview, refusal):
+            self.assertEqual([], self._fact_values(result, "escalation_trigger"))
+            self.assertEqual([], self._fact_values(result, "pause_reason"))
+        self.assertIn("require an explicit consolidation_decision", str(refusal["message"]))
+        self.assertNotIn("Architect Audit", str(refusal["message"]))
+        self.assertNotIn("review-loop-circuit-breaker", str(refusal["message"]))
 
     def test_proposed_return_and_refusal_share_all_triggers_and_checkpoint_rounds(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -877,7 +912,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(preview["observed"], refusal["observed"])
         message = str(refusal["message"])
         lead, _, next_steps = message.partition("\n\n")
-        self.assertEqual(preview["pause_reason"], lead)
+        self.assertEqual({"field": "pause_reason", "value": lead}, self.json_array(preview["observed"])[0])
         self.assertTrue(lead.startswith("Correction return #4 requires human approval"))
         for trigger in (
             "checkpoint ceiling starts at return #4",

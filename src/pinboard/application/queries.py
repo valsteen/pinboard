@@ -1783,13 +1783,20 @@ def _merge_readiness(
     disposition: work_brief_models.CheckpointDisposition | None,
     followup_preimage: str | None,
 ) -> query_models.MergeReadiness | None:
-    if attempt is None or attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}:
+    if attempt is None:
         return None
-    if attempt.state is work_models.AttemptState.REVIEW and (
-        attempt.accepted_scope_revision,
-        attempt.accepted_scope_digest,
-    ) != (definition.revision, definition.digest):
-        return None
+    match attempt.state:
+        case work_models.AttemptState.PAUSED | work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
+            return None
+        case work_models.AttemptState.REVIEW if (
+            attempt.accepted_scope_revision,
+            attempt.accepted_scope_digest,
+        ) != (definition.revision, definition.digest):
+            return None
+        case work_models.AttemptState.ACTIVE | work_models.AttemptState.REVIEW:
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
             return merge_readiness.ready_reviewed_merge_readiness(

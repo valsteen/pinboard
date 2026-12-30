@@ -25,7 +25,7 @@ class CorrectionReturnAssessment:
     number: int
     pause_reason: str | None
     return_facts: tuple[FailureFact, ...]
-    loop_facts: tuple[FailureFact, ...]
+    observed: tuple[FailureFact, ...]
 
 
 def prepare_review_return(
@@ -97,7 +97,7 @@ def _validate_return_decisions(
             "action and supply human_continue for that subject revision and the exact protected candidate. "
             "If the answer changes the accepted definition, use stale-definition rebind-attempt after resume. "
             "Follow existing scope authority for any scope change.",
-            assessment.return_facts + assessment.loop_facts,
+            assessment.observed,
         )
     if approval is not None and (
         approval.attempt_id != review.subject
@@ -156,17 +156,20 @@ def assess_correction_return(
         if explanations
         else None
     )
+    pause_facts = () if pause_reason is None else (FailureFact("pause_reason", pause_reason),)
+    return_facts = (
+        FailureFact("return_kind", "defect-return"),
+        FailureFact("checkpoint_return_number", number),
+        *(FailureFact("repeated_path", path) for path in history.repeated_paths),
+        *(() if repeated_owner is None else (FailureFact("repeated_consolidation_owner", repeated_owner),)),
+        FailureFact("candidate_ready_reviewed", history.ready_reviewed),
+    )
+    round_facts = tuple(fact for number, row in enumerate(history.rounds, 1) for fact in _round_facts(number, row))
     return CorrectionReturnAssessment(
         number,
         pause_reason,
-        (
-            FailureFact("return_kind", "defect-return"),
-            FailureFact("checkpoint_return_number", number),
-            *(FailureFact("repeated_path", path) for path in history.repeated_paths),
-            *(() if repeated_owner is None else (FailureFact("repeated_consolidation_owner", repeated_owner),)),
-            FailureFact("candidate_ready_reviewed", history.ready_reviewed),
-        ),
-        (*loop_facts, *(fact for n, round_ in enumerate(history.rounds, 1) for fact in _round_facts(n, round_))),
+        return_facts,
+        (*pause_facts, *return_facts, *loop_facts, *round_facts),
     )
 
 

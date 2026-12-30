@@ -25,7 +25,7 @@ from pinboard.application.base_advances import BaseAdvance, ReviewBaseContext
 from pinboard.application.candidate_identity import CommitStep
 from pinboard.domain import authority_models, decision_models, ordering
 from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
-from pinboard.domain.history import CanonicalLine, DependencyPayload, Identity, RecordText
+from pinboard.domain.history import DependencyPayload, Identity, RecordText
 from pinboard.domain.identifiers import RuntimeIdentity
 from pinboard.mcp import action_contracts, contract_values
 from pinboard.mcp.instruction_models import ActionInstructions
@@ -2533,26 +2533,18 @@ class ReturnContextRejected(_UnchangedReadRejection, frozen=True):
     retry: Literal["correct-input", "refresh-action", "do-not-retry"]
 
 
-class _ProposedReturnContext(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class ProposedReturnContextReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-proposed-return-context/v1"]
     status: Literal["ready"]
     attempt_id: PathComponent
     subject_revision: NonEmptyText
     candidate: NonEmptyText
+    requires_human_continue: bool
     observed: tuple[FailureObservation, ...]
     state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
     changed_surfaces: Empty
-
-
-class ProposedReturnContextReady(_ProposedReturnContext, frozen=True):
-    requires_human_continue: Literal[False]
-
-
-class ProposedReturnContextRequiresHuman(_ProposedReturnContext, frozen=True):
-    requires_human_continue: Literal[True]
-    pause_reason: CanonicalLine
 
 
 class ProposedReturnContextRejected(_UnchangedReadRejection, frozen=True):
@@ -2709,11 +2701,7 @@ class ExecutorBusyResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True
 type PrReviewResult = PrReviewSuccess | PrReviewRejected
 type CorrectionContextResult = CorrectionContextReusable | CorrectionContextNotReusable | CorrectionContextRejected
 type ReturnContextResult = (
-    ReturnContextReady
-    | ReturnContextRejected
-    | ProposedReturnContextReady
-    | ProposedReturnContextRequiresHuman
-    | ProposedReturnContextRejected
+    ReturnContextReady | ReturnContextRejected | ProposedReturnContextReady | ProposedReturnContextRejected
 )
 
 

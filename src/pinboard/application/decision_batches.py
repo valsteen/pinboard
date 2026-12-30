@@ -74,19 +74,33 @@ class PauseDecisionV3(_DecisionFields, frozen=True, forbid_unknown_fields=True):
     conflicting_authorities: ConflictLocators
 
     def __post_init__(self) -> None:
-        match self.stop_kind:
-            case work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER:
-                minima = 1, 1
-            case (
-                work_models.PauseStopKind.PRODUCT_TRADEOFF
-                | work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT
-                | work_models.PauseStopKind.SCOPE_EXPANSION
-                | work_models.PauseStopKind.EXTERNAL_CEILING
-            ) as ordinary:
-                minima = pause_decisions_compatibility.PauseStopKind(ordinary.value).minimum_provenance()
-            case _ as unreachable:
-                assert_never(unreachable)
+        released_kind = _v2_stop_kind(self.stop_kind)
+        minima = (1, 1) if released_kind is None else released_kind.minimum_provenance()
         _validate_provenance(self, self.stop_kind.value, self.conflicting_authorities, minima)
+
+
+def _v2_stop_kind(kind: work_models.PauseStopKind) -> pause_decisions_compatibility.PauseStopKind | None:
+    """Convert to the frozen v2 vocabulary when it can represent this kind."""
+    match kind:
+        case (
+            work_models.PauseStopKind.PRODUCT_TRADEOFF
+            | work_models.PauseStopKind.BRIEF_OR_CONTRACT_AMENDMENT
+            | work_models.PauseStopKind.SCOPE_EXPANSION
+            | work_models.PauseStopKind.EXTERNAL_CEILING
+        ):
+            return pause_decisions_compatibility.PauseStopKind(kind.value)
+        case work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _current_stop_kind(
+    kind: pause_decisions_compatibility.PauseStopKind | work_models.PauseStopKind,
+) -> work_models.PauseStopKind:
+    if isinstance(kind, pause_decisions_compatibility.PauseStopKind):
+        return work_models.PauseStopKind(kind.value)
+    return kind
 
 
 def _require_unique_decision_ids(decisions: tuple[PauseDecisionV2 | PauseDecisionV3, ...]) -> None:
@@ -271,7 +285,7 @@ def decisions_for_handoff(payload: PauseReceipt) -> DecisionViews:
                     decision.recommendation,
                     decision.unblocks,
                     decision.deferral_cost,
-                    work_models.PauseStopKind(decision.stop_kind.value),
+                    _current_stop_kind(decision.stop_kind),
                     decision.conflicting_authorities,
                 )
                 for decision in payload.decisions
@@ -309,7 +323,7 @@ def decisions_from_payload(payload: CurrentPausePayload) -> work_models.Decision
                 decision.recommendation,
                 decision.unblocks,
                 decision.deferral_cost,
-                work_models.PauseStopKind(decision.stop_kind.value),
+                _current_stop_kind(decision.stop_kind),
                 decision.conflicting_authorities,
             )
             for decision in payload.decisions
@@ -344,28 +358,22 @@ def _decision_fields(value: work_models.PauseDecision) -> tuple[str, str, tuple[
 def encode_pause_receipt(value: work_models.DecisionBatchInput) -> tuple[str, work_models.CanonicalJson]:
     """Choose one canonical label and payload together at the receipt boundary."""
     payload: CurrentPausePayload
-    if any(row.stop_kind is work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER for row in value.decisions):
-        payload = PauseDecisionsV3Input(
-            CIRCUIT_BREAKER_PAUSE_SCHEMA,
-            value.reason,
-            tuple(
-                PauseDecisionV3(*_decision_fields(row), row.stop_kind, row.conflicting_authorities)
-                for row in value.decisions
-            ),
-        )
+    ordinary: list[PauseDecisionV2] = []
+    for row in value.decisions:
+        kind = _v2_stop_kind(row.stop_kind)
+        if kind is None:
+            payload = PauseDecisionsV3Input(
+                CIRCUIT_BREAKER_PAUSE_SCHEMA,
+                value.reason,
+                tuple(
+                    PauseDecisionV3(*_decision_fields(decision), decision.stop_kind, decision.conflicting_authorities)
+                    for decision in value.decisions
+                ),
+            )
+            break
+        ordinary.append(PauseDecisionV2(*_decision_fields(row), kind, row.conflicting_authorities))
     else:
-        payload = PauseDecisionsV2Input(
-            PAUSE_DECISIONS_SCHEMA,
-            value.reason,
-            tuple(
-                PauseDecisionV2(
-                    *_decision_fields(row),
-                    pause_decisions_compatibility.PauseStopKind(row.stop_kind.value),
-                    row.conflicting_authorities,
-                )
-                for row in value.decisions
-            ),
-        )
+        payload = PauseDecisionsV2Input(PAUSE_DECISIONS_SCHEMA, value.reason, tuple(ordinary))
     return payload.schema, work_models.CanonicalJson(msgspec.json.encode(payload, order="sorted"))
 
 

@@ -15,7 +15,7 @@ from pinboard.diagnostic_codes import ProducerOnlyCode
 from pinboard.domain import decision_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import HistoryId, WorkItemId
-from pinboard.mcp import common, contracts, execution, host_profiles, instructions
+from pinboard.mcp import common, contracts, execution, host_profiles, input_diagnostics, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
 
 
@@ -117,9 +117,15 @@ def execute(  # noqa: C901, PLR0912, PLR0915 - exact inline/file leaves retain a
     try:
         envelope = msgspec.convert(raw, type=contracts.PrReviewEnvelope, strict=True)
         request = envelope.request
+    except (msgspec.ValidationError, ValueError) as error:
+        return _rejected(
+            ProducerOnlyCode.PR_REVIEW_INVALID.value,
+            f"Cannot decode PR review request: {input_diagnostics.describe_request_error(error, tool_names.PR_REVIEW_TOOL, raw)}",
+        )
+    try:
         durable = common._resolve_durable(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
-        return _rejected(ProducerOnlyCode.PR_REVIEW_INVALID.value, f"Cannot decode PR review request: {error}")
+    except (ValueError, OSError) as error:
+        return _rejected(ProducerOnlyCode.PR_REVIEW_INVALID.value, f"Cannot resolve PR review roots: {error}")
     item_id = WorkItemId(request.item_id)
     token.checkpoint()
     match request:

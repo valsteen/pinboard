@@ -7,7 +7,7 @@ from typing import assert_never
 import msgspec
 
 from pinboard.adapters.files import evidence_read as files
-from pinboard.mcp import contracts, execution, host_profiles, read_operations
+from pinboard.mcp import contracts, execution, host_profiles, input_diagnostics, read_operations, tool_names
 
 
 def _rejected(
@@ -79,7 +79,13 @@ def read(
         request = msgspec.convert(raw, type=contracts.EvidenceReadEnvelope, strict=True).request
         msgspec.json.encode(request)
     except (msgspec.ValidationError, ValueError) as error:
-        return _rejected("request", str(error), None, host_profiles.measured_page_bytes(profile), profile)
+        return _rejected(
+            "request",
+            input_diagnostics.describe_request_error(error, tool_names.EVIDENCE_READ_TOOL, raw),
+            None,
+            host_profiles.measured_page_bytes(profile),
+            profile,
+        )
     page_bytes = host_profiles.measured_page_bytes(profile)
     budget = host_profiles.effective_budget(request.max_batch_bytes, page_bytes)
     return _read_selected(request, budget, page_bytes, profile, token)

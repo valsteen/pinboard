@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -1044,23 +1043,24 @@ class McpCaptureTest(unittest.TestCase):
                 for tool in asyncio.run(transport.list_tools()):
                     registered = transport._tool_manager.get_tool(tool.name)
                     assert registered is not None
-                    kwargs: dict[str, object] = {}
-                    for name in inspect.signature(registered.fn).parameters:
-                        if name == registered.context_kwarg:
-                            continue
-                        kwargs[name] = (
+                    properties = tool.input_schema.get("properties")
+                    assert isinstance(properties, dict)
+                    raw_arguments: dict[str, object] = {
+                        name: (
                             {"flag": True, "count": 3, "nested": [None, "value"]}
                             if name in {"request", "proposal", "brief", "dispatch", "review"}
                             else 7
                             if name in {"artifact_ref_id", "size_bytes"}
                             else f"decoded-{name}"
                         )
+                        for name in properties
+                    }
                     context: dict[str, Context] = (
                         {} if registered.context_kwarg is None else {registered.context_kwarg: Context()}
                     )
-                    asyncio.run(registered.fn(**kwargs, **context))
-                    expected = {"request": kwargs["request"]} if tuple(kwargs) == ("request",) else kwargs
-                    self.assertEqual(expected, observed[tool.name])
+                    validated = registered.fn_metadata.validate_arguments(raw_arguments)
+                    asyncio.run(registered.fn_metadata.call_fn(registered.fn, registered.is_async, validated, context))
+                    self.assertEqual(raw_arguments, observed[tool.name])
             self.assertEqual({tool.name for tool in asyncio.run(transport.list_tools())}, observed.keys())
             for tool in asyncio.run(transport.list_tools()):
                 self.assertNotIn("capture_evidence", tool.input_schema["properties"])

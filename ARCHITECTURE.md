@@ -181,7 +181,7 @@ The evaluator selects a live attempt by checkout branch. Without a live branch o
 
 The session fallback checks `refs/heads/<attempt.branch>` for the attempt's HEAD and uses the recorded identity of a working-tree candidate across checkouts. In the attempt checkout, Stop verifies the working-tree candidate against current bytes. Both paths use the accepted review base for the target check.
 
-After the checkpoint reminders, a recognizable consequential prompt on owned live work can receive a framing reminder. The bounded check looks for both conflict locators, a recommendation, and either a direct authorization question or a genuine product fork with distinct choices. Ordinary clarification and legitimate waiting bypass framing.
+After the checkpoint reminders, a recognizable consequential prompt on owned active or review work, or work paused for a human decision, can receive a framing reminder. The bounded check looks within each decision for both conflict locators, a recommendation, and either a direct authorization question or a genuine product fork with distinct choices. Ordinary clarification and legitimate waiting bypass framing.
 
 All Stop entries fail open silently when the event, reply, checkout or board observation is unavailable. The evaluator writes no files or transcript text and makes no network requests. The MCP transition schema shares identical identity, path and canonical-line field definitions across its exact request alternatives. Metadata validation measures the advertised request's UTF-8 bytes against the Codex configuration.
 

@@ -10,7 +10,7 @@ import msgspec
 from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
-from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
+from pinboard.application import decision_batches, queries, query_models, stored_state, unblockers, work_brief_models
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.stop_framing import StopReply, stop_reply
@@ -44,12 +44,17 @@ def evaluate_stop(checkout_dir: Path, session_id: str | None, message: str | Non
 
 
 def _framing_stop_reason(
-    attempt: query_models.ItemStatusAttempt, review: hook_reminders.HookReview, reply: StopReply
+    attempt: query_models.ItemStatusAttempt,
+    review: hook_reminders.HookReview,
+    hold: unblockers.HoldStatus | None,
+    reply: StopReply,
 ) -> str | None:
     if review is hook_reminders.ReviewPhase.CHECKPOINT_UNREADABLE:
         return None
     if attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW} or (
-        attempt.state is work_models.AttemptState.PAUSED and decision_batches.is_pending(attempt.decision_batch)
+        attempt.state is work_models.AttemptState.PAUSED
+        and hold is not None
+        and isinstance(hold.unblocker, unblockers.HumanDecisionPayload)
     ):
         return reply.framing_reason
     return None
@@ -289,7 +294,7 @@ def _session_attempt_stop_reason(opened: hook_reminders.CheckoutStore, session_i
             status.merge_readiness,
             False,
             reply.requests_input,
-        ) or _framing_stop_reason(attempt, review, reply)
+        ) or _framing_stop_reason(attempt, review, status.hold, reply)
         if reason is not None:
             return reason
     return None
@@ -355,7 +360,7 @@ def _active_attempt_stop_reason(checkout_dir: Path, session_id: str | None, repl
                 status.merge_readiness,
                 True,
                 reply.requests_input,
-            ) or _framing_stop_reason(attempt, review, reply)
+            ) or _framing_stop_reason(attempt, review, status.hold, reply)
             if reason is not None:
                 return reason
         if saw_live_owner:

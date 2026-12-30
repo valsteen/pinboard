@@ -552,21 +552,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         action = self.project_action(fixture, "pause:work-a-1")
         before = fixture.store.validated_snapshot()
-        for condition in (
-            "missing",
-            "duplicate-id",
-            "invalid-id",
-            "duplicate-option",
-            "recommendation",
-            "unknown",
-            "v1",
-            "missing-kind",
-            "unknown-kind",
-            "missing-locators",
-            "empty-locators",
-            "blank-locator",
-            "empty-decisions",
-        ):
+        for condition in ("missing", "duplicate-id", "invalid-id", "duplicate-option", "recommendation", "unknown"):
             with self.subTest(condition=condition):
                 malformed = deepcopy(pause_payload())
                 decisions = self.json_array(malformed["decisions"])
@@ -605,6 +591,48 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
         self.assertEqual(before, other.store.validated_snapshot())
+
+    def test_current_pause_rejects_legacy_or_invalid_provenance_without_effect(self) -> None:
+        fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
+        action = self.project_action(fixture, "pause:work-a-1")
+        before = fixture.store.validated_snapshot()
+        for condition, diagnostic in (
+            ("v1", "schema"),
+            ("missing-kind", "stop_kind"),
+            ("unknown-kind", "stop_kind"),
+            ("missing-locators", "conflicting_authorities"),
+            ("empty-locators", "conflicting_authorities"),
+            ("blank-locator", "conflicting_authorities"),
+            ("empty-decisions", "decisions"),
+        ):
+            with self.subTest(condition=condition):
+                malformed = pause_payload()
+                decisions = self.json_array(malformed["decisions"])
+                first = self.json_object(decisions[0])
+                match condition:
+                    case "v1":
+                        malformed["schema"] = "pinboard-pause-decisions/v1"
+                    case "missing-kind":
+                        first.pop("stop_kind")
+                    case "unknown-kind":
+                        first["stop_kind"] = "local-preference"
+                    case "missing-locators":
+                        first.pop("conflicting_authorities")
+                    case "empty-locators":
+                        self.json_array(first["conflicting_authorities"]).clear()
+                    case "blank-locator":
+                        first["conflicting_authorities"] = [" "]
+                    case "empty-decisions":
+                        decisions.clear()
+                rejected = self.transition_result(fixture, action, malformed)
+                self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
+                self.assertIn(diagnostic, str(rejected["message"]), rejected)
+                self.assertEqual(
+                    ("unchanged", False, []),
+                    (rejected["effect"], rejected["state_changed"], rejected["changed_surfaces"]),
+                    rejected,
+                )
+                self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_worker_pause_in_review_rejects_without_effect(self) -> None:
         fixture = replace(self.checkpoint_fixture(), call_native_tool=call_advertised_tool)

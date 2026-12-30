@@ -28,6 +28,13 @@ VALID_APPROVAL = (
     "Authorization check. Brief Contract 3 conflicts with `tests/test_preview.py:81`. "
     "I recommend changing the brief to allow the supported clip behavior. Approve / keep current?"
 )
+UNFRAMED_SCOPE_APPROVAL = "Do you approve applying the patch that exceeds the agreed scope?"
+SECOND_FORK = (
+    "Product fork. Brief Contract 5 conflicts with tests/test_export.py:24.\n\n"
+    "A. Preserve legacy headers for existing integrations.\n"
+    "B. Write canonical headers so new exports have a single schema.\n\n"
+    "I recommend A while those integrations are supported. Which header should exports use?"
+)
 
 
 def _run_stop(entry: Callable[[], int], event: JsonObject) -> tuple[int, str, str]:
@@ -95,6 +102,21 @@ class SharedStopHookTest(CheckpointPackageSupport):
             (BROKEN_FORK, True),
             (VALID_FORK, False),
             (VALID_APPROVAL, False),
+            (
+                f"1. {VALID_APPROVAL}\n\n2. {VALID_FORK}\n\n"
+                "Pending decisions\n\n1. approve (recommended) / keep current\n2. A / B (B recommended)",
+                False,
+            ),
+            (f"{VALID_FORK}\n\n{VALID_APPROVAL}", False),
+            (f"1. {VALID_FORK}\n\n2. {SECOND_FORK}", False),
+            (
+                f"1. {VALID_FORK}\n\n2. "
+                + SECOND_FORK.replace("Brief Contract 5 conflicts with tests/test_export.py:24.", "").replace(
+                    "I recommend A while those integrations are supported. ", ""
+                ),
+                True,
+            ),
+            (f"1. {VALID_APPROVAL}\n\n2. {UNFRAMED_SCOPE_APPROVAL}", True),
             (VALID_APPROVAL.replace("Brief Contract 3", "the plan"), True),
             (
                 VALID_FORK.replace(
@@ -104,7 +126,11 @@ class SharedStopHookTest(CheckpointPackageSupport):
             ),
             (VALID_FORK.replace("I recommend B for precise editing.", "I have no recommendation."), True),
             ("Could you tell me what label you prefer?", False),
+            ("Which label do you prefer?\n\nA. Short\nB. Long", False),
             ("Waiting for your go-ahead.", False),
+            ("The authorization check is complete. Waiting for your approval before proceeding.", False),
+            (UNFRAMED_SCOPE_APPROVAL, True),
+            ("May I expand the accepted scope?", True),
             ("> Pending decisions\n> Is this a test example?\nCould you clarify the label?", False),
         ):
             transcript.write_bytes(_line(_step(reply)))

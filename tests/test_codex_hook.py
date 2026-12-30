@@ -655,6 +655,33 @@ class CodexStopHookTest(CheckpointPackageSupport):
         )
         return replace(fixture, project=worktree_dir), worktree_dir
 
+    def test_plain_human_decision_pause_frames_on_branch_and_session(self) -> None:
+        fixture = self.active_fixture()
+        _, worktree_dir = self._linked_worktree_fixture(fixture)
+        question = "Do you approve applying the patch that exceeds the agreed scope?"
+        paused = self.transition_result(
+            fixture,
+            self.project_action(fixture, "pause:work-a-1"),
+            {
+                "reason": "The patch exceeds scope.",
+                "unblocker": {"kind": "human-decision", "question": question},
+            },
+        )
+        self.assertEqual("committed", paused["status"], paused)
+        db_path = fixture.work / "state.sqlite3"
+        before = db_path.read_bytes()
+        for checkout, session in ((worktree_dir, None), (fixture.project, fixture.brief.owner_task_id)):
+            with self.subTest(checkout=checkout):
+                code, stdout, stderr = _run_codex_stop(_codex_stop_payload(checkout, question, session_id=session))
+                self.assertEqual((0, ""), (code, stderr))
+                decoded = msgspec.json.decode(stdout.encode(), type=codex_hook.CodexStopOutput)
+                self.assertIn("both conflicting authorities", decoded.reason)
+                self.assertEqual(
+                    (0, "", ""),
+                    _run_codex_stop(_codex_stop_payload(checkout, "Waiting for your approval.", session_id=session)),
+                )
+        self.assertEqual(before, db_path.read_bytes())
+
     def test_checkpoint_acceptance_reminds_the_owning_checkout_and_session_once(self) -> None:
         fixture = self.checkpoint_fixture(checkpoint_id="checkpoint-1", candidate_form="current-head")
         self.record_commissioned_review(fixture, fixture.candidate_revision, "checkpoint-reviewer")

@@ -11,7 +11,8 @@ import msgspec
 from pinboard import hook_reminders
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import root as git_root
-from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models
+from pinboard.adapters.files.artifacts import read_reference
+from pinboard.application import decision_batches, queries, query_models, stored_state, work_brief_models, work_briefs
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 
@@ -275,12 +276,26 @@ def _selected_attempt_stop_reason(
             or not context.work_item.replacement_resolved
         ):
             return None
+        brief = work_briefs.decode_canonical_accepted_brief(
+            read_reference(opened.durable.work_root, context.brief_reference)
+        )
+        if (
+            isinstance(brief, work_brief_models.WorkBriefFailure)
+            or queries.validate_attempt_brief_identity(context, brief) is not None
+        ):
+            return None
         if queries.review_definition_is_stale(context):
             if reply_requests_input:
                 return None
             return (
                 f"Pinboard review for {status.item_id} uses an earlier definition. "
                 f"{queries.STALE_REVIEW_DEFINITION_REBIND}"
+            )
+        if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+            return (
+                None
+                if reply_requests_input
+                else f"Pinboard review for {status.item_id}. {work_briefs.READ_ONLY_BRIEF_RECOVERY}"
             )
     return _attempt_stop_reason(
         status.item_id,

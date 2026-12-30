@@ -635,12 +635,12 @@ def _select_review_operation(
 ) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if context.candidate_revision is None:
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
+    if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
+        return stale_rebind
     if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
         for action in actions:
             if isinstance(action, decision_models.ReturnForCorrectionAction):
                 return query_models.ReviewActionContinuation(action, work_briefs.READ_ONLY_BRIEF_RECOVERY)
-    if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
-        return stale_rebind
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,
@@ -693,7 +693,9 @@ def _select_held_operation(
                 )
             return query_models.HeldActionContinuation(
                 action,
-                "Resolve the recorded pause or dependency condition and provide the matching current accepted brief.",
+                "Resolve the recorded hold. Omit the brief reference to use the bound executable brief, "
+                f"or supply a brief matching the current definition, this branch and bound base {context.base_revision}. "
+                "Use rebind-attempt to bind a moved base while paused if offered, or after same-brief resume.",
             )
     if context.work_item.unsatisfied_dependencies:
         return query_models.DependencyContinuation(

@@ -233,15 +233,63 @@ def _example_float(info: msgspec.inspect.FloatType) -> float:
     return value
 
 
-_DEFAULT_UNION_TAGS: dict[str, str] = {
-    tool_names.BRIEF_REVIEW_TOOL: "status",
-}
+_TRANSITION_ROLES = ("project", "worker", "preparer")
+
+
+def _union_tag_choices(union: msgspec.inspect.UnionType) -> tuple[str, tuple[str, ...]] | None:
+    tag_field: str | None = None
+    tags: list[str] = []
+    for member in union.types:
+        if (
+            not isinstance(member, msgspec.inspect.StructType)
+            or member.tag_field is None
+            or not isinstance(member.tag, str)
+        ):
+            return None
+        if tag_field is None:
+            tag_field = member.tag_field
+        elif tag_field != member.tag_field:
+            return None
+        if member.tag not in tags:
+            tags.append(member.tag)
+    if tag_field is None or not tags:
+        return None
+    return tag_field, tuple(tags)
+
+
+def _request_union_info(
+    info: msgspec.inspect.StructType | None,
+) -> tuple[msgspec.inspect.UnionType, str, tuple[str, ...]] | None:
+    if info is None or len(info.fields) != 1 or info.fields[0].encode_name != "request":
+        return None
+    field_type = info.fields[0].type
+    if not isinstance(field_type, msgspec.inspect.UnionType):
+        return None
+    choices = _union_tag_choices(field_type)
+    if choices is None:
+        return None
+    tag_field, valid_tags = choices
+    return field_type, tag_field, valid_tags
+
+
+def _match_union_leaf(
+    union: msgspec.inspect.UnionType,
+    inner: Mapping[str, JsonValue],
+) -> msgspec.inspect.StructType | None:
+    for member in union.types:
+        if (
+            isinstance(member, msgspec.inspect.StructType)
+            and member.tag_field is not None
+            and isinstance(member.tag, (str, int, bool))
+            and inner.get(member.tag_field) == member.tag
+        ):
+            return member
+    return None
 
 
 def _select_union_branch(
     types: tuple[msgspec.inspect.Type, ...],
     supplied: Mapping[str, JsonValue] | None,
-    default_tag: str | None = None,
 ) -> msgspec.inspect.Type:
     if any(isinstance(member, msgspec.inspect.NoneType) for member in types):
         return msgspec.inspect.NoneType()
@@ -253,10 +301,6 @@ def _select_union_branch(
                 and isinstance(member.tag, (str, int, bool))
                 and supplied.get(member.tag_field) == member.tag
             ):
-                return member
-    if default_tag is not None:
-        for member in types:
-            if isinstance(member, msgspec.inspect.StructType) and member.tag == default_tag:
                 return member
     return types[0]
 
@@ -298,7 +342,6 @@ def _synthesize_value(
     field_name: str,
     supplied: Mapping[str, JsonValue] | None,
     seen: frozenset[type[msgspec.Struct]],
-    default_tag: str | None = None,
 ) -> JsonValue:
     if isinstance(info, msgspec.inspect.NoneType):
         return None
@@ -312,7 +355,7 @@ def _synthesize_value(
     if isinstance(info, (msgspec.inspect.DictType, msgspec.inspect.RawType, msgspec.inspect.AnyType)):
         return {}
     if isinstance(info, msgspec.inspect.UnionType):
-        return _synthesize_value(_select_union_branch(info.types, supplied, default_tag), field_name, supplied, seen)
+        return _synthesize_value(_select_union_branch(info.types, supplied), field_name, supplied, seen)
     if isinstance(info, msgspec.inspect.StructType):
         return _synthesize_struct(info, supplied, seen)
     if isinstance(info, msgspec.inspect.CustomType):
@@ -366,7 +409,6 @@ def _synthesize_struct(
     info: msgspec.inspect.StructType,
     supplied: Mapping[str, JsonValue] | None,
     seen: frozenset[type[msgspec.Struct]],
-    default_tag: str | None = None,
 ) -> dict[str, JsonValue]:
     if info.cls is brief_source_models.CheckoutPlanView:
         return _example_brief_source_plan()
@@ -389,7 +431,6 @@ def _synthesize_struct(
             field.encode_name,
             nested_supplied,
             next_seen,
-            default_tag if field.encode_name == "request" else None,
         )
     if info.cls is consolidation_models.Campaign and "item_id" in result:
         result["item_id"] = "campaign-id"
@@ -405,9 +446,14 @@ def _struct_type_info(request_type: type[msgspec.Struct]) -> msgspec.inspect.Str
     return info
 
 
-def _transition_example(arguments: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+def _transition_example(arguments: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None:
     inner = arguments.get("request")
-    role = inner.get("role") if isinstance(inner, dict) else None
+    if isinstance(inner, dict) and "role" in inner:
+        role = inner["role"]
+        if role not in _TRANSITION_ROLES:
+            return None
+    else:
+        role = decision_models.Role.PROJECT.value
     if role == decision_models.Role.WORKER.value:
         return {
             "request": {
@@ -419,6 +465,21 @@ def _transition_example(arguments: Mapping[str, JsonValue]) -> dict[str, JsonVal
                     "subject_revision": "1",
                 },
                 "payload": {"candidate": "0" * 40},
+                "lease_id": "lease-id",
+                "generation": 1,
+            }
+        }
+    if role == decision_models.Role.PREPARER.value:
+        return {
+            "request": {
+                "project_root": "/project",
+                "work_root": "/project/.pinboard",
+                "role": "preparer",
+                "receipt": {
+                    "action_id": {"kind": "activate", "subject": "item-id"},
+                    "subject_revision": "1",
+                },
+                "payload": {"brief_artifact_ref_id": 1},
                 "lease_id": "lease-id",
                 "generation": 1,
             }
@@ -457,7 +518,6 @@ def _envelope_shape_info(
 def _selected_request_leaf(
     info: msgspec.inspect.StructType | None,
     inner: Mapping[str, JsonValue],
-    default_tag: str | None,
 ) -> msgspec.inspect.StructType | None:
     if info is None or len(info.fields) != 1 or info.fields[0].encode_name != "request":
         return None
@@ -465,9 +525,35 @@ def _selected_request_leaf(
     if isinstance(field_type, msgspec.inspect.StructType):
         return field_type
     if isinstance(field_type, msgspec.inspect.UnionType):
-        selected = _select_union_branch(field_type.types, inner, default_tag)
-        return selected if isinstance(selected, msgspec.inspect.StructType) else None
+        return _match_union_leaf(field_type, inner)
     return None
+
+
+def _append_envelope_details(
+    parts: list[str],
+    tool: str,
+    info: msgspec.inspect.StructType | None,
+    inner: JsonValue,
+) -> None:
+    if tool == tool_names.TRANSITION_TOOL:
+        if isinstance(inner, dict) and "role" in inner and inner["role"] not in _TRANSITION_ROLES:
+            parts.append(f"Valid request.role values: {', '.join(_TRANSITION_ROLES)}.")
+        return
+    union_info = _request_union_info(info)
+    if not isinstance(inner, dict):
+        if union_info is not None:
+            parts.append(f"Valid request.{union_info[1]} values: {', '.join(union_info[2])}.")
+        return
+    if union_info is not None:
+        union, tag_field, valid_tags = union_info
+        leaf = _match_union_leaf(union, inner)
+        if leaf is None:
+            parts.append(f"Valid request.{tag_field} values: {', '.join(valid_tags)}.")
+        else:
+            _append_leaf_diff(parts, leaf, inner)
+        return
+    if (leaf := _selected_request_leaf(info, inner)) is not None:
+        _append_leaf_diff(parts, leaf, inner)
 
 
 def _field_summary(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:
@@ -485,23 +571,7 @@ def _field_summary(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:
             parts.append("Top-level field request must be an object.")
         if unknown:
             parts.append(f"Unexpected top-level field(s): {', '.join(unknown)}.")
-        if (
-            isinstance(inner, dict)
-            and (leaf := _selected_request_leaf(info, inner, _DEFAULT_UNION_TAGS.get(tool))) is not None
-        ):
-            leaf_required = tuple(
-                field.encode_name for field in leaf.fields if field.required and field.encode_name != leaf.tag_field
-            )
-            leaf_allowed = frozenset(field.encode_name for field in leaf.fields) | (
-                frozenset({leaf.tag_field}) if leaf.tag_field is not None else frozenset()
-            )
-            tag_missing = (leaf.tag_field,) if leaf.tag_field is not None and leaf.tag_field not in inner else ()
-            inner_missing = (*tag_missing, *(name for name in leaf_required if name not in inner))
-            inner_unknown = tuple(key for key in inner if key not in leaf_allowed)
-            if inner_missing:
-                parts.append(f"Missing required field(s) in request: {', '.join(inner_missing)}.")
-            if inner_unknown:
-                parts.append(f"Unexpected field(s) in request: {', '.join(inner_unknown)}.")
+        _append_envelope_details(parts, tool, info, inner)
     else:
         if "request" in unknown and isinstance(arguments.get("request"), dict):
             parts.append("This tool takes top-level arguments (no request wrapper).")
@@ -512,30 +582,63 @@ def _field_summary(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:
     return " ".join(parts) if parts else None
 
 
-def _has_structural_issue(tool: str, arguments: Mapping[str, JsonValue], message: str) -> bool:
-    if message.startswith(("Object missing required field ", "Object contains unknown field ")) or message.endswith(
-        (
-            " - at `$`",
-            " - at `$.request`",
-            " - at `$.request.operation`",
-            " - at `$.request.role`",
-            " - at `$.request.selection`",
-        )
-    ):
+def _append_leaf_diff(parts: list[str], leaf: msgspec.inspect.StructType, inner: Mapping[str, JsonValue]) -> None:
+    leaf_required = tuple(
+        field.encode_name for field in leaf.fields if field.required and field.encode_name != leaf.tag_field
+    )
+    leaf_allowed = frozenset(field.encode_name for field in leaf.fields) | (
+        frozenset({leaf.tag_field}) if leaf.tag_field is not None else frozenset()
+    )
+    tag_missing = (leaf.tag_field,) if leaf.tag_field is not None and leaf.tag_field not in inner else ()
+    inner_missing = (*tag_missing, *(name for name in leaf_required if name not in inner))
+    inner_unknown = tuple(key for key in inner if key not in leaf_allowed)
+    if inner_missing:
+        parts.append(f"Missing required field(s) in request: {', '.join(inner_missing)}.")
+    if inner_unknown:
+        parts.append(f"Unexpected field(s) in request: {', '.join(inner_unknown)}.")
+
+
+def _error_location(message: str) -> str | None:
+    _, separator, location = message.partition(" - at ")
+    return location if separator else None
+
+
+def _has_structural_issue(tool: str, arguments: Mapping[str, JsonValue], message: str, summary: str | None) -> bool:
+    if summary is not None:
         return True
-    return _field_summary(tool, arguments) is not None
+    location = _error_location(message)
+    if message.startswith(("Object missing required field ", "Object contains unknown field ")):
+        return location in {None, "`$`", "`$.request`"}
+    if location in {"`$`", "`$.request`"}:
+        return True
+    if tool == tool_names.TRANSITION_TOOL:
+        return location == "`$.request.role`"
+    request_type = _selected_request_type(tool, arguments)
+    if request_type is None:
+        return False
+    union_info = _request_union_info(_struct_type_info(request_type))
+    return union_info is not None and location == f"`$.request.{union_info[1]}`"
 
 
 def minimal_argument_shape(tool: str, arguments: Mapping[str, JsonValue]) -> str | None:
     """Give placeholders in the required envelope, using supplied tags when recognized."""
     if tool == tool_names.TRANSITION_TOOL:
-        return (
-            f"Minimal argument shape (example values): {msgspec.json.encode(_transition_example(arguments)).decode()}"
-        )
+        example = _transition_example(arguments)
+        if example is None:
+            return None
+        return f"Minimal argument shape (example values): {msgspec.json.encode(example).decode()}"
     request_type = _selected_request_type(tool, arguments)
     if request_type is None:
         return None
-    example = _synthesize_struct(_struct_type_info(request_type), arguments, frozenset(), _DEFAULT_UNION_TAGS.get(tool))
+    info = _struct_type_info(request_type)
+    inner = arguments.get("request")
+    if (
+        isinstance(inner, dict)
+        and (union_info := _request_union_info(info)) is not None
+        and _match_union_leaf(union_info[0], inner) is None
+    ):
+        return None
+    example = _synthesize_struct(info, arguments, frozenset())
     return f"Minimal argument shape (example values): {msgspec.json.encode(example).decode()}"
 
 
@@ -550,7 +653,7 @@ def describe_request_error(error: Exception, tool: str, arguments: Mapping[str, 
     if not isinstance(error, msgspec.ValidationError) and not transition_decode_error:
         return message
     summary = _field_summary(tool, arguments)
-    needs_shape = transition_decode_error or _has_structural_issue(tool, arguments, message)
+    needs_shape = transition_decode_error or _has_structural_issue(tool, arguments, message, summary)
     if not needs_shape:
         return message
     shape = minimal_argument_shape(tool, arguments)
@@ -559,6 +662,13 @@ def describe_request_error(error: Exception, tool: str, arguments: Mapping[str, 
     if shape is not None:
         return f"{message}\n{shape}"
     return message
+
+
+def format_rejection_message(prefix: str, detail: str, guidance: str) -> str:
+    """Lead with the failing field error before static guidance while keeping trailing diagnostics last."""
+    first, separator, rest = detail.partition("\n")
+    lead = f"{prefix}: {first.rstrip('.')}. {guidance}"
+    return f"{lead}\n{rest}" if separator else lead
 
 
 def _already_states_summary(message: str, summary: str) -> bool:

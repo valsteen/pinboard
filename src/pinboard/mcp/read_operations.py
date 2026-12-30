@@ -1809,9 +1809,12 @@ def _discover_roots(
                 "pinboard-root-discovery/v1",
                 "rejected",
                 "ROOT_DISCOVERY_INVALID",
-                "Supply an existing Git checkout as project_root and "
-                f"pass work_root null for the default, or repair the named path and retry. "
-                f"Cannot discover Pinboard roots: {detail}",
+                input_diagnostics.format_rejection_message(
+                    "Cannot discover Pinboard roots",
+                    detail,
+                    "Supply an existing Git checkout as project_root and "
+                    "pass work_root null for the default, or repair the named path and retry.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3204,10 +3207,13 @@ def _read_attempt_inspection(
                 "pinboard-mcp-attempt-inspection-result/v2",
                 "rejected",
                 "ATTEMPT_INSPECT_INVALID",
-                "Use reconciliation:null for ordinary inspection. "
-                "For a resumed review, resend target_revision and relation, the applicable permissions as a mapping "
-                "from effect names to allowed, denied or unknown, and cleanup_pending only for candidate-integrated. "
-                f"Cannot inspect attempt: {detail}",
+                input_diagnostics.format_rejection_message(
+                    "Cannot inspect attempt",
+                    detail,
+                    "Use reconciliation:null for ordinary inspection. "
+                    "For a resumed review, resend target_revision and relation, the applicable permissions as a mapping "
+                    "from effect names to allowed, denied or unknown, and cleanup_pending only for candidate-integrated.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3415,15 +3421,18 @@ def _verify_artifact(
                 "pinboard-mcp-artifact-verification-result/v1",
                 "rejected",
                 "ARTIFACT_VERIFY_INVALID",
-                "Compare supplied project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes with the "
-                "exact producing response in available conversation/tool history; copy returned values exactly, "
-                "never guess or pad a digest. For a worker/reviewer prompt, stop this invalid native context and ask "
-                "the coordinator for a fresh launch under its dispatch/review-job recovery instructions, with unchanged "
-                "native arguments; verify before reading the prompt. Never bypass verification or read an "
-                "unverified prompt. If original response history is inaccessible, supported recovery is unavailable, "
-                "or exact returned values still fail, preserve the full original response when available and the "
-                "complete structured error and report them to the human/coordinator for investigation. "
-                f"Cannot verify artifact request: {detail}",
+                input_diagnostics.format_rejection_message(
+                    "Cannot verify artifact request",
+                    detail,
+                    "Compare supplied project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes with the "
+                    "exact producing response in available conversation/tool history; copy returned values exactly, "
+                    "never guess or pad a digest. For a worker/reviewer prompt, stop this invalid native context and ask "
+                    "the coordinator for a fresh launch under its dispatch/review-job recovery instructions, with unchanged "
+                    "native arguments; verify before reading the prompt. Never bypass verification or read an "
+                    "unverified prompt. If original response history is inaccessible, supported recovery is unavailable, "
+                    "or exact returned values still fail, preserve the full original response when available and the "
+                    "complete structured error and report them to the human/coordinator for investigation.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",
@@ -3523,10 +3532,13 @@ def _lookup_brief(
                 "pinboard-mcp-brief-lookup-result/v1",
                 "rejected",
                 "BRIEF_LOOKUP_INVALID",
-                "Correct the named input or root condition, then repeat this read; do not replay publication. "
-                f"Cannot look up brief for project_root={raw.get('project_root')!r}, "
-                f"work_root={raw.get('work_root')!r}, attempt_id={raw.get('attempt_id')!r}, "
-                f"artifact_revision={raw.get('artifact_revision')!r}: {detail}",
+                input_diagnostics.format_rejection_message(
+                    f"Cannot look up brief for project_root={raw.get('project_root')!r}, "
+                    f"work_root={raw.get('work_root')!r}, attempt_id={raw.get('attempt_id')!r}, "
+                    f"artifact_revision={raw.get('artifact_revision')!r}",
+                    detail,
+                    "Correct the named input or root condition, then repeat this read; do not replay publication.",
+                ),
                 False,
                 "unchanged",
                 "correct-input",

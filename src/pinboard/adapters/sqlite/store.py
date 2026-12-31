@@ -1070,9 +1070,7 @@ class SQLiteWorkStore:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             state = sqlite_state.read_state(connection)
             try:
-                payloads = read_verified_contents(
-                    connection, state.lifecycle, state.artifact_references, state.transition_receipts
-                )
+                payloads = read_verified_contents(connection, state.artifact_references)
             except ArtifactError as error:
                 return state, ArtifactPayloadFailure(error.code.value, str(error))
             return state, payloads
@@ -1080,9 +1078,7 @@ class SQLiteWorkStore:
     def read_project_export_snapshot(self) -> tuple[ProjectExportState, VerifiedArtifactContents]:
         with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
             state = sqlite_state.read_project_export_state(connection)
-            return state, read_verified_contents(
-                connection, state.lifecycle, state.artifact_references, state.transition_receipts
-            )
+            return state, read_verified_contents(connection, state.artifact_references)
 
     def read_project_export_batches(self) -> tuple[ProjectExportState, ...]:
         connection = open_database(self._path, OpenMode.READ_ONLY)

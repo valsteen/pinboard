@@ -73,6 +73,6 @@ def rebuild(
                 ViewWarning(f"Generated views could not be rebuilt: {rendered.message}", rendered.repair),
             )
         materialize_current_briefs(durable, snapshot)
-        return ViewInputs(facts, rendered)
+        return ViewInputs(facts, rendered, snapshot.payloads)
 
     return rebuild_file_views(load, durable.work_root, ComposedBoardReader(durable, store), now)

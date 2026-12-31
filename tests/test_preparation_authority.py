@@ -9,7 +9,6 @@ from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.adapters.files.views import derive_expected_view_bytes
 from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import OpenMode
@@ -30,6 +29,7 @@ from tests.support import (
     SQLITE_NOW,
     TEST_ROUTE_FACTS,
     complete_sqlite_state,
+    derive_expected_view_bytes,
     initialize_store,
     loaded_board_history,
     mutation_allocation,

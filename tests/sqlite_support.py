@@ -83,6 +83,9 @@ def downgrade_to_v22(path: Path) -> None:
             selector = path.parent / reference.selector
             selector.parent.mkdir(parents=True, exist_ok=True)
             selector.write_bytes(data)
+        for kind, name, _, _ in sqlite_database._build_expected_schema_signature():
+            if kind in ("trigger", "view", "index") and name not in statements:
+                connection.execute(f"DROP {kind.upper()} {name}")
         connection.execute("DROP TABLE artifact_blobs")
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v23")
         connection.execute(str(statements["project_meta"]))

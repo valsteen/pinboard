@@ -541,60 +541,6 @@ def _validate_verified_completion(
     return _validate_landing_difference(package, receipt, brief.owner_task_id, references, by_key, artifact_bytes)
 
 
-def select_completion_payloads(
-    package: work_briefs.CompletionHistoryPackage,
-    receipt: stored_state.StoredTransitionReceipt,
-    by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
-    by_key: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
-    binding_history: tuple[stored_state.StoredTransitionReceipt, ...],
-) -> work_brief_models.ReviewEvidenceFailure | None:
-    """Resolve the accepted byte sources named by one completion package, including early commission evidence."""
-    identities: tuple[work_brief_models.CompletionPortableArtifactIdentity, ...] = (
-        package.accepted_brief,
-        *(row.package for row in package.checkpoint_coverage),
-    )
-    match package:
-        case (
-            work_brief_models.CompletionReviewPackage()
-            | work_brief_compatibility_models.HistoricalCompletionReviewPackageV1()
-        ):
-            identities += (package.terminal_result, package.final_review)
-        case (
-            work_brief_models.VerifiedCompletionReviewPackage()
-            | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3()
-        ):
-            ready = _completion_evidence_reference(package.ready_review, by_id, receipt.project_revision)
-            snapshot = _completion_evidence_reference(package.snapshot, by_id, receipt.project_revision)
-            if (
-                ready is None
-                or ready.artifact_ref_id not in artifact_bytes
-                or snapshot is None
-                or snapshot.artifact_ref_id not in artifact_bytes
-            ):
-                return _package_provenance_failure("Verified completion lacks its ready review or snapshot bytes.")
-            if package.landing is not None and package.landing.difference_review is not None:
-                difference = _completion_evidence_reference(
-                    package.landing.difference_review, by_id, receipt.project_revision
-                )
-                if difference is None or difference.artifact_ref_id not in artifact_bytes:
-                    return _package_provenance_failure("Verified completion lacks its landing difference review bytes.")
-            if _early_completion_binding(snapshot, binding_history) is not None:
-                review = work_briefs.decode_canonical_candidate_review(artifact_bytes[ready.artifact_ref_id])
-                if isinstance(review, work_brief_models.WorkBriefFailure):
-                    return _package_provenance_failure(review.message)
-                prompt = _completion_reviewer_prompt(package, review, ready, by_key)
-                if prompt is None or prompt.artifact_ref_id not in artifact_bytes:
-                    return _package_provenance_failure("Verified completion lacks its early reviewer commission bytes.")
-        case _ as unreachable:
-            assert_never(unreachable)
-    for identity in identities:
-        selected = _completion_reference(identity, by_key, artifact_bytes)
-        if isinstance(selected, work_brief_models.ReviewEvidenceFailure):
-            return selected
-    return None
-
-
 def index_completion_base_bindings(
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> dict[str, list[stored_state.StoredTransitionReceipt]]:

@@ -8,7 +8,6 @@ from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.models import ViewRefreshResult
-from pinboard.adapters.files.views import derive_expected_view_bytes
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_models
@@ -22,6 +21,7 @@ from tests.support import (
     SQLITE_NOW,
     board_reader,
     complete_sqlite_state,
+    derive_expected_view_bytes,
     initialize_store,
     loaded_board_history,
     rebuild_facts,

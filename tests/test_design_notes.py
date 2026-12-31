@@ -318,7 +318,11 @@ class DesignNoteTest(CheckpointPackageSupport):
         self.assertEqual(map_before, map_path.read_bytes())
         item_view = fixture.work / "views" / "items" / "work-a.md"
         self.assertIn("Design note (advisory)", item_view.read_text())
-        self.assertIn(selector, item_view.read_text())
+        self.assertIn("[Revision 1](../design-notes/work-a.json)", item_view.read_text())
+        self.assertEqual(
+            read_artifact_bytes(fixture.work, selector),
+            (fixture.work / "views" / "design-notes" / "work-a.json").read_bytes(),
+        )
         self.assertEqual(metadata, self.item_status_with_root_discovery(native, item_request)["design_note"])
         history = self.design_call(native, self.request(fixture, "history", limit=1))
         self.assertEqual([metadata], history["notes"])
@@ -567,7 +571,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         original_flock = views.fcntl.flock
 
         def wait_before_older_item_write(path: Path, content: bytes) -> None:
-            if path.name == "work-a.md" and b"artifacts/designs/work-a/1.json" in content:
+            if path.name == "work-a.md" and b"[Revision 1](../design-notes/work-a.json)" in content:
                 older_write.set()
                 if not allow_older_write.wait(10):
                     self.fail("Timed out waiting to resume the older item-view write.")
@@ -598,8 +602,11 @@ class DesignNoteTest(CheckpointPackageSupport):
         selector = str(self.json_object(newest["metadata"])["selector"])
         self.assertEqual("artifacts/designs/work-a/2.json", selector)
         page = (fixture.work / "views" / "items" / "work-a.md").read_text()
-        self.assertIn(selector, page)
-        self.assertNotIn("artifacts/designs/work-a/1.json", page)
+        self.assertIn("[Revision 2](../design-notes/work-a.json)", page)
+        self.assertEqual(
+            read_artifact_bytes(fixture.work, selector),
+            (fixture.work / "views" / "design-notes" / "work-a.json").read_bytes(),
+        )
 
     def test_revision_selectors_at_the_sqlite_integer_boundary(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

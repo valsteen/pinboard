@@ -192,9 +192,7 @@ def read_selected_contents(
 
 def read_verified_contents(
     connection: sqlite3.Connection,
-    lifecycle: stored_state.LifecycleRecords,
     references: tuple[stored_state.ArtifactReference, ...],
-    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> VerifiedArtifactContents:
     """Verify complete-state bytes and prove every purged row is closed-only."""
 
@@ -202,18 +200,10 @@ def read_verified_contents(
     if not selected.purged:
         return selected
 
-    def read_reachable(reference: stored_state.ArtifactReference) -> bytes:
-        if reference.artifact_ref_id in selected.purged:
-            raise ArtifactError(
-                ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-                f"Artifact '{reference.selector}' is reachable verification evidence and cannot be purged.",
-            )
-        return selected.available[reference.artifact_ref_id]
-
-    closed_only = closed_only_artifacts(connection, lifecycle, references, receipts, read_reachable)
+    closed_only = closed_only_artifacts(connection)
     if wrongly_purged := selected.purged - closed_only:
         raise ArtifactError(
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifacts {sorted(wrongly_purged)} are reachable from live or unbound evidence and cannot be purged.",
+            f"Artifacts {sorted(wrongly_purged)} are owned by live work or still unbound and cannot be purged.",
         )
     return selected

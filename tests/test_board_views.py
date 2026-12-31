@@ -26,7 +26,6 @@ from pinboard.adapters.files import views as views_module
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews
-from pinboard.adapters.files.views import derive_expected_view_bytes
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.database import initialize_database
@@ -83,6 +82,7 @@ from tests.support import (
     JsonValue,
     board_reader,
     complete_sqlite_state,
+    derive_expected_view_bytes,
     initialize_store,
     loaded_board_history,
     rebuild_facts,

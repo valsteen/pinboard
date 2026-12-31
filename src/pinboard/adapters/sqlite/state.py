@@ -118,13 +118,6 @@ def _read_history(connection: sqlite3.Connection) -> tuple[stored_state.StoredTr
     )
 
 
-def read_artifact_reachability_inputs(
-    connection: sqlite3.Connection,
-) -> tuple[stored_state.LifecycleRecords, tuple[stored_state.StoredTransitionReceipt, ...]]:
-    """Read the predecessor's decoded lifecycle and receipt facts inside the migration transaction."""
-    return read_lifecycle(connection, _read_project(connection)), _read_history(connection)
-
-
 def read_history_receipt(
     connection: sqlite3.Connection, history_id: HistoryId
 ) -> stored_state.StoredTransitionReceipt | None:

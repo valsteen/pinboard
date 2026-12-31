@@ -18,6 +18,12 @@ def read_generated_view_snapshot(
 ) -> query_models.GeneratedViewSnapshot:
     reference_ids: dict[ArtifactRefId, None] = {}
     live_ids: set[ArtifactRefId] = set()
+    for selected_item in facts.items:
+        if selected_item.design_note is not None:
+            identity = selected_item.design_note.artifact_ref_id
+            reference_ids[identity] = None
+            if stored_state.prerequisite_outcome(selected_item.work_item.state) == work_models.PrerequisiteOutcome.LIVE:
+                live_ids.add(identity)
     for selected in facts.attempts:
         attempt_ids = [selected.attempt.brief_artifact_ref_id]
         if selected.archive is not None:
@@ -35,7 +41,7 @@ def read_generated_view_snapshot(
     if wrongly_purged := payloads.purged & live_ids:
         raise ArtifactError(
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifacts {sorted(wrongly_purged)} are required by the selected live attempts and cannot be purged.",
+            f"Artifacts {sorted(wrongly_purged)} are required by the selected live work and cannot be purged.",
         )
     return query_models.GeneratedViewSnapshot(facts, references, payloads)
 

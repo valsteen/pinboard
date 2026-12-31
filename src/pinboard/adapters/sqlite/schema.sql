@@ -514,3 +514,221 @@ CREATE TABLE item_design_notes (
     FOREIGN KEY (item_id, definition_revision, definition_digest)
         REFERENCES work_item_definition_revisions(item_id, definition_revision, definition_digest)
 ) STRICT;
+
+-- Only typed ownership tables decide byte availability. Proposal selectors and receipts
+-- are historical evidence, with no ownership inferred from their contents.
+CREATE VIEW artifact_closed_items AS
+SELECT item_id
+FROM work_items
+WHERE state IN ('done', 'dropped', 'superseded');
+
+CREATE VIEW artifact_closed_attempts AS
+SELECT attempt_id
+FROM attempts JOIN artifact_closed_items USING (item_id)
+WHERE state = 'done';
+
+CREATE VIEW artifact_attempt_bindings(artifact_ref_id, attempt_id) AS
+SELECT artifact_ref_id, attempt_id FROM artifact_ownership
+UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM attempts
+UNION ALL SELECT result_artifact_ref_id, attempt_id FROM attempts WHERE result_artifact_ref_id IS NOT NULL
+UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM brief_derivations
+UNION ALL SELECT parent_brief_artifact_ref_id, attempt_id FROM brief_derivations
+UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM brief_review_bindings
+UNION ALL SELECT review_artifact_ref_id, attempt_id FROM brief_review_bindings
+UNION ALL SELECT reviewed_brief_artifact_ref_id, attempt_id FROM brief_review_bindings
+UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM attempt_amendments
+UNION ALL SELECT cleared_snapshot_ref_id, attempt_id FROM attempt_amendments WHERE cleared_snapshot_ref_id IS NOT NULL
+UNION ALL SELECT base_snapshot_ref_id, attempt_id FROM attempt_amendments WHERE base_snapshot_ref_id IS NOT NULL
+UNION ALL SELECT base_review_ref_id, attempt_id FROM attempt_amendments WHERE base_review_ref_id IS NOT NULL;
+
+CREATE VIEW artifact_owner_liveness(artifact_ref_id, is_live) AS
+SELECT artifact_ref_id, closed.attempt_id IS NULL
+FROM artifact_attempt_bindings AS bindings
+LEFT JOIN artifact_closed_attempts AS closed USING (attempt_id)
+UNION ALL
+SELECT artifact_ref_id, closed.item_id IS NULL
+FROM item_design_notes AS notes
+LEFT JOIN artifact_closed_items AS closed USING (item_id);
+
+CREATE VIEW artifact_closed_only AS
+SELECT artifact_ref_id FROM artifact_owner_liveness
+GROUP BY artifact_ref_id
+HAVING MAX(is_live) = 0;
+
+CREATE TRIGGER artifact_ownership_available_insert
+AFTER INSERT ON artifact_ownership
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id = NEW.artifact_ref_id
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER artifact_ownership_available_update
+AFTER UPDATE OF attempt_id, artifact_ref_id ON artifact_ownership
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id = NEW.artifact_ref_id
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER brief_derivations_available_insert
+AFTER INSERT ON brief_derivations
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.parent_brief_artifact_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER brief_derivations_available_update
+AFTER UPDATE OF attempt_id, brief_artifact_ref_id, parent_brief_artifact_ref_id ON brief_derivations
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.parent_brief_artifact_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER brief_review_bindings_available_insert
+AFTER INSERT ON brief_review_bindings
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.review_artifact_ref_id, NEW.reviewed_brief_artifact_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER brief_review_bindings_available_update
+AFTER UPDATE OF attempt_id, brief_artifact_ref_id, review_artifact_ref_id, reviewed_brief_artifact_ref_id ON brief_review_bindings
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.review_artifact_ref_id, NEW.reviewed_brief_artifact_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER attempt_amendments_available_insert
+AFTER INSERT ON attempt_amendments
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.cleared_snapshot_ref_id, NEW.base_snapshot_ref_id, NEW.base_review_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER attempt_amendments_available_update
+AFTER UPDATE OF attempt_id, brief_artifact_ref_id, cleared_snapshot_ref_id, base_snapshot_ref_id, base_review_ref_id ON attempt_amendments
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.cleared_snapshot_ref_id, NEW.base_snapshot_ref_id, NEW.base_review_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER item_design_notes_available_insert
+AFTER INSERT ON item_design_notes
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id = NEW.artifact_ref_id
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER item_design_notes_available_update
+AFTER UPDATE OF item_id, artifact_ref_id ON item_design_notes
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id = NEW.artifact_ref_id
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER attempts_available_insert
+AFTER INSERT ON attempts
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.result_artifact_ref_id)
+          AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER attempts_available_update
+AFTER UPDATE OF state, item_id, attempt_id, brief_artifact_ref_id, result_artifact_ref_id ON attempts
+WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_attempt_bindings
+        JOIN artifact_blobs USING (artifact_ref_id)
+        WHERE attempt_id = NEW.attempt_id AND availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER work_items_available_update
+AFTER UPDATE OF state ON work_items
+WHEN OLD.state IN ('done', 'dropped', 'superseded')
+    AND NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
+    AND EXISTS (
+        SELECT 1 FROM artifact_blobs AS blobs
+        JOIN item_design_notes AS notes USING (artifact_ref_id)
+        WHERE notes.item_id = NEW.item_id AND blobs.availability = 'purged'
+        UNION ALL
+        SELECT 1 FROM attempts
+        JOIN artifact_attempt_bindings AS bindings USING (attempt_id)
+        JOIN artifact_blobs AS blobs USING (artifact_ref_id)
+        WHERE attempts.item_id = NEW.item_id AND blobs.availability = 'purged'
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
+END;
+
+CREATE TRIGGER artifact_blobs_closed_insert
+BEFORE INSERT ON artifact_blobs
+WHEN NEW.availability = 'purged'
+    AND NOT EXISTS (SELECT 1 FROM artifact_closed_only WHERE artifact_ref_id = NEW.artifact_ref_id)
+BEGIN
+    SELECT RAISE(ABORT, 'Artifact cannot be purged while owned by live work or still unbound.');
+END;
+
+CREATE TRIGGER artifact_blobs_closed_update
+BEFORE UPDATE OF artifact_ref_id, availability ON artifact_blobs
+WHEN NEW.availability = 'purged'
+    AND NOT EXISTS (SELECT 1 FROM artifact_closed_only WHERE artifact_ref_id = NEW.artifact_ref_id)
+BEGIN
+    SELECT RAISE(ABORT, 'Artifact cannot be purged while owned by live work or still unbound.');
+END;

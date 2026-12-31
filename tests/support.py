@@ -10,7 +10,8 @@ from pinboard.adapters import review_operations
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult
-from pinboard.adapters.files.views import ViewInputs
+from pinboard.adapters.files.views import ExpectedViews, ViewInputs
+from pinboard.adapters.files.views import derive_expected_view_bytes as derive_file_view_bytes
 from pinboard.adapters.files.views import rebuild_facts as rebuild_views
 from pinboard.adapters.files.views import refresh_facts as refresh_views
 from pinboard.adapters.sqlite import persistence as sqlite_persistence
@@ -19,6 +20,7 @@ from pinboard.adapters.sqlite.database import APPLICATION, SCHEMA_VERSION
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import hotspot_map, ports, query_models, stored_state, work_brief_models
+from pinboard.application.artifacts import VerifiedArtifactContents
 from pinboard.application.mutation_models import CheckpointMutationAllocation
 from pinboard.cli import work_views
 from pinboard.domain import authority_models, decision_models, work_models
@@ -59,7 +61,13 @@ def refresh_facts(
     scope: hotspot_map.AggregateViewScope,
     now: datetime,
 ) -> ViewRefreshResult | UnavailableViewRefresh:
-    return refresh_views(lambda: ViewInputs(facts, attempt_briefs), work_root, reader, scope, now)
+    return refresh_views(
+        lambda: ViewInputs(facts, attempt_briefs, VerifiedArtifactContents({}, frozenset())),
+        work_root,
+        reader,
+        scope,
+        now,
+    )
 
 
 def rebuild_facts(
@@ -69,7 +77,9 @@ def rebuild_facts(
     reader: ports.BoardReader,
     now: datetime,
 ) -> ViewRefreshResult | UnavailableViewRefresh:
-    return rebuild_views(lambda: ViewInputs(facts, attempt_briefs), work_root, reader, now)
+    return rebuild_views(
+        lambda: ViewInputs(facts, attempt_briefs, VerifiedArtifactContents({}, frozenset())), work_root, reader, now
+    )
 
 
 def loaded_board_history(work_root: Path, state: stored_state.StoredWorkState) -> query_models.BoardHistoryFacts:
@@ -77,6 +87,19 @@ def loaded_board_history(work_root: Path, state: stored_state.StoredWorkState) -
 
     durable = work_root_durable(work_root)
     return work_views.read_loaded_board_history(durable, state, ArtifactRepository(durable))
+
+
+def derive_expected_view_bytes(
+    state: stored_state.StoredWorkState,
+    attempt_briefs: Mapping[AttemptId, bytes],
+    board_history: query_models.BoardHistoryFacts,
+    *,
+    now: datetime,
+) -> ExpectedViews:
+    """Derive expected output for the ledger-only views fixtures without design notes."""
+    return derive_file_view_bytes(
+        state, attempt_briefs, board_history, artifact_contents=VerifiedArtifactContents({}, frozenset()), now=now
+    )
 
 
 def status_artifacts(work_root: Path, store: SQLiteWorkStore) -> review_operations.AttemptStatusArtifactReader:

@@ -11,6 +11,7 @@ initialization effect changed nothing and propagates; after an effect it returns
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 
 import msgspec
@@ -83,7 +84,7 @@ def initialize_work_state(
             if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
                 return archived
             materialize_current_briefs(roots, snapshot)
-            return ViewInputs(snapshot.facts, archived)
+            return ViewInputs(snapshot.facts, archived, snapshot.payloads)
 
         rebuild_result = rebuild_facts(load, roots.work_root, ComposedBoardReader(roots, store), operation_time)
         if isinstance(rebuild_result, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
@@ -301,7 +302,9 @@ def validate_loaded_work_state(
     view_root = work_root / "views"
     _apply_attempt_history_views(state, archive_views, payloads.purged, all_attempt_briefs)
     try:
-        expected_views = derive_expected_view_bytes(state, all_attempt_briefs, board_history, now=now)
+        expected_views = derive_expected_view_bytes(
+            state, all_attempt_briefs, board_history, artifact_contents=payloads, now=now
+        )
     except hotspot_map.DeliveryReceiptDecodeError as error:
         diagnostics.append(
             _error_diagnostic(
@@ -320,7 +323,9 @@ def validate_loaded_work_state(
         )
         for damaged in expected_views.damaged
     )
-    for selector, expected in expected_views.views.items():
+    for selector, expected in chain(
+        expected_views.views.items(), ((value, None) for value in expected_views.absent_notes)
+    ):
         path = view_root / selector
         try:
             actual_view_bytes = path.read_bytes()

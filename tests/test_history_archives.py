@@ -303,7 +303,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 DecisionFailure,
             )
 
-    def migrate_shared_evidence(
+    def migrate_cited_history(
         self,
         fixture: AcceptedPackageFixture,
         selected: stored_state.ArtifactReference,
@@ -360,9 +360,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 }
             },
         )
-        self.assertEqual("ok", read["status"], read)
+        self.assertEqual("ARTIFACT_PURGED", read["code"], read)
 
-    def test_migration_preserves_exact_sources_of_live_citations_to_terminal_evidence(self) -> None:
+    def test_migration_purges_closed_citations_without_following_their_bodies(self) -> None:
         for cited_kind in ("checkpoint", "completion", "archive", "brief"):
             with self.subTest(cited_kind=cited_kind):
                 fixture = self.completed_fixture()
@@ -382,67 +382,10 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 assert completion_id is not None
                 completion = refs[completion_id]
                 checkpoint = fixture.package_reference
-                decoded = work_briefs.decode_canonical_checkpoint_review_package(
-                    read_artifact_bytes(fixture.work, checkpoint.selector)
-                )
-                assert isinstance(decoded, work_brief_models.CheckpointReviewPackageV3)
-                checkpoint_ids = {checkpoint.artifact_ref_id} | {
-                    ref.artifact_ref_id
-                    for ref in refs.values()
-                    if ref.selector
-                    in {
-                        decoded.accepted_brief.selector,
-                        decoded.result.selector,
-                        decoded.implementation_review.selector,
-                        decoded.candidate_snapshot.selector,
-                    }
-                }
-                package = work_briefs.decode_completion_history_package(
-                    read_artifact_bytes(fixture.work, completion.selector)
-                )
-                assert isinstance(package, work_brief_models.CompletionReviewPackage)
-                match cited_kind:
-                    case "checkpoint":
-                        selected, expected = checkpoint, checkpoint_ids
-                    case "completion":
-                        selected = completion
-                        expected = checkpoint_ids | {
-                            completion.artifact_ref_id,
-                            brief.artifact_ref_id,
-                            *(
-                                ref.artifact_ref_id
-                                for ref in refs.values()
-                                if ref.selector
-                                in {
-                                    package.terminal_result.selector,
-                                    package.final_review.selector,
-                                }
-                            ),
-                        }
-                    case "archive":
-                        selected, expected = archive, {archive.artifact_ref_id, *refs}
-                    case "brief":
-                        selected, expected = brief, {brief.artifact_ref_id}
-                    case _:
-                        self.fail(cited_kind)
-                self.migrate_shared_evidence(fixture, selected, expected)
-                if cited_kind == "checkpoint":
-                    self.assert_dependency_cannot_be_purged(fixture, decoded.accepted_brief.selector)
+                selected = {"checkpoint": checkpoint, "completion": completion, "archive": archive, "brief": brief}
+                self.migrate_cited_history(fixture, selected[cited_kind], set())
 
-    def assert_dependency_cannot_be_purged(self, fixture: AcceptedPackageFixture, selector: str) -> None:
-        path = fixture.work / "state.sqlite3"
-        with contextlib.closing(sqlite3.connect(path)) as connection, connection:
-            connection.execute(
-                """UPDATE artifact_blobs SET availability = 'purged', content_encoding = NULL, payload = NULL
-                   WHERE artifact_ref_id = (SELECT artifact_ref_id FROM artifact_refs WHERE relative_path = ?)""",
-                (selector,),
-            )
-        for operation in ("validate", "diagnose", "export"):
-            code, stdout, stderr = self.run_cli(*fixture.common, operation, "--json")
-            self.assertNotEqual(0, code, stdout)
-            self.assertIn("cannot be purged", stdout + stderr)
-
-    def test_migration_follows_a_shared_retired_checkpoint_back_to_its_archive(self) -> None:
+    def test_migration_purges_a_cited_retired_checkpoint_and_its_archive(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
         retired = self.json_object(json.loads(self.retain_v2_checkpoint(fixture)))
         request = self.roots(fixture) | {"item_id": fixture.brief.item_id}
@@ -483,10 +426,8 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         facts = history_archives.select_archive_facts(
             state.lifecycle.attempts[0], references, state.transition_receipts, state.lifecycle.definition_revisions
         )
-        _, archive = self.accept_archive(fixture, facts, captured_checkpoints=(captured,))
-        self.migrate_shared_evidence(
-            fixture, package, {archive.artifact_ref_id, *(r.artifact_ref_id for r in references)}
-        )
+        self.accept_archive(fixture, facts, captured_checkpoints=(captured,))
+        self.migrate_cited_history(fixture, package, set())
 
     def assert_archive_readable(
         self, fixture: AcceptedPackageFixture, archive: history_archives.HistoryArchive
@@ -641,7 +582,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             candidate_snapshots.validate_candidate_snapshot_history(nonterminal, all_bytes, verified, frozenset())
 
         current = next(ref for ref in fresh.artifact_references if ref.artifact_ref_id == reference.artifact_ref_id)
-        self.migrate_shared_evidence(fixture, current, set(all_bytes))
+        self.migrate_cited_history(fixture, current, set())
 
     def accept_archive(
         self,

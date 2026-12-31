@@ -77,7 +77,7 @@ def refresh(
                 ),
             )
         materialize_current_briefs(durable, snapshot)
-        return ViewInputs(facts, rendered)
+        return ViewInputs(facts, rendered, snapshot.payloads)
 
     try:
         return refresh_file_views(

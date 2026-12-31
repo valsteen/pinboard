@@ -685,17 +685,17 @@ def _select_held_operation(
                 "use the human's explicit decision to close it as superseded.",
             )
         if isinstance(action, decision_models.ResumeAction):
+            pending = decision_batches.is_pending(context.decision_batch)
+            reference = "Send brief_artifact_ref_id: null" if pending else "Omit the brief reference"
             if context.candidate_revision is not None:
-                pending = decision_batches.is_pending(context.decision_batch)
-                reference = "Send brief_artifact_ref_id: null." if pending else "Omit the brief reference."
                 return query_models.HeldActionContinuation(
                     action,
-                    f"{reference} Resume with the bound brief and protected candidate. "
+                    f"{reference}. Resume with the bound brief and protected candidate. "
                     "If scope changed, rebind from review with a matching revised brief.",
                 )
             return query_models.HeldActionContinuation(
                 action,
-                "Resolve the recorded hold. Omit the brief reference to use the bound executable brief, "
+                f"Resolve the recorded hold. {reference} to use the bound executable brief, "
                 f"or supply a brief matching the current definition, this branch and bound base {context.base_revision}. "
                 "Use rebind-attempt to bind a moved base while paused if offered, or after same-brief resume.",
             )

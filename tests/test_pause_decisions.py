@@ -579,6 +579,17 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebind["status"], rebind)
         self.assert_current_batch(fixture, "Which input policy?", words)
+        held = fixture.call_advertised_tool(
+            server.ATTEMPT_INSPECT_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "attempt_id": "work-a-1",
+                "reconciliation": None,
+            },
+        )
+        operation = self.json_object(self.json_object(held["continuation"])["next_operation"])
+        self.assertIn("Omit the brief reference", str(operation["condition"]))
         plain_resume = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), {})
         self.assertEqual("committed", plain_resume["status"], plain_resume)
         second = pause_payload()
@@ -1240,11 +1251,16 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_unprotected_paused_attempt_binds_moved_target_only_through_rebind(self) -> None:
-        for rebind_first in (True, False):
-            with self.subTest(rebind_first=rebind_first):
-                self._assert_unprotected_moved_base_resume(rebind_first)
+        for pause_version in ("v2", "v3"):
+            payload = pause_payload()
+            if pause_version == "v3":
+                payload["schema"] = "pinboard-pause-decisions/v3"
+                self.json_object(self.json_array(payload["decisions"])[0])["stop_kind"] = "review-loop-circuit-breaker"
+            for rebind_first in (True, False):
+                with self.subTest(pause_version=pause_version, rebind_first=rebind_first):
+                    self._assert_unprotected_moved_base_resume(payload, rebind_first)
 
-    def _assert_unprotected_moved_base_resume(self, rebind_first: bool) -> None:
+    def _assert_unprotected_moved_base_resume(self, payload: JsonObject, rebind_first: bool) -> None:
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         self.run_cli(
             *fixture.common,
@@ -1259,7 +1275,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             "--host-id",
             "local",
         )
-        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause_payload())
+        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), payload)
         self.assertEqual("committed", paused["status"], paused)
         (fixture.project / "tracked.txt").write_text("Candidate changed before the pause.\n")
         self.commit_all(fixture.project, "Save active candidate")
@@ -1283,6 +1299,8 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         continuation = self.json_object(inspected["continuation"])
         operation = self.json_object(continuation["next_operation"])
         self.assertEqual("resume", self.json_object(operation["action"])["action_kind"])
+        self.assertIn("brief_artifact_ref_id: null", str(operation["condition"]))
+        self.assertNotIn("Omit the brief reference", str(operation["condition"]))
         self.assertIn(fixture.brief.base_revision, str(operation["condition"]))
         self.assertIn("rebind-attempt", str(operation["condition"]))
         self.assertIn(
@@ -1291,7 +1309,6 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         answers: JsonObject = {
             "schema": "pinboard-resolve-pause-decisions/v1",
-            "brief_artifact_ref_id": None,
             "resolutions": [
                 {"kind": "answer", "decision_id": "input-policy", "human_decision": "Reject."},
                 {"kind": "answer", "decision_id": "queue-placement", "human_decision": "Back."},
@@ -1300,12 +1317,16 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         store = SQLiteWorkStore(fixture.work / "state.sqlite3")
         before = store.validated_snapshot()
         resume_action = self.project_action(fixture, "resume:work-a")
+        omitted = self.transition_result(fixture, resume_action, answers)
+        self.assertEqual("TRANSITION_INPUT_INVALID", omitted["code"], omitted)
+        self.assertEqual(before, store.validated_snapshot())
         rejected = self.transition_result(fixture, resume_action, answers | {"brief_artifact_ref_id": reference})
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
         self.assertIn("base_revision", str(rejected["mismatches"]))
         self.assertEqual(before, store.validated_snapshot())
+        same_brief = answers | {"brief_artifact_ref_id": None}
         if not rebind_first:
-            resumed = self.transition_result(fixture, resume_action, answers)
+            resumed = self.transition_result(fixture, resume_action, same_brief)
             self.assertEqual("committed", resumed["status"], resumed)
             active = store.read_attempt_context(AttemptId("work-a-1"))
             assert isinstance(active, query_models.NonterminalAttemptContextFacts)
@@ -1324,7 +1345,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
         if rebind_first:
             self.assertIsNone(reloaded.decision_batch.resolution)
-            resumed = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), answers)
+            resumed = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), same_brief)
             self.assertEqual("committed", resumed["status"], resumed)
         else:
             self.assertIsNotNone(reloaded.decision_batch.resolution)

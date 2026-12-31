@@ -35,7 +35,12 @@ from pinboard.mcp import contracts
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from pinboard.mcp.transition_presentation import local_cleanup_steps
-from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, terminal_payloads_as_in_v22
+from tests.artifact_support import (
+    capture_completion_package_bytes,
+    check_purged_completion,
+    read_artifact_bytes,
+    replace_artifact_payload,
+)
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
@@ -352,10 +357,6 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             return fixture.call_advertised_tool(
                 mcp_server.TRANSITION_TOOL, self.native_transition_request(fixture, action, payload)
             )
-
-    def complete_with_available_evidence(self, fixture: CheckpointFixture, payload: JsonObject) -> JsonObject:
-        with terminal_payloads_as_in_v22():
-            return self.complete(fixture, payload)
 
     def landing_review(self, fixture: CheckpointFixture, choice: JsonObject) -> JsonObject:
         return fixture.call_advertised_tool(mcp_server.REVIEW_JOB_TOOL, {**self.roots(fixture), "review": choice})
@@ -1087,12 +1088,18 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (stale["status"], stale["effect"]))
         self.assertIn("no matching independent difference review", str(stale["message"]))
-        completed = self.complete_with_available_evidence(fixture, payload | {"landed": reviewed_landing})
+        with capture_completion_package_bytes() as bodies:
+            completed = self.complete(fixture, payload | {"landed": reviewed_landing})
         self.assertEqual("committed", completed["status"], completed)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        exported = self.run_json_cli(*fixture.common, "export")
-        package = self.json_object(self.json_array(exported["completion_packages"])[0])
-        evidence = self.json_object(package["landing"])
+        package = check_purged_completion(
+            self,
+            self.run_json_cli(*fixture.common, "export"),
+            int(str(completed["history_id"])),
+            bodies,
+            work_brief_models.VerifiedCompletionReviewPackage,
+        )
+        evidence = self.json_object(msgspec.to_builtins(package.landing))
         self.assertEqual(subject["diff_sha256"], evidence["diff_sha256"])
         self.assertEqual((newer, depths), (evidence["target_revision"], evidence["target_depths"]))
 
@@ -1146,8 +1153,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             "pre_landing_revision": fixture.brief.base_revision,
             "landed_revision": commit(target, "land the reviewed patch and input-policy check"),
         }
-        action = self.project_action(fixture, "complete:work-a-1")
-        contract = self.json_object(action["input_contract"])
+        contract = self.json_object(self.project_action(fixture, "complete:work-a-1")["input_contract"])
         historic = self.json_object(contract["continued_review"])
         accounting: JsonObject = {
             "kind": "continue",
@@ -1220,15 +1226,20 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             },
             "Reject invalid input. Do not replace it.",
         )
-        completed = self.complete_with_available_evidence(
-            fixture, complete_payload | {"landed": landing | {"difference_review_ref_id": fresh["artifact_ref_id"]}}
-        )
+        with capture_completion_package_bytes() as bodies:
+            completed = self.complete(
+                fixture, complete_payload | {"landed": landing | {"difference_review_ref_id": fresh["artifact_ref_id"]}}
+            )
         self.assertEqual("committed", completed["status"], completed)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
-        package = self.json_object(self.json_array(exported["completion_packages"])[0])
-        self.assertEqual(historic["acceptance_history_id"], package["continued_acceptance_history_id"])
-        self.assertEqual(decision_basis, self.json_object(package["landing"])["decisions"])
+        package = check_purged_completion(
+            self, exported, int(str(completed["history_id"])), bodies, work_brief_models.VerifiedCompletionReviewPackage
+        )
+        self.assertEqual(historic["acceptance_history_id"], package.continued_acceptance_history_id)
+        self.assertEqual(
+            decision_basis, self.json_object(msgspec.json.decode(msgspec.json.encode(package.landing)))["decisions"]
+        )
         self.assert_frozen_resolution_provenance(exported, batches)
 
     def assert_frozen_resolution_provenance(self, exported: JsonObject, batches: list[JsonObject]) -> None:

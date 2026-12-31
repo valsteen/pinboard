@@ -11,6 +11,7 @@ from unittest.mock import patch
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import lifecycle, proposals
+from pinboard.adapters.sqlite import queue as sqlite_queue
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.artifacts import accept_checkpoint_artifact
@@ -770,7 +771,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
     def test_queue_cas_failures_preserve_the_ledger(self) -> None:
         path, store = self._store()
         before = store.validated_snapshot()
-        for effect, argument in ((lifecycle.compact_queue, 1), (lifecycle.make_queue_space, 1)):
+        for effect, argument in ((sqlite_queue.compact_queue, 1), (sqlite_queue.make_queue_space, 1)):
             connection = open_database(path, OpenMode.READ_WRITE)
             try:
                 connection.execute(

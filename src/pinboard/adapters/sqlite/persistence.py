@@ -19,7 +19,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
-from pinboard.adapters.sqlite.artifact_blobs import purge_closed_payloads, read_blob
+from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -49,10 +49,8 @@ from pinboard.adapters.sqlite.database import (
 from pinboard.adapters.sqlite.decision_reads import read_selected_decision_facts
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
-    QueueEffect,
     insert_attempt,
     insert_definition_revision,
-    persist_order,
     persist_released_holds,
     read_brief_definitions,
     read_current_definitions,
@@ -77,6 +75,7 @@ from pinboard.adapters.sqlite.proposals import (
     insert_planned_replacement,
     set_proposal_disposition,
 )
+from pinboard.adapters.sqlite.queue import QueueEffect, QueueWrite, persist_order
 from pinboard.adapters.sqlite.rebind import persist_rebind, reopen_reviewed_item
 from pinboard.application import (
     artifact_identity,
@@ -1271,7 +1270,7 @@ def _persist[Code: DecisionFailureCode](
     connection: sqlite3.Connection,
     mutation: StoredStateMutation,
     persist_change: Callable[[_PersistenceFacts], DecisionResult[QueueEffect, Code]],
-) -> DecisionResult[QueueEffect, Code | StaleWriteCode]:
+) -> DecisionResult[QueueWrite, Code | StaleWriteCode]:
     """Persist the accepted rows and reject a stale project revision before writing."""
 
     receipt = stored_transition_receipt(mutation)
@@ -1299,6 +1298,7 @@ def _persist[Code: DecisionFailureCode](
     effect = persist_change(facts)
     if isinstance(effect, DecisionFailure):
         return effect
+    queue_write = effect.write_plan()
     if (
         failure := require_one_changed_row(
             connection.execute(
@@ -1309,7 +1309,7 @@ def _persist[Code: DecisionFailureCode](
                 """,
                 (
                     receipt.project_revision,
-                    int(effect is not QueueEffect.UNCHANGED),
+                    queue_write.queue_revision_increment,
                     receipt.committed_at.isoformat(),
                     current_revision,
                 ),
@@ -1330,7 +1330,7 @@ def _persist[Code: DecisionFailureCode](
         )
     ) is not None:
         return failure
-    return effect
+    return queue_write
 
 
 class SQLiteWorkTransaction:
@@ -1560,12 +1560,13 @@ class SQLiteWorkTransaction:
             ).fetchone()
             if row is not None:
                 continuation_attempt_id = decode_row(row, AttemptIdRow).attempt_id
-        effect = _persist(self.connection, mutation, persist_change)
-        if isinstance(effect, DecisionFailure):
-            return self._select(effect)
-        if effect is QueueEffect.ITEMS_CLOSED:
-            purged_items, purged_attempts = purge_closed_payloads(self.connection)
+        queue_write = _persist(self.connection, mutation, persist_change)
+        if isinstance(queue_write, DecisionFailure):
+            return self._select(queue_write)
+        purged_items, purged_attempts = queue_write.purge_after_writes(self.connection)
+        if purged_items:
             item_ids = tuple(dict.fromkeys((*item_ids, *purged_items)))
+        if purged_attempts:
             attempt_ids = tuple(dict.fromkeys((*attempt_ids, *purged_attempts)))
         if (
             continuation_attempt_id is None

@@ -22,8 +22,9 @@ from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.lifecycle import compact_queue, move_item_state_count
+from pinboard.adapters.sqlite.lifecycle import move_item_state_count
 from pinboard.adapters.sqlite.models import OpenMode
+from pinboard.adapters.sqlite.queue import compact_queue
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     authority_operations,

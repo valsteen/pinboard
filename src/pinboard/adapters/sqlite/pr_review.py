@@ -12,7 +12,6 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite.artifact_blobs import purge_closed_payloads
 from pinboard.adapters.sqlite.database import (
     decode_row,
     open_database,
@@ -23,13 +22,13 @@ from pinboard.adapters.sqlite.database import (
 from pinboard.adapters.sqlite.decision_reads import read_selected_decision_facts
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
-    QueueEffect,
     move_item_state_count,
     persist_released_holds,
     read_current_definition,
     read_held_attempt_ids,
 )
 from pinboard.adapters.sqlite.models import ItemIdRow, OpenMode
+from pinboard.adapters.sqlite.queue import QueueEffect
 from pinboard.application import cancellation_models, hotspot_map, pr_reviews, query_models, stored_state
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, decisions, work_models
@@ -718,13 +717,12 @@ def write(  # noqa: C901, PLR0912, PLR0915
             ) is not None:
                 connection.rollback()
                 return failure
+            queue_write = effect.write_plan()
             connection.execute(
                 "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
-                (revision, int(effect is not QueueEffect.UNCHANGED), now.isoformat()),
+                (revision, queue_write.queue_revision_increment, now.isoformat()),
             )
-            purged_items, purged_attempts = (
-                purge_closed_payloads(connection) if effect is QueueEffect.ITEMS_CLOSED else ((), ())
-            )
+            purged_items, purged_attempts = queue_write.purge_after_writes(connection)
             updated = _load(connection, item_id)
             if updated is None:
                 raise ValueError("Committed review item disappeared.")

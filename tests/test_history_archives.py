@@ -1,9 +1,11 @@
 import contextlib
 import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifact_ownership
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
+from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.database import SCHEMA_VERSION, initialize_database
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -29,15 +32,15 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV13
+from pinboard.application.project_export import ArtifactAvailability, ProjectExportV13
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22, write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import AcceptedPackageFixture
 from tests.native_support import call_native_tool
-from tests.sqlite_support import _insert_artifacts, downgrade_to_v22
+from tests.sqlite_support import _insert_artifacts
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 from tests.test_close_and_completion_enforcement import SubmittedCandidateSupport
 from tests.test_proposals import proposal
@@ -220,9 +223,7 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 }
             ],
         }
-        # These fixtures exercise certificates issued before v23 terminal purging.
-        with terminal_payloads_as_in_v22():
-            result = self.transition_result(fixture, self.project_action(fixture, "complete:work-a-1"), payload)
+        result = self.transition_result(fixture, self.project_action(fixture, "complete:work-a-1"), payload)
         self.assertEqual("committed", result["status"], result)
         return fixture
 
@@ -290,9 +291,8 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
             (work_models.ArtifactKind.RESULT, "terminal-result"),
             (work_models.ArtifactKind.EVIDENCE, "terminal-review"),
         ):
-            roots = resolve_durable_roots(fixture.project, fixture.work)
-            sibling_artifact = write_revision(
-                roots, NewArtifact(kind, f"{sibling.attempt_id}-{suffix}", 1, ".md", b"Sibling evidence.\n")
+            sibling_artifact = artifacts.prepare(
+                NewArtifact(kind, f"{sibling.attempt_id}-{suffix}", 1, ".md", b"Sibling evidence.\n")
             )
             self.assertNotIsInstance(
                 fixture.store.accept_artifact_reference(
@@ -305,337 +305,96 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 DecisionFailure,
             )
 
-    def migrate_cited_history(
-        self,
-        fixture: AcceptedPackageFixture,
-        selected: stored_state.ArtifactReference,
-        expected: set[ArtifactRefId],
+    def assert_purged_citations(
+        self, fixture: AcceptedPackageFixture, references: tuple[stored_state.ArtifactReference, ...]
     ) -> None:
-        self.create_proposal(fixture, "live-shared-evidence", evidence=(selected.selector,))
-        before = fixture.store.validated_snapshot()
+        selectors = tuple(reference.selector for reference in references)
+        self.create_proposal(fixture, "live-history-citations", evidence=selectors)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        path = fixture.work / "state.sqlite3"
-        downgrade_to_v22(path)
-        # Proven closed-only payloads need not exist before the migration is previewed.
-        unavailable = {ref.artifact_ref_id for ref in before.artifact_references} - expected
-        for ref in before.artifact_references:
-            if ref.artifact_ref_id in unavailable:
-                (fixture.work / ref.selector).unlink()
-
-        preview = self.run_json_cli(*fixture.common, "migrate-schema")
-        bound = self.json_object(preview["plan"])
-        self.assertEqual(len(expected), bound["imported_artifact_count"])
-        self.assertEqual(len(unavailable), bound["purged_artifact_count"])
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
-
         self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
-        validation = self.run_json_cli(*fixture.common, "validate")
-        self.assertTrue(validation["valid"])
-        self.assertFalse(
-            any(
-                self.json_object(row)["code"] == "VIEW_REFRESH_REQUIRED"
-                for row in self.json_array(validation["diagnostics"])
-            )
-        )
-        self.run_json_cli(*fixture.common, "diagnose")
-        exported = msgspec.json.decode(
+        portable = msgspec.json.decode(
             msgspec.json.encode(self.run_json_cli(*fixture.common, "export")), type=ProjectExportV13
         )
-        self.assertEqual(expected, {row.artifact_ref_id for row in exported.artifact_contents})
-        self.assertEqual(before, SQLiteWorkStore(path).validated_snapshot())
-        read = fixture.call_advertised_tool(
-            mcp_server.EVIDENCE_READ_TOOL,
-            {
-                "request": {
-                    "operation": "artifact-start",
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "source": {
-                        "kind": "artifact",
-                        "artifact_ref_id": selected.artifact_ref_id,
-                        "selector": selected.selector,
-                        "sha256": selected.content_sha256,
-                        "size_bytes": selected.size_bytes,
+        self.assertEqual(((), ()), (portable.checkpoint_packages, portable.completion_packages))
+        proposal = next(row for row in portable.proposals if row.proposal_id == "live-history-citations")
+        self.assertEqual(selectors, proposal.evidence)
+        exported = {row.artifact_ref_id: row for row in portable.artifact_references}
+        body_ids = {row.artifact_ref_id for row in portable.artifact_contents}
+        for reference in references:
+            with self.subTest(selector=reference.selector):
+                row = exported[reference.artifact_ref_id]
+                self.assertEqual(
+                    (reference.selector, reference.content_sha256, reference.size_bytes, ArtifactAvailability.PURGED),
+                    (row.selector, row.content_sha256, row.size_bytes, row.availability),
+                )
+                self.assertNotIn(reference.artifact_ref_id, body_ids)
+                read = fixture.call_advertised_tool(
+                    mcp_server.EVIDENCE_READ_TOOL,
+                    {
+                        "request": {
+                            "operation": "artifact-start",
+                            "project_root": str(fixture.project),
+                            "work_root": str(fixture.work),
+                            "source": {
+                                "kind": "artifact",
+                                "artifact_ref_id": reference.artifact_ref_id,
+                                "selector": reference.selector,
+                                "sha256": reference.content_sha256,
+                                "size_bytes": reference.size_bytes,
+                            },
+                            "max_batch_bytes": 8000,
+                        }
                     },
-                    "max_batch_bytes": 8000,
-                }
-            },
+                )
+                self.assertEqual("ARTIFACT_PURGED", read["code"], read)
+
+    def test_completed_attempt_keeps_package_and_brief_citations_after_purge(self) -> None:
+        fixture = self.completed_fixture()
+        state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        attempt = state.lifecycle.attempts[0]
+        self.assertEqual(work_models.AttemptState.DONE, attempt.state)
+        receipt = state.transition_receipts[-1]
+        self.assertEqual("completion-acceptance/v2", receipt.outcome_schema)
+        refs = {ref.artifact_ref_id: ref for ref in state.artifact_references}
+        assert receipt.artifact_ref_id is not None
+        self.assert_purged_citations(
+            fixture, (fixture.package_reference, refs[receipt.artifact_ref_id], refs[attempt.brief_artifact_ref_id])
         )
-        self.assertEqual("ARTIFACT_PURGED", read["code"], read)
 
-    def test_migration_purges_closed_citations_without_following_their_bodies(self) -> None:
-        for cited_kind in ("checkpoint", "completion", "archive", "brief"):
-            with self.subTest(cited_kind=cited_kind):
-                fixture = self.completed_fixture()
-                state = fixture.store.validated_snapshot()
-                attempt = state.lifecycle.attempts[0]
-                facts = history_archives.select_archive_facts(
-                    attempt, state.artifact_references, state.transition_receipts, state.lifecycle.definition_revisions
-                )
-                _, archive = self.accept_archive(fixture, facts)
-                refs = {ref.artifact_ref_id: ref for ref in state.artifact_references}
-                brief = refs[attempt.brief_artifact_ref_id]
-                completion_id = next(
-                    receipt.artifact_ref_id
-                    for receipt in state.transition_receipts
-                    if receipt.outcome_schema == "completion-acceptance/v2"
-                )
-                assert completion_id is not None
-                completion = refs[completion_id]
-                checkpoint = fixture.package_reference
-                selected = {"checkpoint": checkpoint, "completion": completion, "archive": archive, "brief": brief}
-                self.migrate_cited_history(fixture, selected[cited_kind], set())
-
-    def test_migration_purges_a_cited_retired_checkpoint_and_its_archive(self) -> None:
+    def test_cancelled_attempt_keeps_checkpoint_receipt_and_citation_after_purge(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
-        retired = self.json_object(json.loads(self.retain_v2_checkpoint(fixture)))
+        before = fixture.store.validated_snapshot()
+        checkpoint = next(row for row in before.transition_receipts if row.outcome_schema == "checkpoint-acceptance/v2")
+        self.assertEqual(checkpoint.artifact_ref_id, fixture.package_reference.artifact_ref_id)
+        self.assertTrue(read_artifact_bytes(fixture.work, fixture.package_reference.selector))
         request = self.roots(fixture) | {"item_id": fixture.brief.item_id}
         preview = fixture.call_advertised_tool(mcp_server.CANCEL_TOOL, {"request": request | {"operation": "preview"}})
-        # The predecessor issues a certificate while the terminal payloads are still available.
-        with terminal_payloads_as_in_v22():
-            cancelled = fixture.call_advertised_tool(
-                mcp_server.CANCEL_TOOL,
-                {
-                    "request": request
-                    | {
-                        "operation": "confirm",
-                        "binding": preview["binding"],
-                        "human_confirmation": "Cancel the remaining work and preserve its accepted history.",
-                        "actor_task_id": "archive-coordinator",
-                        "actor_host_id": "local",
-                    }
-                },
-            )
-        self.assertEqual("committed", cancelled["status"], cancelled)
-        state = fixture.store.validated_snapshot()
-        selected = next(
-            row for row in reversed(state.transition_receipts) if row.outcome_schema == "checkpoint-acceptance/v2"
-        )
-        references = state.artifact_references
-        package = next(ref for ref in references if ref.artifact_ref_id == selected.artifact_ref_id)
-        patch_selector = self.json_object(retired["candidate_snapshot"])["selector"]
-        patch_reference = next(ref for ref in references if ref.selector == patch_selector)
-        checkpoint = self.json_object(retired["checkpoint"])
-        captured = history_archives.ArchiveCheckpoint(
-            int(selected.history_id),
-            int(package.artifact_ref_id),
-            str(checkpoint["id"]),
-            str(checkpoint["sha256"]),
-            fixture.brief.accepted_scope.revision,
-            fixture.brief.accepted_scope.digest,
-            history_archives.PatchCandidate(str(retired["candidate"]), int(patch_reference.artifact_ref_id)),
-            str(retired["acceptance_evidence"]),
-        )
-        facts = history_archives.select_archive_facts(
-            state.lifecycle.attempts[0], references, state.transition_receipts, state.lifecycle.definition_revisions
-        )
-        self.accept_archive(fixture, facts, captured_checkpoints=(captured,))
-        self.migrate_cited_history(fixture, package, set())
-
-    def assert_archive_readable(
-        self, fixture: AcceptedPackageFixture, archive: history_archives.HistoryArchive
-    ) -> None:
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
-        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
-        self.assertEqual(
-            work_brief_views.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
-        )
-
-    def assert_same_name_work_preserves_archive(
-        self,
-        fixture: AcceptedPackageFixture,
-        archive: history_archives.HistoryArchive,
-        facts: stored_state.ArchiveHistoryFacts,
-    ) -> None:
-        self.create_proposal(fixture, archive.attempt_id)
-        self.assert_archive_readable(fixture, archive)
-        prepared = call_native_tool(
-            mcp_server.PREPARATION_AUTHORITY_TOOL,
+        cancelled = fixture.call_advertised_tool(
+            mcp_server.CANCEL_TOOL,
             {
-                "request": {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "operation": "start",
-                    "item_id": archive.attempt_id,
-                    "task_id": "same-name-preparer",
-                    "host_id": "local",
-                    "ttl_seconds": 300,
-                }
+                "request": request
+                | {
+                    "operation": "confirm",
+                    "binding": preview["binding"],
+                    "human_confirmation": "Cancel the remaining work and preserve its accepted history.",
+                    "actor_task_id": "archive-coordinator",
+                    "actor_host_id": "local",
+                },
             },
         )
-        self.assertEqual("committed", prepared["status"], prepared)
-        self.assert_archive_readable(fixture, archive)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        selected = history_archives.select_archive_facts(
-            facts.attempt,
-            reloaded.artifact_references,
-            reloaded.transition_receipts,
-            reloaded.lifecycle.definition_revisions,
-        )
-        self.assertEqual(facts.transition_receipts, selected.transition_receipts)
-        self.assertIn("attempt-authority/v1", {value.input_schema for value in selected.transition_receipts})
-        self.assertIn("submit-review", {value.action_kind.value for value in selected.transition_receipts})
+        self.assertEqual("committed", cancelled["status"], cancelled)
+        after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        self.assertIn(checkpoint, after.transition_receipts)
+        self.assertEqual(decision_models.ActionKind.CANCEL, after.transition_receipts[-1].action_kind)
+        self.assert_purged_citations(fixture, (fixture.package_reference,))
 
-    def test_retired_snapshot_requires_verified_terminal_closure_and_remains_exact_exported_bytes(self) -> None:
+    def test_closed_attempt_revoke_preserves_the_original_closure_and_views(self) -> None:
         fixture = self.completed_fixture()
-        state = fixture.store.validated_snapshot()
-        receipt = next(
-            value
-            for value in state.transition_receipts
-            if value.action_kind == decision_models.ActionKind.SUBMIT_REVIEW
-        )
-        reference = next(
-            value for value in state.artifact_references if value.artifact_ref_id == receipt.artifact_ref_id
-        )
-        payload = json.loads(read_artifact_bytes(fixture.work, reference.selector))
-        payload["schema"] = "pinboard-candidate-snapshot/v1"
-        payload["candidate_kind"] = "working-tree"
-        diff = msgspec.json.decode(msgspec.json.encode(payload["diff"]), type=bytes)
-        payload["candidate"] = "working-tree-sha256:" + hashlib.sha256(diff).hexdigest()
-        encoded = msgspec.json.encode(payload, order="sorted")
-        self.replace_artifact_bytes(fixture, reference, encoded)
-        receipt_input = json.loads(bytes(receipt.input_payload))
-        receipt_input["candidate"] = payload["candidate"]
-        outcome = json.loads(bytes(receipt.outcome_payload))
-        outcome["candidate"] = payload["candidate"]
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute(
-                "UPDATE transition_history SET input_schema = ?, input_json = ?, outcome_json = ? WHERE history_id = ?",
-                (
-                    "pinboard-candidate-snapshot/v1",
-                    msgspec.json.encode(receipt_input, order="sorted").decode(),
-                    msgspec.json.encode(outcome, order="sorted").decode(),
-                    int(receipt.history_id),
-                ),
-            )
-        original = fixture.store.validated_snapshot()
-        self.assertEqual(10, self.run_cli(*fixture.common, "validate", "--json")[0])
-        self.assertNotEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
-        facts = history_archives.select_archive_facts(
-            original.lifecycle.attempts[0],
-            original.artifact_references,
-            original.transition_receipts,
-            original.lifecycle.definition_revisions,
-        )
-        roots = resolve_durable_roots(fixture.project, fixture.work)
-        artifacts = ArtifactRepository(roots)
-        source_bytes = {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
-        archive = history_archives.derive_archive(facts, source_bytes, ())
-        assert isinstance(archive, history_archives.HistoryArchive)
-        published = write_revision(
-            roots,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                history_archives.archive_key(archive.attempt_id),
-                1,
-                ".json",
-                history_archives.canonical_archive_bytes(archive),
-            ),
-        )
-        accepted = fixture.store.accept_artifact_reference(
-            published,
-            SQLITE_NOW,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(archive.attempt_id), artifact_identity.AttemptRole.ARCHIVE
-            ),
-        )
-        assert not isinstance(accepted, DecisionFailure)
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        all_bytes = {value.artifact_ref_id: artifacts.read(value) for value in fresh.artifact_references}
-        verified = history_archives.verify_archives(fresh, all_bytes, frozenset())
-        assert not isinstance(verified, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
-        candidate_snapshots.validate_candidate_snapshot_history(fresh, all_bytes, verified, frozenset())
-        self.assert_archive_readable(fixture, archive)
-        self.assertEqual(
-            encoded,
-            artifacts.read(
-                next(value for value in fresh.artifact_references if value.artifact_ref_id == reference.artifact_ref_id)
-            ),
-        )
-        self.assertEqual(original.transition_receipts, fresh.transition_receipts)
-        self.assertEqual(original.lifecycle.attempts, fresh.lifecycle.attempts)
-        self.assertEqual(original.lifecycle.work_items, fresh.lifecycle.work_items)
-        self.assertEqual(original.lifecycle.definition_revisions, fresh.lifecycle.definition_revisions)
-        with self.assertRaises(msgspec.DecodeError):
-            candidate_snapshots.decode_candidate_snapshot(encoded)
-        for changed in (
-            replace_struct(
-                archive,
-                sources=tuple(
-                    value for value in archive.sources if value.artifact_ref_id != int(reference.artifact_ref_id)
-                ),
-            ),
-            replace_struct(
-                archive,
-                receipts=tuple(value for value in archive.receipts if value.history_id != int(receipt.history_id)),
-            ),
-        ):
-            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "exact verified terminal archive"):
-                candidate_snapshots.validate_candidate_snapshot_history(
-                    fresh, all_bytes, {facts.attempt.attempt_id: changed}, frozenset()
-                )
-        nonterminal = replace(
-            fresh,
-            lifecycle=replace(
-                fresh.lifecycle, attempts=(replace(fresh.lifecycle.attempts[0], state=work_models.AttemptState.ACTIVE),)
-            ),
-        )
-        with self.assertRaisesRegex(ValueError, "exact verified terminal archive"):
-            candidate_snapshots.validate_candidate_snapshot_history(nonterminal, all_bytes, verified, frozenset())
-
-        current = next(ref for ref in fresh.artifact_references if ref.artifact_ref_id == reference.artifact_ref_id)
-        self.migrate_cited_history(fixture, current, set())
-
-    def accept_archive(
-        self,
-        fixture: AcceptedPackageFixture,
-        facts: stored_state.ArchiveHistoryFacts,
-        *,
-        captured_checkpoints: tuple[history_archives.ArchiveCheckpoint, ...] = (),
-    ) -> tuple[history_archives.HistoryArchive, stored_state.ArtifactReference]:
-        roots = resolve_durable_roots(fixture.project, fixture.work)
-        artifacts = ArtifactRepository(roots)
-        source_bytes = {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
-        archive = history_archives.derive_archive(facts, source_bytes, captured_checkpoints)
-        assert isinstance(archive, history_archives.HistoryArchive)
-        published = write_revision(
-            roots,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                history_archives.archive_key(archive.attempt_id),
-                1,
-                ".json",
-                history_archives.canonical_archive_bytes(archive),
-            ),
-        )
-        accepted = fixture.store.accept_artifact_reference(
-            published,
-            SQLITE_NOW,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(archive.attempt_id), artifact_identity.AttemptRole.ARCHIVE
-            ),
-        )
-        assert not isinstance(accepted, DecisionFailure)
-        return archive, accepted.reference
-
-    def test_archived_attempt_revoke_preserves_the_original_closure_and_views(self) -> None:
-        fixture = self.completed_fixture()
-        completed = fixture.store.validated_snapshot()
-        facts = history_archives.select_archive_facts(
-            completed.lifecycle.attempts[0],
-            completed.artifact_references,
-            completed.transition_receipts,
-            completed.lifecycle.definition_revisions,
-        )
-        archive, reference = self.accept_archive(fixture, facts)
-        self.assert_archive_readable(fixture, archive)
-        certificate = read_artifact_bytes(fixture.work, reference.selector)
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         view_root = fixture.work / "views"
         views = {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()}
         before = fixture.store.validated_snapshot()
-        subject = {**self.roots(fixture), "attempt_id": archive.attempt_id}
+        subject = {**self.roots(fixture), "attempt_id": fixture.brief.attempt_id}
         authority = fixture.call_advertised_tool(
             mcp_server.ATTEMPT_AUTHORITY_TOOL, {"request": {**subject, "operation": "status"}}
         )
@@ -661,274 +420,92 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         self.assertEqual("unchanged", result["effect"])
         self.assertEqual([], result["changed_surfaces"])
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
-        self.assertEqual(certificate, read_artifact_bytes(fixture.work, reference.selector))
         self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
-        self.assert_archive_readable(fixture, archive)
-        self.assertEqual(certificate, read_artifact_bytes(fixture.work, reference.selector))
+        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         self.assertEqual(views, {path: path.read_bytes() for path in view_root.rglob("*") if path.is_file()})
 
-    def test_archive_membership_preserves_independent_current_snapshot_validation(self) -> None:
-        fixture = self.completed_fixture()
-        state = fixture.store.validated_snapshot()
-        facts = history_archives.select_archive_facts(
-            state.lifecycle.attempts[0],
-            state.artifact_references,
-            state.transition_receipts,
-            state.lifecycle.definition_revisions,
-        )
-        archive, _reference = self.accept_archive(fixture, facts)
-        self.assert_archive_readable(fixture, archive)
-        artifacts = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
-        snapshot_reference = next(value for value in facts.artifact_references if "-candidate-snapshot-" in value.key)
-        snapshot_payload = json.loads(artifacts.read(snapshot_reference))
-        snapshot_payload["recorded_at"] = "2000-01-01T00:00:00+00:00"
-        self.replace_artifact_bytes(fixture, snapshot_reference, msgspec.json.encode(snapshot_payload, order="sorted"))
-        code, stdout, stderr = self.run_cli(*fixture.common, "validate", "--json")
-        self.assertEqual(10, code, stderr)
-        mixed = self.json_object(json.loads(stdout))
-        diagnostics = self.json_array(mixed["diagnostics"])
-        self.assertIn("CANDIDATE_SNAPSHOT_INVALID", [self.json_object(value)["code"] for value in diagnostics])
-        self.assertNotEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
-
-    def test_archive_preserves_exact_history_through_sibling_and_same_name_proposal_publication(self) -> None:  # noqa: PLR0915 - one complete archive preservation journey
+    def test_closed_history_survives_sibling_and_same_name_proposal_publication(self) -> None:
         fixture = self.completed_fixture()
         original = fixture.store.validated_snapshot()
         attempt = original.lifecycle.attempts[0]
         facts = history_archives.select_archive_facts(
             attempt, original.artifact_references, original.transition_receipts, original.lifecycle.definition_revisions
         )
-        roots = resolve_durable_roots(fixture.project, fixture.work)
-        artifacts = ArtifactRepository(roots)
-        source_bytes = {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
-        archive = history_archives.derive_archive(facts, source_bytes, ())
-        assert isinstance(archive, history_archives.HistoryArchive)
-        self.assertIsInstance(archive.checkpoints[0].candidate, history_archives.CompleteCandidate)
-        self.assertEqual((archive.checkpoints[0].history_id,), archive.completions[0].checkpoint_history_ids)
-        published = write_revision(
-            roots,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                history_archives.archive_key(archive.attempt_id),
-                1,
-                ".json",
-                history_archives.canonical_archive_bytes(archive),
-            ),
-        )
-        accepted = fixture.store.accept_artifact_reference(
-            published,
-            SQLITE_NOW,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(archive.attempt_id), artifact_identity.AttemptRole.ARCHIVE
-            ),
-        )
-        assert not isinstance(accepted, DecisionFailure)
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        self.assertEqual(original.lifecycle.work_items, fresh.lifecycle.work_items)
-        self.assertEqual(original.lifecycle.attempts, fresh.lifecycle.attempts)
-        self.assertEqual(original.lifecycle.definition_revisions, fresh.lifecycle.definition_revisions)
-        self.assertEqual(original.transition_receipts, fresh.transition_receipts)
-        self.assertEqual(original.artifact_references, fresh.artifact_references[:-1])
-        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
-        self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV13)
-        self.assertEqual(1, len(portable.checkpoint_packages))
-        self.assertEqual(1, len(portable.completion_packages))
-        self.assertEqual(
-            work_brief_views.render_archive(archive), (fixture.work / "views/attempts/work-a-1.md").read_bytes()
-        )
-        self.assertEqual(
-            source_bytes, {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
-        )
+        path = fixture.work / "views" / "attempts" / "work-a-1.md"
+        view = path.read_bytes()
+        self.assertIn(b"## Acceptance receipts", view)
         self.assert_selected_archive_reads_exclude_unrelated_ownership(fixture)
+        artifacts = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
         self.publish_sibling(fixture, artifacts)
-        self.assert_archive_readable(fixture, archive)
-        self.assert_same_name_work_preserves_archive(fixture, archive, facts)
-        with patch(
-            "pinboard.application.work_briefs.validate_executable_work_brief",
-            side_effect=AssertionError("archive selected execution"),
-        ):
-            self.assertIsInstance(
-                history_archives.derive_archive(
-                    replace(facts, attempt=replace(attempt, state=work_models.AttemptState.ACTIVE)), source_bytes, ()
-                ),
-                work_brief_models.ReviewEvidenceFailure,
-            )
-        for changed in (
-            replace_struct(archive, attempt_sha256="0" * 64),
-            replace_struct(
-                archive,
-                briefs=(replace_struct(archive.briefs[0], markdown="Invented accepted meaning"), *archive.briefs[1:]),
-            ),
-        ):
-            with self.subTest(changed=changed.attempt_sha256):
-                encoded = history_archives.canonical_archive_bytes(changed)
-                reference = replace(
-                    accepted.reference, content_sha256=hashlib.sha256(encoded).hexdigest(), size_bytes=len(encoded)
-                )
-                self.assertIsInstance(
-                    history_archives.verify_archive(reference, encoded, facts, source_bytes),
-                    work_brief_models.ReviewEvidenceFailure,
-                )
-        for wrong_reference in (
-            replace(accepted.reference, kind=work_models.ArtifactKind.RESULT),
-            replace(accepted.reference, selector="artifacts/evidence/wrong/1.json"),
-        ):
-            self.assertIsInstance(
-                history_archives.verify_archive(
-                    wrong_reference, artifacts.read(accepted.reference), facts, source_bytes
-                ),
-                work_brief_models.ReviewEvidenceFailure,
-            )
-        missing = dict(source_bytes)
-        del missing[facts.artifact_references[0].artifact_ref_id]
-        self.assertIsInstance(
-            history_archives.verify_archive(accepted.reference, artifacts.read(accepted.reference), facts, missing),
-            work_brief_models.ReviewEvidenceFailure,
+        self.create_proposal(fixture, str(attempt.attempt_id))
+        prepared = call_native_tool(
+            mcp_server.PREPARATION_AUTHORITY_TOOL,
+            {
+                "request": {
+                    "project_root": str(fixture.project),
+                    "work_root": str(fixture.work),
+                    "operation": "start",
+                    "item_id": attempt.attempt_id,
+                    "task_id": "same-name-preparer",
+                    "host_id": "local",
+                    "ttl_seconds": 300,
+                }
+            },
         )
-        payload = json.loads(history_archives.canonical_archive_bytes(archive))
-        for malformed in (
-            payload | {"unknown": True},
-            payload | {"sources": [payload["sources"][0], payload["sources"][0]]},
-        ):
-            self.assertIsInstance(
-                history_archives.decode_archive(msgspec.json.encode(malformed, order="sorted") + b"\n"),
-                work_brief_models.ReviewEvidenceFailure,
-            )
-        self.assertIsInstance(history_archives.decode_archive(b"{}"), work_brief_models.ReviewEvidenceFailure)
-        self.assertIsInstance(
-            history_archives.decode_archive(history_archives.canonical_archive_bytes(archive).rstrip()),
-            work_brief_models.ReviewEvidenceFailure,
+        self.assertEqual("committed", prepared["status"], prepared)
+        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
+        self.assertEqual(view, path.read_bytes())
+        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        selected = history_archives.select_archive_facts(
+            attempt, reloaded.artifact_references, reloaded.transition_receipts, reloaded.lifecycle.definition_revisions
         )
-        self.replace_artifact_bytes(
-            fixture,
-            accepted.reference,
-            history_archives.canonical_archive_bytes(replace_struct(archive, attempt_sha256="0" * 64)),
-        )
-        self.assertEqual(10, self.run_cli(*fixture.common, "validate", "--json")[0])
-        self.assertNotEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
-        self.assertNotEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
+        self.assertEqual(facts, selected)
+        self.assertIn("attempt-authority/v1", {value.input_schema for value in selected.transition_receipts})
+        self.assertIn("submit-review", {value.action_kind.value for value in selected.transition_receipts})
+        self.assert_purged_citations(fixture, (fixture.package_reference,))
 
-    def test_retired_checkpoint_uses_captured_facts_and_rejects_broken_bindings(self) -> None:
-        for schema, label in (
-            ("pinboard-checkpoint-review-package/v1", "working-tree"),
-            ("pinboard-checkpoint-review-package/v2", "working-tree"),
-            ("pinboard-checkpoint-review-package/v2", "commit"),
-        ):
-            with self.subTest(schema=schema, label=label):
-                fixture = self.completed_fixture()
-                state = fixture.store.validated_snapshot()
-                facts = history_archives.select_archive_facts(
-                    state.lifecycle.attempts[0],
-                    state.artifact_references,
-                    state.transition_receipts,
-                    state.lifecycle.definition_revisions,
-                )
-                artifacts = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
-                source_bytes = {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}
-                archive = history_archives.derive_archive(facts, source_bytes, ())
-                assert isinstance(archive, history_archives.HistoryArchive)
-                checkpoint = archive.checkpoints[0]
-                package_reference = next(
-                    value
-                    for value in facts.artifact_references
-                    if int(value.artifact_ref_id) == checkpoint.package_artifact_ref_id
-                )
-                assert isinstance(checkpoint.candidate, history_archives.CompleteCandidate)
-                candidate_reference = next(
-                    value
-                    for value in facts.artifact_references
-                    if value.artifact_ref_id == checkpoint.candidate.artifact_ref_id
-                )
-                patch_bytes = b"historical patch bytes"
-                patch_sha256 = hashlib.sha256(patch_bytes).hexdigest()
-                candidate = f"working-tree-sha256:{patch_sha256}" if label == "working-tree" else "a" * 40
-                package = json.loads(source_bytes[package_reference.artifact_ref_id])
-                package.update(schema=schema, candidate=candidate)
-                if schema == "pinboard-checkpoint-review-package/v1":
-                    package.pop("candidate_snapshot")
-                package_bytes = msgspec.json.encode(package, order="sorted") + b"\n"
-                references = tuple(
-                    replace(
-                        value, content_sha256=hashlib.sha256(package_bytes).hexdigest(), size_bytes=len(package_bytes)
-                    )
-                    if value == package_reference
-                    else replace(value, content_sha256=patch_sha256, size_bytes=len(patch_bytes))
-                    if value == candidate_reference
-                    else value
-                    for value in facts.artifact_references
-                )
-                source_bytes[package_reference.artifact_ref_id] = package_bytes
-                source_bytes[candidate_reference.artifact_ref_id] = patch_bytes
-                receipts = []
-                for receipt in facts.transition_receipts:
-                    if int(receipt.history_id) == checkpoint.history_id:
-                        outcome = json.loads(bytes(receipt.outcome_payload))
-                        outcome["candidate"] = candidate
-                        receipt = replace(
-                            receipt,
-                            outcome_payload=work_models.CanonicalJson(msgspec.json.encode(outcome, order="sorted")),
-                        )
-                    receipts.append(receipt)
-                facts = replace(facts, artifact_references=references, transition_receipts=tuple(receipts))
-                captured = replace_struct(
-                    checkpoint,
-                    candidate=history_archives.PatchCandidate(candidate, int(candidate_reference.artifact_ref_id)),
-                )
-                derived = history_archives.derive_archive(facts, source_bytes, (captured,))
-                assert isinstance(derived, history_archives.HistoryArchive)
-                self.assertEqual(captured, derived.checkpoints[0])
-                for captured_checkpoints in (
-                    (),
-                    (replace_struct(captured, package_artifact_ref_id=999999),),
-                    (replace_struct(captured, checkpoint_id="foreign"),),
-                    (replace_struct(captured, accepted_scope_digest="0" * 64),),
-                    (replace_struct(captured, candidate=history_archives.UnavailableCandidate(candidate)),),
-                    (replace_struct(captured, candidate=replace_struct(captured.candidate, artifact_ref_id=999999)),),
-                    (checkpoint,),
-                ):
-                    with self.subTest(captured=captured_checkpoints):
-                        self.assertIsInstance(
-                            history_archives.derive_archive(facts, source_bytes, captured_checkpoints),
-                            work_brief_models.ReviewEvidenceFailure,
-                        )
-                missing_candidate_facts = replace(
-                    facts,
-                    artifact_references=tuple(
-                        value
-                        for value in references
-                        if value
-                        != next(
-                            value
-                            for value in references
-                            if value.artifact_ref_id == candidate_reference.artifact_ref_id
-                        )
-                    ),
-                )
-                unavailable = replace_struct(captured, candidate=history_archives.UnavailableCandidate(candidate))
-                self.assertIsInstance(
-                    history_archives.derive_archive(missing_candidate_facts, source_bytes, (unavailable,)),
-                    history_archives.HistoryArchive
-                    if schema == "pinboard-checkpoint-review-package/v1"
-                    else work_brief_models.ReviewEvidenceFailure,
-                )
-                self.assertIsInstance(
-                    history_archives.derive_archive(missing_candidate_facts, source_bytes, (captured,)),
-                    work_brief_models.ReviewEvidenceFailure,
-                )
-                invalid_receipts = tuple(
-                    replace(value, outcome_payload=work_models.CanonicalJson(b"{}"))
-                    if int(value.history_id) == captured.history_id
-                    else value
-                    for value in receipts
-                )
-                self.assertIsInstance(
-                    history_archives.derive_archive(
-                        replace(facts, transition_receipts=invalid_receipts), source_bytes, (captured,)
-                    ),
-                    work_brief_models.ReviewEvidenceFailure,
-                )
+    def test_released_archive_checks_original_sources_and_current_snapshot_bindings(self) -> None:
+        corpus = Path(__file__).parent / "fixtures" / "predecessor_corpus"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / ".pinboard"
+        shutil.copytree(corpus / "sqlite_v18_board", work)
+        shutil.copytree(corpus / "sqlite_v19_board", work, dirs_exist_ok=True)
+        database = work / "state.sqlite3"
+        for predecessor in range(19, 22):
+            preview = schema_procedure.preview_schema(database)
+            assert isinstance(preview, schema_procedure.PlannedSchema), preview
+            applied = schema_procedure.apply_schema(database, preview.plan_id)
+            assert isinstance(applied, schema_procedure.AppliedSchema), applied
+            self.assertEqual(predecessor + 1, applied.resulting_version)
+        with contextlib.closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            released = sqlite_state.read_compatibility_state(connection)
+
+        source_bytes = {ref.artifact_ref_id: (work / ref.selector).read_bytes() for ref in released.artifact_references}
+        archives = history_archives.verify_archives(released, source_bytes, frozenset())
+        assert not isinstance(archives, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure))
+        (archive,) = archives.values()
+        self.assertEqual(archive.attempt_id, released.lifecycle.attempts[0].attempt_id)
+        candidate_snapshots.validate_candidate_snapshot_history(released, source_bytes, archives, frozenset())
+
+        submission = next(
+            row for row in released.transition_receipts if row.action_kind == decision_models.ActionKind.SUBMIT_REVIEW
+        )
+        altered_receipt = replace(submission, committed_at=submission.committed_at + timedelta(seconds=1))
+        invalid = replace(
+            released,
+            transition_receipts=tuple(
+                altered_receipt if row.history_id == submission.history_id else row
+                for row in released.transition_receipts
+            ),
+        )
+        self.assertIsInstance(
+            history_archives.verify_archives(invalid, source_bytes, frozenset()),
+            work_brief_models.ReviewEvidenceFailure,
+        )
+        with self.assertRaisesRegex(ValueError, "does not match its attempt and receipt"):
+            candidate_snapshots.validate_candidate_snapshot_history(invalid, source_bytes, archives, frozenset())
 
     def test_predecessor_archives(self) -> None:
         fixtures = Path(__file__).parent / "fixtures/history_archive_v1"

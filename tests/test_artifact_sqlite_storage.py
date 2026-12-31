@@ -39,11 +39,11 @@ from pinboard.application.artifacts import ArtifactPayloadFailure, NewArtifact, 
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import tool_names
-from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
 from tests.native_support import artifact_read_arguments
-from tests.sqlite_support import block_sqlite_commit, downgrade_to_v21, downgrade_to_v22
+from tests.sqlite_support import block_sqlite_commit, downgrade_to_v21
 from tests.support import SQLITE_NOW, JsonObject, board_reader
 from tests.test_item_status_facts import ItemLifecycleSupport
 from tests.test_proposals import proposal as proposal_input
@@ -475,8 +475,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def test_terminal_attempt_and_live_preparation_with_the_same_id_have_distinct_ownership(self) -> None:
         fixture = self.checkpoint_fixture()
         shared_id = self._accept(fixture, "shared-by-proposal", b"source for another item")
-        with terminal_payloads_as_in_v22():
-            self.complete(fixture, "Completed with an independently reviewed candidate.")
+        self.complete(fixture, "Completed with an independently reviewed candidate.")
         terminal = fixture.store.validated_snapshot()
         brief = next(
             reference
@@ -506,18 +505,9 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             accepted_at=SQLITE_NOW,
         )
         assert isinstance(staged, dispatch_models.PublishedAgentPrompt), staged
-        before = fixture.store.validated_snapshot()
         path = fixture.work / "state.sqlite3"
-        downgrade_to_v22(path)
-        (fixture.work / brief.selector).unlink()
-
-        planned = self.run_json_cli(*fixture.common, "migrate-schema")
-        bound = self.json_object(planned["plan"])
-        self.assertGreater(int(str(bound["purged_artifact_count"])), 1)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(planned["plan_id"]))
-        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
-
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        reopened = SQLiteWorkStore(path).validated_snapshot()
+        self.assertTrue(set(terminal.artifact_references) <= set(reopened.artifact_references))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
         states = {

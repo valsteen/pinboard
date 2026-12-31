@@ -2,25 +2,62 @@
 
 from collections.abc import Generator
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
 
+import msgspec
+
+from pinboard.adapters import lifecycle_artifacts
 from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.file_io import DurableRoots, create_immutable
-from pinboard.adapters.sqlite import persistence
 from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import open_database, read_operation
 from pinboard.adapters.sqlite.models import OpenMode
+from pinboard.application import work_brief_models
 from pinboard.application.artifacts import ArtifactRef, NewArtifact
+from pinboard.application.project_export import ArtifactAvailability, ProjectExportV13
+from pinboard.application.work_brief_compatibility_models import HistoricalVerifiedCompletionReviewPackageV3
+from pinboard.application.work_briefs import canonical_completion_review_package_bytes
 from pinboard.domain.identifiers import ArtifactRefId
+from tests.support import JsonObject
 
 
 @contextmanager
-def terminal_payloads_as_in_v22() -> Generator[None]:
-    """Create historical fixtures whose closing writes left the original payloads available."""
-    with patch.object(persistence, "purge_closed_payloads", return_value=((), ())):
-        yield
+def capture_completion_package_bytes() -> Generator[list[bytes]]:
+    """Observe the bytes prepared by normal completion before its transaction purges them."""
+    bodies: list[bytes] = []
+
+    def encode(
+        package: work_brief_models.CompletionReviewPackage
+        | HistoricalVerifiedCompletionReviewPackageV3
+        | work_brief_models.VerifiedCompletionReviewPackage,
+    ) -> bytes:
+        body = canonical_completion_review_package_bytes(package)
+        bodies.append(body)
+        return body
+
+    with patch.object(lifecycle_artifacts, "canonical_completion_review_package_bytes", side_effect=encode):
+        yield bodies
+
+
+def check_purged_completion[
+    Package: (work_brief_models.CompletionReviewPackage, work_brief_models.VerifiedCompletionReviewPackage)
+](test: TestCase, exported: JsonObject, history_id: int, bodies: list[bytes], package_type: type[Package]) -> Package:
+    (body,) = bodies
+    portable = msgspec.json.decode(msgspec.json.encode(exported), type=ProjectExportV13)
+    test.assertEqual((), portable.completion_packages)
+    receipt = next(row for row in portable.transitions if row.history_id == history_id)
+    test.assertEqual("completion-acceptance/v2", receipt.outcome_schema)
+    reference = next(row for row in portable.artifact_references if row.artifact_ref_id == receipt.artifact_ref_id)
+    test.assertEqual(
+        (ArtifactAvailability.PURGED, sha256(body).hexdigest(), len(body)),
+        (reference.availability, reference.content_sha256, reference.size_bytes),
+    )
+    test.assertFalse(any(row.artifact_ref_id == reference.artifact_ref_id for row in portable.artifact_contents))
+    return msgspec.json.decode(body, type=package_type)
 
 
 def write_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactRef:

@@ -29,12 +29,18 @@ from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
     checkpoint_packages,
+    lifecycle_packages,
+    stored_state,
     work_brief_compatibility_models,
     work_brief_models,
     work_briefs,
 )
 from pinboard.application.artifacts import NewArtifact
-from pinboard.application.project_export import ProjectExportV13
+from pinboard.application.project_export import (
+    ProjectExportCheckpointPackageV3,
+    ProjectExportCompletionReviewPackage,
+    ProjectExportV13,
+)
 from pinboard.application.work_briefs import (
     canonical_checkpoint_review_package_bytes,
     canonical_completion_review_package_bytes,
@@ -46,12 +52,13 @@ from pinboard.application.work_briefs import (
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import CheckpointAcceptanceOutcome
-from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, HostId, TaskId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import (
+    capture_completion_package_bytes,
+    check_purged_completion,
     read_artifact_bytes,
     replace_artifact_payload,
-    terminal_payloads_as_in_v22,
     write_revision,
 )
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
@@ -1426,8 +1433,14 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIsInstance(raised.exception.__cause__, StorageError)
         self.assertEqual(before_fault, fixture.store.validated_snapshot())
 
-        # Compare deliberately altered receipts against the original available package.
-        with terminal_payloads_as_in_v22():
+        active = msgspec.json.decode(
+            msgspec.json.encode(self.run_json_cli(*fixture.common, "export")), type=ProjectExportV13
+        )
+        available = {
+            reference.artifact_ref_id: read_artifact_bytes(fixture.work, reference.selector)
+            for reference in before_fault.artifact_references
+        }
+        with capture_completion_package_bytes() as bodies:
             self.transition_json(fixture, complete_action, payload)
 
         completed = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
@@ -1437,17 +1450,32 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIsNotNone(attempt.result_artifact_ref_id)
         self.assertEqual("pinboard-reviewed-completion/v3", receipt.input_schema)
         self.assertEqual("completion-acceptance/v2", receipt.outcome_schema)
-        self.assertIsNotNone(receipt.artifact_ref_id)
+        assert receipt.artifact_ref_id is not None
         validation = self.run_json_cli(*fixture.common, "validate")
         self.assertTrue(validation["valid"])
-        export_result, export_stdout, export_stderr = self.run_cli(*fixture.common, "export", "--json")
-        self.assertEqual(0, export_result, export_stderr)
-        portable = msgspec.json.decode(export_stdout, type=ProjectExportV13, strict=True)
-        self.assertEqual(1, len(portable.completion_packages))
-        self.assertEqual(
-            int(checkpoint_receipt.history_id), portable.completion_packages[0].checkpoint_coverage[0].history_id
+        (body,) = bodies
+        portable = self.run_json_cli(*fixture.common, "export")
+        self.assertEqual([], portable["checkpoint_packages"])
+        package = check_purged_completion(
+            self, portable, int(receipt.history_id), bodies, work_brief_models.CompletionReviewPackage
         )
+        self.assertEqual(int(checkpoint_receipt.history_id), package.checkpoint_coverage[0].history_id)
+        available[receipt.artifact_ref_id] = body
+        references_by_selector = {ref.selector: ref for ref in completed.artifact_references}
+        for selected, content in ((package.terminal_result, result_bytes), (package.final_review, review_bytes)):
+            reference = references_by_selector[selected.selector]
+            self.assertEqual(
+                (hashlib.sha256(content).hexdigest(), len(content)), (reference.content_sha256, reference.size_bytes)
+            )
+            available[reference.artifact_ref_id] = content
+        self.assert_completion_receipt_provenance(completed, active.checkpoint_packages, available)
 
+    def assert_completion_receipt_provenance(
+        self,
+        completed: stored_state.StoredWorkState,
+        checkpoints: tuple[ProjectExportCheckpointPackageV3, ...],
+        available: dict[ArtifactRefId, bytes],
+    ) -> None:
         completion_receipt = completed.transition_receipts[-1]
         original_input = bytes(completion_receipt.input_payload).decode()
         original_value = self.json_object(json.loads(original_input))
@@ -1466,8 +1494,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             changed[field] = value
             return changed_input("packages", [changed])
 
-        actor_task_id = str(completion_receipt.actor_task_id)
-        actor_host_id = str(completion_receipt.actor_host_id)
+        actor_task_id = completion_receipt.actor_task_id
+        actor_host_id = completion_receipt.actor_host_id
         top_level_changes: tuple[tuple[str, JsonValue], ...] = (
             ("schema", "pinboard-unknown/v1"),
             ("candidate", "different-candidate"),
@@ -1477,12 +1505,12 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             ("review_sha256", "0" * 64),
         )
         package_changes: tuple[tuple[str, JsonValue], ...] = (
-            ("history_id", int(checkpoint_receipt.history_id) + 1),
+            ("history_id", int(str(package_row["history_id"])) + 1),
             ("package_sha256", "0" * 64),
             ("disposition", "reused"),
             ("evidence", "different package evidence"),
         )
-        receipt_corruptions: tuple[tuple[str, str, str, str | None, str | None], ...] = (
+        receipt_corruptions: tuple[tuple[str, str, str, TaskId | None, HostId | None], ...] = (
             ("legacy-input", "decision/v1", "{}", actor_task_id, actor_host_id),
             *(
                 (
@@ -1515,7 +1543,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 "stored-reviewer-invoker-collision",
                 completion_receipt.input_schema,
                 original_input,
-                "terminal-reviewer",
+                TaskId("terminal-reviewer"),
                 actor_host_id,
             ),
             (
@@ -1533,48 +1561,33 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 None,
             ),
         )
+
+        def verify(
+            receipt: stored_state.StoredTransitionReceipt,
+        ) -> work_brief_models.BriefEvidenceResult[tuple[ProjectExportCompletionReviewPackage, ...]]:
+            return lifecycle_packages.validate_completion_review_packages(
+                completed.lifecycle,
+                completed.artifact_references,
+                (*completed.transition_receipts[:-1], receipt),
+                available,
+                checkpoints,
+                {},
+                frozenset(),
+            )
+
+        self.assertIsInstance(verify(completion_receipt), tuple)
         for label, input_schema, input_json, stored_task_id, stored_host_id in receipt_corruptions:
             with self.subTest(completion_receipt=label):
-                connection = sqlite3.connect(fixture.work / "state.sqlite3")
-                try:
-                    connection.execute(
-                        """
-                        UPDATE transition_history
-                        SET input_schema = ?, input_json = ?, actor_task_id = ?, actor_host_id = ?
-                        WHERE history_id = ?
-                        """,
-                        (
-                            input_schema,
-                            input_json,
-                            stored_task_id,
-                            stored_host_id,
-                            int(completion_receipt.history_id),
-                        ),
+                result = verify(
+                    replace(
+                        completion_receipt,
+                        input_schema=input_schema,
+                        input_payload=work_models.CanonicalJson(input_json.encode()),
+                        actor_task_id=stored_task_id,
+                        actor_host_id=stored_host_id,
                     )
-                    connection.commit()
-                finally:
-                    connection.close()
-                validation_code, export_code = self.package_failure_codes(fixture)
-                self.assertEqual(validation_code, export_code)
-        connection = sqlite3.connect(fixture.work / "state.sqlite3")
-        try:
-            connection.execute(
-                """
-                UPDATE transition_history
-                SET input_schema = ?, input_json = ?, actor_task_id = ?, actor_host_id = ?
-                WHERE history_id = ?
-                """,
-                (
-                    completion_receipt.input_schema,
-                    original_input,
-                    actor_task_id,
-                    actor_host_id,
-                    int(completion_receipt.history_id),
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
+                )
+                self.assertIsInstance(result, work_brief_models.ReviewEvidenceFailure)
 
     def corrupt_candidate_identity(
         self,

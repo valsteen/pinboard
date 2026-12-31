@@ -311,6 +311,8 @@ class EvidenceSelectionSnapshot(EvidenceSelectionFacts, Protocol):
 
     def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> ArtifactReader: ...
 
+    def read_proposal_continuation_attempts(self) -> tuple[query_models.ProposalContinuationAttempt, ...]: ...
+
 
 class WorkStore(GeneratedViewReader, EvidenceSelectionFacts, Protocol):
     def evidence_snapshot(self) -> AbstractContextManager[EvidenceSelectionSnapshot]: ...
@@ -445,6 +447,8 @@ class ParallelPreviewReader(Protocol):
 
 
 class GeneratedViewSetReader(BoardStore, Protocol):
+    def read_available_sibling_digests(self, digests: frozenset[str]) -> frozenset[str]: ...
+
     """Project-wide generated-view facts without unrelated stored state."""
 
     def read_all_generated_view_snapshot(self, now: datetime) -> query_models.GeneratedViewSnapshot: ...

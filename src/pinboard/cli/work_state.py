@@ -76,7 +76,9 @@ def initialize_work_state(
             database_path = roots.database_path
 
         def load() -> work_brief_models.BriefEvidenceResult[ViewInputs]:
-            prune_stale_projections(roots.work_root, store.read_available_artifact_digests())
+            prune_stale_projections(
+                roots.work_root, store.read_available_artifact_digests(), store.read_available_sibling_digests
+            )
             snapshot = store.read_all_generated_view_snapshot(operation_time)
             artifacts = SnapshotArtifactReader.from_references(snapshot.references, snapshot.payloads.available)
             briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)

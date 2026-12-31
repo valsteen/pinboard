@@ -3410,7 +3410,6 @@ class McpTransportTest(unittest.TestCase):
                             profile=host_profiles.HostProfile.UNMEASURED,
                             caller_role=decision_models.Role.PROJECT,
                             instruction_reader=instructions.load_catalog(),
-                            artifacts=ArtifactRepository(roots),
                         )
                     ],
                     "state_changed": False,

@@ -15,7 +15,6 @@ from pinboard.application.diff_shape import (
 from pinboard.domain.errors import DecisionFailure
 
 if TYPE_CHECKING:
-    from pinboard.adapters.artifact_repository import ArtifactRepository
     from pinboard.adapters.review_operations import LandingReviewContext, ObservedLandingDifference
 
 CANDIDATE_REVIEW_RETURN = (
@@ -108,18 +107,18 @@ def base_advance_prompt(context: base_advances.ReviewBaseContext | None) -> str:
 
 def build_landing_difference_prompt(
     source_checkout: Path,
-    artifacts: ArtifactRepository,
+    work_root: Path,
     context: LandingReviewContext,
     observation: ObservedLandingDifference,
     candidate_review_ref_id: int,
 ) -> str | NativeInputUnavailable:
     evidence = context.evidence
     projected = project_native_prerequisites(
-        artifacts.work_root,
+        work_root,
         (
             (evidence.ready.review.accepted_brief.selector, context.brief_bytes),
-            (evidence.ready.reference.selector, artifacts.read(evidence.ready.reference)),
-            (evidence.candidate.reference.selector, artifacts.read(evidence.candidate.reference)),
+            (evidence.ready.reference.selector, context.ready_bytes),
+            (evidence.candidate.reference.selector, evidence.candidate.content),
         ),
     )
     if isinstance(projected, DecisionFailure):

@@ -14,7 +14,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters.files.root import read_working_tree_candidate
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import actions, query_models, stored_state, work_brief_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId, WorkItemId
@@ -277,12 +277,11 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         fixture, _, _ = self.review_job_fixture(terminal=True)
         with (
             patch.object(
-                SQLiteWorkStore, "read_completion_context", side_effect=AssertionError("broad checkpoint enumeration")
+                SQLiteEvidenceSnapshot,
+                "read_completion_context",
+                side_effect=AssertionError("broad checkpoint enumeration"),
             ),
-            patch(
-                "pinboard.adapters.artifact_repository.ArtifactRepository.read",
-                side_effect=AssertionError("broad brief read"),
-            ),
+            patch.object(SQLiteEvidenceSnapshot, "read", side_effect=AssertionError("broad brief read")),
         ):
             result = self.actions_result(fixture, {"role": "project"})
         self.assertFalse(
@@ -393,7 +392,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         before = inspect_state(fixture.store)
 
         # Selection reads its decision facts first; the completion context read that follows finds no attempt.
-        with patch.object(SQLiteWorkStore, "read_completion_context", return_value=None):
+        with patch.object(SQLiteEvidenceSnapshot, "read_completion_context", return_value=None):
             result = self.focused_completion(fixture)
 
         self.assertEqual(

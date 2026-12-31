@@ -1,29 +1,40 @@
 """Artifact ownership and generated-file lifetime through the native entry points."""
 
+import fcntl
 import sqlite3
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
+
+import msgspec
 
 from pinboard.adapters import native_inputs, review_operations
 from pinboard.adapters.artifact_repository import ArtifactRepository
+from pinboard.adapters.files import artifact_projections, file_io
 from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.application import dispatch_models, stored_state, work_briefs
+from pinboard.application import artifact_identity, dispatch_models, stored_state, work_briefs
 from pinboard.application.artifact_publication import AcceptedArtifactPublication
-from pinboard.application.artifacts import PreparedArtifactIdentity
+from pinboard.application.artifacts import ArtifactRef, PreparedArtifactIdentity
+from pinboard.application.ports import ArtifactReferenceAcceptance, StaleWriteCode
 from pinboard.domain import work_models
+from pinboard.domain.errors import DecisionFailure, DecisionResult
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import tool_names
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
-from tests.sqlite_support import downgrade_to_v22
+from tests.sqlite_support import downgrade_to_v22, trace_evidence_read
 from tests.support import SQLITE_NOW, JsonObject
 from tests.test_item_status_facts import ItemLifecycleSupport
+from tests.test_proposals import proposal as proposal_input
 from tests.work_brief_support import work_c_brief
 
 
@@ -43,7 +54,7 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
         assert isinstance(published, dispatch_models.PublishedAgentPrompt), published
         return published
 
-    def _close_work_c(self, fixture: CheckpointFixture) -> None:
+    def _close_work_c(self, fixture: CheckpointFixture) -> JsonObject:
         action = self.project_action(fixture, "close:work-c")
         closed = fixture.call_advertised_tool(
             tool_names.CLOSE_TOOL,
@@ -55,7 +66,68 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
                 "actor_host_id": "local",
             },
         )
-        self.assertEqual("committed", closed["status"], closed)
+        self.assertEqual("committed", closed["effect"], closed)
+        return closed
+
+    def test_closed_item_cannot_publish_new_staged_brief(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self._close_work_c(fixture)
+        self._assert_staged_brief_refused(fixture)
+        refused = dispatch_models.publish_agent_prompt(
+            fixture.store,
+            ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
+            subject=dispatch_models.WorkerPromptSubject("staged-after-close"),
+            item_id=WorkItemId("work-c"),
+            prompt="A staged prompt after closure.",
+            accepted_at=SQLITE_NOW,
+        )
+        self.assertIsInstance(refused, DecisionFailure)
+
+    def test_closure_between_brief_preflight_and_acceptance_wins(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        accept = sqlite_store.SQLiteWorkStore.accept_artifact_reference
+        attempted = False
+
+        def close_then_accept(
+            store: sqlite_store.SQLiteWorkStore,
+            published: ArtifactRef,
+            accepted_at: datetime,
+            ownership: artifact_identity.ItemArtifactOwner | None,
+        ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
+            nonlocal attempted
+            attempted = True
+            status, stdout, stderr = self.run_cli(
+                *fixture.common,
+                "close",
+                "work-c",
+                "--outcome",
+                "done",
+                "--reason",
+                "Close before artifact acceptance.",
+                "--task-id",
+                "coordinator",
+                "--host-id",
+                "local",
+            )
+            self.assertEqual(0, status, stdout + stderr)
+            return accept(store, published, accepted_at, ownership)
+
+        with patch.object(sqlite_store.SQLiteWorkStore, "accept_artifact_reference", close_then_accept):
+            self._assert_staged_brief_refused(fixture)
+        self.assertTrue(attempted)
+
+    def _assert_staged_brief_refused(self, fixture: CheckpointFixture) -> None:
+        brief = work_c_brief()
+        published = fixture.call_advertised_tool(
+            tool_names.BRIEF_PUBLISH_TOOL, self.roots(fixture) | {"brief": msgspec.to_builtins(brief)}
+        )
+        self.assertEqual(("rejected", "unchanged"), (published["status"], published["effect"]), published)
+        self.assertIn("no longer a live owner", str(published["message"]))
+        self.assertIsNone(
+            fixture.store.read_artifact_reference(
+                work_models.ArtifactKind.BRIEF, brief.attempt_id, brief.artifact_revision
+            )
+        )
 
     def test_terminal_prune_checks_for_newly_committed_digest_siblings_and_never_recreates_purged_input(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -66,16 +138,22 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
         assert isinstance(cold_path, Path) and isinstance(shared_path, Path)
         cold_json = materialize(fixture.work, cold.encode(), ".json")
         actual = sqlite_store.SQLiteWorkStore.read_available_sibling_digests
+        checks = 0
 
         def publish_sibling_after_commit(
             store: sqlite_store.SQLiteWorkStore, digests: frozenset[str]
         ) -> frozenset[str]:
+            nonlocal checks
             self.assertEqual({cold.reference.sha256, shared.reference.sha256}, digests)
-            self._stage(fixture, shared.encode().decode(), "work-a", fixture.brief.attempt_id)
-            return actual(store, digests)
+            checks += 1
+            available = actual(store, digests)
+            if checks == 1:
+                self._stage(fixture, shared.encode().decode(), "work-a", fixture.brief.attempt_id)
+            return available
 
         with patch.object(sqlite_store.SQLiteWorkStore, "read_available_sibling_digests", publish_sibling_after_commit):
             self._close_work_c(fixture)
+        self.assertEqual(2, checks)
         self.assertFalse(cold_path.exists())
         self.assertFalse(cold_json.exists())
         self.assertEqual(shared.encode(), shared_path.read_bytes())
@@ -92,10 +170,221 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
                 stale_files = tuple(
                     materialize(fixture.work, b"stale native bytes", suffix) for suffix in (".json", ".txt")
                 )
+                notes = stale_files[0].parent / "notes.txt"
+                notes.write_text("Personal notes.")
                 result, stdout, stderr = self.run_cli(*fixture.common, *command)
                 self.assertEqual(0, result, stdout + stderr)
                 self.assertTrue(all(path.read_bytes() == active.encode() for path in live_files))
                 self.assertFalse(any(path.exists() for path in stale_files))
+                self.assertEqual("Personal notes.", notes.read_text())
+
+    def test_pruning_refuses_an_artifact_input_directory_outside_the_selected_work_root(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        staged = self._stage(fixture, "Staged bytes now outside the work root.", "work-c", "staged-cold")
+        materialize(fixture.work, staged.encode(), ".txt")
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        notes = outside / "notes.txt"
+        notes.write_text("Personal notes.")
+        expected_digest = outside / f"{staged.reference.sha256}.txt"
+        expected_digest.write_bytes(staged.encode())
+        projection_dir = fixture.work / "views" / "artifact-inputs"
+        projection_dir.rename(fixture.work / "former-inputs")
+        projection_dir.symlink_to(outside, target_is_directory=True)
+
+        closed = self._close_work_c(fixture)
+        self.assertEqual("committed-with-warning", closed["status"], closed)
+        self.assertIn(str(outside), str(closed["warning"]))
+        for command in (("views", "rebuild"), ("init",)):
+            with self.subTest(command=command):
+                result, stdout, stderr = self.run_cli(*fixture.common, *command)
+                self.assertNotEqual(0, result, stdout + stderr)
+                self.assertIn(str(outside), stdout + stderr)
+        self.assertEqual("Personal notes.", notes.read_text())
+        self.assertEqual(staged.encode(), expected_digest.read_bytes())
+
+    def test_rebuild_and_init_recheck_siblings_committed_after_the_inventory(self) -> None:
+        for command in (("views", "rebuild"), ("init",)):
+            with self.subTest(command=command):
+                self._assert_sibling_survives_inventory(command)
+
+    def _assert_sibling_survives_inventory(self, command: tuple[str, ...]) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        content = b"Bytes that gain a new available sibling."
+        projected = materialize(fixture.work, content, ".txt")
+        inventory = sqlite_store.SQLiteWorkStore.read_available_artifact_digests
+
+        def inventory_then_publish(store: sqlite_store.SQLiteWorkStore) -> frozenset[str]:
+            available = inventory(store)
+            self._stage(fixture, content.decode(), "work-a", fixture.brief.attempt_id)
+            return available
+
+        with patch.object(sqlite_store.SQLiteWorkStore, "read_available_artifact_digests", inventory_then_publish):
+            result, stdout, stderr = self.run_cli(*fixture.common, *command)
+        self.assertEqual(0, result, stdout + stderr)
+        self.assertEqual(content, projected.read_bytes())
+
+    def test_artifact_commit_waits_for_the_last_availability_check_and_unlink(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        content = b"Publication reaches commit while pruning is about to unlink."
+        projected = materialize(fixture.work, content, ".txt")
+        wait_for_prune = Event()
+        lock = fcntl.flock
+        remove = artifact_projections.remove_replaceable_file
+        with ThreadPoolExecutor(max_workers=1) as writer:
+
+            def observe_shared_lock(descriptor: int, operation: int) -> None:
+                if operation != fcntl.LOCK_SH:
+                    lock(descriptor, operation)
+                    return
+                try:
+                    lock(descriptor, operation | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    wait_for_prune.set()
+                    lock(descriptor, operation)
+
+            def start_publication_at_unlink(path: Path) -> None:
+                if path == projected:
+                    pending = writer.submit(self._stage, fixture, content.decode(), "work-a", fixture.brief.attempt_id)
+                    self.assertTrue(wait_for_prune.wait(5), "Artifact acceptance did not wait for the pruning lock.")
+                    self.assertFalse(pending.done())
+                    self.assertEqual(content, path.read_bytes())
+                remove(path)
+
+            with (
+                patch.object(file_io.fcntl, "flock", observe_shared_lock),
+                patch.object(artifact_projections, "remove_replaceable_file", start_publication_at_unlink),
+            ):
+                result, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
+            self.assertEqual(0, result, stdout + stderr)
+        self.assertFalse(projected.exists())
+        self.assertEqual({projected.stem}, fixture.store.read_available_sibling_digests(frozenset({projected.stem})))
+
+    def test_candidate_observe_and_submit_share_context_brief_and_comparison_reads(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, submitted=False)
+        lease = self.native_attempt_acquire(fixture, "snapshot-worker")
+        action = self.native_actions(fixture, "submit-review", fixture.brief.attempt_id, role="worker", lease=lease)
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = sqlite_store.SQLiteEvidenceSnapshot
+        with (
+            patch.object(
+                reader, "read_attempt_context", trace_evidence_read(reader.read_attempt_context, "attempt", observed)
+            ),
+            patch.object(reader, "read", trace_evidence_read(reader.read, "brief", observed)),
+            patch.object(
+                reader,
+                "read_early_continuation",
+                trace_evidence_read(reader.read_early_continuation, "early", observed),
+            ),
+            patch.object(
+                reader, "read_bound_base_commit", trace_evidence_read(reader.read_bound_base_commit, "base", observed)
+            ),
+        ):
+            candidate = fixture.call_advertised_tool(
+                tool_names.CANDIDATE_OBSERVE_TOOL, self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id}
+            )
+            self.assertEqual("observed", candidate["status"], candidate)
+            self._assert_single_candidate_selection(observed)
+            self.assertEqual(4, len(observed))
+            observed.clear()
+            submitted = fixture.call_advertised_tool(
+                tool_names.TRANSITION_TOOL,
+                self.native_transition_request(fixture, action, {"candidate": candidate["candidate"]}),
+            )
+            self.assertEqual("committed", submitted["status"], submitted)
+            self._assert_single_candidate_selection(observed)
+
+    def _assert_single_candidate_selection(self, observed: list[tuple[str, sqlite3.Connection]]) -> None:
+        index = [label for label, _ in observed].index("base")
+        preceding = observed[index - 3 : index + 1]
+        self.assertEqual(["attempt", "brief", "early", "base"], [label for label, _ in preceding])
+        self.assertEqual(1, len({connection for _, connection in preceding}))
+
+    def test_focused_completion_selects_context_and_accepted_bytes_together(self) -> None:
+        fixture = self.terminalize_brief(self.checkpoint_fixture(local=True))
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = sqlite_store.SQLiteEvidenceSnapshot
+        with (
+            patch.object(
+                reader,
+                "read_completion_context",
+                trace_evidence_read(reader.read_completion_context, "completion", observed),
+            ),
+            patch.object(reader, "read", trace_evidence_read(reader.read, "brief", observed)),
+        ):
+            result = self.actions_result(
+                fixture, {"role": "project", "action_id": {"kind": "complete", "subject": fixture.brief.attempt_id}}
+            )
+        self.assertEqual("ok", result["status"], result)
+        context, brief = observed
+        self.assertEqual(("completion", "brief"), (context[0], brief[0]))
+        self.assertIs(context[1], brief[1])
+
+    def test_existing_ready_review_readback_uses_the_revalidated_evidence_snapshot(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        candidate = fixture.candidate_revision
+        prompt = self.commission_review(fixture, candidate)
+        request = self.roots(fixture) | {
+            "review": self.ready_review_request(fixture, candidate, "snapshot-reviewer", prompt)
+        }
+        first = fixture.call_advertised_tool(tool_names.REVIEW_JOB_TOOL, request)
+        self.assertEqual("recorded", first["status"], first)
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = sqlite_store.SQLiteEvidenceSnapshot
+        with (
+            patch.object(
+                reader,
+                "read_review_job_context",
+                trace_evidence_read(reader.read_review_job_context, "candidate", observed),
+            ),
+            patch.object(
+                reader,
+                "read_artifact_reference",
+                trace_evidence_read(reader.read_artifact_reference, "reference", observed),
+            ),
+            patch.object(reader, "read", trace_evidence_read(reader.read, "payload", observed)),
+        ):
+            repeated = fixture.call_advertised_tool(tool_names.REVIEW_JOB_TOOL, request)
+        self.assertEqual(("recorded", "unchanged"), (repeated["status"], repeated["effect"]), repeated)
+        self.assertEqual(first["candidate_review"], repeated["candidate_review"])
+        self.assertEqual(["reference", "payload"], [label for label, _ in observed[-2:]])
+        last_candidate = next(connection for label, connection in reversed(observed) if label == "candidate")
+        self.assertEqual({last_candidate}, {connection for _, connection in observed[-2:]})
+
+    def test_proposal_actor_fallback_reads_attempt_brief_and_lease_in_one_snapshot(self) -> None:
+        fixture = self.checkpoint_fixture(local=True, submitted=False)
+        self.native_attempt_acquire(fixture, "nested-worker")
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = sqlite_store.SQLiteEvidenceSnapshot
+        with (
+            patch(
+                "pinboard.mcp.mutation_operations.git_root.observe_checkout_identity",
+                return_value=("proposal-branch", "head"),
+            ),
+            patch.object(
+                reader,
+                "read_proposal_continuation_attempts",
+                trace_evidence_read(reader.read_proposal_continuation_attempts, "attempts", observed),
+            ),
+            patch.object(reader, "read", trace_evidence_read(reader.read, "brief", observed)),
+            patch.object(
+                reader,
+                "read_attempt_authority_status",
+                trace_evidence_read(reader.read_attempt_authority_status, "lease", observed),
+            ),
+        ):
+            result = fixture.call_advertised_tool(
+                tool_names.PROPOSAL_CREATE_TOOL,
+                self.roots(fixture)
+                | {
+                    "proposal": proposal_input() | {"proposal_id": "nested-proposal"},
+                    "actor_task_id": "nested-worker",
+                    "actor_host_id": "local",
+                },
+            )
+        self.assertEqual("committed", result["status"], result)
+        self.assertIn(f"Return to live attempt '{fixture.brief.attempt_id}'", str(result["continuation"]))
+        self.assertEqual(["attempts", "brief", "lease"], [label for label, _ in observed[-3:]])
+        self.assertEqual(1, len({connection for _, connection in observed[-3:]}))
 
     def test_migration_uses_one_verified_staged_brief_for_its_non_brief_sibling(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

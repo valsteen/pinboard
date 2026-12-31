@@ -65,7 +65,9 @@ def rebuild(
     durable: DurableRoots, store: ports.GeneratedViewSetReader, now: datetime
 ) -> ViewRefreshResult | UnavailableViewRefresh:
     def load() -> ViewInputs | ViewRefreshResult:
-        prune_stale_projections(durable.work_root, store.read_available_artifact_digests())
+        prune_stale_projections(
+            durable.work_root, store.read_available_artifact_digests(), store.read_available_sibling_digests
+        )
         snapshot = store.read_all_generated_view_snapshot(now)
         facts = snapshot.facts
         rendered = read_attempt_views(snapshot)

@@ -4,6 +4,8 @@ A SQLite error while closing the transaction is a SQLite effect-boundary excepti
 storage error with its database path.
 """
 
+from __future__ import annotations
+
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -19,7 +21,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
-from pinboard.adapters.sqlite.artifact_blobs import read_blob
+from pinboard.adapters.sqlite.artifact_blobs import artifact_publication_lock, read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -948,10 +950,11 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
 
 
 def _persist_checkpoint_acceptance(
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: CheckpointAcceptanceMutation,
 ) -> DecisionFailure[StaleWriteCode] | None:
+    connection = transaction.connection
     change = mutation.decision.change
     artifacts = mutation.checkpoint_artifacts
     revision = mutation.receipt.project_revision
@@ -962,8 +965,7 @@ def _persist_checkpoint_acceptance(
         (artifacts.review, artifacts.review_id, artifact_identity.CheckpointRole.REVIEW),
         (artifacts.package, artifacts.package_id, artifact_identity.CheckpointRole.PACKAGE),
     ):
-        accept_checkpoint_artifact(
-            connection,
+        transaction.accept_lifecycle_artifact(
             artifact,
             artifact_id,
             revision,
@@ -1003,10 +1005,11 @@ def _persist_checkpoint_acceptance(
 
 
 def _persist_completion_acceptance(
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: CompletionAcceptanceMutation,
 ) -> DecisionFailure[StaleWriteCode] | None:
+    connection = transaction.connection
     change = mutation.decision.change
     artifacts = mutation.completion_artifacts
     revision = mutation.receipt.project_revision
@@ -1023,8 +1026,7 @@ def _persist_completion_acceptance(
         *reports,
         (artifacts.package, artifacts.package_id, artifact_identity.CompletionRole.PACKAGE),
     ):
-        accept_checkpoint_artifact(
-            connection,
+        transaction.accept_lifecycle_artifact(
             artifact,
             artifact_id,
             revision,
@@ -1079,10 +1081,11 @@ def _persist_proposal_creation(
 
 
 def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation persistence
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: StoredStateMutation,
 ) -> DecisionResult[QueueEffect, CommitFailureCode]:
+    connection = transaction.connection
     match mutation:
         case ConsolidationMutation(change=change):
             match change.campaign:
@@ -1165,11 +1168,11 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
             now = mutation.decision.receipt.decided_at
             refreshed_brief_id = None
             if isinstance(mutation, RefreshBaseMutation):
-                refreshed_brief_id = accept_checkpoint_artifact(
-                    connection, mutation.refreshed_brief, mutation.refreshed_brief_id, revision, now, owner
+                refreshed_brief_id = transaction.accept_lifecycle_artifact(
+                    mutation.refreshed_brief, mutation.refreshed_brief_id, revision, now, owner
                 )
-            accept_checkpoint_artifact(
-                connection, mutation.candidate_snapshot, mutation.candidate_snapshot_id, revision, now, owner
+            transaction.accept_lifecycle_artifact(
+                mutation.candidate_snapshot, mutation.candidate_snapshot_id, revision, now, owner
             )
             return _persist_transition(
                 connection,
@@ -1178,11 +1181,11 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
                 refreshed_brief_id=refreshed_brief_id,
             )
         case CheckpointAcceptanceMutation():
-            if (failure := _persist_checkpoint_acceptance(connection, facts, mutation)) is not None:
+            if (failure := _persist_checkpoint_acceptance(transaction, facts, mutation)) is not None:
                 return failure
             return QueueEffect.UNCHANGED
         case CompletionAcceptanceMutation():
-            if (failure := _persist_completion_acceptance(connection, facts, mutation)) is not None:
+            if (failure := _persist_completion_acceptance(transaction, facts, mutation)) is not None:
                 return failure
             return QueueEffect.ITEMS_CLOSED
         case ProposalCreationMutation():
@@ -1337,6 +1340,7 @@ class SQLiteWorkTransaction:
         self._path = path
         self._connection: sqlite3.Connection | None = None
         self._rejected = False
+        self._publishes_artifacts = False
 
     def __enter__(self) -> Self:
         connection = open_database(self._path, OpenMode.READ_WRITE)
@@ -1366,7 +1370,11 @@ class SQLiteWorkTransaction:
                 return False
             if not self._rejected:
                 try:
-                    connection.commit()
+                    if self._publishes_artifacts:
+                        with artifact_publication_lock(self._path):
+                            connection.commit()
+                    else:
+                        connection.commit()
                 except sqlite3.Error as commit_error:
                     raise rollback_write_failure(connection, commit_error, during_commit=True).with_database_path(
                         self._path
@@ -1494,7 +1502,27 @@ class SQLiteWorkTransaction:
         return 0 if row is None else decode_row(row, GenerationRow).generation_high_water
 
     def commit(self, mutation: StoredStateMutation) -> DecisionResult[CommittedEffect, CommitFailureCode]:
-        return self._commit(mutation, lambda facts: _persist_state_change(self.connection, facts, mutation))
+        return self._commit(mutation, lambda facts: _persist_state_change(self, facts, mutation))
+
+    def accept_lifecycle_artifact(
+        self,
+        artifact: ArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
+        artifact_id: ArtifactRefId,
+        revision: int,
+        now: datetime,
+        owner: artifact_identity.ItemArtifactOwner,
+    ) -> ArtifactRefId:
+        accepted = accept_checkpoint_artifact(self.connection, artifact, artifact_id, revision, now, owner)
+        self._publishes_artifacts = True
+        return accepted
+
+    def accept_artifact_reference(
+        self, published: ArtifactRef, accepted_at: datetime, ownership: artifact_identity.ItemArtifactOwner | None
+    ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
+        result = write_artifact_reference(self.connection, published, accepted_at, ownership)
+        if isinstance(result, ArtifactReferenceAcceptance) and result.ledger_changed:
+            self._publishes_artifacts = True
+        return result
 
     def commit_proposal(self, mutation: ProposalCreationMutation) -> DecisionResult[CommittedEffect, StaleWriteCode]:
         return self._commit(mutation, lambda _facts: _persist_proposal_creation(self.connection, mutation))
@@ -1575,7 +1603,7 @@ def accept_artifact_reference(
                         return transaction._select(
                             stale_write(f"Brief sources changed before acceptance. {failure.message}")
                         )
-            result = write_artifact_reference(transaction.connection, published, accepted_at, ownership)
+            result = transaction.accept_artifact_reference(published, accepted_at, ownership)
             if isinstance(result, DecisionFailure):
                 return transaction._select(result)
             reloaded = read_artifact_reference_by_id(transaction.connection, result.reference.artifact_ref_id)

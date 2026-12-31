@@ -1,10 +1,13 @@
 import errno
+import fcntl
 import hashlib
 import os
 import secrets
 import stat
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import assert_never
 
@@ -258,6 +261,53 @@ def ensure_child_directory(parent: Path, component: str) -> Path:
         raise FileIOError(FileIOErrorCode.DIRECTORY_INVALID, f"Durable directory is not a directory: {child}")
     _sync_directory(verified_parent)
     return child.resolve()
+
+
+def contained_directory(root: Path, path: Path) -> Path:
+    """Resolve a generated directory under the canonical work root, including absent directories."""
+
+    canonical_root = _verified_directory(root, label="Work root")
+    _verify_directory_links(path, label="Generated directory")
+    try:
+        resolved = path.resolve()
+    except OSError as error:
+        raise FileIOError(
+            FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not resolve generated directory: {path}"
+        ) from error
+    if not resolved.is_relative_to(canonical_root) or resolved == canonical_root:
+        raise FileIOError(
+            FileIOErrorCode.DIRECTORY_VERIFY_FAILED,
+            f"Generated directory {path} resolves to {resolved}, outside the generated directories under "
+            f"{canonical_root}. Fix or remove the link, then retry.",
+        )
+    return resolved
+
+
+class ArtifactAvailabilityAccess(Enum):
+    PUBLISH = fcntl.LOCK_SH
+    PRUNE = fcntl.LOCK_EX
+
+
+@contextmanager
+def artifact_availability_lock(work_root: Path, access: ArtifactAvailabilityAccess) -> Generator[None]:
+    """Order commits that add payloads against native deletion on the existing work-root directory inode."""
+
+    try:
+        descriptor = os.open(work_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise FileIOError(
+            FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not open artifact availability lock at {work_root}."
+        ) from error
+    try:
+        try:
+            fcntl.flock(descriptor, access.value)
+        except OSError as error:
+            raise FileIOError(
+                FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not acquire artifact availability lock at {work_root}."
+            ) from error
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def _write_and_sync(path: Path, content: bytes) -> None:

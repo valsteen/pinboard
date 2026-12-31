@@ -20,6 +20,7 @@ from unittest.mock import patch
 import msgspec
 from msgspec.structs import replace as replace_struct
 
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import contributor_traces, root
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, RootError, RootErrorCode
 from pinboard.adapters.sqlite import store as sqlite_store
@@ -46,6 +47,7 @@ from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import (
     inspect_state,
+    trace_evidence_read,
 )
 from tests.support import JsonObject
 
@@ -398,32 +400,51 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def commission_and_record_landing_review(
         self, fixture: CheckpointFixture, selection: JsonObject, review: JsonObject, decision: str
     ) -> JsonObject:
-        job = self.landing_review(
-            fixture, selection | {"kind": "commission-landing-difference", "runtime": "codex", "background": False}
-        )
+        with patch.object(ArtifactRepository, "read", side_effect=AssertionError("reread verified landing inputs")):
+            job = self.landing_review(
+                fixture, selection | {"kind": "commission-landing-difference", "runtime": "codex", "background": False}
+            )
         self.assertEqual("landing-difference-commissioned", job["status"], job)
         self.assertEqual(review["subject"], job["subject"])
         prompt = self.json_object(job["prompt_reference"])
         prompt_text = read_artifact_bytes(fixture.work, str(prompt["selector"])).decode("utf-8")
         self.assertIn(decision, prompt_text)
-        accepted = self.landing_review(
-            fixture,
-            selection
-            | {
-                "kind": "record-landing-difference",
-                "review": review
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = SQLiteEvidenceSnapshot
+        with (
+            patch.object(
+                reader,
+                "read_completion_context",
+                trace_evidence_read(reader.read_completion_context, "context", observed),
+            ),
+            patch.object(
+                reader,
+                "read_artifact_reference_by_id",
+                trace_evidence_read(reader.read_artifact_reference_by_id, "reference", observed),
+            ),
+            patch.object(reader, "read", trace_evidence_read(reader.read, "payload", observed)),
+        ):
+            accepted = self.landing_review(
+                fixture,
+                selection
                 | {
-                    "commission": {
-                        "kind": "pinboard",
-                        "prompt": {
-                            "artifact_ref_id": prompt["accepted_artifact_reference_id"],
-                            "sha256": prompt["sha256"],
-                        },
-                    }
+                    "kind": "record-landing-difference",
+                    "review": review
+                    | {
+                        "commission": {
+                            "kind": "pinboard",
+                            "prompt": {
+                                "artifact_ref_id": prompt["accepted_artifact_reference_id"],
+                                "sha256": prompt["sha256"],
+                            },
+                        }
+                    },
                 },
-            },
-        )
+            )
         self.assertEqual("landing-difference-recorded", accepted["status"], accepted)
+        self.assertEqual("context", observed[0][0])
+        self.assertEqual(["reference", "payload"], [label for label, _ in observed[-2:]])
+        self.assertEqual(1, len({connection for _, connection in observed}))
         # Each landing record now ties its effect to its publication surfaces.
         drifts: tuple[JsonObject, ...] = (
             {**job, "changed_surfaces": ["ledger"]},

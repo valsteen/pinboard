@@ -983,14 +983,15 @@ class CandidateSnapshotTest(unittest.TestCase):
         context = store.read_attempt_context(attempt_id)
         assert isinstance(context, query_models.NonterminalAttemptContextFacts)
 
+        bound_base: work_models.GitCommitId = "a" * 40
+
         def observe(
             command: decision_models.SubmitReviewCommand,
         ) -> DecisionResult[CandidateSnapshot, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
             return lifecycle_artifacts._observe_review_candidate(
-                checkout, store, context, work_models.CheckoutSelection.MAIN, command, SQLITE_NOW
+                checkout, context, bound_base, None, work_models.CheckoutSelection.MAIN, command, SQLITE_NOW
             )
 
-        bound_base = "a" * 40
         working_candidate = working_tree_identity(bound_base, b"diff")
         working = decision_models.SubmitReviewCommand(
             action(decision_models.SubmitReviewAction, attempt_id),
@@ -1033,7 +1034,6 @@ class CandidateSnapshotTest(unittest.TestCase):
                 "read_working_tree_candidate",
                 return_value=WorkingTreeCandidate("working-tree-state-sha256:" + "1" * 64, bound_base, b"diff"),
             ),
-            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
             stale = observe(working)
             assert isinstance(stale, DecisionFailure)
@@ -1045,7 +1045,6 @@ class CandidateSnapshotTest(unittest.TestCase):
                 "read_working_tree_candidate",
                 return_value=WorkingTreeCandidate(working_candidate, bound_base, b"diff"),
             ),
-            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
             snapshot = observe(working)
         self.assertIsInstance(snapshot, WorkingTreeCandidateSnapshot)
@@ -1058,7 +1057,6 @@ class CandidateSnapshotTest(unittest.TestCase):
                 "read_working_tree_candidate",
                 return_value=WorkingTreeCandidate(past_base_candidate, "head", b"diff"),
             ),
-            patch.object(store, "read_bound_base_commit", return_value=bound_base),
         ):
             refused = observe(past_base)
         assert isinstance(refused, DecisionFailure) and refused.details is not None

@@ -2322,12 +2322,11 @@ def _read_actions(
             )
         )
     token.checkpoint()
-    artifacts = ArtifactRepository(durable)
     if wire_subject is not None:
         identities: list[contracts.ActionIdentity] = []
         for action in selected.actions:
             if isinstance(action, decision_models.CompleteAction) and not isinstance(
-                _completion_availability(store, artifacts, action.capability.subject), actions.EligibleCompletion
+                _completion_availability(store, action.capability.subject), actions.EligibleCompletion
             ):
                 continue
             identities.append(contracts.ActionIdentity(action.kind, action.capability.subject))
@@ -2348,7 +2347,6 @@ def _read_actions(
     return _project_actions(
         selected,
         store,
-        artifacts,
         source_checkout,
         request.project_root,
         request.work_root,
@@ -2361,7 +2359,6 @@ def _read_actions(
 def _project_actions(
     selected: actions.ActionSelection,
     store: WorkStore,
-    artifacts: ArtifactRepository,
     source_checkout: Path,
     project_root: str,
     work_root: str,
@@ -2382,7 +2379,6 @@ def _project_actions(
             work_root,
             source_checkout=source_checkout,
             focused=selected_action is not None,
-            artifacts=artifacts,
             snapshot=selected.snapshot,
             caller_role=selected_role,
             profile=profile,
@@ -2541,7 +2537,6 @@ def _mcp_action(
     caller_role: decision_models.Role,
     profile: host_profiles.HostProfile,
     instruction_reader: instructions.InstructionReader,
-    artifacts: ArtifactRepository,
 ) -> (
     DecisionResult[
         contracts.ActionView | contracts.CompletionActionView | contracts.CloseActionView,
@@ -2559,7 +2554,7 @@ def _mcp_action(
     identity = contracts.ActionIdentity(projected.kind, projected.subject)
     invocation = contracts.action_invocation(projected, project_root, work_root)
     if isinstance(action, decision_models.CompleteAction) and focused:
-        completion = _completion_availability(store, artifacts, action.capability.subject)
+        completion = _completion_availability(store, action.capability.subject)
         if isinstance(completion, query_models.CompletionCandidateRequired):
             return _completion_warning(
                 completion.attempt_id,
@@ -2644,12 +2639,11 @@ def _close_coverage_unavailable(
             assert_never(unreachable)
 
 
-def _completion_availability(
-    store: WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId
-) -> actions.CompletionAvailability:
+def _completion_availability(store: WorkStore, attempt_id: AttemptId) -> actions.CompletionAvailability:
     """Translate artifact read failures for both focused completion selectors."""
     try:
-        return actions.read_completion_availability(store, artifacts, attempt_id)
+        with store.evidence_snapshot() as selected:
+            return actions.read_completion_availability(selected, attempt_id)
     except ArtifactError as error:
         return actions.AcceptedEvidenceDamaged(
             f"Accepted attempt brief could not be verified: {error}. Report the exact accepted brief and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",

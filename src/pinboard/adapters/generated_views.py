@@ -73,7 +73,7 @@ def refresh(
     def load() -> ViewInputs | ViewRefreshResult:
         if purged := affected.purged_artifact_digests:
             available = store.read_available_sibling_digests(purged)
-            remove_cold_projections(durable.work_root, purged - available)
+            remove_cold_projections(durable.work_root, purged - available, store.read_available_sibling_digests)
         snapshot = store.read_generated_view_snapshot(affected.items, affected.attempts, affected.history_receipts, now)
         facts = snapshot.facts
         rendered = read_attempt_views(snapshot)

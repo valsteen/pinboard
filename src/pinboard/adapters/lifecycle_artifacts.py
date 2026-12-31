@@ -237,8 +237,9 @@ def _observe_working_tree_review_candidate(
 
 def _observe_review_candidate(
     source_checkout: Path,
-    store: ports.WorkStore,
     context: query_models.NonterminalAttemptContextFacts,
+    comparison: work_models.GitCommitId | None,
+    early: work_models.ObservedEarlyContinuation | None,
     checkout_selection: work_models.CheckoutSelection,
     command: decision_models.SubmitReviewCommand,
     recorded_at: datetime,
@@ -253,7 +254,6 @@ def _observe_review_candidate(
     excluded = _verify_review_exclusions(source_checkout, command.value)
     if isinstance(excluded, DecisionFailure):
         return excluded
-    comparison, early = early_continuations.candidate_comparison(store, context)
     if candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         return _observe_working_tree_review_candidate(
             source_checkout, context, checkout_selection, comparison, command.value, branch, recorded_at
@@ -300,10 +300,11 @@ def _submit_review(
         if not isinstance(context, query_models.NonterminalAttemptContextFacts):
             return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
         brief = read_current_attempt_brief(snapshot, context)
-    if isinstance(brief, DecisionFailure):
-        return brief
+        if isinstance(brief, DecisionFailure):
+            return brief
+        comparison, early = early_continuations.candidate_comparison(snapshot, context)
     snapshot = _observe_review_candidate(
-        source_checkout, store, context, brief.checkout_selection, command, operation_time
+        source_checkout, context, comparison, early, brief.checkout_selection, command, operation_time
     )
     if isinstance(snapshot, DecisionFailure):
         return snapshot
@@ -1050,13 +1051,12 @@ def _landing_rejected(
 
 def _verify_landing_completion(
     source_checkout: Path,
-    store: ports.EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    selected: ports.EvidenceSelectionSnapshot,
     context: _CompletionContext,
     landed: work_models.LandedCompletionInput,
     actor_task_id: str,
 ) -> work_brief_models.CompletionLandingEvidence | LandingRejection:
-    decisions = store.read_landing_decisions(context.attempt)
+    decisions = selected.read_landing_decisions(context.attempt)
     if decisions is None:
         return _landing_rejected(
             f"Attempt '{context.attempt.attempt_id}' changed while selecting decisions for landing completion.",
@@ -1086,8 +1086,7 @@ def _verify_landing_completion(
     difference_review = None
     if landed.difference_review_ref_id is not None:
         difference_review = review_operations.read_landing_review(
-            store,
-            artifacts,
+            selected,
             landed.difference_review_ref_id,
             observation.subject,
             context.brief.owner_task_id,
@@ -1198,7 +1197,7 @@ def _complete(
     if command.value.landed is not None:
         with store.evidence_snapshot() as snapshot:
             landing = _verify_landing_completion(
-                source_checkout, snapshot, snapshot, context, command.value.landed, str(selected.actor_task_id)
+                source_checkout, snapshot, context, command.value.landed, str(selected.actor_task_id)
             )
         if isinstance(landing, LandingRejection):
             return landing

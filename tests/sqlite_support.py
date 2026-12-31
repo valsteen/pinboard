@@ -2,11 +2,12 @@
 
 import contextlib
 import sqlite3
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Concatenate
 from unittest.mock import patch
 
 import msgspec
@@ -46,6 +47,20 @@ from pinboard.application import (
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 from tests.domain_support import TEST_HOLD
+
+
+def trace_evidence_read[**Params, Result](
+    operation: Callable[Concatenate[sqlite_store.SQLiteEvidenceSnapshot, Params], Result],
+    label: str,
+    observed: list[tuple[str, sqlite3.Connection]],
+) -> Callable[Concatenate[sqlite_store.SQLiteEvidenceSnapshot, Params], Result]:
+    """Record the exact connection behind an evidence operation while using its real read."""
+
+    def trace(selected: sqlite_store.SQLiteEvidenceSnapshot, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
+        observed.append((label, selected.connection))
+        return operation(selected, *args, **kwargs)
+
+    return trace
 
 
 @contextlib.contextmanager

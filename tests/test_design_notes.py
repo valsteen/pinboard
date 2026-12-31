@@ -20,6 +20,7 @@ from pinboard.adapters.sqlite.errors import (
     StorageError,
     StorageErrorCode,
 )
+from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import design_notes
 from pinboard.application.project_export import ProjectExportV13
@@ -435,7 +436,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         )
         self.assertEqual("input-file-digest-mismatch", file_rejection["code"])
         db_error = StorageError(StorageErrorCode.INVALID_STATE, "Controlled acceptance failure")
-        with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=db_error):
+        with patch.object(SQLiteWorkTransaction, "accept_artifact_reference", side_effect=db_error):
             failed = self.design_call(native, self.request(fixture, "publish", note=note))
         self.assertEqual(("rejected", "publication-failed"), (failed["status"], failed["code"]), failed)
         self.assertEqual([], failed["changed_surfaces"])
@@ -453,7 +454,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         before = inspect_state(fixture.store)
         request = self.request(fixture, "publish", note=self.note(fixture))
         error = SQLiteWriteUnconfirmed(StorageErrorCode.OPERATION_FAILED, "Unable to verify the commit.")
-        with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=error):
+        with patch.object(SQLiteWorkTransaction, "accept_artifact_reference", side_effect=error):
             first = self.design_call(native, request)
             second = self.design_call(native, request)
         self.assertEqual([], first["changed_surfaces"])
@@ -519,9 +520,7 @@ class DesignNoteTest(CheckpointPackageSupport):
                 note = {**self.note(fixture), "target_architecture": f"Case {existing_bytes}, {view_warning}"}
                 request = self.request(fixture, "publish", note=note)
                 if existing_bytes:
-                    with patch(
-                        "pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=fault
-                    ):
+                    with patch.object(SQLiteWorkTransaction, "accept_artifact_reference", side_effect=fault):
                         unaccepted = self.design_call(native, request)
                     self.assertEqual(("rejected", []), (unaccepted["status"], unaccepted["changed_surfaces"]))
                 if view_warning:
@@ -573,7 +572,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         native = shared_native_tools()
         original = self.note(fixture)
         db_error = StorageError(StorageErrorCode.INVALID_STATE, "Controlled acceptance failure")
-        with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=db_error):
+        with patch.object(SQLiteWorkTransaction, "accept_artifact_reference", side_effect=db_error):
             failed = self.design_call(native, self.request(fixture, "publish", note=original))
         self.assertEqual(("rejected", []), (failed["status"], failed["changed_surfaces"]), failed)
         self.assertEqual([], self.design_call(native, self.request(fixture, "history"))["notes"])

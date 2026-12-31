@@ -512,6 +512,14 @@ def _read_integration_facts(
     )
 
 
+class _ProposalContinuationRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    attempt_id: AttemptId
+    item_id: WorkItemId
+    state: work_models.AttemptState
+    branch: str
+    brief_artifact_ref_id: ArtifactRefId
+
+
 @dataclass(frozen=True, slots=True)
 class SQLiteEvidenceSnapshot:
     """Select exact facts and verified artifact bytes on the caller's one read transaction."""
@@ -623,6 +631,26 @@ class SQLiteEvidenceSnapshot:
     def read_attempt_context(self, attempt_id: AttemptId) -> query_models.AttemptContextFacts | None:
         connection = self.connection
         return _read_attempt_context_facts(connection, attempt_id)
+
+    def read_proposal_continuation_attempts(self) -> tuple[query_models.ProposalContinuationAttempt, ...]:
+        rows = tuple(
+            decode_row(row, _ProposalContinuationRow)
+            for row in self.connection.execute(
+                """SELECT attempt_id, item_id, state, branch, brief_artifact_ref_id
+                   FROM attempts INDEXED BY one_live_attempt_per_item
+                   WHERE state != 'done' AND state IN ('active', 'review') ORDER BY item_id"""
+            )
+        )
+        references = self.read_artifact_references_by_ids(tuple(row.brief_artifact_ref_id for row in rows))
+        attempts: list[query_models.ProposalContinuationAttempt] = []
+        for row in rows:
+            brief = references.get(row.brief_artifact_ref_id)
+            if brief is None or brief.kind != work_models.ArtifactKind.BRIEF:
+                raise StorageError(StorageErrorCode.INVALID_STATE, "An open attempt has no accepted brief reference.")
+            attempts.append(
+                query_models.ProposalContinuationAttempt(row.attempt_id, row.item_id, row.state, row.branch, brief)
+            )
+        return tuple(attempts)
 
     def read_attempt_inspection_context(
         self, attempt_id: AttemptId

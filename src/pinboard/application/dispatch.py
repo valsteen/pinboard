@@ -18,7 +18,7 @@ from pinboard.application.dispatch_models import (
     DispatchResult,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
-from pinboard.application.ports import EvidenceSelectionFacts, WorkStore
+from pinboard.application.ports import EvidenceSelectionFacts, EvidenceSelectionSnapshot, WorkStore
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
@@ -150,6 +150,40 @@ def _find_ready_review_reference(
     return store.read_evidence_reference(key, 1)
 
 
+def select_correction_review_binding_key(
+    selected: EvidenceSelectionSnapshot,
+    previous_attempt: query_models.NonterminalAttemptContextFacts,
+    key: str,
+    correction_subject: str,
+    content: bytes,
+) -> DispatchResult[str | None]:
+    """Keep earlier coverage unless the current correction selected its own review binding."""
+
+    attempt = selected.read_attempt_context(previous_attempt.attempt_id)
+    if (
+        not isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+        or attempt.subject_revision != previous_attempt.subject_revision
+        or attempt.brief_artifact_ref_id != previous_attempt.brief_artifact_ref_id
+    ):
+        return DispatchFailure(
+            DispatchRejectionCode.STALE_ACTION,
+            "The attempt or its accepted brief changed before correction review binding.",
+            None,
+        )
+    reference = _find_ready_review_reference(selected, attempt.attempt_id, key)
+    if reference is not None and selected.read(reference) != content:
+        key = f"{correction_subject}-contract"
+        reference = _find_ready_review_reference(selected, attempt.attempt_id, key)
+    binding = attempt.brief_review_binding
+    if binding is None:
+        return key
+    subject_revision = int(attempt.subject_revision)
+    if reference is not None and reference.accepted_revision >= subject_revision:
+        return key
+    review = selected.read_artifact_reference_by_id(binding.review_artifact_ref_id)
+    return None if review is not None and review.accepted_revision < subject_revision else key
+
+
 def publish_dispatch_review(
     store: WorkStore,
     artifacts: DispatchArtifactPort,
@@ -232,7 +266,7 @@ def publish_dispatch_review(
 
 
 def recheck_dispatch_authority(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     supplied: decision_models.DispatchAction,
     publication_surfaces: tuple[PublicationSurface, ...],
     scope: AggregateViewScope,

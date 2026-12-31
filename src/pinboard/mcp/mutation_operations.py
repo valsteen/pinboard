@@ -46,7 +46,7 @@ from pinboard.application.mutation_models import (
     AttemptAuthorityMutationResult,
     PreparationAuthorityMutationResult,
 )
-from pinboard.domain import authority_models, decision_models, work_models
+from pinboard.domain import authority_models, decision_models
 from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
@@ -270,7 +270,7 @@ def _proposal_created(
         now,
     )
     warning = view_result.warning
-    nested_cue = _nested_live_attempt_continuation(request.project_root, durable, store, request.actor_task_id, now)
+    nested_cue = _nested_live_attempt_continuation(request.project_root, store, request.actor_task_id, now)
     continuation = "Read item status or inspect the proposal before choosing a project disposition." + nested_cue
     if warning is None:
         result = contracts.ProposalCommitted(
@@ -1000,42 +1000,44 @@ def _apply_transition(
 
 def _nested_live_attempt_continuation(
     project_root: str,
-    durable: DurableRoots,
     store: ports.WorkStore,
     actor_task_id: str,
     now: datetime,
 ) -> str:
     """Best-effort read-only check for a live active/review attempt owned by this checkout or actor_task_id."""
-    try:
-        attempts = store.read_board_records(now).records.attempts
-    except Exception:
-        return ""
-    live_attempts = tuple(
-        attempt
-        for attempt in attempts
-        if attempt.state in {work_models.AttemptState.ACTIVE, work_models.AttemptState.REVIEW}
-    )
-    if not live_attempts:
-        return ""
     checkout_branch: str | None = None
     try:
         source_checkout = resolve_source_checkout_root(Path(project_root))
         checkout_branch, _head = git_root.observe_checkout_identity(source_checkout)
     except Exception:
         checkout_branch = None
+    try:
+        with store.evidence_snapshot() as selected:
+            return _selected_nested_attempt_cue(selected, checkout_branch, actor_task_id, now)
+    except Exception:
+        return ""
+
+
+def _selected_nested_attempt_cue(
+    selected: ports.EvidenceSelectionSnapshot,
+    checkout_branch: str | None,
+    actor_task_id: str,
+    now: datetime,
+) -> str:
+    live_attempts = selected.read_proposal_continuation_attempts()
     if checkout_branch is not None:
         for attempt in live_attempts:
             if attempt.branch == checkout_branch:
                 return _nested_attempt_cue(attempt)
     for attempt in live_attempts:
         try:
-            brief = work_briefs.decode_accepted_brief(ArtifactRepository(durable).read(attempt.brief_reference))
+            brief = work_briefs.decode_accepted_brief(selected.read(attempt.brief_reference))
         except ArtifactError, msgspec.DecodeError:
             brief = None
         if brief is not None and brief.owner_task_id == actor_task_id:
             return _nested_attempt_cue(attempt)
         try:
-            authority = authority_operations.attempt_authority_status(store, attempt.attempt_id, now)
+            authority = authority_operations.attempt_authority_status(selected, attempt.attempt_id, now)
         except Exception:
             authority = None
         if (
@@ -1047,7 +1049,7 @@ def _nested_live_attempt_continuation(
     return ""
 
 
-def _nested_attempt_cue(attempt: query_models.BoardAttemptRecords) -> str:
+def _nested_attempt_cue(attempt: query_models.ProposalContinuationAttempt) -> str:
     return (
         f" Return to live attempt '{attempt.attempt_id}' (item '{attempt.item_id}', state '{attempt.state.value}') "
         "in this turn rather than ending on this proposal confirmation."

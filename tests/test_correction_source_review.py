@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timedelta, tzinfo
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
@@ -61,6 +61,7 @@ from tests.native_support import advertised_reply, call_advertised_tool, validat
 from tests.sqlite_support import (
     block_sqlite_commit,
     inspect_state,
+    trace_evidence_read,
 )
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 from tests.work_brief_support import (
@@ -1489,14 +1490,15 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             )
             rebased = self.commit_all(fixture.project, "commit the rebased working tree")
             choice["current_candidate"] = rebased
-        ready = fixture.call_native_tool(
-            server.DISPATCH_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "dispatch": choice,
-            },
-        )
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = SQLiteEvidenceSnapshot
+        with (
+            patch.object(reader, "read", trace_evidence_read(reader.read, "payload", observed)),
+            patch.object(
+                reader, "read_decision_facts", trace_evidence_read(reader.read_decision_facts, "decision", observed)
+            ),
+        ):
+            ready = self.dispatch_native(fixture, choice)
         if candidate_form == "ambiguous":
             self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ready["code"], ready)
             self.assertIn("not unique", str(ready))
@@ -1518,6 +1520,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             self.assertEqual(before, inspect_state(fixture.store))
             return
         self.assertEqual("replacement-ready", ready["status"], ready)
+        self.assertEqual(
+            2,
+            sum(before == ("payload", after[1]) and after[0] == "decision" for before, after in pairwise(observed)),
+        )
         self.assertEqual(rebased, ready["candidate_revision"])
         proof = msgspec.json.decode(
             read_artifact_bytes(fixture.work, str(self.json_object(ready["proof_reference"])["selector"])),

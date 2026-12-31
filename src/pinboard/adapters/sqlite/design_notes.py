@@ -20,6 +20,7 @@ from pinboard.adapters.sqlite.errors import (
     StorageErrorCode,
 )
 from pinboard.adapters.sqlite.models import OpenMode, ProjectRevisionRow
+from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction
 from pinboard.application import design_note_publication, design_notes, stored_state
 from pinboard.application.artifacts import ArtifactRef
 from pinboard.domain.errors import DecisionFailure
@@ -303,10 +304,8 @@ class SQLiteDesignNotes:
         """Hold the item definition pin and accept the note bytes and link together."""
         published: ArtifactRef | None = None
         try:
-            with (
-                closing(database.open_database(self.path, OpenMode.READ_WRITE)) as connection,
-                database.write_transaction(connection),
-            ):
+            with SQLiteWorkTransaction(self.path) as transaction:
+                connection = transaction.connection
                 definition = lifecycle.read_item_definition(connection, item_id)
                 if definition.item_subject_revision is None:
                     return PublicationRefused("item-not-found", f"Item '{item_id}' is absent.", None)
@@ -326,7 +325,7 @@ class SQLiteDesignNotes:
                 pin = note.definition_pin
                 published = prepare_reference(planned)
                 revision = published.revision
-                accepted = artifacts.accept_artifact_reference(connection, published, now, None)
+                accepted = transaction.accept_artifact_reference(published, now, None)
                 if isinstance(accepted, DecisionFailure):
                     connection.rollback()
                     return PublicationRefused("publication-failed", accepted.message, None)

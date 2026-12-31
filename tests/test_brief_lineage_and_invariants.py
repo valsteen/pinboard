@@ -832,12 +832,10 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 self.assertEqual("committed", continued["status"], continued)
 
                 # review_for_landing succeeds (powers observe-landing-difference)!
-                landing = review_operations.review_for_landing(
-                    fixture.store,
-                    ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
-                    AttemptId(fixture.brief.attempt_id),
-                    ArtifactRefId(review_ref_id),
-                )
+                with fixture.store.evidence_snapshot() as snapshot:
+                    landing = review_operations.review_for_landing(
+                        snapshot, fixture.work, AttemptId(fixture.brief.attempt_id), ArtifactRefId(review_ref_id)
+                    )
                 self.assertIsInstance(landing, review_operations.LandingReviewContext, landing)
 
                 # complete succeeds in ACTIVE state using continued_submission!

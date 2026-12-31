@@ -964,49 +964,64 @@ def _landing_review_job(
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     attempt_id = AttemptId(choice.attempt_id)
     artifacts = ArtifactRepository(durable)
-    selected = review_operations.review_for_landing(
-        store, artifacts, attempt_id, ArtifactRefId(choice.candidate_review_ref_id)
-    )
-    if isinstance(selected, DecisionFailure):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, selected.message),
-            None,
+    with store.evidence_snapshot() as snapshot:
+        selected = review_operations.review_for_landing(
+            snapshot, durable.work_root, attempt_id, ArtifactRefId(choice.candidate_review_ref_id)
         )
-    evidence = selected.evidence
-    if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief) and not isinstance(
-        choice, contracts.ObserveLandingDifferenceChoice
-    ):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, work_briefs.READ_ONLY_BRIEF_RECOVERY),
-            None,
+        if isinstance(selected, DecisionFailure):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, selected.message),
+                None,
+            )
+        evidence = selected.evidence
+        if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief) and not isinstance(
+            choice, contracts.ObserveLandingDifferenceChoice
+        ):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, work_briefs.READ_ONLY_BRIEF_RECOVERY),
+                None,
+            )
+        depths = choice.target_depths
+        observation = review_operations.observe_landing_difference(
+            source_checkout,
+            evidence,
+            target=choice.target,
+            pre_landing_revision=choice.pre_landing_revision,
+            landed_revision=choice.landed_revision,
+            target_depths=None
+            if depths is msgspec.UNSET
+            else work_models.LandingTargetDepths(depths.pre_landing, depths.landed),
+            decisions=selected.decisions,
         )
-    depths = choice.target_depths
-    observation = review_operations.observe_landing_difference(
-        source_checkout,
-        evidence,
-        target=choice.target,
-        pre_landing_revision=choice.pre_landing_revision,
-        landed_revision=choice.landed_revision,
-        target_depths=None
-        if depths is msgspec.UNSET
-        else work_models.LandingTargetDepths(depths.pre_landing, depths.landed),
-        decisions=selected.decisions,
-    )
-    if isinstance(observation, DecisionFailure):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, observation.message),
-            None,
-        )
-    subject = observation.subject
+        if isinstance(observation, DecisionFailure):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, observation.message),
+                None,
+            )
+        subject = observation.subject
+        if isinstance(choice, contracts.RecordLandingDifferenceChoice) and (
+            choice.review.subject != subject
+            or choice.review.reviewer_task_id == selected.brief.owner_task_id
+            or not review_operations.validate_landing_review_commission(snapshot, choice.review)
+        ):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(
+                    choice, "The landing review does not match this exact subject and independent commission."
+                ),
+                None,
+            )
     match choice:
         case contracts.ObserveLandingDifferenceChoice():
             return execution.TypedOperationResult(
@@ -1029,20 +1044,6 @@ def _landing_review_job(
             token.checkpoint()
             return _commission_landing_difference(source_checkout, durable, store, choice, selected, observation)
         case contracts.RecordLandingDifferenceChoice(review=review):
-            if (
-                review.subject != subject
-                or review.reviewer_task_id == selected.brief.owner_task_id
-                or not review_operations.validate_landing_review_commission(store, artifacts, review)
-            ):
-                return _review_job_failure(
-                    str(source_checkout),
-                    str(durable.work_root),
-                    choice.attempt_id,
-                    _landing_review_rejected(
-                        choice, "The landing review does not match this exact subject and independent commission."
-                    ),
-                    None,
-                )
             token.checkpoint()
             now = datetime.now(UTC)
             accepted = publish_accepted_artifact(
@@ -1111,7 +1112,7 @@ def _commission_landing_difference(
     subject = observation.subject
     now = datetime.now(UTC)
     prompt = review_prompts.build_landing_difference_prompt(
-        source_checkout, artifacts, selected, observation, choice.candidate_review_ref_id
+        source_checkout, durable.work_root, selected, observation, choice.candidate_review_ref_id
     )
     if isinstance(prompt, DecisionFailure):
         return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, prompt, None)
@@ -1393,14 +1394,16 @@ def _observe_candidate(
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot resolve candidate checkout: {error}", (), ())
     store = common.compose_store(durable)
-    context = queries.select_attempt_context(store, AttemptId(request.attempt_id))
-    if isinstance(context, DecisionFailure) or not isinstance(context, query_models.NonterminalAttemptContextFacts):
-        return _observation_rejected(
-            "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
-        )
-    brief = lifecycle_artifacts.read_current_attempt_brief(ArtifactRepository(durable), context)
-    if isinstance(brief, DecisionFailure):
-        return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
+    with store.evidence_snapshot() as selected:
+        context = queries.select_attempt_context(selected, AttemptId(request.attempt_id))
+        if not isinstance(context, query_models.NonterminalAttemptContextFacts):
+            return _observation_rejected(
+                "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
+            )
+        brief = lifecycle_artifacts.read_current_attempt_brief(selected, context)
+        if isinstance(brief, DecisionFailure):
+            return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
+        comparison, early = early_continuations.candidate_comparison(selected, context)
     token.checkpoint()
     try:
         branch, head = git_root.observe_checkout_identity(source_checkout)
@@ -1412,7 +1415,6 @@ def _observe_candidate(
                 (contracts.FailureMismatch("branch", context.branch, branch),),
             )
         candidate = git_root.read_working_tree_candidate_at_head(source_checkout, head)
-        comparison, early = early_continuations.candidate_comparison(store, context)
         failure = early_continuations.followup_ancestry_failure(
             source_checkout, None if early is None else early.landing.followup_preimage, candidate.preimage_revision
         )

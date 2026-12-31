@@ -62,6 +62,28 @@ def has_ownership(
     )
 
 
+def is_current_owner(connection: sqlite3.Connection, owner: artifact_identity.ItemArtifactOwner) -> bool:
+    """Resolve staged or bound ownership under the publication transaction."""
+
+    return (
+        connection.execute(
+            """SELECT 1
+               FROM work_items AS item LEFT JOIN attempts AS attempt ON attempt.attempt_id = ?
+               WHERE item.item_id = ?
+                 AND (
+                    (attempt.attempt_id IS NULL AND NOT EXISTS (
+                        SELECT 1 FROM artifact_closed_items WHERE item_id = item.item_id
+                    ))
+                    OR (attempt.item_id = item.item_id AND NOT EXISTS (
+                        SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = attempt.attempt_id
+                    ))
+                 )""",
+            (owner.relationship.attempt_id, owner.item_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def accept_ownership(
     connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, owner: artifact_identity.ItemArtifactOwner
 ) -> None:

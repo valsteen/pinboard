@@ -7,7 +7,6 @@ from typing import Literal, assert_never, overload
 import msgspec
 
 from pinboard.application import action_models, ports, query_models, stored_state, work_brief_models, work_briefs
-from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.domain import decision_models, rebind_decisions, routing, work_models
 from pinboard.domain.decisions import available_actions
 from pinboard.domain.errors import (
@@ -406,8 +405,7 @@ def _completion_context_changed(
 
 
 def read_completion_availability(
-    reader: ports.WorkStore,
-    artifacts: ArtifactReader,
+    reader: ports.EvidenceSelectionSnapshot,
     attempt_id: AttemptId,
 ) -> CompletionAvailability:
     """Read the selected attempt's completion eligibility and evidence.
@@ -421,7 +419,7 @@ def read_completion_availability(
     attempt = completion.attempt
     if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
         return _completion_context_changed(attempt_id, "Completion requires a current nonterminal attempt.")
-    brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
+    brief = work_briefs.decode_canonical_accepted_brief(reader.read(attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return DecisionFailure(
             DecisionFailureCode.ACTION_NOT_AVAILABLE,
@@ -474,7 +472,7 @@ def read_completion_availability(
     candidate = attempt.candidate_revision
     continued_review = None
     if historic is not None and (reference := historic.ready_review) is not None:
-        ready = work_briefs.decode_canonical_candidate_review(artifacts.read(reference))
+        ready = work_briefs.decode_canonical_candidate_review(reader.read(reference))
         if isinstance(ready, work_brief_models.WorkBriefFailure) or (
             ready.attempt_id != str(attempt.attempt_id)
             or ready.candidate_snapshot.content_sha256 != historic.snapshot.reference.content_sha256

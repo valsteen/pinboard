@@ -1292,6 +1292,15 @@ class OverviewItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 @dataclass(frozen=True, slots=True)
+class ProposalContinuationAttempt:
+    attempt_id: AttemptId
+    item_id: WorkItemId
+    state: work_models.AttemptState
+    branch: str
+    brief_reference: stored_state.ArtifactReference
+
+
+@dataclass(frozen=True, slots=True)
 class BoardAttemptRecords:
     """One open attempt's records selected for its board card, still undecoded.
 

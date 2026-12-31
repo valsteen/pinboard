@@ -615,27 +615,27 @@ def record_ready_candidate_review(
         return prepared
     with store.evidence_snapshot() as snapshot:
         revalidated = _candidate_review_record(work_root, snapshot, claim)
-    if isinstance(revalidated, DecisionFailure):
-        return revalidated
-    if revalidated != prepared:
-        return _review_job_failure("Ready review identity changed during recording.")
-    review, base_revision, checkpoint_disposition = prepared
-    key = work_briefs.candidate_review_key(
-        review.attempt_id,
-        review.candidate,
-        review.candidate_snapshot.content_sha256,
-        review.accepted_brief.content_sha256,
-        review.result_sha256,
-        review.review_sha256,
-    )
-    canonical = work_briefs.canonical_candidate_review_bytes(review)
-    existing = store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
-    if existing is not None:
-        if artifacts.read(existing) == canonical:
-            return RecordedCandidateReview(
-                existing, review, base_revision, checkpoint_disposition, (), AggregateViewScope.BOARD_ONLY
-            )
-        return _review_job_failure("A different candidate review is already accepted for the current evidence.")
+        if isinstance(revalidated, DecisionFailure):
+            return revalidated
+        if revalidated != prepared:
+            return _review_job_failure("Ready review identity changed during recording.")
+        review, base_revision, checkpoint_disposition = revalidated
+        key = work_briefs.candidate_review_key(
+            review.attempt_id,
+            review.candidate,
+            review.candidate_snapshot.content_sha256,
+            review.accepted_brief.content_sha256,
+            review.result_sha256,
+            review.review_sha256,
+        )
+        canonical = work_briefs.canonical_candidate_review_bytes(review)
+        existing = snapshot.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
+        if existing is not None:
+            if snapshot.read(existing) == canonical:
+                return RecordedCandidateReview(
+                    existing, review, base_revision, checkpoint_disposition, (), AggregateViewScope.BOARD_ONLY
+                )
+            return _review_job_failure("A different candidate review is already accepted for the current evidence.")
     publication = publish_accepted_artifact(
         store,
         artifacts,
@@ -1054,13 +1054,13 @@ def landing_review_prompt_subject(
 
 
 def validate_landing_review_commission(
-    store: ports.EvidenceSelectionFacts, artifacts: ArtifactReader, review: work_brief_models.LandingDifferenceReview
+    selected: ports.EvidenceSelectionSnapshot, review: work_brief_models.LandingDifferenceReview
 ) -> bool:
     match review.commission:
         case work_brief_models.ExternalLandingReviewCommission(commissioning_task_id=task_id):
             return task_id != review.reviewer_task_id
         case work_brief_models.PinboardLandingReviewCommission(prompt=prompt):
-            accepted = store.read_artifact_reference_by_id(ArtifactRefId(prompt.artifact_ref_id))
+            accepted = selected.read_artifact_reference_by_id(ArtifactRefId(prompt.artifact_ref_id))
             if accepted is None or (
                 accepted.kind,
                 accepted.key,
@@ -1071,24 +1071,23 @@ def validate_landing_review_commission(
                 prompt.sha256,
             ):
                 return False
-            artifacts.read(accepted)
+            selected.read(accepted)
             return True
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def read_landing_review(
-    store: ports.EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    selected: ports.EvidenceSelectionSnapshot,
     reference_id: ArtifactRefId,
     subject: work_brief_models.LandingDifferenceSubject,
     owner_task_id: str,
     actor_task_id: str,
 ) -> work_brief_models.AcceptedCompletionEvidence | None:
-    reference = store.read_artifact_reference_by_id(reference_id)
+    reference = selected.read_artifact_reference_by_id(reference_id)
     if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
         return None
-    raw = artifacts.read(reference)
+    raw = selected.read(reference)
     try:
         review = msgspec.json.decode(raw, type=work_brief_models.LandingDifferenceReview)
     except msgspec.DecodeError, ValueError:
@@ -1098,7 +1097,7 @@ def read_landing_review(
         or reference.key != work_briefs.landing_review_key(review)
         or review.subject != subject
         or review.reviewer_task_id in (owner_task_id, actor_task_id)
-        or not validate_landing_review_commission(store, artifacts, review)
+        or not validate_landing_review_commission(selected, review)
     ):
         return None
     return work_brief_models.AcceptedCompletionEvidence(int(reference.artifact_ref_id), reference.content_sha256)
@@ -1109,12 +1108,13 @@ class LandingReviewContext:
     evidence: CompletionReviewEvidence
     brief: work_brief_models.AcceptedBrief
     brief_bytes: bytes
+    ready_bytes: bytes
     decisions: landing_decisions.LandingDecisionBasis
 
 
 def review_for_landing(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    snapshot: ports.EvidenceSelectionSnapshot,
+    work_root: Path,
     attempt_id: AttemptId,
     ready_review_id: ArtifactRefId,
 ) -> DecisionResult[
@@ -1125,48 +1125,48 @@ def review_for_landing(
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
     ],
 ]:
-    with store.evidence_snapshot() as snapshot:
-        context = snapshot.read_completion_context(attempt_id)
-        if context is None or not isinstance(context.attempt, query_models.NonterminalAttemptContextFacts):
-            return _review_job_failure(f"Attempt '{attempt_id}' has no current completion context.")
-        attempt = context.attempt
-        brief_bytes = snapshot.read(attempt.brief_reference)
-        brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
-        if (
-            isinstance(brief, work_brief_models.WorkBriefFailure)
-            or queries.validate_attempt_brief_identity(attempt, brief) is not None
-        ):
-            return _review_job_failure(f"Attempt '{attempt_id}' has no readable, current accepted brief.")
-        reference = snapshot.read_artifact_reference_by_id(ready_review_id)
-        if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
-            return _review_job_failure(f"Reference {ready_review_id} is not accepted evidence for '{attempt_id}'.")
-        ready = work_briefs.decode_canonical_candidate_review(snapshot.read(reference))
-        if isinstance(ready, work_brief_models.WorkBriefFailure):
-            return _review_job_failure(
-                f"Reference {ready_review_id} is not a commissioned candidate review for '{attempt_id}'."
-            )
-        evidence = select_completion_review(
-            artifacts.work_root,
-            snapshot,
-            snapshot,
-            attempt,
-            brief,
-            context.continued_submission,
-            candidate=ready.candidate,
-            result_sha256=ready.result_sha256,
-            review_sha256=ready.review_sha256,
-            reviewer_task_id=ready.reviewer_task_id,
+    context = snapshot.read_completion_context(attempt_id)
+    if context is None or not isinstance(context.attempt, query_models.NonterminalAttemptContextFacts):
+        return _review_job_failure(f"Attempt '{attempt_id}' has no current completion context.")
+    attempt = context.attempt
+    brief_bytes = snapshot.read(attempt.brief_reference)
+    brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
+    if (
+        isinstance(brief, work_brief_models.WorkBriefFailure)
+        or queries.validate_attempt_brief_identity(attempt, brief) is not None
+    ):
+        return _review_job_failure(f"Attempt '{attempt_id}' has no readable, current accepted brief.")
+    reference = snapshot.read_artifact_reference_by_id(ready_review_id)
+    if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
+        return _review_job_failure(f"Reference {ready_review_id} is not accepted evidence for '{attempt_id}'.")
+    ready_bytes = snapshot.read(reference)
+    ready = work_briefs.decode_canonical_candidate_review(ready_bytes)
+    if isinstance(ready, work_brief_models.WorkBriefFailure):
+        return _review_job_failure(
+            f"Reference {ready_review_id} is not a commissioned candidate review for '{attempt_id}'."
         )
-        if isinstance(evidence, DecisionFailure):
-            return evidence
-        if evidence.ready.reference.artifact_ref_id != ready_review_id:
-            return _review_job_failure(
-                f"Reference {ready_review_id} does not match the selected review for '{attempt_id}'."
-            )
-        decisions = snapshot.read_landing_decisions(attempt)
-        if decisions is None:
-            return _review_job_failure(f"Attempt '{attempt_id}' changed while selecting decisions for landing review.")
-        return LandingReviewContext(evidence, brief, brief_bytes, decisions)
+    evidence = select_completion_review(
+        work_root,
+        snapshot,
+        snapshot,
+        attempt,
+        brief,
+        context.continued_submission,
+        candidate=ready.candidate,
+        result_sha256=ready.result_sha256,
+        review_sha256=ready.review_sha256,
+        reviewer_task_id=ready.reviewer_task_id,
+    )
+    if isinstance(evidence, DecisionFailure):
+        return evidence
+    if evidence.ready.reference.artifact_ref_id != ready_review_id:
+        return _review_job_failure(
+            f"Reference {ready_review_id} does not match the selected review for '{attempt_id}'."
+        )
+    decisions = snapshot.read_landing_decisions(attempt)
+    if decisions is None:
+        return _review_job_failure(f"Attempt '{attempt_id}' changed while selecting decisions for landing review.")
+    return LandingReviewContext(evidence, brief, brief_bytes, ready_bytes, decisions)
 
 
 def _candidate_reconstruction(

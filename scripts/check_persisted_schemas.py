@@ -121,6 +121,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-live-order-placement-receipt/v1": (ordering.PlaceOrderReceipt,),
     "pinboard-pause-decisions/v1": (pause_decisions_compatibility.PauseDecisionsInput,),
     "pinboard-pause-decisions/v2": (decision_batches.PauseDecisionsV2Input,),
+    "pinboard-pause-decisions/v3": (decision_batches.PauseDecisionsV3Input,),
     "pinboard-plain-pause/v1": (unblockers.PlainPauseReceiptInput,),
     "pinboard-planned-replacement/v1": (action_models.RecordPlannedReplacementInputPayload,),
     "pinboard-replacement-disposition/v1": (action_models.RetainTemporarilyInputPayload,),

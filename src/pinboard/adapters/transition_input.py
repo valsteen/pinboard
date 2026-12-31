@@ -68,13 +68,27 @@ def _decode[PayloadT: transition_models.InputPayload](
         )
 
 
-def _names_schema(data: bytes | str | transition_models.InputPayload) -> bool:
+def _decode_pause(
+    data: bytes | str | transition_models.InputPayload,
+) -> TransitionInputResult[transition_models.PlainPauseInputPayload | decision_batches.CurrentPausePayload]:
+    if isinstance(data, (decision_batches.PauseDecisionsV2Input, decision_batches.PauseDecisionsV3Input)):
+        return data
     if isinstance(data, msgspec.Struct):
-        return isinstance(data, decision_batches.PauseDecisionsV2Input)
+        return _decode(data, transition_models.PlainPauseInputPayload)
     try:
-        return "schema" in msgspec.json.decode(data, type=dict[str, msgspec.Raw])
+        # Select the strict record using only the schema tag. Its decoder owns payload validation.
+        fields = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
     except msgspec.DecodeError:
-        return False
+        return _decode(data, transition_models.PlainPauseInputPayload)
+    if "schema" not in fields:
+        return _decode(data, transition_models.PlainPauseInputPayload)
+    try:
+        schema = msgspec.json.decode(fields["schema"], type=str)
+    except msgspec.DecodeError:
+        schema = None
+    if schema == decision_batches.CIRCUIT_BREAKER_PAUSE_SCHEMA:
+        return _decode(data, decision_batches.PauseDecisionsV3Input)
+    return _decode(data, decision_batches.PauseDecisionsV2Input)
 
 
 def _revise_item_input(payload: transition_models.ReviseItemInputPayload) -> work_models.ReviseWorkItemDefinitionInput:
@@ -257,16 +271,21 @@ def parse_transition_input(  # noqa: C901, PLR0912, PLR0915 - one visible exhaus
                 ),
             )
         case decision_models.PauseAction():
-            plain = _decode(data, transition_models.PlainPauseInputPayload)
-            if not isinstance(plain, TransitionInputFailure):
-                return decision_models.PauseCommand(
-                    action,
-                    work_models.PlainPauseInput(plain.reason, unblockers.unblocker_from_payload(plain.unblocker)),
-                )
-            if isinstance(payload := _decode(data, decision_batches.PauseDecisionsV2Input), TransitionInputFailure):
-                # Report the plain-pause failure unless the caller selected the decision-batch shape by its schema.
-                return payload if _names_schema(data) else plain
-            return decision_models.PauseCommand(action, decision_batches.decisions_from_payload(payload))
+            payload = _decode_pause(data)
+            match payload:
+                case TransitionInputFailure():
+                    return payload
+                case transition_models.PlainPauseInputPayload():
+                    return decision_models.PauseCommand(
+                        action,
+                        work_models.PlainPauseInput(
+                            payload.reason, unblockers.unblocker_from_payload(payload.unblocker)
+                        ),
+                    )
+                case decision_batches.PauseDecisionsV2Input() | decision_batches.PauseDecisionsV3Input():
+                    return decision_models.PauseCommand(action, decision_batches.decisions_from_payload(payload))
+                case _ as unreachable:
+                    assert_never(unreachable)
         case decision_models.RecordAmendmentAction():
             # The transition adapter adds the review facts it observes for the attempt before deciding.
             if isinstance(

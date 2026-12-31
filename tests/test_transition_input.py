@@ -18,7 +18,7 @@ from pinboard.adapters.transition_input import (
     TransitionInputFailure,
     parse_transition_input,
 )
-from pinboard.application import action_models, decision_batches
+from pinboard.application import action_models, decision_batches, pause_decisions_compatibility
 from pinboard.application.actions import encoded_action_input_schema
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailureCode, RetryDisposition
@@ -125,7 +125,9 @@ class TransitionInputTest(unittest.TestCase):
             (work_models.PauseStopKind.SCOPE_EXPANSION, 2, 1),
             (work_models.PauseStopKind.EXTERNAL_CEILING, 1, 1),
         )
-        self.assertCountEqual([kind for kind, _, _ in minima], work_models.PauseStopKind)
+        self.assertCountEqual(
+            [kind.value for kind, _, _ in minima], [kind.value for kind in pause_decisions_compatibility.PauseStopKind]
+        )
         for kind, locator_count, option_count in minima:
             minimum_locators = ["Brief Contract 3", "tests/test_input.py:81"][:locator_count]
             minimum_options = ["Approve", "Keep current"][:option_count]
@@ -158,6 +160,51 @@ class TransitionInputTest(unittest.TestCase):
                         (kind, tuple(locators), tuple(options)),
                         (choice.stop_kind, choice.conflicting_authorities, choice.options),
                     )
+
+    def test_raw_circuit_breaker_requires_v3_and_preserves_a_mixed_batch(self) -> None:
+        pause = action(decision_models.PauseAction, AttemptId("attempt-1"))
+        ordinary = {
+            "decision_id": "input-policy",
+            "question": "Which input policy applies?",
+            "options": ["Approve"],
+            "recommendation": "Approve",
+            "unblocks": "Resuming delivery.",
+            "deferral_cost": "Work waits.",
+            "stop_kind": "external-ceiling",
+            "conflicting_authorities": ["Brief Contract 3"],
+        }
+        circuit_breaker = ordinary | {
+            "decision_id": "review-loop",
+            "stop_kind": "review-loop-circuit-breaker",
+            "question": "Continue this return?",
+            "conflicting_authorities": ["Return #4, protected review revision 18"],
+        }
+        payload = {
+            "schema": "pinboard-pause-decisions/v3",
+            "reason": "Correction return #4 needs human approval.",
+            "decisions": [ordinary, circuit_breaker],
+        }
+        encoded = msgspec.json.encode(payload)
+        typed = msgspec.json.decode(encoded, type=decision_batches.PauseDecisionsV3Input)
+        command = expect_transition_command(parse_transition_input(pause, encoded))
+        self.assertEqual(command, expect_transition_command(parse_transition_input(pause, typed)))
+        assert isinstance(command, decision_models.PauseCommand) and isinstance(
+            command.value, work_models.DecisionBatchInput
+        )
+        self.assertEqual(
+            [work_models.PauseStopKind.EXTERNAL_CEILING, work_models.PauseStopKind.REVIEW_LOOP_CIRCUIT_BREAKER],
+            [decision.stop_kind for decision in command.value.decisions],
+        )
+        for malformed, diagnostic in (
+            (payload | {"schema": "pinboard-pause-decisions/v2"}, "stop_kind"),
+            (payload | {"decisions": [ordinary]}, "requires a review-loop-circuit-breaker decision"),
+            (payload | {"decisions": [circuit_breaker | {"extra": True}]}, "extra"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                rejected = parse_transition_input(pause, msgspec.json.encode(malformed))
+                assert isinstance(rejected, TransitionInputFailure)
+                self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
+                self.assertIn(diagnostic, rejected.message)
 
     def test_declared_submission_preserves_exact_paths_and_rejects_noncanonical_input(self) -> None:
         submit = action(decision_models.SubmitReviewAction, AttemptId("attempt-1"))

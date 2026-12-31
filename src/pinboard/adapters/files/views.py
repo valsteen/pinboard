@@ -418,7 +418,7 @@ def _render_history(
         + "| History | Revision | Action receipt | Recorded outcome | Subject | Committed |\n"
         + "| --- | --- | --- | --- | --- | --- |\n"
         + _render_history_row(receipt)
-        + _render_hold_receipt(receipt)
+        + ("" if pause is not None else _render_hold_receipt(receipt))
         + _render_history_released_holds(released_holds)
         + decisions
     ).encode()

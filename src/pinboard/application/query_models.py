@@ -754,10 +754,17 @@ class ItemClosureFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class ItemStatusDefinition:
+    title: str
+    revision: int
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
 class ItemStatusLifecycleFacts:
     project_revision: int
     work_item: ItemStatusItemFacts
-    definition_title: str | None
+    definition: ItemStatusDefinition | None
     attempts: tuple[ItemStatusAttemptFacts, ...]
     closure: ItemClosureFacts | None
     dependencies: tuple[DependencyStatus, ...]
@@ -768,7 +775,7 @@ class ItemStatusLifecycleFacts:
 class ItemStatusFacts:
     project_revision: int
     work_item: ItemStatusItemFacts
-    definition_title: str | None
+    definition: ItemStatusDefinition | None
     attempts: tuple[ItemStatusAttemptFacts, ...]
     closure: ItemClosureFacts | None
     preparation: PreparationAuthorityStatus | None

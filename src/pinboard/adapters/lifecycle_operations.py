@@ -35,6 +35,7 @@ from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
     READ_ONLY_BRIEF_RECOVERY,
+    decode_attempt_brief,
     decode_canonical_accepted_brief,
     read_selected_work_brief_identity,
     validate_executable_work_brief,
@@ -425,6 +426,30 @@ def _observe_brief_checkout(
     )
 
 
+def _resume_with_bound_brief(
+    source_checkout: Path,
+    store: ports.WorkStore,
+    artifacts: ArtifactRepository,
+    command: decision_models.ResumeCommand,
+    attempt: query_models.ItemStatusAttemptFacts,
+) -> DecisionResult[decision_models.ResumeCommand, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
+    brief = decode_attempt_brief(attempt, attempt.brief_reference, artifacts)
+    if isinstance(brief, work_brief_models.WorkBriefFailure):
+        return _input_failure(brief.message, ())
+    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+        if attempt.state is work_models.AttemptState.PAUSED and attempt.candidate_revision is not None:
+            # Both reference forms restore the same protected review. The domain still checks the
+            # current action, the complete pause resolution and the prohibition on superseding approvals.
+            return replace(command, value=replace(command.value, brief_artifact_ref_id=None))
+        return _input_failure(READ_ONLY_BRIEF_RECOVERY, ())
+    if (
+        command.value.brief_artifact_ref_id is not None
+        and (failure := validate_executable_work_brief(store, brief, classify_checkout(source_checkout))) is not None
+    ):
+        return _input_failure(f"The selected brief cannot authorize resume: {failure.message}", ())
+    return command
+
+
 def _bind_transition_brief(
     source_checkout: Path,
     store: ports.WorkStore,
@@ -435,15 +460,18 @@ def _bind_transition_brief(
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
     match command:
-        case decision_models.ResumeCommand(value=value) if value.brief_artifact_ref_id is not None:
+        case decision_models.ResumeCommand(action=action, value=value):
             reference_id = value.brief_artifact_ref_id
-            operation = "resume"
-        case decision_models.ResumeCommand(action=action):
             held = store.read_item_status(action.capability.subject)
-            if held is None or not held.attempts:
+            if (
+                held is not None
+                and held.attempts
+                and reference_id in (None, held.attempts[0].brief_reference.artifact_ref_id)
+            ):
+                return _resume_with_bound_brief(source_checkout, store, artifacts, command, held.attempts[0])
+            if reference_id is None:
                 return command
-            reference = held.attempts[0].brief_reference
-            return _validate_bound_schema(artifacts.read(reference)) or command
+            operation = "resume"
         case decision_models.AcceptReviewAndContinueCommand() | decision_models.CompleteCommand():
             attempt = store.read_attempt_context(command.action.capability.subject)
             if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):

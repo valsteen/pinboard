@@ -154,6 +154,22 @@ def _representative_transition_requests() -> tuple[dict[str, contracts.JsonValue
             }
         ],
     }
+    breaker: dict[str, contracts.JsonValue] = {
+        "schema": "pinboard-pause-decisions/v3",
+        "reason": "Correction return #4 needs human approval.",
+        "decisions": [
+            {
+                "decision_id": "review-loop",
+                "question": "Continue this return?",
+                "options": ["Continue"],
+                "recommendation": "Continue",
+                "unblocks": "One bounded return.",
+                "deferral_cost": "Correction waits.",
+                "stop_kind": "review-loop-circuit-breaker",
+                "conflicting_authorities": ["Selected return #4, protected review revision 18"],
+            }
+        ],
+    }
     evidence: dict[str, contracts.JsonValue] = {"evidence": "Independent review evidence."}
     definition: dict[str, contracts.JsonValue] = {
         "schema": "pinboard-work-item-definition/v2",
@@ -202,6 +218,8 @@ def _representative_transition_requests() -> tuple[dict[str, contracts.JsonValue
         ("pause", "worker", plain_pause),
         ("pause", "project", batch),
         ("pause", "worker", batch),
+        ("pause", "project", breaker),
+        ("pause", "worker", breaker),
         ("reject-proposal", "project", reason),
         (
             "record-amendment",

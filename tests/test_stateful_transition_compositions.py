@@ -376,8 +376,8 @@ class StatefulTransitionCompositionTest(CheckpointPackageSupport):
         accepted_small = fixture.store.accept_artifact_reference(
             small_pub,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(small_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ownership=artifact_identity.source_artifact_owner(
+                WorkItemId(small_brief.item_id), AttemptId(small_brief.attempt_id)
             ),
         )
         assert not isinstance(accepted_small, DecisionFailure)

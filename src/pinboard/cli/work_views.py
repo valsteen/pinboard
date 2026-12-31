@@ -4,7 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_status
+from pinboard.adapters.files.artifact_projections import prune_stale_projections
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult, ViewWarning
 from pinboard.adapters.files.views import ViewInputs
@@ -39,7 +40,7 @@ def read_loaded_board_history(
 ) -> query_models.BoardHistoryFacts:
     """Decode the board facts of a loaded snapshot with the same file reads and ready-review decision as a refresh."""
 
-    return review_operations.read_board_history(
+    return review_status.read_board_history(
         durable,
         _LoadedReviewReferences(
             {
@@ -64,6 +65,7 @@ def rebuild(
     durable: DurableRoots, store: ports.GeneratedViewSetReader, now: datetime
 ) -> ViewRefreshResult | UnavailableViewRefresh:
     def load() -> ViewInputs | ViewRefreshResult:
+        prune_stale_projections(durable.work_root, store.read_available_artifact_digests())
         snapshot = store.read_all_generated_view_snapshot(now)
         facts = snapshot.facts
         rendered = read_attempt_views(snapshot)

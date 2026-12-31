@@ -3,10 +3,91 @@
 import sqlite3
 from pathlib import Path
 
-from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
 from pinboard.adapters.sqlite import artifact_blobs, artifact_reachability, artifacts, database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
+from pinboard.adapters.sqlite.migration.legacy_artifacts import read_legacy_reference
+from pinboard.adapters.sqlite.models import AttemptIdRow, ItemIdRow
+from pinboard.application import stored_state, work_brief_models, work_briefs
+from pinboard.domain import work_models
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
+
+
+def _select_staged_briefs(
+    connection: sqlite3.Connection, references: tuple[stored_state.ArtifactReference, ...]
+) -> dict[AttemptId, list[stored_state.ArtifactReference]]:
+    selected: dict[AttemptId, list[stored_state.ArtifactReference]] = {
+        database.decode_row(row, AttemptIdRow).attempt_id: []
+        for row in connection.execute(
+            """SELECT DISTINCT ownership.attempt_id FROM artifact_ownership AS ownership
+               WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE attempt_id = ownership.attempt_id)"""
+        )
+    }
+    for reference in references:
+        if reference.kind != work_models.ArtifactKind.BRIEF:
+            continue
+        for owner in reference.owners:
+            if (candidates := selected.get(owner.attempt_id)) is None:
+                continue
+            if not candidates or reference.revision > candidates[0].revision:
+                candidates[:] = [reference]
+            elif reference.revision == candidates[0].revision and reference not in candidates:
+                candidates.append(reference)
+    return selected
+
+
+def _backfill_item_ownership(
+    connection: sqlite3.Connection,
+    work_root: Path,
+    references: tuple[stored_state.ArtifactReference, ...],
+    create_ownership: str,
+) -> dict[ArtifactRefId, bytes]:
+    staged = _select_staged_briefs(connection, references)
+    work_items = {
+        database.decode_row(row, ItemIdRow).item_id for row in connection.execute("SELECT item_id FROM work_items")
+    }
+    verified: dict[ArtifactRefId, bytes] = {}
+    staged_items: list[tuple[AttemptId, WorkItemId]] = []
+    for attempt_id, candidates in staged.items():
+        if len(candidates) != 1:
+            raise StorageError(
+                StorageErrorCode.INVALID_STATE,
+                f"Expected one latest accepted staged brief for v22 attempt '{attempt_id}', found {len(candidates)}.",
+            )
+        (reference,) = candidates
+        data = verified.get(reference.artifact_ref_id)
+        if data is None:
+            data = read_legacy_reference(work_root, reference)
+            verified[reference.artifact_ref_id] = data
+        brief = work_briefs.decode_canonical_historical_work_brief(data)
+        if isinstance(brief, work_brief_models.WorkBriefFailure):
+            raise StorageError(
+                StorageErrorCode.INVALID_STATE, f"Cannot verify staged brief '{reference.selector}': {brief.message}"
+            )
+        if (brief.attempt_id, brief.artifact_revision) != (
+            attempt_id,
+            reference.revision,
+        ) or brief.item_id not in work_items:
+            raise StorageError(
+                StorageErrorCode.INVALID_STATE,
+                f"Staged brief '{reference.selector}' does not verify its v22 attempt, revision and owning item.",
+            )
+        staged_items.append((attempt_id, WorkItemId(brief.item_id)))
+    connection.execute("ALTER TABLE artifact_ownership RENAME TO artifact_ownership_v22")
+    connection.execute(create_ownership)
+    connection.execute("CREATE TEMP TABLE staged_owners (attempt_id TEXT PRIMARY KEY, item_id TEXT NOT NULL)")
+    connection.executemany("INSERT INTO staged_owners VALUES (?, ?)", staged_items)
+    connection.execute(
+        """INSERT INTO artifact_ownership (artifact_ref_id, attempt_id, ownership_json, item_id)
+           SELECT ownership.artifact_ref_id, ownership.attempt_id, ownership.ownership_json,
+                  COALESCE(attempts.item_id, staged_owners.item_id)
+           FROM artifact_ownership_v22 AS ownership
+           LEFT JOIN attempts USING (attempt_id)
+           LEFT JOIN staged_owners USING (attempt_id)"""
+    )
+    connection.execute("DROP TABLE staged_owners")
+    connection.execute("DROP TABLE artifact_ownership_v22")
+    return verified
 
 
 def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage: str | None) -> tuple[int, int]:
@@ -29,8 +110,11 @@ def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage
                FROM project_meta_v22"""
         )
         connection.execute("DROP TABLE project_meta_v22")
-        for kind, name, _, sql in current:
-            if kind in ("view", "index") and name not in predecessor:
+        create_ownership = statements["artifact_ownership"]
+        assert create_ownership is not None
+        verified = _backfill_item_ownership(connection, work_root, references, create_ownership)
+        for kind, name, table, sql in current:
+            if kind in ("view", "index") and (name not in predecessor or table == "artifact_ownership"):
                 assert sql is not None
                 connection.execute(sql)
         # The new views classify the unchanged relationships before any payload is imported.
@@ -42,7 +126,9 @@ def _upgrade(connection: sqlite3.Connection, work_root: Path, expected_postimage
                     (reference.artifact_ref_id,),
                 )
             else:
-                content = read_legacy_reference(work_root, reference)
+                content = verified.get(reference.artifact_ref_id)
+                if content is None:
+                    content = read_legacy_reference(work_root, reference)
                 artifact_blobs.insert_blob(connection, reference.artifact_ref_id, reference, content)
         # The classification already checked the imported partition. Enable statement guards for subsequent writes.
         for kind, name, _, sql in current:

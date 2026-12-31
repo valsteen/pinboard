@@ -28,6 +28,9 @@ from pinboard.mcp import contracts, mutation_operations
 from pinboard.mcp.contracts import JsonValue, ReviewJobReady, ReviewJobReadyUnchanged
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 
@@ -419,7 +422,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("pinboard-mcp-transition-result/v1", unchanged["schema"])
         self.assertNotIn("base_advance", unchanged)
         self.assertNotIn("Product-Gap and No-Op Exclusion", _as_str(unchanged["continuation"]))
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         receipt = next(
             receipt for receipt in reloaded.transition_receipts if receipt.history_id == rebound["history_id"]
         )
@@ -597,7 +600,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
                 replacement = msgspec.structs.replace(fixture.brief, artifact_revision=3, base_revision=new_base)
                 rebound = _rebind_brief(fixture, replacement)
                 self.assertEqual("committed", rebound["status"], rebound)
-                reopened = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                reopened = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 (receipt,) = (
                     value for value in reopened.transition_receipts if value.history_id == rebound["history_id"]
                 )
@@ -760,7 +763,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         revision = fixture.brief.artifact_revision + 1
         selector = f"artifacts/briefs/{fixture.brief.attempt_id}/{revision}.json"
         database = fixture.work / "state.sqlite3"
-        before = SQLiteWorkStore(database).validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(database))
         insert_blob = sqlite_artifacts.insert_blob
 
         def fail_snapshot(
@@ -782,7 +785,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertEqual("retry-same-input", failure["retry"])
         self.assertEqual([], failure["changed_surfaces"])
         self.assertFalse((fixture.work / selector).exists())
-        self.assertEqual(before, SQLiteWorkStore(database).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(database)))
         recovered = _run_refresh_base(
             fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
         )
@@ -1339,7 +1342,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             target_file=relative,
             target_content="# Replacement heading\n\nThe reviewed heading has moved.\n",
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = _run_refresh_base(
             fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
         )
@@ -1354,7 +1357,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
             r"without a correction return.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
             r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_refresh_base_rejects_illegal_siblings(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")

@@ -25,6 +25,9 @@ from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
 from tests.native_support import NativeTools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_proposals import proposal
 
@@ -190,10 +193,10 @@ class ConsolidationTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", changed["status"], changed)
-        before_confirm = fixture.store.validated_snapshot()
+        before_confirm = inspect_state(fixture.store)
         rejected = self.confirm(fixture, selection, preview)
         self.assertEqual("ACTION_NOT_AVAILABLE", rejected["code"], rejected)
-        self.assertEqual(before_confirm, fixture.store.validated_snapshot())
+        self.assertEqual(before_confirm, inspect_state(fixture.store))
 
     def test_reopened_source_off_roadmap_episode_invalidates_preview(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -217,7 +220,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertEqual("committed", marked["status"], marked)
         first = next(
             episode
-            for episode in fixture.store.validated_snapshot().off_roadmap_episodes
+            for episode in inspect_state(fixture.store).off_roadmap_episodes
             if episode.item_id == WorkItemId("source") and episode.closed is None
         )
         selection = self.selection(fixture, ("source",), "campaign", True)
@@ -248,7 +251,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertEqual("committed", cleared["status"], cleared)
         closed = next(
             episode
-            for episode in fixture.store.validated_snapshot().off_roadmap_episodes
+            for episode in inspect_state(fixture.store).off_roadmap_episodes
             if episode.item_id == WorkItemId("source") and episode.episode == first.episode
         )
         assert closed.closed is not None
@@ -270,10 +273,10 @@ class ConsolidationTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", reopened["status"], reopened)
 
-        before_confirm = fixture.store.validated_snapshot()
+        before_confirm = inspect_state(fixture.store)
         rejected = self.confirm(fixture, selection, preview)
         self.assertEqual("ACTION_NOT_AVAILABLE", rejected["code"], rejected)
-        self.assertEqual(before_confirm, fixture.store.validated_snapshot())
+        self.assertEqual(before_confirm, inspect_state(fixture.store))
 
     def test_new_campaign_carries_distinct_origins_and_converging_waits_through_reload(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -299,7 +302,7 @@ class ConsolidationTest(CheckpointPackageSupport):
             )["status"],
         )
         selection = self.selection(fixture, ("source-a", "source-b"), "campaign", True)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         files_before = {
             path.relative_to(fixture.work): path.read_bytes()
             for path in fixture.work.rglob("*")
@@ -307,7 +310,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         }
         preview = self.preview(fixture, selection)
         self.assertEqual("ok", preview["status"], preview)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual(
             files_before,
             {
@@ -321,7 +324,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertEqual("committed", result["status"], result)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
         self.assertEqual(queue_before + 1, fresh.read_overview_page(0, 1).queue_revision)
-        after = fresh.validated_snapshot()
+        after = inspect_state(fresh)
         record = msgspec.json.decode(
             bytes(after.transition_receipts[-1].input_payload), type=consolidation_models.Record
         )
@@ -458,7 +461,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertEqual("committed", self.confirm(fixture, control_selection, control_preview)["status"])
 
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        after = fresh.validated_snapshot()
+        after = inspect_state(fresh)
         reloaded_campaign = next(
             value for value in after.lifecycle.definition_revisions if value.item_id == WorkItemId("campaign")
         )
@@ -546,12 +549,12 @@ class ConsolidationTest(CheckpointPackageSupport):
                 "covers_carried_work": "This checkpoint delivers all work previously required from both sources.",
             }
         ]
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         refused = self.preview(fixture, selection)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]))
         self.assertIn("'owner' checkpoint 'usable'", str(refused["message"]))
         self.assertIn("Remove the checkpoint mapping", str(refused["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         no_mappings: list[JsonValue] = []
         selection["checkpoint_targets"] = no_mappings
         preview = self.preview(fixture, selection)
@@ -591,7 +594,7 @@ class ConsolidationTest(CheckpointPackageSupport):
                 "covers_carried_work": "This checkpoint supplies the required campaign work.",
             }
         ]
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = self.preview(fixture, selection)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]), refused)
         self.assertEqual(
@@ -604,7 +607,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         self.assertIn("existing waits on absorbed sources", message)
         self.assertIn("authorized revise-item", message)
         self.assertIn("after it exists and before the consumer starts", message)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
         no_mappings: list[JsonValue] = []
         selection["checkpoint_targets"] = no_mappings
@@ -632,12 +635,12 @@ class ConsolidationTest(CheckpointPackageSupport):
         preview = self.preview(fixture, selection)
         self.assertEqual("ok", preview["status"], preview)
         self.assertEqual("committed", self.revise(fixture, "source", {"title": "Changed source"})["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         stale = self.confirm(fixture, selection, preview)
         self.assertEqual(("rejected", "refresh-action"), (stale["status"], stale["retry"]), stale)
         self.assertIn("fresh pinboard_consolidate preview", str(stale["recovery"]))
         self.assertIn("separate explicit human confirmation", str(stale["recovery"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         fresh = self.preview(fixture, selection)
         for patch_value in (
             {"human_confirmation": " "},
@@ -649,7 +652,7 @@ class ConsolidationTest(CheckpointPackageSupport):
                 request["request"] = {**self.json_object(request["request"]), **patch_value}
                 result = fixture.call_advertised_tool(mcp_server.CONSOLIDATE_TOOL, request)
                 self.assertEqual("rejected", result["status"], result)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual("committed", self.revise(fixture, "zz-proposal-a", {"title": "Unrelated change"})["status"])
         self.assertEqual("committed", self.confirm(fixture, selection, fresh)["status"])
 
@@ -662,7 +665,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         now = datetime(2026, 10, 31, tzinfo=UTC)
         preview = expect_success(consolidation.preview(fixture.store, selection, TaskId("human"), now))
         binding = consolidation.binding(preview, fixture.work)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with (
             patch.object(sqlite_state, "append_history", side_effect=RuntimeError("late write failed")),
             self.assertRaisesRegex(RuntimeError, "late write failed"),
@@ -677,7 +680,7 @@ class ConsolidationTest(CheckpointPackageSupport):
                 now,
                 fixture.work,
             )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         barrier = Barrier(2)
 
         def confirm(_index: int) -> bool:
@@ -699,9 +702,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = tuple(executor.map(confirm, range(2)))
         self.assertEqual([False, True], sorted(outcomes))
-        self.assertEqual(
-            len(before.transition_receipts) + 1, len(fixture.store.validated_snapshot().transition_receipts)
-        )
+        self.assertEqual(len(before.transition_receipts) + 1, len(inspect_state(fixture.store).transition_receipts))
 
     def test_source_lifecycle_conditions_and_preserved_attempt_fencing(self) -> None:
         for stage in ("active", "review", "paused", "blocked"):
@@ -721,15 +722,15 @@ class ConsolidationTest(CheckpointPackageSupport):
                         )["status"],
                     )
                 selection = self.selection(fixture, ("work-a",), "campaign", True)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 preview = self.preview(fixture, selection)
                 if stage in {"active", "review"}:
                     self.assertEqual("rejected", preview["status"], preview)
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
                     continue
                 self.assertEqual("ok", preview["status"], preview)
                 self.assertEqual("committed", self.confirm(fixture, selection, preview)["status"])
-                after = fixture.store.validated_snapshot()
+                after = inspect_state(fixture.store)
                 previous = next(value for value in before.lifecycle.attempts if value.attempt_id == "work-a-1")
                 retained = next(value for value in after.lifecycle.attempts if value.attempt_id == "work-a-1")
                 self.assertEqual(
@@ -775,7 +776,7 @@ class ConsolidationTest(CheckpointPackageSupport):
                             "committed", self.revise(fixture, "source", {"dependencies": ["external"]})["status"]
                         )
                     fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                    before = fresh.validated_snapshot()
+                    before = inspect_state(fresh)
                     authority = fresh.read_attempt_authority_status(AttemptId("work-a-1"))
                     for operation in ("preview", "confirm"):
                         with self.subTest(operation=operation):
@@ -794,7 +795,7 @@ class ConsolidationTest(CheckpointPackageSupport):
                                 (False, "unchanged", []),
                                 (refused["state_changed"], refused["effect"], refused["changed_surfaces"]),
                             )
-                            self.assertEqual(before, fresh.validated_snapshot())
+                            self.assertEqual(before, inspect_state(fresh))
                             self.assertEqual(authority, fresh.read_attempt_authority_status(AttemptId("work-a-1")))
 
     def test_consolidation_refuses_retargeting_an_existing_checkpoint_wait(self) -> None:
@@ -814,16 +815,16 @@ class ConsolidationTest(CheckpointPackageSupport):
                 )["status"],
             )
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         selection = self.selection(fixture, ("source",), "campaign", True)
         refused = self.preview(fixture, selection)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (refused["status"], refused["code"]))
         self.assertIn("'consumer' waiting for 'source' checkpoint 'survey'", str(refused["message"]))
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
         internal = self.preview(fixture, self.selection(fixture, ("consumer",), "source", False))
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (internal["status"], internal["code"]))
         self.assertIn("'consumer' waiting for 'source' checkpoint 'survey'", str(internal["message"]))
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
 
     def test_preparation_invalid_targets_and_cycle_refusals_leave_state_unchanged(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -847,9 +848,9 @@ class ConsolidationTest(CheckpointPackageSupport):
                     "campaign": {**campaign, "definition": {**definition, "dependencies": dependencies}},
                     "checkpoint_targets": targets,
                 }
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 self.assertEqual("rejected", self.preview(fixture, invalid)["status"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         prepared = fixture.call_advertised_tool(
             mcp_server.PREPARATION_AUTHORITY_TOOL,
             {
@@ -864,9 +865,9 @@ class ConsolidationTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", prepared["status"], prepared)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         self.assertEqual("rejected", self.preview(fixture, selection)["status"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_focused_preview_and_committed_view_warning_repair(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -944,14 +945,14 @@ class ConsolidationTest(CheckpointPackageSupport):
             **exact,
             "origin": {"item_id": "source", "definition_revision": 999, "obligation_id": "sqlite-persistence"},
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         self.assertEqual(
             "rejected",
             self.revise(fixture, "replacement", {"schema": "pinboard-work-item-definition/v5", "obligations": [bad]})[
                 "status"
             ],
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual(
             "committed",
             self.revise(fixture, "replacement", {"schema": "pinboard-work-item-definition/v5", "obligations": [exact]})[
@@ -980,7 +981,7 @@ class ConsolidationTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", close["status"], close)
-        after = fixture.store.validated_snapshot()
+        after = inspect_state(fixture.store)
         rejected = self.transition_result(
             fixture,
             stale_action,
@@ -994,7 +995,7 @@ class ConsolidationTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", rejected["status"])
-        self.assertEqual(after, fixture.store.validated_snapshot())
+        self.assertEqual(after, inspect_state(fixture.store))
         self.assertEqual(
             covered["coverage"], fixture.call_advertised_tool(mcp_server.OBLIGATION_COVERAGE_TOOL, request)["coverage"]
         )
@@ -1030,16 +1031,16 @@ class ConsolidationTest(CheckpointPackageSupport):
                     )
                 else:
                     self.native_attempt_acquire(fixture, "new-target-worker")
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 self.assertEqual("rejected", self.confirm(fixture, selection, preview)["status"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_automatic_preflight_refuses_without_running_confirmation(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.create(fixture, "source")
         selection = self.selection(fixture, ("source",), "campaign", True)
         preview = self.preview(fixture, selection)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         settings = fixture.work / "contributor-traces.config"
         original_settings = settings.read_bytes() if settings.exists() else None
         settings.write_text("[trace]\nmode = invalid\n")
@@ -1064,4 +1065,4 @@ class ConsolidationTest(CheckpointPackageSupport):
                 settings.write_bytes(original_settings)
         self.assertEqual("TRACE_PREFLIGHT_FAILED", refused["code"], refused)
         self.assertIs(False, refused["target_ran"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))

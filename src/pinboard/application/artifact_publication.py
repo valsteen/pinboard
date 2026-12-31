@@ -106,7 +106,7 @@ def publish_accepted_artifact(
     preparer: ArtifactPreparer,
     artifact: NewArtifact,
     accepted_at: datetime,
-    ownership: artifact_identity.Ownership | None,
+    ownership: artifact_identity.ItemArtifactOwner | None,
 ) -> DecisionResult[
     AcceptedArtifactPublication | ArtifactAcceptanceFailure,
     StaleWriteCode,
@@ -143,7 +143,7 @@ def publish_accepted_evidence(
     suffix: str,
     content: bytes,
     accepted_at: datetime,
-    ownership: artifact_identity.Ownership | None,
+    ownership: artifact_identity.ItemArtifactOwner | None,
 ) -> DecisionResult[
     AcceptedEvidencePublication | ArtifactAcceptanceFailure,
     StaleWriteCode,

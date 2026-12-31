@@ -14,9 +14,9 @@ from pinboard import diagnostic_codes
 from pinboard.adapters import (
     lifecycle_artifacts,
     lifecycle_operations,
-    review_operations,
+    review_status,
 )
-from pinboard.adapters.artifact_repository import ArtifactRepository, read_reference
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, views
 from pinboard.adapters.files import root as git_root
 from pinboard.adapters.files.errors import ArtifactError, FileIOError
@@ -428,7 +428,7 @@ def _publish_brief(
         return _brief_publication_failed(publication)
     warning = (
         common._refresh_affected_views(
-            durable, store, AffectedViews((), (), (), publication.aggregate_scope), now
+            durable, store, AffectedViews((), (), (), publication.aggregate_scope, frozenset()), now
         ).warning
         if publication.ledger_changed
         else None
@@ -921,7 +921,7 @@ def _apply_transition(
         )
     else:
         committed = lifecycle_operations.commit_direct_transition(
-            store, artifacts, selected, operation_time, lambda: datetime.now(UTC)
+            store, selected, operation_time, lambda: datetime.now(UTC)
         )
     if isinstance(committed, lifecycle_artifacts.ArtifactTransitionWriteFailure):
         return _artifact_transition_failure(identity, committed)
@@ -1029,7 +1029,7 @@ def _nested_live_attempt_continuation(
                 return _nested_attempt_cue(attempt)
     for attempt in live_attempts:
         try:
-            brief = work_briefs.decode_accepted_brief(read_reference(durable.work_root, attempt.brief_reference))
+            brief = work_briefs.decode_accepted_brief(ArtifactRepository(durable).read(attempt.brief_reference))
         except ArtifactError, msgspec.DecodeError:
             brief = None
         if brief is not None and brief.owner_task_id == actor_task_id:
@@ -1206,13 +1206,14 @@ def _committed_item_status(
 ) -> query_models.ItemStatus | contracts.TransitionItemStatusUnavailable:
     """Read only the committed subject; a failed read cannot undo or invite replay of its commit."""
     try:
-        status = queries.project_item_status(
-            store,
-            review_operations.AttemptStatusArtifactReader(durable, store),
-            item_id,
-            now,
-            views.board_pages(durable.work_root),
-        )
+        with store.evidence_snapshot() as snapshot:
+            status = queries.project_item_status(
+                snapshot,
+                review_status.AttemptStatusArtifactReader(durable, snapshot, snapshot),
+                item_id,
+                now,
+                views.board_pages(durable.work_root),
+            )
     except (ports.WorkStoreError, ArtifactError, FileIOError, OSError) as error:
         code, message = "ITEM_STATUS_UNAVAILABLE", str(error)
     else:

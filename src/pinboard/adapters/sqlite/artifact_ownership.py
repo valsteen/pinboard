@@ -49,10 +49,25 @@ def attach_ownership(
     return tuple(replace(value, owners=owners.get(value.artifact_ref_id, ())) for value in selected)
 
 
+def has_ownership(
+    connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, owner: artifact_identity.ItemArtifactOwner
+) -> bool:
+    return (
+        connection.execute(
+            """SELECT 1 FROM artifact_ownership
+           WHERE artifact_ref_id = ? AND ownership_json = ? AND item_id = ?""",
+            (artifact_ref_id, artifact_identity.canonical_ownership(owner.relationship), owner.item_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def accept_ownership(
-    connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, ownership: artifact_identity.Ownership
+    connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, owner: artifact_identity.ItemArtifactOwner
 ) -> None:
+    relationship = owner.relationship
     connection.execute(
-        "INSERT OR IGNORE INTO artifact_ownership (artifact_ref_id, attempt_id, ownership_json) VALUES (?, ?, ?)",
-        (artifact_ref_id, ownership.attempt_id, artifact_identity.canonical_ownership(ownership)),
+        """INSERT INTO artifact_ownership (artifact_ref_id, attempt_id, ownership_json, item_id)
+           VALUES (?, ?, ?, ?)""",
+        (artifact_ref_id, relationship.attempt_id, artifact_identity.canonical_ownership(relationship), owner.item_id),
     )

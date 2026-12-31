@@ -10,7 +10,7 @@ from typing import Literal
 from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import artifacts, database, lifecycle
-from pinboard.adapters.sqlite.artifact_blobs import read_blob
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError, read_blob
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
@@ -63,8 +63,14 @@ class MissingItem:
 
 
 @dataclass(frozen=True, slots=True)
+class MissingNote:
+    current_pin: design_notes.DefinitionPin | None
+
+
+@dataclass(frozen=True, slots=True)
 class NoteSelection:
-    note: SelectedNote | None
+    note: SelectedNote
+    content: bytes | ArtifactPurgedError
     current_pin: design_notes.DefinitionPin | None
 
 
@@ -255,16 +261,7 @@ def select_for_review(
 class SQLiteDesignNotes:
     path: Path
 
-    def select_for_review(
-        self, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
-    ) -> SelectedReviewNote | None:
-        with (
-            closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
-            database.read_operation(connection),
-        ):
-            return select_for_review(connection, item_id, revision, brief_ref_id)
-
-    def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingItem:
+    def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingNote | MissingItem:
         with (
             closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
             database.read_operation(connection),
@@ -273,7 +270,15 @@ class SQLiteDesignNotes:
                 return MissingItem(item_id)
             selected = _select(connection, item_id, revision)
             definition = lifecycle.read_item_definition(connection, item_id)
-            return NoteSelection(selected, _definition_pin(definition.definition))
+            pin = _definition_pin(definition.definition)
+            if selected is None:
+                return MissingNote(pin)
+            content: bytes | ArtifactPurgedError
+            try:
+                content = read_blob(connection, selected.reference)
+            except ArtifactPurgedError as error:
+                content = error
+            return NoteSelection(selected, content, pin)
 
     def history(
         self, item_id: WorkItemId, limit: int, before_revision: int | None

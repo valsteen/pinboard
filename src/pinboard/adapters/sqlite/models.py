@@ -5,6 +5,7 @@ from pathlib import Path
 
 import msgspec
 
+from pinboard.application import stored_state
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 
@@ -78,3 +79,9 @@ class CandidateSnapshotAttemptRow(msgspec.Struct, frozen=True, forbid_unknown_fi
     base_revision: str
     candidate_revision: str | None
     candidate_recorded_at: datetime | None
+
+
+class ItemStateRevisionRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: WorkItemId
+    state: stored_state.StoredWorkItemState
+    subject_revision: int

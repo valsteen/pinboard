@@ -34,7 +34,13 @@ from pinboard.mcp import server as mcp_server
 from tests.artifact_support import write_revision
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
-from tests.sqlite_support import advanced_v13_state, advanced_v15_copy, downgrade_to_v12, downgrade_to_v14
+from tests.sqlite_support import (
+    advanced_v13_state,
+    advanced_v15_copy,
+    downgrade_to_v12,
+    downgrade_to_v14,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store, test_definition
 from tests.work_brief_support import work_a_brief
 
@@ -226,7 +232,7 @@ class StorageMigrationTests(unittest.TestCase):
             ):
                 current = str(self.run_cli(project, "migrate-schema")[1]["plan_id"])
                 self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", current)[0])
-            self.assertEqual(23, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
+            self.assertEqual(23, inspect_state(SQLiteWorkStore(path)).lifecycle.project.schema_version)
             roots = resolve_durable_roots(project)
             publication = ArtifactRepository(roots).prepare(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "later", 1, ".txt", b"later")
@@ -794,7 +800,7 @@ class StorageMigrationTests(unittest.TestCase):
                             publication, SQLITE_NOW, ownership=None
                         )
                     )
-                    fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
+                    fresh = inspect_state(SQLiteWorkStore(roots.database_path))
                     self.assertEqual(b"immutable", ArtifactRepository(roots).read(fresh.artifact_references[0]))
                     self.assertEqual(0, self.run_cli(project, *args, "status")[0])
             self.assertFalse((project / ".pinboard").exists())
@@ -813,7 +819,7 @@ class StorageMigrationTests(unittest.TestCase):
                     publication, SQLITE_NOW, ownership=None
                 )
             )
-            reference = SQLiteWorkStore(current.database_path).validated_snapshot().artifact_references[0]
+            reference = inspect_state(SQLiteWorkStore(current.database_path)).artifact_references[0]
             alias = project / ".codex" / "pinboard"
             alias.parent.mkdir()
             alias.symlink_to("../.pinboard", target_is_directory=True)
@@ -1260,7 +1266,7 @@ class StorageMigrationTests(unittest.TestCase):
             self.assertTrue((evidence / f"{plan_id}.json").is_file())
             self.assertEqual(original, (evidence / f"{plan_id}.v14").read_bytes())
 
-            reloaded = SQLiteWorkStore(advanced_v15_copy(path)).validated_snapshot()
+            reloaded = inspect_state(SQLiteWorkStore(advanced_v15_copy(path)))
             self.assertEqual(revision_before, reloaded.lifecycle.project.revision)
             self.assertEqual(history_count_before, len(reloaded.transition_receipts))
             self.assertEqual((), reloaded.lifecycle.released_holds)

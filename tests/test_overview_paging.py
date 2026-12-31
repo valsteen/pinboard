@@ -293,8 +293,8 @@ class OverviewPagingTest(CheckpointPackageSupport):
         accepted = fresh.accept_artifact_reference(
             published,
             SQLITE_NOW,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ownership=artifact_identity.source_artifact_owner(
+                WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
             ),
         )
         self.assertNotIsInstance(accepted, DecisionFailure)

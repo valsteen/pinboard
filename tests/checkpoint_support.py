@@ -53,7 +53,10 @@ from pinboard.mcp import server as mcp_server
 from tests import work_brief_support
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
 from tests.native_support import call_advertised_tool, call_native_tool
-from tests.sqlite_support import sync_test_unblocker
+from tests.sqlite_support import (
+    inspect_state,
+    sync_test_unblocker,
+)
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 from tests.work_brief_support import ready_review, work_a_brief
 
@@ -314,7 +317,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         objective: str,
         dependencies: list[JsonValue] | None = None,
     ) -> None:
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         definitions = tuple(
             value for value in snapshot.lifecycle.definition_revisions if value.item_id == WorkItemId("work-a")
         )
@@ -340,7 +343,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         self.assertEqual("committed", revised["status"], revised)
 
     def _publish_replacement_brief(self, fixture: CheckpointFixture, revision: int) -> int:
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         definitions = tuple(
             value for value in snapshot.lifecycle.definition_revisions if value.item_id == WorkItemId("work-a")
         )
@@ -629,7 +632,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         accepted = store.accept_artifact_reference(
             published,
             recorded_at,
-            ownership=artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
+            ownership=artifact_identity.source_artifact_owner(attempt.item_id, attempt.attempt_id),
         )
         if isinstance(accepted, DecisionFailure):
             self.fail(str(accepted))
@@ -670,7 +673,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             )
 
     def record_review_candidate(self, fixture: AcceptedPackageFixture, candidate: str) -> None:
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         attempt = next(value for value in state.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         self.accept_candidate_snapshot(
             resolve_durable_roots(fixture.project),
@@ -692,7 +695,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         """
 
         observed = read_working_tree_candidate(fixture.project)
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         attempt = next(value for value in state.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         self.accept_candidate_snapshot(
             resolve_durable_roots(fixture.project, fixture.work),
@@ -770,9 +773,7 @@ class CheckpointPackageSupport(unittest.TestCase):
         accepted_review = store.accept_artifact_reference(
             published_review,
             now,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE
-            ),
+            ownership=artifact_identity.source_artifact_owner(WorkItemId(brief.item_id), AttemptId(brief.attempt_id)),
         )
         if isinstance(accepted_review, DecisionFailure):
             self.fail(str(accepted_review))
@@ -999,7 +1000,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             self.project_action(fixture, "accept-checkpoint:work-a-1"),
             fixture.payload,
         )
-        reloaded = fixture.store.validated_snapshot()
+        reloaded = inspect_state(fixture.store)
         receipt = next(
             value for value in reloaded.transition_receipts if value.outcome_schema == "checkpoint-acceptance/v2"
         )
@@ -1074,8 +1075,8 @@ class CheckpointPackageSupport(unittest.TestCase):
         accepted = fixture.store.accept_artifact_reference(
             published,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(replacement.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ownership=artifact_identity.source_artifact_owner(
+                WorkItemId(replacement.item_id), AttemptId(replacement.attempt_id)
             ),
         )
         if isinstance(accepted, DecisionFailure):
@@ -1102,7 +1103,7 @@ class CheckpointPackageSupport(unittest.TestCase):
             fixture = self.terminalize_brief(self.rebind_after_checkpoint(fixture))
         package_receipt = next(
             value
-            for value in fixture.store.validated_snapshot().transition_receipts
+            for value in inspect_state(fixture.store).transition_receipts
             if value.outcome_schema == "checkpoint-acceptance/v2"
         )
         current_candidate = "b" * 40
@@ -1224,7 +1225,9 @@ class CheckpointPackageSupport(unittest.TestCase):
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-            reference = fixture.store.accept_artifact_reference(published, SQLITE_NOW, ownership=owner)
+            reference = fixture.store.accept_artifact_reference(
+                published, SQLITE_NOW, ownership=artifact_identity.ItemArtifactOwner(WorkItemId(brief.item_id), owner)
+            )
             if isinstance(reference, DecisionFailure):
                 self.fail(str(reference))
             return msgspec.convert(
@@ -1295,11 +1298,14 @@ class CheckpointPackageSupport(unittest.TestCase):
         accepted_package = fixture.store.accept_artifact_reference(
             published_package,
             SQLITE_NOW,
-            ownership=artifact_identity.CheckpointAddress(
-                AttemptId(brief.attempt_id),
-                CheckpointId(checkpoint.checkpoint_id),
-                artifact_identity.CheckpointRole.PACKAGE,
-                1,
+            ownership=artifact_identity.ItemArtifactOwner(
+                WorkItemId(brief.item_id),
+                artifact_identity.CheckpointAddress(
+                    AttemptId(brief.attempt_id),
+                    CheckpointId(checkpoint.checkpoint_id),
+                    artifact_identity.CheckpointRole.PACKAGE,
+                    1,
+                ),
             ),
         )
         if isinstance(accepted_package, DecisionFailure):

@@ -43,7 +43,11 @@ from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
 from tests.native_support import artifact_read_arguments
-from tests.sqlite_support import block_sqlite_commit, downgrade_to_v21
+from tests.sqlite_support import (
+    block_sqlite_commit,
+    downgrade_to_v21,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, board_reader
 from tests.test_item_status_facts import ItemLifecycleSupport
 from tests.test_proposals import proposal as proposal_input
@@ -58,8 +62,8 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             fixture.store.accept_artifact_reference(
                 prepared,
                 SQLITE_NOW,
-                artifact_identity.AttemptMembership(
-                    AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                artifact_identity.source_artifact_owner(
+                    WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
                 ),
             )
         )
@@ -168,7 +172,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def test_rolls_back_checkpoint_reference_blob_and_receipt_after_first_insert(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.record_commissioned_review(fixture, fixture.candidate_revision, "artifact-sqlite-reviewer")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         action = self.project_action(fixture, "accept-checkpoint:work-a-1")
         path = fixture.work / "state.sqlite3"
@@ -194,14 +198,14 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual([], failed["changed_surfaces"])
         self.assertEqual(1, len(inserted))
         fresh = SQLiteWorkStore(path)
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
         with contextlib.closing(sqlite3.connect(path)) as connection:
             self.assertIsNone(
                 connection.execute("SELECT 1 FROM artifact_blobs WHERE artifact_ref_id = ?", inserted).fetchone()
             )
         committed = self.transition_result(fixture, action, payload)
         self.assertEqual("committed", committed["status"], committed)
-        self.assertEqual(len(before.artifact_references) + 4, len(fresh.validated_snapshot().artifact_references))
+        self.assertEqual(len(before.artifact_references) + 4, len(inspect_state(fresh).artifact_references))
 
     def _publish_design_note(
         self, fixture: CheckpointFixture, roots: JsonObject, item_id: str
@@ -273,7 +277,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             "actor_host_id": "local",
         }
         path = fixture.work / "state.sqlite3"
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         selector = note.selector
         original = read_artifact_bytes(fixture.work, selector)
         stale = request | {"receipt": self.json_object(request["receipt"]) | {"subject_revision": "0"}}
@@ -284,7 +288,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         cause = failed.exception.__cause__
         assert isinstance(cause, StorageError), cause
         self.assertEqual(StorageErrorCode.BUSY, cause.code)
-        self.assertEqual(before, SQLiteWorkStore(path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(path)))
         self.assertEqual(original, read_artifact_bytes(fixture.work, selector))
         closed = fixture.call_advertised_tool(tool_names.CLOSE_TOOL, request)
         self.assertEqual("committed", closed["status"], closed)
@@ -370,7 +374,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         for item_id in ("work-b", "work-c"):
             self._publish_design_note(fixture, roots, item_id)
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         note_ids = {str(note.item_id): note.artifact_ref_id for note in state.design_notes}
         refs = {reference.artifact_ref_id: reference for reference in state.artifact_references}
         self.assert_note_projection_rebuilds(fixture, refs[note_ids["work-c"]])
@@ -476,7 +480,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         fixture = self.checkpoint_fixture()
         shared_id = self._accept(fixture, "shared-by-proposal", b"source for another item")
         self.complete(fixture, "Completed with an independently reviewed candidate.")
-        terminal = fixture.store.validated_snapshot()
+        terminal = inspect_state(fixture.store)
         brief = next(
             reference
             for reference in terminal.artifact_references
@@ -500,13 +504,14 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         staged = dispatch_models.publish_agent_prompt(
             fixture.store,
             ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
+            item_id=WorkItemId(same_name),
             subject=dispatch_models.WorkerPromptSubject(f"{same_name}-1"),
             prompt=prompt,
             accepted_at=SQLITE_NOW,
         )
         assert isinstance(staged, dispatch_models.PublishedAgentPrompt), staged
         path = fixture.work / "state.sqlite3"
-        reopened = SQLiteWorkStore(path).validated_snapshot()
+        reopened = inspect_state(SQLiteWorkStore(path))
         self.assertTrue(set(terminal.artifact_references) <= set(reopened.artifact_references))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
@@ -710,21 +715,21 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertFalse((fixture.work / "artifacts").exists())
 
         self.complete(replace(fixture, candidate_revision=current_candidate), "Completed the correction.")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         selected = fixture.call_advertised_tool(tool_names.RETURN_CONTEXT_TOOL, request)
         paged = fixture.call_advertised_tool(str(evidence["tool"]), self.json_object(evidence["arguments"]))
         for result in (selected, paged):
             self.assertEqual(
                 ("ARTIFACT_PURGED", "do-not-retry", "unchanged"), (result["code"], result["retry"], result["effect"])
             )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_attempt_inspection_reports_missing_brief_projection_with_a_read_only_recovery(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
         self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         arguments = self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         present = fixture.call_advertised_tool(tool_names.ATTEMPT_INSPECT_TOOL, arguments)
         self.assertEqual(("pinboard-mcp-attempt-inspection-result/v3", "ok"), (present["schema"], present["status"]))
         accepted = self.json_object(present["accepted_brief"])
@@ -746,7 +751,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertTrue(page["text"], page)
         self.assertTrue(expected.decode().startswith(str(page["text"])))
         self.assertFalse(projection.exists())
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_attempt_inspection_reports_purged_terminal_candidate_recovery(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -756,7 +761,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         assert snapshot is not None
         self.assertFalse((fixture.work / "artifacts").exists())
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         inspection = fixture.call_advertised_tool(
             tool_names.ATTEMPT_INSPECT_TOOL,
             self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None},
@@ -772,12 +777,12 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             inspection["candidate_recovery"],
         )
         self.assertEqual([], inspection["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_advertised_review_job_recovers_after_a_prerequisite_projection_fails(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         projections = fixture.work / "views" / "artifact-inputs"
         projections.parent.mkdir(exist_ok=True)
         projections.write_text("Blocks native JSON input projection.")
@@ -790,7 +795,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             self.assertEqual([], refused["changed_surfaces"])
             self.assertIn(str(projections), str(refused["message"]))
             self.assertIn("Restore access", str(refused["message"]))
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         finally:
             projections.unlink()
         self.assertEqual("ready", self.review_result(fixture, request)["status"])
@@ -798,7 +803,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def test_advertised_review_job_recovers_a_committed_prompt_after_projection_fails(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         materialize = native_inputs.materialize
 
         def deny_prompt(work_root: Path, content: bytes, suffix: str) -> Path:
@@ -813,7 +818,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual("do-not-retry", failed["retry"])
         self.assertEqual("committed", failed["effect"])
         self.assertEqual(["accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
-        after = fixture.store.validated_snapshot()
+        after = inspect_state(fixture.store)
         self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
         facts = {
             str(fact["field"]): fact["value"]
@@ -838,7 +843,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         reference = self.json_object(resumed["prompt_reference"])
         projection = fixture.work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"
         self.assertEqual(read_artifact_bytes(fixture.work, str(reference["selector"])), projection.read_bytes())
-        self.assertEqual(after, fixture.store.validated_snapshot())
+        self.assertEqual(after, inspect_state(fixture.store))
 
     def test_aggregate_keeps_board_membership_and_ready_review_on_the_same_snapshot(self) -> None:
         for scope in hotspot_map.AggregateViewScope:
@@ -921,7 +926,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             fixture.store.accept_artifact_reference(
                 published,
                 SQLITE_NOW,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+                artifact_identity.source_artifact_owner(WorkItemId(brief.item_id), attempt_id),
             )
         ).reference
         with fixture.store.write() as transaction:

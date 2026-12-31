@@ -17,7 +17,7 @@ from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult
 from pinboard.adapters.files.views import board_pages
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import queries, query_models, work_brief_models
 from pinboard.application.ports import GeneratedViewReader
 from pinboard.domain import decision_models, work_models
@@ -26,6 +26,9 @@ from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, status_artifacts
 
 CLOSED_AT = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -268,7 +271,9 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
     def test_status_read_failure_after_transition_preserves_commit_and_names_recovery(self) -> None:
         fixture = self.checkpoint_fixture()
         with patch.object(
-            SQLiteWorkStore, "read_item_status", side_effect=StorageError(StorageErrorCode.IO_ERROR, "read unavailable")
+            SQLiteEvidenceSnapshot,
+            "read_item_status",
+            side_effect=StorageError(StorageErrorCode.IO_ERROR, "read unavailable"),
         ):
             committed = self.transition(fixture, "return-for-correction:work-a-1", {"reason": "Rework the candidate."})
         self.assertEqual("committed-with-warning", committed["status"])
@@ -736,7 +741,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual([], completed["attempts"])
         self.assertEqual({"kind": "none"}, completed["review_verdict"])
         self.assertEqual(completed, self.fresh_status(fixture))
-        receipts = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts
+        receipts = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts
         close_history, complete_history = (
             next(
                 receipt.history_id
@@ -834,7 +839,7 @@ class ItemStatusFactsTest(ItemLifecycleSupport):
         self.assertEqual("original-context", intake["label"])
         stored = next(
             value
-            for value in SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().lifecycle.work_items
+            for value in inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).lifecycle.work_items
             if str(value.item_id) == "work-a"
         )
         self.assertEqual((stored.next_action, stored.notes), (intake["next_action"], intake["notes"]))

@@ -40,6 +40,9 @@ from pinboard.domain.identifiers import (
 from pinboard.domain.ledger import LedgerSnapshot
 from tests.decision_support import project_decision_snapshot
 from tests.domain_support import expect_success, expect_transition_command
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     complete_sqlite_state,
@@ -216,7 +219,7 @@ class MutationPersistenceTest(unittest.TestCase):
             ),
         )
         store = self._store_with_state(state)
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PREPARER,
             decision_models.AuthorizationKind.PREPARATION,
@@ -255,14 +258,14 @@ class MutationPersistenceTest(unittest.TestCase):
                 decision.change.brief_artifact_ref_id,
             ),
         )
-        before_commit = store.validated_snapshot()
+        before_commit = inspect_state(store)
         with reject_table_inserts("attempts"), self.assertRaises(StorageError), store.write() as transaction:
-            transaction.commit(project_transition_mutation(mutation_allocation(store.validated_snapshot()), decision))
-        self.assertEqual(before_commit, store.validated_snapshot())
+            transaction.commit(project_transition_mutation(mutation_allocation(inspect_state(store)), decision))
+        self.assertEqual(before_commit, inspect_state(store))
         with reject_table_deletes("work_items"), store.write() as transaction:
-            transaction.commit(project_transition_mutation(mutation_allocation(store.validated_snapshot()), decision))
+            transaction.commit(project_transition_mutation(mutation_allocation(inspect_state(store)), decision))
 
-        reopened = store.validated_snapshot()
+        reopened = inspect_state(store)
         attempt = next(value for value in reopened.lifecycle.attempts if value.attempt_id == AttemptId("work-c-1"))
         self.assertEqual(
             ("codex/work-c", "base-c", "worker-c", ArtifactRefId(1)),
@@ -279,7 +282,7 @@ class MutationPersistenceTest(unittest.TestCase):
 
     def test_definition_revision_persists_atomically_and_reloads_every_audit_fact(self) -> None:
         store = self._store_with_state(complete_sqlite_state())
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         accepted = next(value for value in before.lifecycle.definition_revisions if value.item_id == "work-c")
         current = accepted.definition
@@ -320,7 +323,7 @@ class MutationPersistenceTest(unittest.TestCase):
         with store.write() as transaction:
             committed = transaction.commit(
                 project_transition_mutation(
-                    mutation_allocation(store.validated_snapshot()),
+                    mutation_allocation(inspect_state(store)),
                     decision,
                     TaskId("project-task"),
                     HostId("host-a"),
@@ -330,7 +333,7 @@ class MutationPersistenceTest(unittest.TestCase):
         self.assertNotIsInstance(committed, DecisionFailure)
         assert not isinstance(committed, DecisionFailure)
         self.assertEqual(ActionId("revise-item:work-c"), committed.receipt.transition.action_id)
-        reopened = store.validated_snapshot()
+        reopened = inspect_state(store)
         reopened_item = project_decision_snapshot(reopened, SQLITE_NOW).work_item(WorkItemId("work-c"))
         assert reopened_item is not None
         self.assertEqual(work_models.WorkState.READY, reopened_item.state)
@@ -414,7 +417,7 @@ class MutationPersistenceTest(unittest.TestCase):
             artifact_references=(*state.artifact_references, replacement),
         )
         store = self._store_with_state(state)
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
         )
@@ -431,7 +434,7 @@ class MutationPersistenceTest(unittest.TestCase):
         with store.write() as transaction:
             transaction.commit(
                 project_transition_mutation(
-                    mutation_allocation(store.validated_snapshot()),
+                    mutation_allocation(inspect_state(store)),
                     decision,
                     TaskId("project-task"),
                     HostId("host-a"),
@@ -439,7 +442,7 @@ class MutationPersistenceTest(unittest.TestCase):
             )
 
         persisted = next(
-            value for value in store.validated_snapshot().lifecycle.attempts if value.attempt_id == attempt.attempt_id
+            value for value in inspect_state(store).lifecycle.attempts if value.attempt_id == attempt.attempt_id
         )
         self.assertEqual(work_models.AttemptState.ACTIVE, persisted.state)
         self.assertEqual(replacement.artifact_ref_id, persisted.brief_artifact_ref_id)
@@ -448,8 +451,8 @@ class MutationPersistenceTest(unittest.TestCase):
 
     def test_cross_family_stale_mutation_is_rejected_without_partial_state(self) -> None:
         first, second = self._store_pair()
-        before = first.validated_snapshot()
-        self.assertEqual(before, second.validated_snapshot())
+        before = inspect_state(first)
+        self.assertEqual(before, inspect_state(second))
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
@@ -473,7 +476,7 @@ class MutationPersistenceTest(unittest.TestCase):
         )
         with first.write() as transaction:
             transaction.commit(first_mutation)
-        after = first.validated_snapshot()
+        after = inspect_state(first)
 
         stale_receipt, stale_after = self._receipt_state(before, "inspect:stale-attempt-authority")
         stale_mutation = AttemptAuthorityMutation(
@@ -486,7 +489,7 @@ class MutationPersistenceTest(unittest.TestCase):
         self.assertIsInstance(rejected, DecisionFailure)
         assert isinstance(rejected, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, rejected.code)
-        reloaded = second.validated_snapshot()
+        reloaded = inspect_state(second)
         self.assertEqual(after, reloaded)
         self.assertEqual(before.authority.attempt_counters, reloaded.authority.attempt_counters)
         self.assertEqual(before.authority.attempt_generations, reloaded.authority.attempt_generations)
@@ -513,7 +516,7 @@ class MutationPersistenceTest(unittest.TestCase):
         ):
             with self.subTest(action_type=action_type.__name__):
                 store = self._store()
-                snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+                snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
                 actor = decision_models.ActorAuthority(
                     decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
                 )
@@ -526,13 +529,13 @@ class MutationPersistenceTest(unittest.TestCase):
                 with store.write() as transaction:
                     transaction.commit(
                         project_transition_mutation(
-                            mutation_allocation(store.validated_snapshot()),
+                            mutation_allocation(inspect_state(store)),
                             decision,
                             TaskId("project-task"),
                             HostId("host-a"),
                         )
                     )
-                proposal = store.validated_snapshot().proposals.proposals[0]
+                proposal = inspect_state(store).proposals.proposals[0]
                 self.assertEqual(expected, proposal.disposition)
 
     def _commit_hold(
@@ -542,7 +545,7 @@ class MutationPersistenceTest(unittest.TestCase):
         subject: str,
         payload: Mapping[str, object],
     ) -> decision_models.TransitionDecision:
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
         )
@@ -559,7 +562,7 @@ class MutationPersistenceTest(unittest.TestCase):
         with store.write() as transaction:
             transaction.commit(
                 project_transition_mutation(
-                    mutation_allocation(store.validated_snapshot()),
+                    mutation_allocation(inspect_state(store)),
                     decision,
                     TaskId("project-task"),
                     HostId("host-a"),
@@ -609,7 +612,7 @@ class MutationPersistenceTest(unittest.TestCase):
                 with self.subTest(kind=kind.value, unblocker=unblocker_payload["kind"]):
                     store, path = self._store_at()
                     self._commit_hold(store, kind, subject, payload)
-                    reloaded = SQLiteWorkStore(path).validated_snapshot()
+                    reloaded = inspect_state(SQLiteWorkStore(path))
                     self.assertEqual(
                         (stored_state.StoredUnblocker(WorkItemId(item_id), expected),), reloaded.lifecycle.unblockers
                     )
@@ -626,7 +629,7 @@ class MutationPersistenceTest(unittest.TestCase):
 
     def test_failed_hold_write_rolls_back_state_receipt_and_unblocker(self) -> None:
         store, path = self._store_at()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         with (
             patch(
                 "pinboard.adapters.sqlite.lifecycle.write_item_unblocker",
@@ -640,7 +643,7 @@ class MutationPersistenceTest(unittest.TestCase):
                 "zz-proposal-a",
                 {"unblocker": {"kind": "outside-condition", "condition": "The vendor publishes its v2 API."}},
             )
-        after = SQLiteWorkStore(path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(path))
         self.assertEqual(before.lifecycle, after.lifecycle)
         self.assertEqual(before.transition_receipts, after.transition_receipts)
         self.assertEqual((), after.lifecycle.unblockers)
@@ -710,7 +713,7 @@ class MutationPersistenceTest(unittest.TestCase):
                 initialize_database(roots, SQLITE_NOW)
                 store = SQLiteWorkStore(roots.database_path)
                 initialize_store(store, complete_sqlite_state())
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 snapshot = project_decision_snapshot(before, SQLITE_NOW)
                 actor = decision_models.ActorAuthority(
                     decision_models.Role.PROJECT,
@@ -738,7 +741,7 @@ class MutationPersistenceTest(unittest.TestCase):
                 self.assertIsInstance(result, DecisionFailure)
                 assert isinstance(result, DecisionFailure)
                 self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, result.code)
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
 
 if __name__ == "__main__":

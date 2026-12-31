@@ -2068,7 +2068,7 @@ def select_integration_source(
 
 
 def select_item_definition(
-    reader: ports.ItemDefinitionReader, work_item_id: WorkItemId
+    reader: ports.CurrentItemDefinitionReader, work_item_id: WorkItemId
 ) -> DecisionResult[
     query_models.ItemDefinition,
     Literal[DecisionFailureCode.ITEM_DEFINITION_INVALID, DecisionFailureCode.ITEM_NOT_FOUND],

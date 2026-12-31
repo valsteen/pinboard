@@ -1,9 +1,10 @@
-"""Test-only insertion of complete SQLite aggregate fixtures."""
+"""Test-only insertion and inspection of SQLite aggregate fixtures."""
 
 import contextlib
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from dataclasses import replace
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
@@ -11,7 +12,9 @@ from unittest.mock import patch
 import msgspec
 
 from pinboard.adapters.sqlite import database as sqlite_database
+from pinboard.adapters.sqlite import generated_view_facts
 from pinboard.adapters.sqlite import state as sqlite_state
+from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.artifact_blobs import insert_blob, read_blob
 from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.artifacts import read_artifacts
@@ -28,11 +31,58 @@ from pinboard.adapters.sqlite.migration.schema_design_notes_v20 import _upgrade_
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
 from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrade_v19_connection
 from pinboard.adapters.sqlite.migration.schema_review_pause_v21 import _upgrade_v21_connection
+from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
-from pinboard.application import decision_batches, pause_decisions_compatibility, stored_state, unblockers
+from pinboard.application import (
+    artifact_identity,
+    decision_batches,
+    pause_decisions_compatibility,
+    project_export,
+    query_models,
+    stored_state,
+    unblockers,
+)
 from pinboard.domain import work_models
+from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 from tests.domain_support import TEST_HOLD
+
+
+@contextlib.contextmanager
+def _inspect_snapshot(store: sqlite_store.SQLiteWorkStore) -> Generator[sqlite3.Connection]:
+    with (
+        contextlib.closing(sqlite_store.open_database(store._path, OpenMode.READ_ONLY)) as connection,
+        sqlite_database.read_operation(connection),
+    ):
+        yield connection
+
+
+def inspect_state(store: sqlite_store.SQLiteWorkStore) -> stored_state.StoredWorkState:
+    with _inspect_snapshot(store) as connection:
+        return sqlite_state.read_state(connection)
+
+
+def inspect_project_export_state(store: sqlite_store.SQLiteWorkStore) -> project_export.ProjectExportState:
+    with _inspect_snapshot(store) as connection:
+        return sqlite_state.read_project_export_state(connection)
+
+
+def inspect_generated_view_facts(
+    store: sqlite_store.SQLiteWorkStore,
+    item_ids: tuple[WorkItemId, ...],
+    attempt_ids: tuple[AttemptId, ...],
+    history_ids: tuple[HistoryId, ...],
+    now: datetime,
+) -> query_models.GeneratedViewFacts:
+    with _inspect_snapshot(store) as connection:
+        return generated_view_facts.read_generated_view_facts(connection, item_ids, attempt_ids, history_ids, now)
+
+
+def inspect_all_generated_view_facts(
+    store: sqlite_store.SQLiteWorkStore, now: datetime
+) -> query_models.GeneratedViewFacts:
+    with _inspect_snapshot(store) as connection:
+        return generated_view_facts.read_all_generated_view_facts(connection, now)
 
 
 def use_v1_pause_receipt(path: Path, history_id: int) -> bytes:
@@ -87,6 +137,15 @@ def downgrade_to_v22(path: Path) -> None:
             if kind in ("trigger", "view", "index") and name not in statements:
                 connection.execute(f"DROP {kind.upper()} {name}")
         connection.execute("DROP TABLE artifact_blobs")
+        connection.execute("ALTER TABLE artifact_ownership RENAME TO artifact_ownership_v23")
+        connection.execute(str(statements["artifact_ownership"]))
+        connection.execute(
+            """INSERT INTO artifact_ownership
+               SELECT artifact_ref_id, attempt_id, ownership_json FROM artifact_ownership_v23"""
+        )
+        connection.execute("DROP TABLE artifact_ownership_v23")
+        connection.execute(str(statements["artifact_ownership_by_attempt"]))
+        connection.execute(str(statements["artifact_ownership_by_identity"]))
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v23")
         connection.execute(str(statements["project_meta"]))
         connection.execute(
@@ -445,6 +504,7 @@ def sync_test_unblocker(connection: sqlite3.Connection, item_id: str) -> None:
 def _insert_artifacts(
     connection: sqlite3.Connection,
     records: tuple[stored_state.ArtifactReference, ...],
+    attempt_items: Mapping[AttemptId, WorkItemId],
 ) -> None:
     connection.executemany(
         """
@@ -477,7 +537,11 @@ def _insert_artifacts(
             if len(data) == value.size_bytes and sha256(data).hexdigest() == value.content_sha256:
                 insert_blob(connection, value.artifact_ref_id, value, data)
         for owner in value.owners:
-            accept_ownership(connection, value.artifact_ref_id, owner)
+            accept_ownership(
+                connection,
+                value.artifact_ref_id,
+                artifact_identity.ItemArtifactOwner(attempt_items[owner.attempt_id], owner),
+            )
 
 
 def _insert_lifecycle(connection: sqlite3.Connection, records: stored_state.LifecycleRecords) -> None:
@@ -744,7 +808,11 @@ def insert_initial_state(connection: sqlite3.Connection, state: stored_state.Sto
     if occupied != 0 or current_revision is None or current_revision[0] != 0:
         raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "Initial state requires a new empty database.")
     connection.execute("PRAGMA defer_foreign_keys = ON")
-    _insert_artifacts(connection, state.artifact_references)
+    _insert_artifacts(
+        connection,
+        state.artifact_references,
+        {attempt.attempt_id: attempt.item_id for attempt in state.lifecycle.attempts},
+    )
     _insert_lifecycle(connection, state.lifecycle)
     for item_state in stored_state.StoredWorkItemState:
         connection.execute(

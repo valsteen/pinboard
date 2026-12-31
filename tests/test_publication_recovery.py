@@ -16,6 +16,9 @@ from pinboard.mcp import tool_names
 from tests import test_mcp_jobs
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 from tests.work_brief_support import CHECKPOINT_ID
 
@@ -55,7 +58,7 @@ class PublicationRecoveryTest(CheckpointPackageSupport):
         expected = self.json_object(self.json_object(arguments["request"])["source"])
         self.assertEqual("publication", expected["kind"])
         store = SQLiteWorkStore(work / "state.sqlite3")
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         paths_before = sorted(work.glob("views/**/*"))
         parts: list[str] = []
         while True:
@@ -80,7 +83,7 @@ class PublicationRecoveryTest(CheckpointPackageSupport):
         text = "".join(parts)
         self.assertEqual(expected["size_bytes"], len(text.encode()))
         self.assertEqual(expected["sha256"], sha256(text.encode()).hexdigest())
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         self.assertEqual(paths_before, sorted(work.glob("views/**/*")))
         return text
 

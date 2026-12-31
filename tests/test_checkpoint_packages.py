@@ -63,6 +63,9 @@ from tests.artifact_support import (
 )
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import advertised_reply, call_native_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 
 
@@ -142,8 +145,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             accepted = fixture.store.accept_artifact_reference(
                 published,
                 SQLITE_NOW,
-                ownership=artifact_identity.AttemptMembership(
-                    AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                ownership=artifact_identity.source_artifact_owner(
+                    WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
                 ),
             )
             self.assertNotIsInstance(accepted, DecisionFailure)
@@ -224,7 +227,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         package = self.package(fixture)
         basis = package.review_basis
         assert isinstance(basis, work_brief_models.CrossBoundaryReviewBasis)
-        state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        state = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         reference = next(row for row in state.artifact_references if row.key == basis.brief_review.key)
         data = {
             row.artifact_ref_id: read_artifact_bytes(fixture.work, row.selector) for row in state.artifact_references
@@ -438,7 +441,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual(
             candidate.content_sha256, hashlib.sha256(read_artifact_bytes(fixture.work, candidate.selector)).hexdigest()
         )
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         reference = next(
             value
             for value in fresh.artifact_references
@@ -449,7 +452,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
         self.assertEqual(package, reloaded)
         self.assertEqual(
-            fixture.store.validated_snapshot().transition_receipts,
+            inspect_state(fixture.store).transition_receipts,
             fresh.transition_receipts,
         )
 
@@ -503,7 +506,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.transition_json(fixture, action, fixture.payload)
         reference = next(
             value
-            for value in fixture.store.validated_snapshot().artifact_references
+            for value in inspect_state(fixture.store).artifact_references
             if value.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.CANDIDATE)
         )
         self.assertEqual(
@@ -534,7 +537,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
                 candidate_reference = next(
                     value
-                    for value in fixture.store.validated_snapshot().artifact_references
+                    for value in inspect_state(fixture.store).artifact_references
                     if value.key == package.candidate_snapshot.key
                 )
                 candidate_bytes = read_artifact_bytes(fixture.work, candidate_reference.selector)
@@ -561,7 +564,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                         "checkpoint_history_id": history_id,
                         "candidate_patch": base64.b64encode(candidate_bytes).decode(),
                     }
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 rejected = self.review_result(fixture, review)
                 self.assertEqual("rejected", rejected["status"])
                 self.assertFalse(rejected["state_changed"])
@@ -576,7 +579,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                     for row in (value,)
                 }
                 self.assertNotIn("recovery_command", observed)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_retired_package_and_recovery_leaves_reject_before_publication(self) -> None:
         fixture, history_id, correction_id = self.review_job_fixture()
@@ -588,7 +591,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.replace_artifact_bytes(
             fixture, fixture.package_reference, msgspec.json.encode(retired, order="sorted") + b"\n"
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         before_files = tuple(
             sorted(path.relative_to(fixture.work) for path in fixture.work.glob("artifacts/**/*") if path.is_file())
         )
@@ -609,7 +612,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertEqual("rejected", rejected["status"], rejected)
                 self.assertFalse(rejected["state_changed"])
                 self.assertEqual([], rejected["changed_surfaces"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 self.assertEqual(
                     before_files,
                     tuple(
@@ -637,7 +640,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 "correction",
             ),
         )
-        lifecycle_before = fixture.store.validated_snapshot().lifecycle
+        lifecycle_before = inspect_state(fixture.store).lifecycle
         for review, package_kind, round_kind in combinations:
             with self.subTest(package=package_kind, round=round_kind):
                 job = self.review_result(fixture, review)
@@ -646,13 +649,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 self.assertEqual(round_kind, self.json_object(job["review_round"])["kind"])
                 reference = self.json_object(job["prompt_reference"])
                 self.assertTrue(read_artifact_bytes(fixture.work, str(reference["selector"])))
-        lifecycle_after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().lifecycle
+        lifecycle_after = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).lifecycle
         self.assertEqual(lifecycle_before.work_items, lifecycle_after.work_items)
         self.assertEqual(lifecycle_before.attempts, lifecycle_after.attempts)
 
     def test_native_review_rejects_wrong_history_kinds_and_package_identity(self) -> None:
         fixture, package_history_id, correction_history_id = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         reviews: tuple[JsonObject, ...] = (
             {"kind": "package-initial", "checkpoint_history_id": correction_history_id},
             {"kind": "correction", "correction_history_id": package_history_id},
@@ -664,7 +667,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 rejected = self.review_result(fixture, review)
                 self.assertEqual("rejected", rejected["status"])
                 self.assertFalse(rejected["state_changed"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         package = self.package(fixture)
         self.replace_package(fixture, replace_struct(package, attempt_id="foreign-attempt"))
         rejected = self.review_result(
@@ -796,7 +799,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         reason = "Fix candidate B.\nKeep the sibling unchanged."
         history_id = self.return_for_correction(fixture, reason, "fresh-store")
         reloaded = SQLiteWorkStore(resolve_durable_roots(fixture.project, fixture.work).database_path)
-        receipts = {int(value.history_id): value for value in reloaded.validated_snapshot().transition_receipts}
+        receipts = {int(value.history_id): value for value in inspect_state(reloaded).transition_receipts}
         returned = receipts[history_id]
         self.assertEqual(
             (
@@ -826,7 +829,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         fixture = self.rebind_after_checkpoint(self.accepted_package_fixture())
         package_receipt = next(
             value
-            for value in fixture.store.validated_snapshot().transition_receipts
+            for value in inspect_state(fixture.store).transition_receipts
             if value.outcome_schema == "checkpoint-acceptance/v2"
         )
 
@@ -839,7 +842,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         review_path.write_text("Candidate: candidate-newer\nFinding: newer finding.\n", encoding="utf-8")
         candidate_c = self.submit_review(fixture, "candidate-c", "worker-c")
         (fixture.work / "attempts" / "work-a-1" / "result.md").write_text("candidate C result\n", encoding="utf-8")
-        before_review = fixture.store.validated_snapshot()
+        before_review = inspect_state(fixture.store)
         selected_receipt = next(
             value for value in before_review.transition_receipts if int(value.history_id) == older_history_id
         )
@@ -886,7 +889,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode("utf-8")
         self.assertIn(candidate_c, prompt)
         self.assertIn("candidate-newer", review_path.read_text(encoding="utf-8"))
-        reloaded = fixture.store.validated_snapshot()
+        reloaded = inspect_state(fixture.store)
         receipts = {int(value.history_id): value for value in reloaded.transition_receipts}
         self.assertEqual("pinboard-return-for-correction/v2", receipts[newer_history_id].input_schema)
         self.assertEqual("b" * 40, msgspec.json.decode(receipts[older_history_id].outcome_payload)["candidate"])
@@ -913,10 +916,10 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             with self.subTest(failure=failure), self.assertRaises(UnexpectedToolError) as raised:
                 fixture.call_native_tool(mcp_server.REVIEW_JOB_TOOL, arguments)
             self.assertIsInstance(raised.exception.__cause__, ArtifactError)
-            before = fixture.store.validated_snapshot()
+            before = inspect_state(fixture.store)
             response = advertised_reply(mcp_server.REVIEW_JOB_TOOL, arguments)
             self.assertTrue(response.is_error)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
 
     def test_review_job_keeps_selected_return_and_current_review_independent(self) -> None:
         fixture, package_history_id, older_correction_history_id = self.review_job_fixture()
@@ -940,7 +943,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
         package_receipt = next(
             value
-            for value in fixture.store.validated_snapshot().transition_receipts
+            for value in inspect_state(fixture.store).transition_receipts
             if value.outcome_schema == "checkpoint-acceptance/v2"
         )
         self.record_review_candidate(fixture, "b" * 40)
@@ -1028,10 +1031,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         map_path = fixture.work / "views" / "map.html"
         previous_map = map_path.read_bytes()
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete state used")),
-            patch.object(
-                SQLiteWorkStore,
-                "read_project_export_batches",
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete state used")),
+            patch(
+                "pinboard.adapters.sqlite.state.read_project_export_state",
                 side_effect=AssertionError("project export used"),
             ),
             patch.object(sqlite_store, "read_operation", wraps=original_read_operation) as transactions,
@@ -1171,7 +1173,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         for checkpoint_id in ("completion", "mapping-observation-completion"):
             with self.subTest(checkpoint_id=checkpoint_id):
                 fixture = self.accepted_package_fixture(checkpoint_id=checkpoint_id)
-                reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 receipt = next(
                     value
                     for value in reloaded.transition_receipts
@@ -1214,7 +1216,11 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                         work_models.ArtifactKind.EVIDENCE, artifact_identity.artifact_key(owner), 1, ".json", b"{}\n"
                     ),
                 )
-                accepted = fixture.store.accept_artifact_reference(published, SQLITE_NOW, ownership=owner)
+                accepted = fixture.store.accept_artifact_reference(
+                    published,
+                    SQLITE_NOW,
+                    ownership=artifact_identity.ItemArtifactOwner(WorkItemId(fixture.brief.item_id), owner),
+                )
                 self.assertNotIsInstance(accepted, DecisionFailure)
                 self.assertEqual(
                     ("CHECKPOINT_REVIEW_PACKAGE_PROVENANCE_INVALID",) * 2,
@@ -1251,7 +1257,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertNotEqual(0, self.run_cli(*fixture.common, "validate", "--json")[0])
         self.assertNotEqual(0, self.run_cli(*fixture.common, "export", "--json")[0])
         candidate = self.submit_review(fixture, "terminal candidate", "worker")
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         receipts = tuple(
             value for value in state.transition_receipts if value.outcome_schema == "checkpoint-acceptance/v2"
         )
@@ -1266,7 +1272,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertEqual("rejected", rejected["status"])
         self.assertFalse(rejected["state_changed"])
         self.assertEqual([], rejected["changed_surfaces"])
-        self.assertEqual(state, fixture.store.validated_snapshot())
+        self.assertEqual(state, inspect_state(fixture.store))
         fixture = self.terminalize_brief(fixture)
         references = {value.artifact_ref_id: value for value in state.artifact_references}
         attempt_root = fixture.work / "attempts" / "work-a-1"
@@ -1294,7 +1300,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 }
             )
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.transition_result(
             fixture,
             self.project_action(fixture, "complete:work-a-1"),
@@ -1302,7 +1308,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", result["status"])
         self.assertEqual([], result["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         reference = next(
             value for value in before.artifact_references if value.key == "work-a-1-historical-package-review-package"
         )
@@ -1318,7 +1324,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         review_bytes = b"terminal independent review\n"
         (attempt_root / "result.md").write_bytes(result_bytes)
         (attempt_root / "review.md").write_bytes(review_bytes)
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         checkpoint_receipt = next(
             value for value in state.transition_receipts if value.outcome_schema == "checkpoint-acceptance/v2"
         )
@@ -1344,14 +1350,14 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         active_action["authorization"] = "project"
         active_payload = fixture.project / "covered-complete-active.json"
         active_payload.write_text(json.dumps(covered_value), encoding="utf-8")
-        before_active_rejection = fixture.store.validated_snapshot()
+        before_active_rejection = inspect_state(fixture.store)
         with patch(
             "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
             side_effect=AssertionError("covered active-state cross-use published evidence"),
         ):
             active_result = self.transition_result(fixture, active_action, covered_value)
         self.assertEqual("rejected", active_result["status"])
-        self.assertEqual(before_active_rejection, fixture.store.validated_snapshot())
+        self.assertEqual(before_active_rejection, inspect_state(fixture.store))
 
         terminal_candidate = self.submit_review(fixture, "terminal-candidate", "terminal-worker")
         covered_value["candidate"] = terminal_candidate
@@ -1360,12 +1366,12 @@ class CheckpointPackageTest(CheckpointPackageSupport):
 
         direct_payload = fixture.project / "direct-complete.json"
         direct_payload.write_text('{"evidence":"must not bypass checkpoint evidence"}', encoding="utf-8")
-        before_direct = fixture.store.validated_snapshot()
+        before_direct = inspect_state(fixture.store)
         direct_result = self.transition_result(
             fixture, complete_action, {"evidence": "must not bypass checkpoint evidence"}
         )
         self.assertEqual("rejected", direct_result["status"])
-        self.assertEqual(before_direct, fixture.store.validated_snapshot())
+        self.assertEqual(before_direct, inspect_state(fixture.store))
 
         payload = fixture.project / "covered-complete.json"
         payload.write_text(json.dumps(covered_value), encoding="utf-8")
@@ -1381,7 +1387,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 json.dumps(self.json_object(json.loads(payload.read_text(encoding="utf-8"))) | changes),
                 encoding="utf-8",
             )
-            before_rejection = fixture.store.validated_snapshot()
+            before_rejection = inspect_state(fixture.store)
             with (
                 self.subTest(prepublication_rejection=suffix),
                 patch(
@@ -1394,7 +1400,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 )
                 rejected_result = call_native_tool(mcp_server.TRANSITION_TOOL, request)
                 self.assertEqual("rejected", rejected_result["status"])
-                self.assertEqual(before_rejection, fixture.store.validated_snapshot())
+                self.assertEqual(before_rejection, inspect_state(fixture.store))
 
         wrong_digest = fixture.project / "covered-complete-wrong-digest.json"
         wrong_value = self.json_object(json.loads(payload.read_text(encoding="utf-8")))
@@ -1407,7 +1413,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             wrong_result = self.transition_result(fixture, complete_action, wrong_value)
         self.assertEqual("rejected", wrong_result["status"])
 
-        before_publication_failure = fixture.store.validated_snapshot()
+        before_publication_failure = inspect_state(fixture.store)
         with (
             patch(
                 "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
@@ -1419,9 +1425,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         ):
             self.transition_result(fixture, complete_action, covered_value)
         self.assertIsInstance(raised.exception.__cause__, ArtifactError)
-        self.assertEqual(before_publication_failure, fixture.store.validated_snapshot())
+        self.assertEqual(before_publication_failure, inspect_state(fixture.store))
 
-        before_fault = fixture.store.validated_snapshot()
+        before_fault = inspect_state(fixture.store)
         with (
             patch(
                 "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
@@ -1431,7 +1437,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         ):
             self.transition_result(fixture, complete_action, covered_value)
         self.assertIsInstance(raised.exception.__cause__, StorageError)
-        self.assertEqual(before_fault, fixture.store.validated_snapshot())
+        self.assertEqual(before_fault, inspect_state(fixture.store))
 
         active = msgspec.json.decode(
             msgspec.json.encode(self.run_json_cli(*fixture.common, "export")), type=ProjectExportV13
@@ -1443,7 +1449,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         with capture_completion_package_bytes() as bodies:
             self.transition_json(fixture, complete_action, payload)
 
-        completed = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        completed = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         attempt = next(value for value in completed.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         receipt = completed.transition_receipts[-1]
         self.assertEqual(work_models.AttemptState.DONE, attempt.state)
@@ -1608,7 +1614,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
             candidate_reference = next(
                 value
-                for value in fixture.store.validated_snapshot().artifact_references
+                for value in inspect_state(fixture.store).artifact_references
                 if value.key == package.candidate_snapshot.key
             )
             self.replace_artifact_bytes(fixture, candidate_reference, b"different candidate bytes\n")
@@ -1616,7 +1622,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
             candidate_reference = next(
                 value
-                for value in fixture.store.validated_snapshot().artifact_references
+                for value in inspect_state(fixture.store).artifact_references
                 if value.key == package.candidate_snapshot.key
             )
             with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
@@ -1654,7 +1660,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         elif case == "receipt-outcome":
             receipt = next(
                 value
-                for value in fixture.store.validated_snapshot().transition_receipts
+                for value in inspect_state(fixture.store).transition_receipts
                 if value.outcome_schema == "checkpoint-acceptance/v2"
             )
             outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=CheckpointAcceptanceOutcome)
@@ -1735,7 +1741,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             replacement = replace_struct(basis, reviewed_authority_set_sha256="f" * 64)
             self.replace_package(fixture, replace_struct(package, review_basis=replacement))
             return
-        references = fixture.store.validated_snapshot().artifact_references
+        references = inspect_state(fixture.store).artifact_references
         ready_reference = next(
             value
             for value in references
@@ -1813,8 +1819,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         accepted = fixture.store.accept_artifact_reference(
             published,
             SQLITE_NOW,
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(replacement_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ownership=artifact_identity.source_artifact_owner(
+                WorkItemId(replacement_brief.item_id), AttemptId(replacement_brief.attempt_id)
             ),
         )
         if isinstance(accepted, DecisionFailure):

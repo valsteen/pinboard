@@ -2548,7 +2548,7 @@ def _render_board_html(board: query_models.BoardPortfolio, projection: roadmap.P
 
 
 @contextmanager
-def _board_lock(view_root: Path) -> Generator[None]:
+def board_view_lock(view_root: Path) -> Generator[None]:
     """Hold the exclusive board lock; the kernel releases it when this process exits."""
 
     path = view_root / BOARD_LOCK
@@ -2618,7 +2618,7 @@ def refresh_facts(
 
     try:
         view_root = ensure_child_directory(work_root, "views")
-        with _board_lock(view_root):
+        with board_view_lock(view_root):
             selected = load()
             if isinstance(selected, ViewRefreshResult):
                 return selected
@@ -2731,7 +2731,7 @@ def rebuild_facts[
 
     try:
         view_root = ensure_child_directory(work_root, "views")
-        with _board_lock(view_root):
+        with board_view_lock(view_root):
             selected = load()
             if not isinstance(selected, ViewInputs):
                 return selected

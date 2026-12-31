@@ -31,6 +31,10 @@ from pinboard.mcp import server as mcp_server
 from tests.decision_support import BOARD, project_decision_snapshot
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_generated_view_facts,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, TEST_ROUTE_FACTS, LedgerOnlyStatusArtifacts
 
 FIXTURES = (
@@ -42,7 +46,7 @@ FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "released_v6"
 
 class ReleasedV6CompatibilityTest(unittest.TestCase):
     def _classify_selected_definition(self, store: SQLiteWorkStore, item_id: str) -> None:
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         current = snapshot.definition(WorkItemId(item_id))
         assert current is not None
         project = decision_models.ActorAuthority(
@@ -114,12 +118,12 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 before = path.read_bytes()
                 self.assertEqual(digest, hashlib.sha256(before).hexdigest())
                 with self.assertRaises(StorageError) as unconverted:
-                    SQLiteWorkStore(path).validated_snapshot()
+                    inspect_state(SQLiteWorkStore(path))
                 self.assertEqual(StorageErrorCode.SCHEMA_UNSUPPORTED, unconverted.exception.code)
                 self.assertEqual(before, path.read_bytes())
                 database = Path(temporary) / "state.sqlite3"
                 store = self._copy_fixture(name, database)
-                state = store.validated_snapshot()
+                state = inspect_state(store)
                 retained_dispositions = {
                     value.disposition.kind for value in state.proposals.proposals if value.disposition is not None
                 }
@@ -147,7 +151,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 overview = store.read_overview_page(0, 25)
                 proposal = next(value for value in overview.items if value.item_id == "zz-proposal-a")
                 self.assertEqual(work_models.WorkState.READY, proposal.state)
-                selected = store.read_generated_view_facts((WorkItemId("zz-proposal-a"),), (), (), SQLITE_NOW)
+                selected = inspect_generated_view_facts(store, (WorkItemId("zz-proposal-a"),), (), (), SQLITE_NOW)
                 assert selected.items[0].overview is not None
                 self.assertIsNotNone(selected.items[0].overview.proposal_origin)
                 counts = dict(store.read_project_status().counts)
@@ -205,7 +209,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                     )
                 )
                 fresh = SQLiteWorkStore(database)
-                snapshot = project_decision_snapshot(fresh.validated_snapshot(), SQLITE_NOW)
+                snapshot = project_decision_snapshot(inspect_state(fresh), SQLITE_NOW)
                 authority = prepared.authority
                 actor = decision_models.ActorAuthority(
                     decision_models.Role.PREPARER,
@@ -220,7 +224,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                     if isinstance(value, decision_models.ActivateAction)
                     and value.capability.subject == WorkItemId(item_id)
                 )
-                brief_ref_id = fresh.validated_snapshot().artifact_references[0].artifact_ref_id
+                brief_ref_id = inspect_state(fresh).artifact_references[0].artifact_ref_id
                 command = decision_models.ActivateCommand(
                     action,
                     work_models.ActivateInput(
@@ -246,7 +250,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                     transition_brief_identity=identity,
                 )
                 self.assertNotIsInstance(committed, DecisionFailure)
-                reloaded = SQLiteWorkStore(database).validated_snapshot()
+                reloaded = inspect_state(SQLiteWorkStore(database))
                 item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId(item_id))
                 self.assertEqual(stored_state.StoredWorkItemState.ACTIVE, item.state)
                 self.assertIn(
@@ -263,7 +267,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 with self.subTest(name=name, kind=kind), tempfile.TemporaryDirectory() as temporary:
                     database = Path(temporary) / "state.sqlite3"
                     store = self._copy_fixture(name, database)
-                    snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+                    snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
                     actor = decision_models.ActorAuthority(
                         decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
                     )
@@ -290,7 +294,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                         actor_host_id=HostId("local"),
                     )
                     self.assertNotIsInstance(committed, DecisionFailure)
-                    reloaded = SQLiteWorkStore(database).validated_snapshot()
+                    reloaded = inspect_state(SQLiteWorkStore(database))
                     proposal = next(
                         value for value in reloaded.proposals.proposals if value.proposal_id == "zz-proposal-a"
                     )
@@ -309,7 +313,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
             project_actor = decision_models.ActorAuthority(
                 decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
             )
-            snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+            snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
             initial_actions = expect_success(available_actions(snapshot, project_actor))
             stale_merge = next(
                 value
@@ -349,7 +353,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 )
             )
             authority = prepared.authority
-            snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+            snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
             preparer = decision_models.ActorAuthority(
                 decision_models.Role.PREPARER,
                 decision_models.AuthorizationKind.PREPARATION,
@@ -363,7 +367,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 if isinstance(value, decision_models.ActivateAction)
                 and value.capability.subject == WorkItemId("zz-proposal-a")
             )
-            brief_ref_id = store.validated_snapshot().artifact_references[0].artifact_ref_id
+            brief_ref_id = inspect_state(store).artifact_references[0].artifact_ref_id
             expect_success(
                 service.decide_and_commit_transition(
                     store,
@@ -393,7 +397,7 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 )
             )
             fresh = SQLiteWorkStore(database)
-            before = fresh.validated_snapshot()
+            before = inspect_state(fresh)
             current_actions = expect_success(
                 available_actions(project_decision_snapshot(before, SQLITE_NOW), project_actor)
             )
@@ -413,4 +417,4 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
                 actor_host_id=HostId("local"),
             )
             self.assertIsInstance(rejected, DecisionFailure)
-            self.assertEqual(before, SQLiteWorkStore(database).validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(database)))

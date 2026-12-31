@@ -24,7 +24,10 @@ from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
-from tests.sqlite_support import sync_test_unblocker
+from tests.sqlite_support import (
+    inspect_state,
+    sync_test_unblocker,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 
 
@@ -82,7 +85,7 @@ class CancellationTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         preview = self.preview(fixture, "work-a")
         missing = fixture.project / "uninitialized-board"
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for operation in ("preview", "confirm"):
             with self.subTest(operation=operation):
                 request = (
@@ -98,12 +101,12 @@ class CancellationTest(CheckpointPackageSupport):
                 self.assertIn(str(missing), str(result["message"]))
                 self.assertIn("initialized", str(result["recovery"]))
                 self.assertFalse(missing.exists())
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_dropped_input_is_rejected_by_close_and_cancellation_records_it(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         action = self.project_action(fixture, "close:zz-proposal-a")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         arguments: JsonObject = {
             "project_root": str(fixture.project),
             "work_root": str(fixture.work),
@@ -116,15 +119,13 @@ class CancellationTest(CheckpointPackageSupport):
         self.assertEqual("rejected", result["status"], result)
         self.assertEqual("TRANSITION_INPUT_INVALID", result["code"])
         self.assertEqual("unchanged", result["effect"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         cancelled = self.confirm(fixture, "zz-proposal-a", self.preview(fixture, "zz-proposal-a"))
         self.assertEqual("committed", cancelled["status"], cancelled)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
         self.assertEqual(queue_before + 1, fresh.read_overview_page(0, 1).queue_revision)
-        item = next(
-            value for value in fresh.validated_snapshot().lifecycle.work_items if value.item_id == "zz-proposal-a"
-        )
+        item = next(value for value in inspect_state(fresh).lifecycle.work_items if value.item_id == "zz-proposal-a")
         self.assertEqual(stored_state.StoredWorkItemState.DROPPED, item.state)
 
     def test_cancellation_covers_live_stages_preserves_evidence_and_is_not_completion(self) -> None:
@@ -138,13 +139,13 @@ class CancellationTest(CheckpointPackageSupport):
                 fixture = self.checkpoint_fixture(local=True)
                 if state != stored_state.StoredWorkItemState.REVIEW:
                     self.set_state(fixture, state)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 preview = self.preview(fixture, "work-a")
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 result = self.confirm(fixture, "work-a", preview)
                 self.assertEqual("committed", result["status"], result)
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                after = fresh.validated_snapshot()
+                after = inspect_state(fresh)
                 item = next(value for value in after.lifecycle.work_items if value.item_id == "work-a")
                 attempt = next(value for value in after.lifecycle.attempts if value.attempt_id == "work-a-1")
                 self.assertEqual((stored_state.StoredWorkItemState.DROPPED, None), (item.state, item.queue_position))
@@ -181,12 +182,12 @@ class CancellationTest(CheckpointPackageSupport):
                 self.assertIn("cancelled (item dropped)", (fixture.work / "views/attempts/work-a-1.md").read_text())
                 again = self.confirm(fixture, "work-a", preview)
                 self.assertEqual("rejected", again["status"])
-                self.assertEqual(after, fresh.validated_snapshot())
+                self.assertEqual(after, inspect_state(fresh))
 
     def test_missing_empty_wrong_item_and_stale_authority_confirmation_reject_unchanged(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         preview = self.preview(fixture, "work-a")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for kind in ("missing", "empty", "whitespace", "wrong-item"):
             with self.subTest(kind=kind):
                 request = self.confirmation(fixture, "work-a", preview)
@@ -200,7 +201,7 @@ class CancellationTest(CheckpointPackageSupport):
                     request["item_id"] = "work-c"
                 result = call_advertised_tool(mcp_server.CANCEL_TOOL, {"request": request})
                 self.assertEqual("rejected", result["status"], result)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         now = datetime.now(UTC)
         expect_success(
             service.acquire_attempt_authority(
@@ -213,9 +214,9 @@ class CancellationTest(CheckpointPackageSupport):
                 expires_at=now + timedelta(hours=1),
             )
         )
-        changed = fixture.store.validated_snapshot()
+        changed = inspect_state(fixture.store)
         self.assertEqual("rejected", self.confirm(fixture, "work-a", preview)["status"])
-        self.assertEqual(changed, fixture.store.validated_snapshot())
+        self.assertEqual(changed, inspect_state(fixture.store))
 
     def test_human_owned_pr_review_cancellation_retains_history_through_reload_validation_and_export(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -271,7 +272,7 @@ class CancellationTest(CheckpointPackageSupport):
             {"request": self.request(fixture, "current", "work-c")},
         )
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         rejected = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -291,7 +292,7 @@ class CancellationTest(CheckpointPackageSupport):
             ("rejected", "ITEM_DEFINITION_LIFECYCLE_INVALID", "unchanged"),
             (rejected["status"], rejected["code"], rejected["effect"]),
         )
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
         approved = act(
             "review-brief",
             "brief_review",
@@ -332,10 +333,10 @@ class CancellationTest(CheckpointPackageSupport):
             observed.subject_revision,
             "reviewer",
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         preview = self.preview(fixture, "work-c")
         self.assertEqual("committed", self.confirm(fixture, "work-c", preview)["status"])
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.transition_receipts, fresh.transition_receipts[:-1])
         status = call_advertised_tool(mcp_server.PR_REVIEW_TOOL, {"request": self.request(fixture, "status", "work-c")})
         self.assertEqual("dropped", status["item_state"])
@@ -442,7 +443,7 @@ class CancellationTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         current = expect_success(cancellation.preview(fixture.store, WorkItemId("work-a")))
         expected = cancellation.binding(current, fixture.work)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with (
             patch(
                 "pinboard.adapters.sqlite.persistence.sqlite_state.append_history",
@@ -460,7 +461,7 @@ class CancellationTest(CheckpointPackageSupport):
                 SQLITE_NOW,
                 fixture.work,
             )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         barrier = Barrier(2)
 
         def commit(_index: int) -> bool:
@@ -481,9 +482,7 @@ class CancellationTest(CheckpointPackageSupport):
         with ThreadPoolExecutor(max_workers=2) as executor:
             outcomes = tuple(executor.map(commit, range(2)))
         self.assertEqual([False, True], sorted(outcomes))
-        self.assertEqual(
-            len(before.transition_receipts) + 1, len(fixture.store.validated_snapshot().transition_receipts)
-        )
+        self.assertEqual(len(before.transition_receipts) + 1, len(inspect_state(fixture.store).transition_receipts))
 
     def test_binding_cannot_be_reused_on_an_identical_other_board(self) -> None:
         first = self.checkpoint_fixture(local=True)
@@ -497,10 +496,10 @@ class CancellationTest(CheckpointPackageSupport):
         second_preview = self.preview(second, "work-a")
         self.assertEqual(first_preview["preview"], second_preview["preview"])
         self.assertNotEqual(first_preview["binding"], second_preview["binding"])
-        before = second.store.validated_snapshot()
+        before = inspect_state(second.store)
         refusal = self.confirm(second, "work-a", first_preview)
         self.assertEqual("rejected", refusal["status"], refusal)
-        self.assertEqual(before, second.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(second.store))
 
     def test_ready_and_unstarted_blocked_items_can_be_cancelled(self) -> None:
         for state in (
@@ -528,7 +527,7 @@ class CancellationTest(CheckpointPackageSupport):
         action = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=acquired)
         preview = self.preview(fixture, "work-a")
         self.assertEqual("committed", self.confirm(fixture, "work-a", preview)["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         stale = self.transition_result(fixture, action, {"candidate": fixture.candidate_revision})
         self.assertEqual("rejected", stale["status"], stale)
         for operation in ("renew", "release"):
@@ -555,7 +554,7 @@ class CancellationTest(CheckpointPackageSupport):
             expires_at=now + timedelta(hours=1),
         )
         self.assertIsInstance(reacquired, DecisionFailure)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         branch = call_advertised_tool(
             mcp_server.ITEM_STATUS_TOOL,
             {
@@ -595,7 +594,7 @@ class CancellationTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         preview = self.preview(fixture, "work-a")
         self.assertEqual("committed", self.confirm(fixture, "work-a", preview)["status"])
-        receipt = fixture.store.validated_snapshot().transition_receipts[-1]
+        receipt = inspect_state(fixture.store).transition_receipts[-1]
         record = msgspec.json.decode(bytes(receipt.input_payload), type=cancellation_models.CancellationRecord)
         preview_value = msgspec.to_builtins(record.preview)
         preview_value.pop("replacement_coverage")
@@ -614,7 +613,7 @@ class CancellationTest(CheckpointPackageSupport):
                 "UPDATE transition_history SET input_schema = 'pinboard-cancellation/v1', input_json = ? WHERE history_id = ?",
                 (historical_bytes.decode(), receipt.history_id),
             )
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         retained = fresh.transition_receipts[-1]
         self.assertEqual(historical_bytes, bytes(retained.input_payload))
         decoded = msgspec.json.decode(bytes(retained.input_payload), type=cancellation_models.CancellationRecord)
@@ -638,7 +637,7 @@ class CancellationTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         preview = self.preview(fixture, "work-a")
         self.assertEqual("committed", self.confirm(fixture, "work-a", preview)["status"])
-        receipt = fixture.store.validated_snapshot().transition_receipts[-1]
+        receipt = inspect_state(fixture.store).transition_receipts[-1]
         record = msgspec.json.decode(bytes(receipt.input_payload), type=cancellation_models.CurrentCancellationRecord)
         preview_value = msgspec.to_builtins(record.preview)
         preview_value["state"] = "deferred"
@@ -653,7 +652,7 @@ class CancellationTest(CheckpointPackageSupport):
                 "UPDATE transition_history SET input_json = ? WHERE history_id = ?",
                 (released_bytes.decode(), receipt.history_id),
             )
-        retained = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1]
+        retained = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts[-1]
         self.assertEqual(released_bytes, bytes(retained.input_payload))
         self.assertIsNone(cancellation.receipt_failure(retained))
         self.assertIs(True, self.run_json_cli(*fixture.common, "validate")["valid"])
@@ -668,9 +667,9 @@ class CancellationTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         preview = self.preview(fixture, "work-c")
         self.set_state(fixture, stored_state.StoredWorkItemState.ACTIVE)
-        changed = fixture.store.validated_snapshot()
+        changed = inspect_state(fixture.store)
         self.assertEqual("rejected", self.confirm(fixture, "work-c", preview)["status"])
-        self.assertEqual(changed, fixture.store.validated_snapshot())
+        self.assertEqual(changed, inspect_state(fixture.store))
         preview = self.preview(fixture, "work-c")
         self.assertEqual("committed", self.confirm(fixture, "work-c", preview)["status"])
         paused = self.transition_result(

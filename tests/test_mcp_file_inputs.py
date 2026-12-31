@@ -32,6 +32,9 @@ from tests import test_correction_source_review, test_dispatch, test_pr_reviews
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import NativeTools, call_advertised_tool, shared_native_tools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 from tests.work_brief_support import needs_correction_review, ready_review
 
@@ -168,7 +171,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         )
         source.write_bytes(legacy)
         self.replace_artifact_bytes(fixture, reference, legacy)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         draft = fixture.work / "draft.json"
         requests: tuple[tuple[str, JsonObject], ...] = (
@@ -198,7 +201,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             self.assertEqual(("WORK_BRIEF_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
             self.assertIn("pinboard-work-brief/v6 starter", str(refused["message"]))
         self.assertFalse(draft.exists())
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_brief_selected_input_rejects_before_publication(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -209,7 +212,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             "brief_path": str(selected),
             "brief_sha256": "f" * 64,
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for raw, digest, code in (
             (None, "f" * 64, "INPUT_FILE_UNREADABLE"),
             (b"{}", "f" * 64, "INPUT_FILE_DIGEST_MISMATCH"),
@@ -229,7 +232,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     self.assertIn(
                         "unavailable" if raw is None else hashlib.sha256(raw).hexdigest(), str(rejected["message"])
                     )
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         with patch.object(file_io, "read_verified_input", side_effect=AssertionError("Invalid controls must not read")):
             changes: tuple[JsonObject, ...] = ({"brief_sha256": "bad"}, {"brief": {}}, {"brief_path": ""})
             for change in changes:
@@ -287,7 +290,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         }
         plan_constraint = "full Git commit ID of 40 or 64 lowercase hexadecimal characters"
         plan_evidence = (str(invalid_plan), invalid_plan_sha256)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         cases: tuple[tuple[str, JsonObject, str, str, str, tuple[str, ...]], ...] = (
             (
                 server.BRIEF_PUBLISH_FILE_TOOL,
@@ -343,7 +346,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 for detail in (field, constraint, *evidence):
                     self.assertIn(detail, message)
                 self.assertNotIn("matching regex", message)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         self.assertFalse(draft.exists())
         self.assertEqual(invalid_plan_bytes, invalid_plan.read_bytes())
 
@@ -380,7 +383,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         inline.update(operation="publish", review=msgspec.to_builtins(review))
         del inline["review_path"], inline["review_sha256"]
         self.assertEqual(reference, call_advertised_tool(server.BRIEF_REVIEW_TOOL, {"request": inline})["reference"])
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         for changed, code in (
             (
                 msgspec.structs.replace(review, reviewer_task_id=fixture.brief.owner_task_id),
@@ -395,7 +398,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             )
             self.assertEqual(code, rejected["code"], rejected)
             self.assertEqual([], rejected["changed_surfaces"])
-            self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
         different = msgspec.structs.replace(review, reviewer_task_id="different-independent-reviewer")
         raw = msgspec.json.encode(different)
@@ -404,7 +407,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             read_operations._brief_review(
                 {"request": request | {"review_sha256": hashlib.sha256(raw).hexdigest()}}, execution.CancellationToken()
             )
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_negative_review_file_rejects_input_without_publication(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -421,7 +424,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             "review_path": str(selected),
             "review_sha256": "f" * 64,
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         negative = self.json_object(msgspec.json.decode(needs_correction_review(fixture.brief)))
         cases = (
             (None, "f" * 64, "INPUT_FILE_UNREADABLE"),
@@ -442,7 +445,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 self.assertEqual("unchanged", rejected["effect"])
                 self.assertEqual("correct-input", rejected["retry"])
                 self.assertIn(str(selected), str(rejected["message"]))
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         with patch.object(file_io, "read_verified_input", side_effect=AssertionError("Invalid controls must not read")):
             for change in ({"review_sha256": "bad"}, {"review": negative}, {"review_path": ""}):
                 rejected = read_operations._brief_review({"request": request | change}, execution.CancellationToken())
@@ -492,7 +495,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         self.assertLess(
             len(msgspec.json.encode(arguments)), len(msgspec.json.encode(arguments | {"dispatch": inline})) // 20
         )
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         for changed, code in (
             (
                 msgspec.structs.replace(review, reviewer_task_id=brief.owner_task_id),
@@ -507,7 +510,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 arguments | {"dispatch": choice | {"brief_review_sha256": hashlib.sha256(raw).hexdigest()}},
             )
             self.assertEqual(code, rejected["code"], rejected)
-            self.assertEqual(before, fresh.validated_snapshot())
+            self.assertEqual(before, inspect_state(fresh))
         raw = msgspec.json.encode(review)
         selected.write_bytes(raw)
         stale_receipt = self.json_object(choice["receipt"]) | {"subject_revision": "0"}
@@ -517,7 +520,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             | {"dispatch": choice | {"brief_review_sha256": hashlib.sha256(raw).hexdigest(), "receipt": stale_receipt}},
         )
         self.assertEqual("STALE_ACTION", rejected["code"], rejected)
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
 
     def test_review_file_rejections_remain_inside_negotiated_contract(self) -> None:
         owner = test_dispatch.DispatchTest()
@@ -529,7 +532,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         selected = roots.work_root / "invalid-review.json"
         choice.update(kind="reviewed-file", brief_review_path=str(selected), brief_review_sha256="f" * 64)
         arguments: JsonObject = {"project_root": str(project), "work_root": str(roots.work_root), "dispatch": choice}
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         review = self.json_object(inline["brief_review"])
         cases: tuple[tuple[JsonObject | None, str, str | None], ...] = (
             (None, "INPUT_FILE_UNREADABLE", None),
@@ -562,7 +565,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     self.assertIn(field, message)
                     self.assertIn("lowercase ASCII letters or digits", message)
                     self.assertNotIn("matching regex", message)
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
         denied = PermissionError("Selected file access denied")
         with patch.object(Path, "read_bytes", side_effect=denied):
             result = file_io.read_verified_input(selected, "f" * 64)
@@ -649,7 +652,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         assert accepted is not None
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         selected = fixture.work / "post-publication-input.json"
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         cases: tuple[tuple[str, JsonObject, bytes], ...] = (
             (
                 server.BRIEF_PUBLISH_FILE_TOOL,
@@ -686,7 +689,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 self.assertEqual("unchanged", failed["effect"])
                 self.assertEqual("retry-same-input", failed["retry"])
                 self.assertEqual([], failed["changed_surfaces"])
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_pr_record_files_preserve_two_head_review_and_rejection_contracts(self) -> None:  # noqa: PLR0915 - one persisted PR journey
         native = shared_native_tools()
@@ -709,7 +712,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             request[field + "_path"] = str(selected)
             request[field + "_sha256"] = hashlib.sha256(raw).hexdigest()
             store = SQLiteWorkStore(Path(str(request["work_root"])) / "state.sqlite3")
-            before = store.validated_snapshot()
+            before = inspect_state(store)
             if operation not in exercised_failures:
                 for invalid in (b"{", msgspec.json.encode(record | {"unknown": True})):
                     selected.write_bytes(invalid)
@@ -719,7 +722,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     self.assertEqual("PR_REVIEW_INVALID", rejected["code"], rejected)
                     self.assertEqual("unchanged", rejected["effect"])
                     self.assertIn(str(selected), str(rejected["message"]))
-                    self.assertEqual(before, store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(store))
                 selected.write_bytes(raw)
                 token = execution.CancellationToken()
                 read = file_io.read_verified_input
@@ -739,7 +742,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     pr_review_operations.execute(
                         {"request": cancellation_request}, token, host_profiles.HostProfile.UNMEASURED
                     )
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
                 exercised_failures.add(operation)
             response = native.call_advertised_tool(tool, {"request": request})
             if response["status"] == "committed":
@@ -750,13 +753,13 @@ class McpFileInputsTest(CheckpointPackageSupport):
                     self.assertEqual(record, self.json_object(rounds[-1])["round"])
                 else:
                     self.assertEqual(record, response["brief" if operation == "start" else "brief_review"])
-                committed = store.validated_snapshot()
+                committed = inspect_state(store)
                 stale = native.call_advertised_tool(tool, {"request": request})
                 self.assertEqual("rejected", stale["status"], stale)
                 self.assertEqual("unchanged", stale["effect"])
-                self.assertEqual(committed, store.validated_snapshot())
+                self.assertEqual(committed, inspect_state(store))
             else:
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
             return response
 
         owner = test_pr_reviews.HumanOwnedPrReviewTest()
@@ -779,7 +782,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             execution.Diagnostics(io.StringIO(), event_limit=4, line_limit=256),
             execution.AutomaticCapture(common.select_capture_item),
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         native = NativeTools(transport)
         self.addCleanup(native.close)
         with patch.object(file_io, "read_verified_input", side_effect=AssertionError("Target read ran")):
@@ -796,7 +799,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         self.assertFalse(refused["target_ran"])
         self.assertEqual("unchanged", refused["effect"])
         self.assertEqual(str(settings), refused["resource"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_revision_plan_rejects_directory_without_publishing_a_plan(self) -> None:
         fixture = self.checkpoint_fixture(base_files=(("docs/authority.md", "Reviewed.\n"),))
@@ -883,7 +886,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
             "source_plan": verified,
             "base_revision": None,
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for override in (None, base):
             with self.subTest(override=override):
                 failure = call_advertised_tool(
@@ -913,7 +916,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         rejected = publish()
         self.assertIn(revision, str(rejected["message"]))
         self.assertFalse(rejected["state_changed"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         draft.write_bytes(original)
         published = publish()
         self.assertEqual("committed", published["status"], published)
@@ -1074,7 +1077,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         mismatch_raw = json.dumps(mismatch_payload, indent=2).encode()
         mismatch_path.write_bytes(mismatch_raw)
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         cases: tuple[tuple[str, Path, bytes, JsonObject, str], ...] = (
             (
                 "unreadable-plan",
@@ -1133,7 +1136,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
                 self.assertEqual("rejected", rejected["status"], rejected)
                 self.assertEqual(expected_code, rejected["code"], rejected)
                 self.assertEqual("unchanged", rejected["effect"])
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_brief_draft_export_projects_editable_rev_next_and_reports_authority_changes(  # noqa: PLR0915 - end-to-end draft export, authority diff, round-trip, and failure matrix
         self,

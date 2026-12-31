@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Literal, assert_never
 
 from pinboard.adapters import candidate_evidence, dispatch_recovery
-from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import root
 from pinboard.adapters.files.errors import RootError
 from pinboard.application import base_advances, candidate_snapshots, ports, query_models
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
@@ -29,7 +29,7 @@ def _rejected(message: str) -> DecisionFailure[Literal[DecisionFailureCode.TRANS
 
 
 def candidate_comparison(
-    store: ports.WorkStore, attempt: query_models.NonterminalAttemptContextFacts
+    store: ports.EvidenceSelectionFacts, attempt: query_models.NonterminalAttemptContextFacts
 ) -> tuple[work_models.GitCommitId | None, work_models.ObservedEarlyContinuation | None]:
     """Select the immutable Git comparison for the current candidate binding."""
     identity = (attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision)
@@ -63,8 +63,8 @@ def followup_ancestry_failure(
 
 def prepare_rebind(
     checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     command: decision_models.RebindAttemptCommand,
     reviewed_candidate: str | None,
@@ -110,8 +110,8 @@ def prepare_rebind(
 
 def _observe_rebind(
     checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     value: work_models.RebindAttemptInput,
     trusted_base: work_models.GitCommitId | None,
@@ -249,8 +249,8 @@ def _select_attribution(
 
 def _landing_sources(
     checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     trusted_base: str,
 ) -> tuple[_LandingSource, ...]:
@@ -284,7 +284,7 @@ def _landing_sources(
             case _ as unreachable:
                 assert_never(unreachable)
     if accepted is not None:
-        evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, accepted, None)
+        evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.read, accepted, None)
         if not isinstance(evidence, DecisionFailure):
             snapshot = evidence.snapshot
             if snapshot.branch == attempt.branch and snapshot.accepted_base_revision == attempt.base_revision:

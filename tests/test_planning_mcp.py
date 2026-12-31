@@ -26,6 +26,9 @@ from pinboard.mcp import host_profiles, query_contracts
 from pinboard.mcp.tool_names import INITIATIVE_TOOL, ORDER_TOOL, QUERY_TOOL
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import IsolationReason, call_advertised_tool, native_tools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -133,7 +136,7 @@ class PlanningQueryTest(CheckpointPackageSupport):
 
     def test_installed_filters_return_current_planning_facts(self) -> None:
         roots, store = self.board(0)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         cases: tuple[tuple[JsonObject, list[str]], ...] = (
             ({}, ["intake-work", "work-a", "work-c", "zz-proposal-a"]),
             ({"scope": "terminal"}, ["work-b"]),
@@ -183,7 +186,7 @@ class PlanningQueryTest(CheckpointPackageSupport):
             response = call_advertised_tool(QUERY_TOOL, {"request": roots | prohibited})
             self.assertEqual("QUERY_INVALID", response["code"], response)
             self.assertIs(False, response["state_changed"])
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_large_first_row_returns_focused_exact_read_recovery(self) -> None:
         roots, _ = self.board(400, crowded=True)

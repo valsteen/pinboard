@@ -35,7 +35,10 @@ from tests.native_support import (
     shared_native_tools,
     validate_advertised_result,
 )
-from tests.sqlite_support import block_sqlite_commit
+from tests.sqlite_support import (
+    block_sqlite_commit,
+    inspect_state,
+)
 from tests.support import JsonObject
 
 
@@ -289,7 +292,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         native = shared_native_tools()
         note = self.note(fixture)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         map_path = fixture.work / "views" / "map.html"
         map_before = map_path.read_bytes()
@@ -304,7 +307,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         decoded = msgspec.convert(note, type=design_notes.DesignNote)
         self.assertEqual(design_notes.canonical_bytes(decoded), raw)
         fresh_store = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        after = fresh_store.validated_snapshot()
+        after = inspect_state(fresh_store)
         (link,) = after.design_notes
         reference = next(ref for ref in after.artifact_references if ref.artifact_ref_id == link.artifact_ref_id)
         self.assertEqual(work_models.ArtifactKind.DESIGN, reference.kind)
@@ -371,12 +374,12 @@ class DesignNoteTest(CheckpointPackageSupport):
         )
         stale = self.design_call(native, self.request(fixture, "publish", note=note))
         self.assertEqual(("definition-changed", "unchanged"), (stale["code"], stale["effect"]))
-        self.assertEqual(2, len(fresh_store.validated_snapshot().design_notes))
+        self.assertEqual(2, len(inspect_state(fresh_store).design_notes))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, exported, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
         portable = msgspec.json.decode(exported, type=ProjectExportV13)
-        self.assertEqual(fresh_store.validated_snapshot().design_notes, portable.design_notes)
+        self.assertEqual(inspect_state(fresh_store).design_notes, portable.design_notes)
         contents = next(
             value for value in portable.artifact_contents if value.artifact_ref_id == reference.artifact_ref_id
         )
@@ -422,7 +425,7 @@ class DesignNoteTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         native = shared_native_tools()
         note = self.note(fixture)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         invalid = self.design_call(native, self.request(fixture, "publish", note={**note, "extra": "unknown"}))
         self.assertEqual(("input-invalid", "unchanged"), (invalid["code"], invalid["effect"]))
         source = fixture.work / "selected-note.json"
@@ -436,18 +439,18 @@ class DesignNoteTest(CheckpointPackageSupport):
             failed = self.design_call(native, self.request(fixture, "publish", note=note))
         self.assertEqual(("rejected", "publication-failed"), (failed["status"], failed["code"]), failed)
         self.assertEqual([], failed["changed_surfaces"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         warning = UnavailableViewRefresh(ViewWarning("Views unavailable", "Run pinboard views rebuild."))
         with patch("pinboard.mcp.design_note_operations.refresh", return_value=warning):
             retry = self.design_call(native, self.request(fixture, "publish", note=note))
         self.assertEqual("published-with-warning", retry["status"], retry)
         self.assertEqual(["accepted-artifact-reference", "ledger"], retry["changed_surfaces"])
-        self.assertEqual(1, len(fixture.store.validated_snapshot().design_notes))
+        self.assertEqual(1, len(inspect_state(fixture.store).design_notes))
 
     def test_publication_reports_an_unconfirmed_sqlite_commit(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         native = shared_native_tools()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         request = self.request(fixture, "publish", note=self.note(fixture))
         error = SQLiteWriteUnconfirmed(StorageErrorCode.OPERATION_FAILED, "Unable to verify the commit.")
         with patch("pinboard.adapters.sqlite.design_notes.artifacts.accept_artifact_reference", side_effect=error):
@@ -461,7 +464,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             self.assertEqual("do-not-retry", response["retry"])
             self.assertIsNone(response["state_changed"])
         self.assertEqual(first["selector"], second["selector"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_confirmed_rollback_allows_identical_inline_and_file_publication(self) -> None:
         native = shared_native_tools()
@@ -479,14 +482,14 @@ class DesignNoteTest(CheckpointPackageSupport):
                         fixture, operation, note_path=str(source), note_sha256=sha256(content).hexdigest()
                     )
                 store = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 with block_sqlite_commit(fixture.work / "state.sqlite3"):
                     refused = self.design_call(native, request)
                 self.assertEqual("STORAGE_BUSY", refused["code"])
                 self.assertEqual("unchanged", refused["effect"])
                 self.assertEqual("retry-same-input", refused["retry"])
                 self.assertEqual([], refused["changed_surfaces"])
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
                 published = self.design_call(native, request)
                 self.assertEqual("published", published["status"], published)
                 self.assertEqual(1, self.json_object(published["metadata"])["note_revision"])
@@ -563,7 +566,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             results = tuple(call.result() for call in calls)
         self.assertEqual(["published", "published"], [result["status"] for result in results], results)
         self.assertEqual({1, 2}, {self.json_object(result["metadata"])["note_revision"] for result in results})
-        self.assertEqual(2, len(SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().design_notes))
+        self.assertEqual(2, len(inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).design_notes))
 
     def test_failed_publication_does_not_consume_revision_after_definition_changes(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -776,7 +779,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             ),
             (
                 "attempt ownership",
-                "INSERT INTO artifact_ownership VALUES (?, 'work-a-1', X'7b7d')",
+                "INSERT INTO artifact_ownership VALUES (?, 'work-a-1', X'7b7d', 'work-a')",
                 True,
                 "attempt ownership",
             ),

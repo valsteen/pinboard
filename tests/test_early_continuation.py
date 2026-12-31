@@ -14,10 +14,13 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import dispatch_models, query_models
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import server
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 from tests.test_codex_hook import _codex_stop_payload, _link_default_board, _run_codex_stop
 from tests.test_hook_reminders import _post_tool_use_payload, _run_post_tool_use
@@ -176,6 +179,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         followup_only = dispatch_models.publish_agent_prompt(
             fixture.store,
             ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
+            item_id=WorkItemId(fixture.brief.item_id),
             subject=subject,
             prompt="Review only the follow-up candidate.\n",
             accepted_at=datetime.now(UTC),
@@ -443,7 +447,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         git(fixture.project, "switch", "-c", "follow-up", "main")
 
         reference_id = self.publish_rebind_brief(fixture, fixture.brief.base_revision, branch="follow-up")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = self.transition_result(
             fixture,
             self.project_action(fixture, "rebind-attempt:work-a-1"),
@@ -464,7 +468,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]), rejected)
         self.assertIn("early_landing.operator_observation", str(rejected["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_early_local_return_dispatches_discovered_leaf_after_reattaching_checkout(self) -> None:
         fixture = self.terminalize_brief(
@@ -518,7 +522,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         }
 
         git(fixture.project, "switch", "--detach", head)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
         self.assertEqual(("DISPATCH_BRANCH_MISMATCH", "unchanged"), (rejected["code"], rejected["effect"]), rejected)
         self.assertEqual(
@@ -528,7 +532,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
         assert isinstance(observed, list)
         self.assertIn({"field": "followup_preimage", "value": preimage}, observed)
         self.assertIn("action_id.kind 'rebind-attempt'", str(rejected["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
         git(fixture.project, "switch", fixture.brief.branch)
         self.assert_local_dispatch_recovers_after_assessed_drift(fixture, return_id, request)
@@ -568,7 +572,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
                 changed_bytes = b"An edit after independent assessment.\n"
                 path.write_bytes(changed_bytes)
                 try:
-                    before = fixture.store.validated_snapshot()
+                    before = inspect_state(fixture.store)
                     rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": assessment})
                     self.assertEqual(
                         ("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (rejected["code"], rejected["effect"]), rejected
@@ -582,7 +586,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
                         (exact_rejected["code"], exact_rejected["effect"]),
                         exact_rejected,
                     )
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
                     self.assertEqual(changed_bytes, path.read_bytes())
                     self.assertIn("restore the exact returned checkout", str(exact_rejected["message"]))
                     self.assertIn("dispatch.kind 'local-correction'", str(exact_rejected["message"]))
@@ -719,7 +723,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
                     {"candidate": head},
                 )
                 self.assertEqual("committed", submitted["status"], submitted)
-                followup = read_candidate_evidence(fixture.work, fresh, attempt_id, head)
+                followup = read_candidate_evidence(fresh, attempt_id, head)
                 assert not isinstance(followup, DecisionFailure)
                 self.assertEqual(preimage, followup.snapshot.preimage_revision)
                 self.assertIn(b"fix.txt", followup.snapshot.diff)
@@ -767,11 +771,11 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
             "operator_observation": None,
         }
         action = self.project_action(fixture, "rebind-attempt:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for refused in (payload, payload | {"early_landing": landing}):
             rejected = self.transition_result(fixture, action, refused)
             self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]), rejected)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
 
         git(fixture.project, "switch", "main")
         (fixture.project / "more-target.txt").write_text("Unrelated target work.\n")
@@ -803,7 +807,7 @@ class EarlyContinuationTest(FixedGitIdentity, CheckpointPackageSupport):
             {"candidate": synced_head},
         )
         self.assertEqual("committed", submitted["status"], submitted)
-        snapshot = read_candidate_evidence(fixture.work, fresh, attempt_id, synced_head)
+        snapshot = read_candidate_evidence(fresh, attempt_id, synced_head)
         assert not isinstance(snapshot, DecisionFailure)
         self.assertEqual(new_preimage, snapshot.snapshot.preimage_revision)
         self.assertIn(b"follow-up.txt", snapshot.snapshot.diff)

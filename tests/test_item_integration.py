@@ -25,7 +25,7 @@ from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, RootErr
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import action_models, candidate_snapshots, work_brief_models
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
@@ -44,6 +44,9 @@ from tests.artifact_support import (
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 FIXED_GIT_DATE = "2030-01-01T00:00:00+00:00"
@@ -380,7 +383,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
     def assert_side_parent_refused(
         self, fixture: CheckpointFixture, wrong_selection: JsonObject, narrow_review: JsonObject
     ) -> None:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         leaves: tuple[JsonObject, ...] = (
             {"kind": "observe-landing-difference"},
             {"kind": "commission-landing-difference", "runtime": "codex", "background": False},
@@ -390,7 +393,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             wrong = self.landing_review(fixture, wrong_selection | leaf)
             self.assertEqual(("rejected", "unchanged"), (wrong["status"], wrong["effect"]), wrong)
             self.assertIn("First-parent depths", str(wrong["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def commission_and_record_landing_review(
         self, fixture: CheckpointFixture, selection: JsonObject, review: JsonObject, decision: str
@@ -599,7 +602,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "injected view failure"),
             ),
             "status": patch.object(
-                SQLiteWorkStore,
+                SQLiteEvidenceSnapshot,
                 "read_item_status",
                 side_effect=StorageError(StorageErrorCode.IO_ERROR, "read unavailable"),
             ),
@@ -627,7 +630,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
 
     def test_stale_completion_rolls_back_artifacts_and_invites_fresh_selection(self) -> None:
         fixture, payload = self.prepare_completion(self.checkpoint_fixture(candidate_form="current-head"))
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch(
             "pinboard.adapters.lifecycle_artifacts.service.decide_and_commit_covered_completion",
             return_value=DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt changed.", None),
@@ -639,7 +642,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             result,
         )
         self.assertEqual([], result["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_landed_completion_returns_local_disposition_after_squash_and_fresh_reload(self) -> None:
         for retain in (False, True):
@@ -675,7 +678,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 else:
                     self.assert_cleanup_steps(fixture, str(result["continuation"]))
                 self.assertEqual(fixture.candidate_revision, git(fixture.project, "rev-parse", fixture.brief.branch))
-                fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 item = next(item for item in fresh.lifecycle.work_items if item.item_id == "work-a")
                 self.assertEqual("done", item.state.value)
                 receipt = fresh.transition_receipts[-1]
@@ -720,7 +723,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         result = self.complete(fixture, payload)
         self.assertEqual("committed", result["status"], result)
         self.assertEqual({"branch": fixture.brief.branch, "disposition": "remove"}, result["local_cleanup"])
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         item = next(item for item in fresh.lifecycle.work_items if item.item_id == "work-a")
         attempt = next(value for value in fresh.lifecycle.attempts if value.attempt_id == "work-a-1")
         self.assertEqual(("done", "done", head), (item.state.value, attempt.state.value, attempt.candidate_revision))
@@ -749,7 +752,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                     (submission["kind"], submission["head_revision"], submission["next_step"]),
                 )
                 self.assertIn(instruction, str(submission["message"]))
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 artifacts_before = sorted((fixture.work / "artifacts").rglob("*"))
                 rejected = self.submit(fixture, lease, str(observed["candidate"]))
                 self.assertEqual(
@@ -764,7 +767,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertEqual(
                     [{"field": "preimage_revision", "expected": base, "observed": head}], rejected["mismatches"]
                 )
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
                 self.assertEqual(artifacts_before, sorted((fixture.work / "artifacts").rglob("*")))
         git(fixture.project, "checkout", "--", "tracked.txt")
         submitted = self.submit(fixture, lease, head)
@@ -801,7 +804,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         for contents, step in (("candidate\n", "commit-tracked-changes"), ("base\n", "submit-head-commit")):
             with self.subTest(step=step):
                 (fixture.project / "tracked.txt").write_text(contents, encoding="utf-8")
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 artifacts = sorted((fixture.work / "artifacts").rglob("*"))
                 observed = self.observe(fixture)
                 self.assertEqual((base, base), (observed["preimage_revision"], observed["accepted_base_revision"]))
@@ -821,7 +824,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                     dirty = self.submit(fixture, lease, base)
                     self.assertEqual(("rejected", "unchanged"), (dirty["status"], dirty["effect"]))
                     self.assertIn("clean working tree", str(dirty["message"]))
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
                 self.assertEqual(artifacts, sorted((fixture.work / "artifacts").rglob("*")))
         submitted = self.submit(fixture, lease, base)
         self.assertEqual("committed", submitted["status"], submitted)
@@ -869,7 +872,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             "pre_landing_revision": fixture.brief.base_revision,
             "landed_revision": unrelated,
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         cases: tuple[tuple[JsonObject, str, str, str], ...] = (
             ({"landed": landing}, "no matching independent difference review", "correct-input", "pinboard_review_job"),
             (
@@ -893,7 +896,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertEqual(retry, result["retry"], result)
                 self.assertIn(continuation, str(result["continuation"]))
                 self.assertNotIn("local_cleanup", result)
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
         (target / "tracked.txt").write_text("candidate\n", encoding="utf-8")
         landed_revision = commit(target, "squash the reviewed change")
@@ -936,7 +939,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         def artifacts() -> dict[Path, bytes]:
             return {p: p.read_bytes() for p in (fixture.work / "artifacts").rglob("*") if p.is_file()}
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         original = artifacts()
         self.assertIn(old_bytes(fixture.brief), original.values())
         observed = self.landing_review(fixture, selection | {"kind": "observe-landing-difference"})
@@ -954,7 +957,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 self.assertEqual(("rejected", "unchanged"), (result["status"], result["effect"]))
                 self.assertIn("pinboard-work-brief/v6", str(result["message"]))
                 self.assertIn("rebind", str(result["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 self.assertEqual(original, artifacts())
 
     def test_landed_completion_requires_a_nonempty_reviewed_diff(self) -> None:
@@ -966,7 +969,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         target = self.target_worktree(fixture, fixture.brief.base_revision)
         (target / "other.txt").write_text("Unreviewed work.\n", encoding="utf-8")
         landed_revision = commit(target, "land unreviewed work")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.complete(
             fixture,
             payload
@@ -983,7 +986,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual("correct-input", result["retry"], result)
         self.assertIn("observe-landing-difference", str(result["continuation"]))
         self.assertNotIn("local_cleanup", result)
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_landing_with_extra_change_requires_exact_independent_range_review(self) -> None:  # noqa: PLR0915 - one range through all native leaves, completion and reload
         fixture, payload = self.prepare_completion(self.checkpoint_fixture())
@@ -1006,10 +1009,10 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         }
         (target / "extra.txt").write_text("A later change on the target.\n", encoding="utf-8")
         newer = commit(target, "advance the target after landing")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = self.complete(fixture, payload | {"landed": landing})
         self.assertEqual(("rejected", "unchanged"), (refused["status"], refused["effect"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         observations = {
             str(self.json_object(row)["field"]): self.json_object(row)["value"]
             for row in self.json_array(refused["observed"])
@@ -1050,7 +1053,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
                 mcp_server.REVIEW_JOB_TOOL, {**self.roots(fixture), "review": record | {"review": supplied | bad}}
             )
             self.assertEqual(("rejected", "unchanged"), (wrong["status"], wrong["effect"]), wrong)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         commission = fixture.call_advertised_tool(
             mcp_server.REVIEW_JOB_TOOL,
             {
@@ -1191,7 +1194,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual("landing-difference-recorded", accepted["status"], accepted)
         self.resolve_input_policy(fixture, "Reject invalid input. Do not replace it.")
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused_record = self.landing_review(fixture, record | {"review": old_review})
         self.assertEqual(("rejected", "unchanged"), (refused_record["status"], refused_record["effect"]))
         refused_completion = self.complete(
@@ -1199,7 +1202,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (refused_completion["status"], refused_completion["effect"]))
         self.assertIn("current recorded decisions", str(refused_completion["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
         current = self.landing_review(fixture, observe)
         current_subject = self.json_object(current["subject"])
@@ -1313,7 +1316,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
         git(fixture.project, "branch", "main", fixture.brief.base_revision)
         self.retain_v2_checkpoint(fixture)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch.object(
             root, "observe_reviewed_diff_at_target", side_effect=AssertionError("Git comparison must not run")
         ):
@@ -1321,7 +1324,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.rejection(retained, "INTEGRATION_CANDIDATE_EVIDENCE_INVALID")
         self.assertEqual(("unchanged", "do-not-retry"), (retained["effect"], retained["retry"]))
         self.assertEqual([], retained["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_current_checkpoint_missing_package_keeps_unavailable_reason_before_git(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
@@ -1330,7 +1333,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             connection.execute(
                 "UPDATE transition_history SET artifact_ref_id = NULL, artifact_kind = NULL WHERE outcome_schema = 'checkpoint-acceptance/v2'"
             )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch.object(
             root, "observe_reviewed_diff_at_target", side_effect=AssertionError("Git comparison must not run")
         ):
@@ -1342,7 +1345,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertIn("no accepted package reference", str(unavailable["message"]))
         self.assertEqual(("unchanged", "correct-input"), (unavailable["effect"], unavailable["retry"]))
         self.assertEqual([], unavailable["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_target_and_request_rejections_are_typed(self) -> None:
         fixture = self.checkpoint_fixture()

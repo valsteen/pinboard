@@ -21,13 +21,16 @@ from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.cli import cli_commands
 from pinboard.domain import authority_models, decision_models, work_models
 from pinboard.domain.errors import ChangedSurface, EffectDisposition, RetryDisposition
-from pinboard.domain.identifiers import ArtifactRefId, AttemptId, ReviewId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, ReviewId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import host_profiles
 from pinboard.mcp import mutation_operations as mcp_mutations
 from pinboard.mcp import read_operations as mcp_reads
 from tests.decision_support import discover_actions
 from tests.domain_support import expect_success
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     HOLD_UNBLOCKER,
     SQLITE_DIGEST,
@@ -83,7 +86,7 @@ class OperationFailureTest(unittest.TestCase):
 
     def test_native_receipt_rejections_are_structured_before_effect(self) -> None:
         store, roots = self.initialized(None)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         identities: tuple[JsonObject, ...] = (
             {"kind": "pause", "subject": ""},
             {"kind": "invented", "subject": "work-a"},
@@ -95,7 +98,7 @@ class OperationFailureTest(unittest.TestCase):
                 self.assertEqual("rejected", rejected["status"])
                 self.assertFalse(rejected["state_changed"])
                 self.assertEqual("unchanged", rejected["effect"])
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
     def test_native_selection_preserves_staleness_authority_and_lifecycle_rejections(self) -> None:
         state = complete_sqlite_state()
@@ -105,7 +108,7 @@ class OperationFailureTest(unittest.TestCase):
             if isinstance(value, decision_models.PauseAction)
         )
         store, roots = self.initialized(state)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         stale = self.transition(
             roots,
             {
@@ -122,7 +125,7 @@ class OperationFailureTest(unittest.TestCase):
             [{"field": "subject_revision", "expected": pause.capability.subject_revision, "observed": "11"}],
             stale["mismatches"],
         )
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
         for status in (authority_models.AttemptLeaseStatus.RELEASED, authority_models.AttemptLeaseStatus.EXPIRED):
             inactive = replace(
@@ -133,7 +136,7 @@ class OperationFailureTest(unittest.TestCase):
                 ),
             )
             status_store, status_roots = self.initialized(inactive)
-            unchanged = status_store.validated_snapshot()
+            unchanged = inspect_state(status_store)
             with patch("pinboard.mcp.mutation_operations.datetime") as clock:
                 clock.now.return_value = SQLITE_NOW
                 rejected = mcp_execution.wire_content(
@@ -155,7 +158,7 @@ class OperationFailureTest(unittest.TestCase):
             self.assertEqual("ATTEMPT_LEASE_REQUIRED", rejected["code"])
             self.assertEqual("reacquire-authority", rejected["retry"])
             self.assertFalse(rejected["state_changed"])
-            self.assertEqual(unchanged, status_store.validated_snapshot())
+            self.assertEqual(unchanged, inspect_state(status_store))
 
         paused = replace(
             state,
@@ -173,7 +176,7 @@ class OperationFailureTest(unittest.TestCase):
             ),
         )
         lifecycle_store, lifecycle_roots = self.initialized(paused)
-        before = lifecycle_store.validated_snapshot()
+        before = inspect_state(lifecycle_store)
         unavailable = self.transition(
             lifecycle_roots,
             {
@@ -184,7 +187,7 @@ class OperationFailureTest(unittest.TestCase):
         self.assertEqual("ACTION_NOT_AVAILABLE", unavailable["code"])
         self.assertIn("Stop when the action is gone", str(unavailable["continuation"]))
         self.assertFalse(unavailable["state_changed"])
-        self.assertEqual(before, lifecycle_store.validated_snapshot())
+        self.assertEqual(before, inspect_state(lifecycle_store))
 
     def test_transition_brief_reports_every_identity_mismatch(self) -> None:
         state = complete_sqlite_state()
@@ -264,12 +267,13 @@ class OperationFailureTest(unittest.TestCase):
         self.assertEqual(publication_surfaces, failure.details.changed_surfaces)
 
     def test_dispatch_review_collision_reports_preserved_evidence_surfaces(self) -> None:
-        store, roots = self.initialized(None)
+        store, roots = self.initialized(complete_sqlite_state())
         artifacts = ArtifactRepository(resolve_durable_roots(roots.shared_repository))
         checkpoint_sha256 = "a" * 64
         first = publish_dispatch_review(
             store,
             artifacts,
+            WorkItemId("work-a"),
             AttemptId("work-a-1"),
             checkpoint_sha256,
             b"first review\n",
@@ -281,6 +285,7 @@ class OperationFailureTest(unittest.TestCase):
         collision = publish_dispatch_review(
             store,
             artifacts,
+            WorkItemId("work-a"),
             AttemptId("work-a-1"),
             checkpoint_sha256,
             b"different review\n",
@@ -299,7 +304,7 @@ class OperationFailureTest(unittest.TestCase):
             collision.details.changed_surfaces,
         )
         self.assertTrue(str(collision.details.observed[0].value).endswith(f"rejected-{ReviewId('second')}/1.json"))
-        self.assertTrue(any("rejected-second" in value.key for value in store.validated_snapshot().artifact_references))
+        self.assertTrue(any("rejected-second" in value.key for value in inspect_state(store).artifact_references))
 
 
 if __name__ == "__main__":

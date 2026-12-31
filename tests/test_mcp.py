@@ -81,6 +81,9 @@ from tests.native_support import (
     shared_native_tools,
     validate_advertised_result,
 )
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     HOLD_UNBLOCKER,
     SQLITE_NOW,
@@ -609,7 +612,7 @@ class McpTransportTest(unittest.TestCase):
             temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         current = tuple(item.item_id for item in store.read_overview_page(0, 25).items)
         requested = (*current[1:], current[0])
         request: dict[str, contracts.JsonValue] = {
@@ -629,7 +632,7 @@ class McpTransportTest(unittest.TestCase):
             cancelled.cancel()
             with self.assertRaises(mcp_execution.OperationCancelled):
                 mcp_reads._order({"request": request}, cancelled)
-            self.assertEqual(before, store.validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
             before_write = mcp_execution.CancellationToken()
 
             def cancel_before_write(_durable: DurableRoots) -> SQLiteWorkStore:
@@ -641,7 +644,7 @@ class McpTransportTest(unittest.TestCase):
                 self.assertRaises(mcp_execution.OperationCancelled),
             ):
                 mcp_reads._order({"request": request}, before_write)
-            self.assertEqual(before, store.validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
             # Cancel after entering the shared write. Commitment still reaches terminal accounting.
             entered = mcp_execution.CancellationToken()
             original = mcp_reads.service.reorder
@@ -667,7 +670,7 @@ class McpTransportTest(unittest.TestCase):
                 (committed_content["status"], committed_content["changed_surfaces"], committed_content["retry"]),
             )
             fresh = SQLiteWorkStore(roots.database_path)
-            after = fresh.validated_snapshot()
+            after = inspect_state(fresh)
             self.assertEqual(
                 requested,
                 tuple(item.item_id for item in fresh.read_overview_page(0, 25).items),
@@ -683,7 +686,7 @@ class McpTransportTest(unittest.TestCase):
             )
             stale = mcp_reads._order({"request": request}, mcp_execution.CancellationToken()).record
             self.assertEqual("ACTION_NOT_AVAILABLE", mcp_execution.wire_content(stale)["code"])
-            self.assertEqual(after, fresh.validated_snapshot())
+            self.assertEqual(after, inspect_state(fresh))
             request["order"] = {
                 "schema": "pinboard-live-order/v1",
                 "expected_order": list[contracts.JsonValue](requested),
@@ -691,7 +694,7 @@ class McpTransportTest(unittest.TestCase):
             }
             invalid = mcp_reads._order({"request": request}, mcp_execution.CancellationToken()).record
             self.assertEqual("TRANSITION_INPUT_INVALID", mcp_execution.wire_content(invalid)["code"])
-            self.assertEqual(after, fresh.validated_snapshot())
+            self.assertEqual(after, inspect_state(fresh))
             request["order"] = {
                 "schema": "pinboard-live-order/v1",
                 "expected_order": list[contracts.JsonValue](requested),
@@ -741,7 +744,7 @@ class McpTransportTest(unittest.TestCase):
             self.assertEqual("committed-with-warning", view.status)
             assert view.warning is not None
             store = SQLiteWorkStore(roots.database_path)
-            committed_state = store.validated_snapshot()
+            committed_state = inspect_state(store)
             repaired = subprocess.run(
                 (sys.executable, "-m", "pinboard", *shlex.split(view.warning.recovery)[1:]),
                 capture_output=True,
@@ -749,7 +752,7 @@ class McpTransportTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(0, repaired.returncode, repaired.stderr)
-            self.assertEqual(committed_state, store.validated_snapshot())
+            self.assertEqual(committed_state, inspect_state(store))
             self.assertTrue((roots.work_root / "views/history" / f"{view.history_id}.md").is_file())
 
     def test_parallel_preview_keeps_focused_scope_wire_shape_and_fixed_time_exclusions(self) -> None:
@@ -758,7 +761,7 @@ class McpTransportTest(unittest.TestCase):
             temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         root_arguments: dict[str, contracts.JsonValue] = {
             "project_root": str(project),
             "work_root": str(roots.work_root),
@@ -837,7 +840,7 @@ class McpTransportTest(unittest.TestCase):
             self.assertTrue(all_safe["safe"])
             all_safe_view = msgspec.convert(all_safe, type=contracts.ParallelPreviewSuccess)
             self.assertEqual(("intake-work", "work-c"), tuple(item.item_id for item in all_safe_view.launchable))
-            self.assertEqual(before, store.validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
 
     def test_parallel_preview_preserves_independent_precedence_and_expiry(self) -> None:
         with patch(f"{__name__}.datetime") as seed_clock:
@@ -1003,13 +1006,13 @@ class McpTransportTest(unittest.TestCase):
                 mcp_execution.CancellationToken(),
             ).record
             assert isinstance(committed, contracts.OrderCommitted)
-            fresh = SQLiteWorkStore(empty_roots.database_path).validated_snapshot()
+            fresh = inspect_state(SQLiteWorkStore(empty_roots.database_path))
             self.assertEqual((), committed.order)
             self.assertEqual(
                 ("empty-owner", committed.history_id),
                 (fresh.transition_receipts[-1].actor_task_id, int(fresh.transition_receipts[-1].history_id)),
             )
-            original_state = store.validated_snapshot()
+            original_state = inspect_state(store)
             self.assertEqual(
                 current[::-1],
                 tuple(item.item_id for item in store.read_overview_page(0, 25).items),
@@ -1362,7 +1365,7 @@ class McpTransportTest(unittest.TestCase):
             assert isinstance(correction, dict)
             self.assertIn("pinboard_brief_draft_export", str(correction["instruction"]))
             self.assertIn("pinboard_brief_publish_file", str(correction["instruction"]))
-            before = reopened.validated_snapshot()
+            before = inspect_state(reopened)
             map_path = roots.work_root / "views" / "map.html"
             publication_request: dict[str, contracts.JsonValue] = {
                 "operation": "publish",
@@ -1379,14 +1382,14 @@ class McpTransportTest(unittest.TestCase):
             self.assertNotIn("current_definition", found)
             self.assertEqual(msgspec.json.decode(needs_correction_review(brief)), found["review"])
             self.assertEqual(published["reference"], found["reference"])
-            after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            after = inspect_state(SQLiteWorkStore(roots.database_path))
             accepted_map = (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns)
             self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
             self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
             self.assertEqual(before.authority, after.authority)
             self.assertEqual("unchanged", (await call(mcp_server.BRIEF_REVIEW_TOOL, publication_request))["status"])
             self.assertEqual(accepted_map, (map_path.read_bytes(), map_path.stat().st_ino, map_path.stat().st_mtime_ns))
-            self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
+            self.assertEqual(after, inspect_state(SQLiteWorkStore(roots.database_path)))
             latest = replace_struct(review, artifact_revision=2)
             publication_request["review"] = msgspec.to_builtins(latest)
             await call(mcp_server.BRIEF_REVIEW_TOOL, publication_request)
@@ -1500,7 +1503,7 @@ class McpTransportTest(unittest.TestCase):
             "operation": "publish",
             "brief_artifact_ref_id": 1,
         }
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         for changed, expected in (
             (replace_struct(review, reviewer_task_id=brief.owner_task_id), "WORK_BRIEF_REVIEW_NOT_INDEPENDENT"),
             (replace_struct(review, accepted_brief_sha256="f" * 64), "WORK_BRIEF_REVIEW_STALE"),
@@ -1512,7 +1515,7 @@ class McpTransportTest(unittest.TestCase):
                 {"request": {**base, "review": msgspec.to_builtins(changed)}}, mcp_execution.CancellationToken()
             )
             self.assertEqual(expected, mcp_execution.wire_content(result.record)["code"])
-            self.assertEqual(before, store.validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
         local = replace_struct(
             brief,
             artifact_revision=2,
@@ -1574,7 +1577,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual(
             ["accepted-artifact-reference", "ledger"], mcp_execution.wire_content(adopted.record)["changed_surfaces"]
         )
-        stable = store.validated_snapshot()
+        stable = inspect_state(store)
         different = replace_struct(review, reviewer_task_id="another-independent-reviewer")
         with self.assertRaises(UnexpectedToolError):
             executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
@@ -1588,7 +1591,7 @@ class McpTransportTest(unittest.TestCase):
                     mcp_server.BRIEF_REVIEW_TOOL, {"request": {**base, "review": msgspec.to_builtins(different)}}
                 )
             )
-        self.assertEqual(stable, store.validated_snapshot())
+        self.assertEqual(stable, inspect_state(store))
         status = mcp_reads._brief_review(
             {"request": {**base, "operation": "status"}}, mcp_execution.CancellationToken()
         )
@@ -2066,7 +2069,7 @@ class McpTransportTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         candidate = lifecycle_artifacts.read_working_tree_candidate(project).identity
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         original_publish = ArtifactRepository.prepare
         publication: ArtifactRef | None = None
         decision_time = SQLITE_NOW
@@ -2113,7 +2116,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual("rejected", content["status"], content)
         self.assertEqual("unchanged", content["effect"])
         self.assertEqual([], content["changed_surfaces"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
         assert publication is not None
         self.assertFalse((roots.work_root / publication.selector).exists())
 
@@ -2149,7 +2152,7 @@ class McpTransportTest(unittest.TestCase):
         actor: dict[str, contracts.JsonValue] = {"actor_task_id": "coordinator", "actor_host_id": "local"}
 
         def reloaded_state(expected: str) -> stored_state.StoredWorkState:
-            snapshot = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            snapshot = inspect_state(SQLiteWorkStore(roots.database_path))
             item = next(row for row in snapshot.lifecycle.work_items if row.item_id == WorkItemId("proposal-1"))
             self.assertEqual(expected, item.state.value)
             return snapshot
@@ -2196,7 +2199,7 @@ class McpTransportTest(unittest.TestCase):
                     request["payload"] = payload
                     if role == "project":
                         request.update(authority)
-                    before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+                    before = inspect_state(SQLiteWorkStore(roots.database_path))
                     receipt = request["receipt"]
                     assert isinstance(receipt, dict)
                     invalid_requests: tuple[dict[str, contracts.JsonValue], ...] = (
@@ -2214,7 +2217,7 @@ class McpTransportTest(unittest.TestCase):
                             ),
                             refused,
                         )
-                        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
                     result = await session.call_tool(tool, arguments)
                     assert not result.is_error and isinstance(result.structured_content, dict)
                     self.assertEqual("committed", result.structured_content["status"])
@@ -2365,7 +2368,6 @@ class McpTransportTest(unittest.TestCase):
                 )
                 self.assertEqual(candidate, attempt.candidate_revision)
                 evidence = candidate_evidence.read_candidate_evidence(
-                    roots.work_root,
                     SQLiteWorkStore(roots.database_path),
                     AttemptId("proposal-1-1"),
                     candidate,
@@ -3026,7 +3028,7 @@ class McpTransportTest(unittest.TestCase):
                         arguments["ttl_seconds"] = 600
                     elif operation == "revoke":
                         arguments.update(actor_task_id="project-owner", actor_host_id="project-host")
-                    before = store.validated_snapshot()
+                    before = inspect_state(store)
                     operation_time = SQLITE_NOW + timedelta(seconds=1)
                     with patch.object(mcp_mutations, "datetime") as clock:
                         clock.now.return_value = operation_time
@@ -3047,7 +3049,7 @@ class McpTransportTest(unittest.TestCase):
                         assert isinstance(inspected, CallToolResult)
                         assert isinstance(inspected.structured_content, dict)
                         self.assertNotEqual("rejected", inspected.structured_content.get("status"))
-                        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
                         result = _run_async(server.call_tool(tool, _mcp_arguments(tool, arguments)))
                     assert isinstance(result, CallToolResult)
                     assert isinstance(result.structured_content, dict)
@@ -3067,7 +3069,7 @@ class McpTransportTest(unittest.TestCase):
                     )
                     self.assertEqual(expected_expiry, latest.expires_at)
                     self.assertEqual(
-                        before.lifecycle.project.revision + 1, reopened.validated_snapshot().lifecycle.project.revision
+                        before.lifecycle.project.revision + 1, inspect_state(reopened).lifecycle.project.revision
                     )
 
     def test_shared_authority_operations_preserve_missing_state_and_expired_status(self) -> None:
@@ -3374,19 +3376,19 @@ class McpTransportTest(unittest.TestCase):
         self.assertIsNone(arguments["payload"])
         arguments.update({"actor_task_id": "coordinator", "actor_host_id": "local"})
         arguments["payload"] = {"outcome": "done", "reason": "Finished externally."}
-        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(roots.database_path))
         rejected = call_advertised_tool(tool, arguments)
         self.assertEqual("rejected", rejected["status"])
         self.assertEqual("unchanged", rejected["effect"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
         arguments["payload"]["human_decision"] = "Close work-c as done."
         closed = call_advertised_tool(tool, arguments)
         self.assertEqual("committed", closed["status"], closed)
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         stale = call_advertised_tool(tool, arguments)
         self.assertEqual("rejected", stale["status"])
         self.assertEqual("unchanged", stale["effect"])
-        self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(after, inspect_state(SQLiteWorkStore(roots.database_path)))
 
     def test_action_and_continuation_results_reject_cross_correlated_content(self) -> None:  # noqa: PLR0915 - one correlated contract matrix
         temporary, _project, roots = self._project()
@@ -3687,7 +3689,7 @@ class McpTransportTest(unittest.TestCase):
     def test_negotiated_numeric_inputs_reach_strict_request_records_without_coercion(self) -> None:
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
-        brief_reference = SQLiteWorkStore(roots.database_path).validated_snapshot().artifact_references[0]
+        brief_reference = inspect_state(SQLiteWorkStore(roots.database_path)).artifact_references[0]
 
         async def scenario() -> tuple[tuple[CallToolResult, str], ...]:
             parameters = StdioServerParameters(command=sys.executable, args=["-m", "pinboard.mcp"], cwd=Path.cwd())
@@ -3945,7 +3947,7 @@ class McpTransportTest(unittest.TestCase):
     def test_sdk_stdio_workflow_discovery_and_verification_are_read_only(self) -> None:
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
-        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(roots.database_path))
         brief_reference = before.artifact_references[0]
         brief_bytes = read_artifact_bytes(roots.work_root, brief_reference.selector)
         view_files = tuple(
@@ -4081,7 +4083,7 @@ class McpTransportTest(unittest.TestCase):
         assert isinstance(verified_content, dict)
         self.assertEqual("pinboard-verified-artifact-reference/v1", verified_content["schema"])
         self.assertTrue(verified_content["verified"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertEqual(brief_bytes, read_artifact_bytes(roots.work_root, brief_reference.selector))
         self.assertEqual(
             view_files,
@@ -4098,7 +4100,7 @@ class McpTransportTest(unittest.TestCase):
         temporary, project, roots = self._project()
         self.addCleanup(temporary.cleanup)
         token = mcp_execution.CancellationToken()
-        reference = SQLiteWorkStore(roots.database_path).validated_snapshot().artifact_references[0]
+        reference = inspect_state(SQLiteWorkStore(roots.database_path)).artifact_references[0]
         common = (str(project), str(roots.work_root))
 
         results = (
@@ -4849,7 +4851,7 @@ class McpTransportTest(unittest.TestCase):
             mcp_execution.Diagnostics(io.StringIO(), event_limit=16, line_limit=256),
         )
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         invalid = {**proposal_input(), "unexpected": True}
         arguments = {
             "project_root": str(project),
@@ -4876,7 +4878,7 @@ class McpTransportTest(unittest.TestCase):
                 mcp_server.PROPOSAL_CREATE_TOOL,
                 {**arguments, "proposal": invalid},
             )
-            after_rejection = store.validated_snapshot()
+            after_rejection = inspect_state(store)
             created = await server.call_tool(
                 mcp_server.PROPOSAL_CREATE_TOOL,
                 {**arguments, "proposal": proposal_input()},
@@ -4926,7 +4928,7 @@ class McpTransportTest(unittest.TestCase):
             mcp_execution.Diagnostics(io.StringIO(), event_limit=16, line_limit=256),
         )
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         brief = msgspec.to_builtins(work_a_brief(project))
         self.assertIsInstance(brief, dict)
         checkpoint = brief["checkpoint"]
@@ -5018,7 +5020,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual([], generic_content["observed"])
         self.assertEqual([], generic_content["mismatches"])
         self.assertNotIn("recovery", generic_content)
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assert_starter_recovery_is_cross_boundary(actionable.structured_content)
 
     def assert_starter_recovery_is_cross_boundary(self, content: dict[str, Any] | None) -> None:
@@ -5147,7 +5149,7 @@ class McpTransportTest(unittest.TestCase):
             mcp_execution.Diagnostics(diagnostics_stream, event_limit=16, line_limit=256),
         )
         brief = work_a_brief(project)
-        references_before = SQLiteWorkStore(roots.database_path).validated_snapshot().artifact_references
+        references_before = inspect_state(SQLiteWorkStore(roots.database_path)).artifact_references
 
         with patch.object(
             SQLiteWorkStore,
@@ -5182,7 +5184,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertFalse((roots.work_root / selector).exists())
         self.assertEqual(
             references_before,
-            SQLiteWorkStore(roots.database_path).validated_snapshot().artifact_references,
+            inspect_state(SQLiteWorkStore(roots.database_path)).artifact_references,
         )
         diagnostics = diagnostics_stream.getvalue()
         self.assertIn("classification=infrastructure-failure", diagnostics)
@@ -5680,7 +5682,7 @@ class McpTransportTest(unittest.TestCase):
         reopened = SQLiteWorkStore(roots.database_path)
         reference = reopened.read_artifact_reference(work_models.ArtifactKind.BRIEF, corrected.attempt_id, 2)
         assert reference is not None
-        state = reopened.validated_snapshot()
+        state = inspect_state(reopened)
         self.assertNotEqual(reference.artifact_ref_id, state.lifecycle.attempts[0].brief_artifact_ref_id)
         executor = mcp_execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
         self.addCleanup(executor.shutdown)
@@ -5725,10 +5727,11 @@ class McpTransportTest(unittest.TestCase):
                         '[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = on\n'
                     )
                 with (
-                    patch.object(
-                        SQLiteWorkStore, "read_project_export_batches", side_effect=AssertionError("full export")
+                    patch(
+                        "pinboard.adapters.sqlite.state.read_project_export_state",
+                        side_effect=AssertionError("full export"),
                     ),
-                    patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("full state")),
+                    patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("full state")),
                     patch.object(
                         SQLiteWorkStore, "_read_current_project_snapshot", side_effect=AssertionError("full snapshot")
                     ),
@@ -5768,7 +5771,7 @@ class McpTransportTest(unittest.TestCase):
                         self.assertEqual(damaged_before, work_bytes())
                         replace_artifact_payload(roots.work_root, reference.selector, accepted)
                 self.assertEqual(accepted, read_artifact_bytes(roots.work_root, reference.selector))
-                self.assertEqual(state, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                self.assertEqual(state, inspect_state(SQLiteWorkStore(roots.database_path)))
 
         _run_async(scenario())
 
@@ -5824,7 +5827,7 @@ class McpTransportTest(unittest.TestCase):
                         )
                         expected_bytes = canonical_work_brief_bytes(corrected)
                         self.assertEqual(size, len(expected_bytes))
-                        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+                        before = inspect_state(SQLiteWorkStore(roots.database_path))
                         published = await call(
                             mcp_server.BRIEF_PUBLISH_TOOL,
                             {**explicit_roots, "brief": msgspec.to_builtins(corrected)},
@@ -5845,9 +5848,7 @@ class McpTransportTest(unittest.TestCase):
                         )
                         assert reference is not None
                         self.assertEqual(expected_bytes, ArtifactRepository(roots).read(reference))
-                        self.assertEqual(
-                            before.artifact_references, reopened.validated_snapshot().artifact_references[:-1]
-                        )
+                        self.assertEqual(before.artifact_references, inspect_state(reopened).artifact_references[:-1])
 
                 current = await call(
                     mcp_server.ITEM_DEFINITION_TOOL,
@@ -5879,7 +5880,7 @@ class McpTransportTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual("committed", revised["status"])
-                before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(roots.database_path))
                 stale = replace_struct(brief, artifact_revision=4)
                 rejected = await call(
                     mcp_server.BRIEF_PUBLISH_TOOL, {**explicit_roots, "brief": msgspec.to_builtins(stale)}
@@ -5890,7 +5891,7 @@ class McpTransportTest(unittest.TestCase):
                 self.assertEqual("unchanged", rejected["effect"])
                 self.assertEqual("correct-input", rejected["retry"])
                 self.assertEqual([], rejected["changed_surfaces"])
-                self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
                 self.assertFalse((roots.artifacts_root / "briefs" / brief.attempt_id / "4.json").exists())
 
         with tempfile.TemporaryFile(mode="w+") as diagnostics:
@@ -6003,7 +6004,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         reference = self.json_object(job["prompt_reference"])
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         digest = str(reference["sha256"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         prompt_bytes = read_artifact_bytes(fixture.work, str(reference["selector"]))
         rejected = fixture.call_advertised_tool(
             mcp_server.EVIDENCE_READ_TOOL, artifact_read_arguments(roots, reference | {"sha256": digest[:-1]})
@@ -6019,7 +6020,7 @@ class ResumedReviewReconciliationTest(CheckpointPackageSupport):
         self.assertEqual("pinboard-evidence-read-page/v1", recovered["schema"])
         self.assertEqual(digest, self.json_object(recovered["source"])["sha256"])
         self.assertTrue(prompt_bytes.decode().startswith(str(recovered["text"])))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_equivalent_commit_reuses_review_only_while_review_identity_is_current(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="working-tree", committed_context=True)

@@ -210,7 +210,10 @@ def _mutation_outcome(
     if isinstance(result, models.Rejected):
         return result
     return result, common._refresh_affected_views(
-        durable, store, AffectedViews((), (), (), hotspot_map.aggregate_scope_for_initiative_change(change)), now
+        durable,
+        store,
+        AffectedViews((), (), (), hotspot_map.aggregate_scope_for_initiative_change(change), frozenset()),
+        now,
     ).warning
 
 

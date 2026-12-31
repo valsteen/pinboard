@@ -55,7 +55,7 @@ def _build_selector(kind: work_models.ArtifactKind, key: str, revision: int, suf
     ).as_posix()
 
 
-def _validate_and_resolve_reference_path(
+def validate_reference_selector(
     reference: (
         ArtifactRef
         | BriefArtifactRef
@@ -67,7 +67,7 @@ def _validate_and_resolve_reference_path(
 ) -> Path:
     pure = PurePosixPath(reference.selector)
     parts = pure.parts
-    if pure.is_absolute() or not parts or any(part in {"", ".", ".."} for part in parts):
+    if pure.is_absolute() or pure.as_posix() != reference.selector or not parts or ".." in parts:
         raise ArtifactError(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "Artifact selector is not canonical.")
     if len(parts) != 4 or parts[:3] != (
         "artifacts",
@@ -80,32 +80,12 @@ def _validate_and_resolve_reference_path(
         )
     filename = parts[3]
     prefix, separator, suffix = filename.partition(".")
-    if not separator or prefix != str(reference.revision) or not suffix:
+    if not separator or prefix != str(reference.revision) or not suffix or "\x00" in filename:
         raise ArtifactError(
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
             "Artifact selector does not match its revision.",
         )
     return Path(*parts)
-
-
-def read_reference(
-    work_root: Path,
-    reference: ArtifactRef | BriefArtifactRef | stored_state.ArtifactReference | stored_state.EvidenceArtifactReference,
-) -> bytes:
-    relative = _validate_and_resolve_reference_path(reference)
-    try:
-        data = (work_root / relative).read_bytes()
-    except OSError as error:
-        raise ArtifactError(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifact bytes at '{work_root / relative}' could not be read: {error}. Report this exact resource to the human for diagnosis; preserve its accepted reference and do not reconstruct or overwrite accepted bytes.",
-        ) from error
-    if len(data) != reference.size_bytes or sha256(data).hexdigest() != reference.content_sha256:
-        raise ArtifactError(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifact '{work_root / relative}' does not match accepted size {reference.size_bytes} and SHA-256 {reference.content_sha256}. Report this exact reference and byte mismatch to the human; do not reconstruct or overwrite accepted bytes.",
-        )
-    return data
 
 
 def prepare_reference(artifact: NewArtifact) -> ArtifactRef:

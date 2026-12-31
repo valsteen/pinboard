@@ -16,11 +16,14 @@ from pinboard.application import artifact_identity, work_brief_models, work_brie
 from pinboard.application.artifact_publication import AcceptedArtifactPublication, publish_accepted_artifact
 from pinboard.application.artifacts import NewArtifact
 from pinboard.domain import work_models
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import contracts, server
 from tests import test_mcp
 from tests.artifact_support import read_artifact_bytes
 from tests.native_support import call_native_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject
 from tests.work_brief_support import ready_review, work_a_brief
 
@@ -76,7 +79,7 @@ class ContractReferencePublicationTest(unittest.TestCase):
     def test_reference_form_publishes_and_the_invariant_text_form_is_refused(self) -> None:
         project, durable, store, brief = self.project()
         historical = self.payload(historical_invariant_text_form(brief))
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         refused = self.publish(project, durable, historical)
         self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (refused["status"], refused["code"]), refused)
         self.assertIn("pinboard-work-brief/v6 starter", str(refused["message"]))
@@ -89,7 +92,7 @@ class ContractReferencePublicationTest(unittest.TestCase):
                 "obligation_correspondence" if field == "obligation_correspondence" else "architecture#contract",
                 str(refused["message"]),
             )
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         published = self.publish(project, durable, self.payload(brief))
         self.assertEqual("committed", published["status"], published)
         reference = published["reference"]
@@ -113,13 +116,13 @@ class ContractReferencePublicationTest(unittest.TestCase):
                 work_briefs.canonical_work_brief_bytes(retained),
             ),
             SQLITE_NOW,
-            artifact_identity.AttemptMembership(AttemptId(retained.attempt_id), artifact_identity.AttemptRole.SOURCE),
+            artifact_identity.source_artifact_owner(WorkItemId(retained.item_id), AttemptId(retained.attempt_id)),
         )
         self.assertIsInstance(accepted, AcceptedArtifactPublication)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         refused = self.publish(project, durable, self.payload(retained))
         self.assertEqual(("rejected", "WORK_BRIEF_INVALID"), (refused["status"], refused["code"]), refused)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_contract_positions_outside_the_contract_list_are_refused(self) -> None:
         project, durable, store, brief = self.project()
@@ -145,10 +148,10 @@ class ContractReferencePublicationTest(unittest.TestCase):
                     )
                     assert isinstance(failure, work_brief_models.WorkBriefFailure)
                     self.assertEqual(work_brief_models.WorkBriefErrorCode.BRIEF_INVALID, failure.code)
-                    before = store.validated_snapshot()
+                    before = inspect_state(store)
                     refused = self.publish(project, durable, changed)
                     self.assertEqual("rejected", refused["status"], refused)
-                    self.assertEqual(before, store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(store))
 
     def test_coverage_and_correspondence_refusals_name_their_rows(self) -> None:
         project, durable, store, brief = self.project()
@@ -199,12 +202,12 @@ class ContractReferencePublicationTest(unittest.TestCase):
         )
         for label, payload, identifiers in cases:
             with self.subTest(label):
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 refused = self.publish(project, durable, payload)
                 self.assertEqual("rejected", refused["status"], refused)
                 for identifier in identifiers:
                     self.assertIn(identifier, str(refused["message"]))
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
     def json_object(self, value: contracts.JsonValue) -> JsonObject:
         assert isinstance(value, dict)

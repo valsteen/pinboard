@@ -956,46 +956,23 @@ def _persist_checkpoint_acceptance(
     artifacts = mutation.checkpoint_artifacts
     revision = mutation.receipt.project_revision
     now = mutation.decision.receipt.decided_at
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.candidate,
-        artifacts.candidate_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.CANDIDATE, artifacts.candidate.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.result,
-        artifacts.result_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.RESULT, artifacts.result.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.review,
-        artifacts.review_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.REVIEW, artifacts.review.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.package,
-        artifacts.package_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.PACKAGE, artifacts.package.revision
-        ),
-    )
+    for artifact, artifact_id, role in (
+        (artifacts.candidate, artifacts.candidate_id, artifact_identity.CheckpointRole.CANDIDATE),
+        (artifacts.result, artifacts.result_id, artifact_identity.CheckpointRole.RESULT),
+        (artifacts.review, artifacts.review_id, artifact_identity.CheckpointRole.REVIEW),
+        (artifacts.package, artifacts.package_id, artifact_identity.CheckpointRole.PACKAGE),
+    ):
+        accept_checkpoint_artifact(
+            connection,
+            artifact,
+            artifact_id,
+            revision,
+            now,
+            artifact_identity.ItemArtifactOwner(
+                change.work_item_id,
+                artifact_identity.CheckpointAddress(change.attempt, change.checkpoint, role, artifact.revision),
+            ),
+        )
     if (
         failure := set_item_state(
             connection,
@@ -1052,7 +1029,9 @@ def _persist_completion_acceptance(
             artifact_id,
             revision,
             now,
-            artifact_identity.CompletionAddress(change.attempt, role, artifact.revision),
+            artifact_identity.ItemArtifactOwner(
+                change.work_item_id, artifact_identity.CompletionAddress(change.attempt, role, artifact.revision)
+            ),
         )
     if (
         failure := set_item_state(
@@ -1179,46 +1158,24 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
             return persist_order(connection, change)
         case TransitionMutation():
             return _persist_transition(connection, facts, mutation, refreshed_brief_id=None)
-        case ReviewSubmissionMutation():
-            accept_checkpoint_artifact(
-                connection,
-                mutation.candidate_snapshot,
-                mutation.candidate_snapshot_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(
-                    AttemptId(str(mutation.decision.action.capability.subject)), artifact_identity.AttemptRole.SOURCE
-                ),
-            )
-            return _persist_transition(
-                connection,
-                facts,
-                TransitionMutation(mutation.decision, mutation.receipt),
-                refreshed_brief_id=None,
-            )
-        case RefreshBaseMutation():
+        case ReviewSubmissionMutation() | RefreshBaseMutation():
             attempt_id = AttemptId(str(mutation.decision.action.capability.subject))
+            owner = artifact_identity.source_artifact_owner(facts.attempt(attempt_id).item_id, attempt_id)
+            revision = mutation.receipt.project_revision
+            now = mutation.decision.receipt.decided_at
+            refreshed_brief_id = None
+            if isinstance(mutation, RefreshBaseMutation):
+                refreshed_brief_id = accept_checkpoint_artifact(
+                    connection, mutation.refreshed_brief, mutation.refreshed_brief_id, revision, now, owner
+                )
             accept_checkpoint_artifact(
-                connection,
-                mutation.refreshed_brief,
-                mutation.refreshed_brief_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
-            )
-            accept_checkpoint_artifact(
-                connection,
-                mutation.candidate_snapshot,
-                mutation.candidate_snapshot_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+                connection, mutation.candidate_snapshot, mutation.candidate_snapshot_id, revision, now, owner
             )
             return _persist_transition(
                 connection,
                 facts,
                 TransitionMutation(mutation.decision, mutation.receipt),
-                refreshed_brief_id=mutation.refreshed_brief_id,
+                refreshed_brief_id=refreshed_brief_id,
             )
         case CheckpointAcceptanceMutation():
             if (failure := _persist_checkpoint_acceptance(connection, facts, mutation)) is not None:
@@ -1563,11 +1520,11 @@ class SQLiteWorkTransaction:
         queue_write = _persist(self.connection, mutation, persist_change)
         if isinstance(queue_write, DecisionFailure):
             return self._select(queue_write)
-        purged_items, purged_attempts = queue_write.purge_after_writes(self.connection)
-        if purged_items:
-            item_ids = tuple(dict.fromkeys((*item_ids, *purged_items)))
-        if purged_attempts:
-            attempt_ids = tuple(dict.fromkeys((*attempt_ids, *purged_attempts)))
+        purged = queue_write.purge_after_writes(self.connection)
+        if purged.item_ids:
+            item_ids = tuple(dict.fromkeys((*item_ids, *purged.item_ids)))
+        if purged.attempt_ids:
+            attempt_ids = tuple(dict.fromkeys((*attempt_ids, *purged.attempt_ids)))
         if (
             continuation_attempt_id is None
             and isinstance(mutation, TransitionMutation)
@@ -1592,14 +1549,16 @@ class SQLiteWorkTransaction:
                 scope = hotspot_map.aggregate_scope_for_action(mutation.receipt.action_kind)
             case _ as unreachable:
                 assert_never(unreachable)
-        return self._select(CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope))
+        return self._select(
+            CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope, purged.digests)
+        )
 
 
 def accept_artifact_reference(
     database_path: Path,
     published: ArtifactRef,
     accepted_at: datetime,
-    ownership: artifact_identity.Ownership | None,
+    ownership: artifact_identity.ItemArtifactOwner | None,
 ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
     """Accept and exactly reload one immutable artifact inside one write transaction."""
     with SQLiteWorkTransaction(database_path) as transaction:

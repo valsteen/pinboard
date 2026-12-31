@@ -23,6 +23,10 @@ from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import common, contracts, execution, server
 from tests.decision_support import BOARD
 from tests.native_support import call_native_tool
+from tests.sqlite_support import (
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, LedgerOnlyStatusArtifacts, complete_sqlite_state, initialize_store
 
 
@@ -40,7 +44,7 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
             initialize_database(roots, SQLITE_NOW)
             store = SQLiteWorkStore(roots.database_path)
             initialize_store(store, complete_sqlite_state())
-            before = store.validated_snapshot()
+            before = inspect_state(store)
             settings = work_root / "contributor-traces.config"
             settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = invalid\n')
             executor = execution.BoundedExecutor(worker_count=1, unfinished_limit=1)
@@ -83,7 +87,7 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
             finally:
                 release.set()
                 executor.shutdown()
-            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
             self.assertEqual(False, response["state_changed"])
             self.assertEqual("unchanged", response["effect"])
             self.assertEqual([], response["changed_surfaces"])
@@ -225,7 +229,7 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
             self.assertEqual((), closed.rounds)
             self.assertEqual("no-pr-round-completed", closed.round_status)
             self.assertEqual(head, closed.unreviewed_head)
-            fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            fresh = inspect_state(SQLiteWorkStore(roots.database_path))
             self.assertEqual(
                 "dropped", next(item.state.value for item in fresh.lifecycle.work_items if item.item_id == item_id)
             )
@@ -495,11 +499,11 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
                     closed.subject_revision,
                 )["status"],
             )
-            fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            fresh = inspect_state(SQLiteWorkStore(roots.database_path))
             self.assertEqual(
                 "dropped", next(value.state.value for value in fresh.lifecycle.work_items if value.item_id == item_id)
             )
-            exported = SQLiteWorkStore(roots.database_path).read_project_export_batches()[0]
+            exported = inspect_project_export_state(SQLiteWorkStore(roots.database_path))
             round_inputs = tuple(
                 bytes(value.input_payload).decode("utf-8")
                 for value in exported.transition_receipts
@@ -536,7 +540,7 @@ class HumanOwnedPrReviewTest(unittest.TestCase):
                     )
                     connection.commit()
                     with self.assertRaises(StorageError) as raised:
-                        SQLiteWorkStore(roots.database_path).validated_snapshot()
+                        inspect_state(SQLiteWorkStore(roots.database_path))
                     self.assertEqual(StorageErrorCode.INVALID_STATE, raised.exception.code)
                     connection.execute(
                         "UPDATE transition_history SET input_json = ? WHERE history_id = ?", (original[0], history_id)

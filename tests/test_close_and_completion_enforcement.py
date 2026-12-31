@@ -48,7 +48,10 @@ from tests.artifact_support import (
 )
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
-from tests.sqlite_support import _insert_lifecycle
+from tests.sqlite_support import (
+    _insert_lifecycle,
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 
@@ -78,7 +81,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         }
 
     def close_receipts(self, fixture: CheckpointFixture) -> tuple[tuple[str, bytes], ...]:
-        state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        state = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         return tuple(
             (value.input_schema, bytes(value.input_payload))
             for value in state.transition_receipts
@@ -93,7 +96,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
 
     def test_close_without_the_human_decision_is_refused_unchanged_and_with_it_persists_the_exact_words(self) -> None:
         fixture = self.checkpoint_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refusals: tuple[tuple[str, JsonObject], ...] = (
             ("missing", {"outcome": "done", "reason": "Covered elsewhere."}),
             ("empty", {"outcome": "done", "reason": "Covered elsewhere.", "human_decision": ""}),
@@ -112,7 +115,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
                     (refused["effect"], refused["retry"], refused["changed_surfaces"]),
                 )
                 self.assertIs(False, self.observed(refused)["human_decision_valid"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
         queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         committed = fixture.call_advertised_tool(
@@ -235,13 +238,13 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
                 (released.decode("utf-8"),),
             )
         self.assertEqual((("pinboard-close-decision/v1", released),), self.close_receipts(fixture))
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
 
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exit_code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, exit_code, stderr)
 
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual((("pinboard-close-decision/v1", released),), self.close_receipts(fixture))
         exported = msgspec.json.decode(stdout, type=ProjectExportV13, strict=True)
         (exported_close,) = (value for value in exported.transitions if value.action_kind == "close")
@@ -262,7 +265,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("committed", paused["status"], paused)
         actions = self.actions_result(fixture, {"role": "project", "action_id": {"kind": "close", "subject": "work-a"}})
         self.assertEqual("rejected", actions["status"], actions)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = fixture.call_advertised_tool(
             mcp_server.CLOSE_TOOL,
             {
@@ -279,12 +282,12 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("rejected", refused["status"], refused)
         self.assertEqual("ACTION_NOT_AVAILABLE", refused["code"])
         self.assertEqual("unchanged", refused["effect"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_transition_refuses_a_close_leaf_naming_the_close_tool_and_never_for_an_undecodable_identity(self) -> None:
         fixture = self.checkpoint_fixture()
         action = self.project_action(fixture, "close:work-c")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -295,7 +298,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
         self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"])
         self.assertEqual({"kind": "close", "subject": "work-c"}, refused["action_id"])
         self.assertEqual(mcp_server.CLOSE_TOOL, self.observed(refused)["close_tool"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         undecodable: tuple[JsonValue, ...] = ({"action_id": {"kind": "close"}}, {"action_id": "close:work-c"}, None)
         for receipt in undecodable:
             request = self.native_transition_request(fixture, action, {"outcome": "done", "reason": "Covered."})
@@ -306,7 +309,7 @@ class HumanConfirmedCloseTest(NativeFixtureSupport):
                 self.assertEqual("TRANSITION_INPUT_INVALID", generic["code"])
                 self.assertNotEqual("close", self.json_object(generic["action_id"])["kind"])
                 self.assertNotIn("close_tool", self.observed(generic))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_discovered_close_contract_requires_the_decision_without_naming_a_tool(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -415,7 +418,7 @@ class SubmittedCandidateSupport(NativeFixtureSupport):
 
 class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
     def sibling_checkpoint(self, fixture: AcceptedPackageFixture, candidate: str) -> AcceptedPackageFixture:
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         original = next(
             value for value in state.lifecycle.attempts if str(value.attempt_id) == fixture.brief.attempt_id
         )
@@ -552,7 +555,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             ),
         )
         self.assertEqual("committed", committed["status"], committed)
-        fresh = fixture.store.validated_snapshot()
+        fresh = inspect_state(fixture.store)
         package = next(
             value
             for value in fresh.artifact_references
@@ -572,8 +575,8 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         accepted = fixture.store.accept_artifact_reference(
             shared,
             SQLITE_NOW,
-            artifact_identity.AttemptMembership(
-                AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            artifact_identity.source_artifact_owner(
+                WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
             ),
         )
         assert not isinstance(accepted, DecisionFailure), accepted
@@ -582,13 +585,14 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             accept_ownership(
                 transaction.connection,
                 accepted.reference.artifact_ref_id,
-                artifact_identity.AttemptMembership(
-                    AttemptId(sibling.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                artifact_identity.source_artifact_owner(
+                    WorkItemId(sibling.brief.item_id), AttemptId(sibling.brief.attempt_id)
                 ),
             )
         staged = dispatch_models.publish_agent_prompt(
             fixture.store,
             repository,
+            item_id=WorkItemId("work-c"),
             subject=dispatch_models.WorkerPromptSubject("work-c-1"),
             prompt="Prepare the remaining work.",
             accepted_at=SQLITE_NOW,
@@ -603,7 +607,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             ),
         )
         self.assertEqual("committed", completed["status"], completed)
-        first = fixture.store.validated_snapshot()
+        first = inspect_state(fixture.store)
         self.assertEqual(shared.content, read_artifact_bytes(fixture.work, shared.selector))
         sibling, candidate = self.submitted_checkpoint_fixture(sibling)
         sibling = self.terminalize_brief(sibling)
@@ -617,7 +621,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             ),
         )
         self.assertEqual("committed", completed["status"], completed)
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertTrue(set(first.artifact_references) <= set(fresh.artifact_references))
         with self.assertRaises(ArtifactPurgedError):
             read_artifact_bytes(fixture.work, shared.selector)
@@ -645,7 +649,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                     ),
                 )
                 self.assertEqual("committed", committed["status"], committed)
-                fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 completion = fresh.transition_receipts[-1]
                 assert completion.artifact_ref_id is not None
                 self.assertNotEqual(fixture.package_reference.artifact_ref_id, completion.artifact_ref_id)
@@ -662,7 +666,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 )
 
     def completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         checkpoint = next(
             value
             for value in state.transition_receipts
@@ -690,7 +694,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
     def assert_review_required(
         self, fixture: AcceptedPackageFixture, payload: JsonObject, recorded_reviewer: str | None
     ) -> JsonObject:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch(
             "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
             side_effect=AssertionError("completion published evidence before its review gate"),
@@ -718,7 +722,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             mcp_server.ATTEMPT_INSPECT_TOOL, self.json_object(json.loads(encoded))
         )
         self.assertEqual("review", self.json_object(inspection["continuation"])["state"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         return refused
 
     def test_ready_candidate_without_a_distinct_human_decision_rejects_before_publication(self) -> None:
@@ -727,7 +731,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
         payload = self.completion_payload(fixture, candidate, "commissioned-reviewer")
         missing = {key: value for key, value in payload.items() if key != "human_decision"}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         invalid: tuple[JsonObject, ...] = (
             missing,
             payload | {"human_decision": ""},
@@ -754,7 +758,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                     ("unchanged", "correct-input", []),
                     (refused["effect"], refused["retry"], refused["changed_surfaces"]),
                 )
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_human_terminal_words_survive_completion_fresh_reload_and_portable_export(self) -> None:
         for words in (
@@ -773,7 +777,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                     self.native_transition_request(fixture, self.project_action(fixture, "complete:work-a-1"), payload),
                 )
                 self.assertEqual("committed", committed["status"], committed)
-                fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 receipt = fresh.transition_receipts[-1]
                 self.assertEqual("pinboard-reviewed-completion/v3", receipt.input_schema)
                 decoded = msgspec.json.decode(
@@ -814,7 +818,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 "UPDATE transition_history SET input_schema = 'pinboard-reviewed-completion/v2', input_json = ? WHERE action_id = 'complete:work-a-1'",
                 (original,),
             )
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(original.encode(), bytes(fresh.transition_receipts[-1].input_payload))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
@@ -847,7 +851,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             connection.execute(
                 "UPDATE transition_history SET input_json = ? WHERE action_id = 'complete:work-a-1'", (original,)
             )
-        self.assertEqual(fresh, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(fresh, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_human_decision_does_not_allow_a_concurrent_stale_completion(self) -> None:
         fixture, candidate = self.review_fixture()
@@ -905,13 +909,13 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertTrue(entered.wait(10), "completion did not reach preflight")
                 committed = winning_client.call_advertised_tool(mcp_server.TRANSITION_TOOL, request)
                 self.assertEqual("committed", committed["status"], committed)
-                winner = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                winner = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
             finally:
                 resume.set()
             refused = delayed.result(timeout=10)
         self.assertEqual("rejected", refused["status"], refused)
         self.assertEqual("unchanged", refused["effect"], refused)
-        self.assertEqual(winner, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(winner, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_reviewed_completion_requires_a_commissioned_review_by_the_named_reviewer(self) -> None:
         fixture, candidate = self.review_fixture()
@@ -957,14 +961,14 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             self.native_transition_request(fixture, exact, reviewed),
         )
         self.assertEqual("committed", committed["status"], committed)
-        receipt = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1]
+        receipt = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts[-1]
         self.assertEqual("pinboard-reviewed-completion/v3", receipt.input_schema)
 
     def test_unchanged_reviewed_work_keeps_review_after_private_settlement_note_and_commit(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())
         candidate = fixture.candidate_revision
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         attempt_root = fixture.work / "attempts" / "work-a-1"
         (attempt_root / "settlement.md").write_text(
             "Investigation settles existing scope; retained as accepted.\n", encoding="utf-8"
@@ -980,7 +984,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             },
         )
         self.assertEqual("present", self.json_object(inspection["candidate_review"])["kind"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         action = self.project_action(fixture, "complete:work-a-1")
         payload: JsonObject = {
             "schema": "pinboard-reviewed-completion/v3",
@@ -994,7 +998,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         }
         refused = self.transition_result(fixture, action, {**payload, "review_sha256": "0" * 64})
         self.assertEqual("rejected", refused["status"], refused)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         committed = self.transition_result(fixture, action, payload)
         self.assertEqual("committed", committed["status"], committed)
         terminal = SQLiteWorkStore(fixture.work / "state.sqlite3").read_item_status(WorkItemId("work-a"))
@@ -1070,17 +1074,17 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
     def test_commissioned_review_still_requires_accounting_for_continuing_work(self) -> None:
         fixture, candidate = self.review_fixture(checkpoint_id="completion")
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         self.assertIn("checkpoint-acceptance/v2", {value.outcome_schema for value in state.transition_receipts})
         payload = self.completion_payload(fixture, candidate, "commissioned-reviewer")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         action = self.project_action(fixture, "complete:work-a-1")
         refused = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL, self.native_transition_request(fixture, action, payload)
         )
         self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
         self.assertIn("Supply the human's accounting", str(refused["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_final_human_steps_complete_after_published_brief_and_one_review(self) -> None:
         fixture = self.accepted_package_fixture(local=True, candidate_form="current-head")
@@ -1180,7 +1184,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             "obligations": [{"kind": "reviewed", "obligation_id": "next-decision"}],
         }
         payload = self.completion_payload(fixture, candidate, "independent-last-review")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         queue_before = fixture.store.read_overview_page(0, 1).queue_revision
         self.assertTrue(
             any(
@@ -1194,7 +1198,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (refusal["status"], refusal["effect"]))
         self.assertIn("human-sitting", str(refusal["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         rejected_checkpoint = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -1208,7 +1212,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         with capture_completion_package_bytes() as bodies:
             done = self.transition_result(fixture, action, payload | {"accounting": accounting})
         self.assertEqual("committed", done["status"], done)
-        after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
         self.assertEqual(decision_models.ActionKind.COMPLETE, after.transition_receipts[-1].action_kind)
         self.assertIn(
@@ -1307,14 +1311,14 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             ],
             "obligations": [{"kind": "moved", "obligation_id": "next-decision", "receiver": receiver}],
         }
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         refused = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(fixture, action, payload | {"accounting": accounting}),
         )
         self.assertEqual(("rejected", "unchanged"), (refused["status"], refused["effect"]))
         self.assertIn("next-sitting", str(refused["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         ended = fixture.call_advertised_tool(
             mcp_server.ITEM_DEFINITION_TOOL,
             {"request": {**self.roots(fixture), "operation": "current", "item_id": "work-b"}},
@@ -1333,12 +1337,12 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (terminal_receiver["status"], terminal_receiver["effect"]))
         self.assertIn("work-b", str(terminal_receiver["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         receiver.update(original_receiver | {"definition_digest": revised["definition_digest"]})
         with capture_completion_package_bytes() as bodies:
             result = self.transition_result(fixture, action, payload | {"accounting": accounting})
         self.assertEqual("committed", result["status"], result)
-        after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
         receipt = msgspec.json.decode(
             bytes(after.transition_receipts[-1].input_payload), type=action_models.ReviewedCompletionReceiptPayload
@@ -1374,6 +1378,7 @@ class RecordReadyCommissionTest(SubmittedCandidateSupport):
         published = dispatch_models.publish_agent_prompt(
             SQLiteWorkStore(fixture.work / "state.sqlite3"),
             ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
+            item_id=WorkItemId(fixture.brief.item_id),
             subject=subject,
             prompt=text,
             accepted_at=datetime.now(UTC),
@@ -1406,7 +1411,7 @@ class RecordReadyCommissionTest(SubmittedCandidateSupport):
         )
         for label, prompt in (("missing", "f" * 64), ("worker", worker), ("foreign", foreign), ("older-result", older)):
             with self.subTest(prompt=label):
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 refused = self.record(fixture, candidate, prompt)
                 self.assertEqual("rejected", refused["status"], refused)
                 self.assertEqual("REVIEWER_PROMPT_NOT_COMMISSIONED", refused["code"])
@@ -1420,7 +1425,7 @@ class RecordReadyCommissionTest(SubmittedCandidateSupport):
                 }
                 self.assertEqual(prompt, observed["reviewer_prompt_sha256"])
                 self.assertEqual(mcp_server.REVIEW_JOB_TOOL, observed["next_step_tool"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
         current = self.commission_review(fixture, candidate)
         recorded = self.record(fixture, candidate, current)
@@ -1429,7 +1434,7 @@ class RecordReadyCommissionTest(SubmittedCandidateSupport):
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
         accepted = next(
             value
-            for value in fresh.validated_snapshot().artifact_references
+            for value in inspect_state(fresh).artifact_references
             if int(value.artifact_ref_id) == reference["artifact_ref_id"]
         )
         stored = work_briefs.decode_canonical_candidate_review(

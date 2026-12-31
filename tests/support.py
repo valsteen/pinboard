@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_status
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult
@@ -102,10 +102,11 @@ def derive_expected_view_bytes(
     )
 
 
-def status_artifacts(work_root: Path, store: SQLiteWorkStore) -> review_operations.AttemptStatusArtifactReader:
+def status_artifacts(work_root: Path, store: SQLiteWorkStore) -> review_status.AttemptStatusArtifactReader:
     """Compose the production item-status brief and ready-review reads for a test ledger."""
 
-    return review_operations.AttemptStatusArtifactReader(work_root_durable(work_root), store)
+    durable = work_root_durable(work_root)
+    return review_status.AttemptStatusArtifactReader(durable, store, ArtifactRepository(durable))
 
 
 class LedgerOnlyStatusArtifacts:
@@ -409,7 +410,7 @@ def complete_sqlite_state() -> stored_state.StoredWorkState:
         "work-a-evidence",
         1,
         work_models.ArtifactKind.EVIDENCE,
-        "artifacts/evidence.md",
+        "artifacts/evidence/work-a-evidence/1.md",
         SQLITE_DIGEST,
         50,
         4,

@@ -7,11 +7,11 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.sqlite.artifact_blobs import purge_closed_payloads
+from pinboard.adapters.sqlite.artifact_blobs import PurgedPayloads, purge_closed_payloads
 from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row
 from pinboard.application.ports import StaleWriteCode
 from pinboard.domain.errors import DecisionFailure, DecisionResult
-from pinboard.domain.identifiers import AttemptId, WorkItemId
+from pinboard.domain.identifiers import WorkItemId
 from pinboard.domain.ordering import OrderChange
 
 
@@ -22,12 +22,10 @@ class QueueWrite:
     queue_revision_increment: int
     _purge_closed_payloads: bool
 
-    def purge_after_writes(
-        self, connection: sqlite3.Connection
-    ) -> tuple[tuple[WorkItemId, ...], tuple[AttemptId, ...]]:
+    def purge_after_writes(self, connection: sqlite3.Connection) -> PurgedPayloads:
         if self._purge_closed_payloads:
             return purge_closed_payloads(connection)
-        return (), ()
+        return PurgedPayloads((), (), frozenset())
 
 
 class QueueEffect(Enum):

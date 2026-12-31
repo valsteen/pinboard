@@ -51,6 +51,9 @@ from pinboard.domain.ledger import LedgerSnapshot
 from tests.decision_support import project_decision_snapshot
 from tests.domain_support import TEST_HOLD, expect_success, plain_pause
 from tests.domain_support import replace as replace_dataclass
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store, mutation_allocation
 
 
@@ -86,7 +89,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with self.subTest(state_name=state_name), self.assertRaises(StorageError) as raised:
             initialize_store(store, state)
         self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, raised.exception.code, state_name)
-        self.assertEqual(0, store.validated_snapshot().lifecycle.project.revision)
+        self.assertEqual(0, inspect_state(store).lifecycle.project.revision)
 
     def _assert_action_not_available[T, Code: DecisionFailureCode](self, result: T | DecisionFailure[Code]) -> None:
         self.assertIsInstance(result, DecisionFailure)
@@ -163,7 +166,7 @@ class SQLiteStoreTest(unittest.TestCase):
         )
         self.assertEqual(
             authority_models.PreparationLeaseStatus.RELEASED,
-            store.validated_snapshot().authority.preparation_leases[0].state,
+            inspect_state(store).authority.preparation_leases[0].state,
         )
 
     def test_schema_identity_initialization_and_reopen_contract(self) -> None:
@@ -179,7 +182,7 @@ class SQLiteStoreTest(unittest.TestCase):
                 self.assertEqual(2, connection.execute("PRAGMA synchronous").fetchone()[0])
                 self.assertEqual(1, connection.execute("PRAGMA foreign_keys").fetchone()[0])
         initialize_store(store, complete_sqlite_state())
-        self.assertEqual(complete_sqlite_state(), store.validated_snapshot())
+        self.assertEqual(complete_sqlite_state(), inspect_state(store))
         with closing(open_database(path, OpenMode.READ_ONLY)) as connection:
             self.assertEqual(1, connection.execute("PRAGMA foreign_keys").fetchone()[0])
             self.assertEqual("wal", connection.execute("PRAGMA journal_mode").fetchone()[0])
@@ -195,7 +198,7 @@ class SQLiteStoreTest(unittest.TestCase):
                 writer.execute("UPDATE project_meta SET revision = 1")
             self.assertEqual(before, path.read_bytes())
             self.assertGreater(path.with_name("state.sqlite3-wal").stat().st_size, 0)
-            self.assertEqual(1, store.validated_snapshot().lifecycle.project.revision)
+            self.assertEqual(1, inspect_state(store).lifecycle.project.revision)
 
     def test_retained_leases_require_their_exact_generation_anchor(self) -> None:
         path, store = self._store()
@@ -207,7 +210,7 @@ class SQLiteStoreTest(unittest.TestCase):
         finally:
             connection.close()
         with self.assertRaises(StorageError) as attempt_error:
-            store.validated_snapshot()
+            inspect_state(store)
         self.assertEqual(StorageErrorCode.INVALID_STATE, attempt_error.exception.code)
 
         state = complete_sqlite_state()
@@ -244,7 +247,7 @@ class SQLiteStoreTest(unittest.TestCase):
         finally:
             connection.close()
         with self.assertRaises(StorageError) as preparation_error:
-            preparation_store.validated_snapshot()
+            inspect_state(preparation_store)
         self.assertEqual(StorageErrorCode.INVALID_STATE, preparation_error.exception.code)
 
     def test_directory_sync_requires_the_platform_directory_flag(self) -> None:
@@ -539,7 +542,7 @@ class SQLiteStoreTest(unittest.TestCase):
             finally:
                 connection.close()
             with self.subTest(name=name), self.assertRaises(StorageError) as raised:
-                store.validated_snapshot()
+                inspect_state(store)
             self.assertEqual(StorageErrorCode.INVALID_STATE, raised.exception.code)
 
     def test_durable_root_and_single_file_interruption_contract(self) -> None:
@@ -818,7 +821,7 @@ class SQLiteStoreTest(unittest.TestCase):
     def test_complete_stored_state_and_relational_contract_matrix(self) -> None:
         _path, store = self._store()
         state = complete_sqlite_state()
-        self.assertEqual(state, store.validated_snapshot())
+        self.assertEqual(state, inspect_state(store))
         review_items = list(state.lifecycle.work_items)
         review_items[1] = replace(review_items[1], state=stored_state.StoredWorkItemState.REVIEW)
         review_attempt = replace(state.lifecycle.attempts[0], state=work_models.AttemptState.REVIEW)
@@ -835,7 +838,7 @@ class SQLiteStoreTest(unittest.TestCase):
         )
         _path, collected_store = self._store(populated=False)
         initialize_store(collected_store, collected_anchors)
-        self.assertEqual(collected_anchors, collected_store.validated_snapshot())
+        self.assertEqual(collected_anchors, inspect_state(collected_store))
 
     def test_schema_rejects_removed_and_incomplete_closed_variants(self) -> None:
         path, _store = self._store()
@@ -873,7 +876,7 @@ class SQLiteStoreTest(unittest.TestCase):
         )
         _accepted_path, accepted_store = self._store(populated=False)
         initialize_store(accepted_store, accepted_relational_state)
-        self.assertEqual(accepted_relational_state, accepted_store.validated_snapshot())
+        self.assertEqual(accepted_relational_state, inspect_state(accepted_store))
 
         for item_state, attempt_state, candidate, accepted in (
             (stored_state.StoredWorkItemState.ACTIVE, work_models.AttemptState.ACTIVE, "candidate-a", False),
@@ -917,13 +920,13 @@ class SQLiteStoreTest(unittest.TestCase):
                 if accepted:
                     _candidate_path, candidate_store = self._store(populated=False)
                     initialize_store(candidate_store, candidate_state)
-                    self.assertEqual(candidate_state, candidate_store.validated_snapshot())
+                    self.assertEqual(candidate_state, inspect_state(candidate_store))
                 else:
                     self._assert_state_rejected(f"{item_state.value}/{candidate}", candidate_state)
 
     def test_domain_decision_commit_staleness_and_failure_rollback(self) -> None:
         _path, store = self._store()
-        initial = store.validated_snapshot()
+        initial = inspect_state(store)
         snapshot = project_decision_snapshot(initial, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
@@ -940,9 +943,9 @@ class SQLiteStoreTest(unittest.TestCase):
         mutation = project_transition_mutation(mutation_allocation(initial), decision)
 
         with store.write() as transaction:
-            self.assertEqual(initial, store.validated_snapshot())
+            self.assertEqual(initial, inspect_state(store))
             receipt = expect_success(transaction.commit(mutation))
-        committed = store.validated_snapshot()
+        committed = inspect_state(store)
         self.assertEqual(decision_models.ActionKind.PAUSE.value, receipt.receipt.transition.outcome)
         self.assertEqual(13, committed.lifecycle.project.revision)
         self.assertEqual(stored_state.StoredWorkItemState.PAUSED, committed.lifecycle.work_items[1].state)
@@ -952,7 +955,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with store.write() as transaction:
             stale = transaction.commit(mutation)
         self._assert_action_not_available(stale)
-        self.assertEqual(committed, store.validated_snapshot())
+        self.assertEqual(committed, inspect_state(store))
 
         stale_subject_decision = replace(
             decision,
@@ -967,10 +970,10 @@ class SQLiteStoreTest(unittest.TestCase):
         with store.write() as transaction:
             stale_subject = transaction.commit(replace(mutation, decision=stale_subject_decision))
         self._assert_action_not_available(stale_subject)
-        self.assertEqual(committed, store.validated_snapshot())
+        self.assertEqual(committed, inspect_state(store))
 
         failed_path, failed_store = self._store()
-        failed_initial = failed_store.validated_snapshot()
+        failed_initial = inspect_state(failed_store)
         failed_snapshot = project_decision_snapshot(failed_initial, SQLITE_NOW)
         failed_action = next(
             value
@@ -1010,11 +1013,11 @@ class SQLiteStoreTest(unittest.TestCase):
             cleanup.commit()
         finally:
             cleanup.close()
-        self.assertEqual(failed_initial, failed_store.validated_snapshot())
+        self.assertEqual(failed_initial, inspect_state(failed_store))
 
     def test_replacement_and_exact_retention_persist_without_lifecycle_changes(self) -> None:
         _path, store = self._store()
-        initial = store.validated_snapshot()
+        initial = inspect_state(store)
         snapshot = project_decision_snapshot(initial, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
@@ -1043,7 +1046,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with store.write() as transaction:
             expect_success(transaction.commit(project_transition_mutation(mutation_allocation(initial), decision)))
 
-        recorded = store.validated_snapshot()
+        recorded = inspect_state(store)
         self.assertEqual(initial.lifecycle.work_items[3].state, recorded.lifecycle.work_items[3].state)
         self.assertEqual(initial.lifecycle.attempts, recorded.lifecycle.attempts)
         self.assertEqual(1, len(recorded.replacements.planned_replacements))
@@ -1076,7 +1079,7 @@ class SQLiteStoreTest(unittest.TestCase):
         )
         with store.write() as transaction:
             expect_success(transaction.commit(project_transition_mutation(mutation_allocation(recorded), retention)))
-        retained = store.validated_snapshot()
+        retained = inspect_state(store)
         self.assertEqual(initial.lifecycle.work_items[3].state, retained.lifecycle.work_items[3].state)
         self.assertEqual(initial.lifecycle.attempts, retained.lifecycle.attempts)
         self.assertEqual(1, len(retained.replacements.dispositions))
@@ -1084,7 +1087,7 @@ class SQLiteStoreTest(unittest.TestCase):
 
     def test_runtime_write_scope_propagates_programming_failure_and_closes(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT,
@@ -1115,11 +1118,11 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertIs(application_error, propagated.exception)
         with self.assertRaises(sqlite3.ProgrammingError):
             runtime_connection.execute("SELECT 1")
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_pause_updates_only_affected_relations_and_reloads(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
@@ -1144,7 +1147,7 @@ class SQLiteStoreTest(unittest.TestCase):
             transaction.commit(project_transition_mutation(mutation_allocation(before), decision))
             transaction.connection.execute("DROP TRIGGER reject_unrelated_artifact_rewrite")
 
-        reopened = SQLiteWorkStore(path).validated_snapshot()
+        reopened = inspect_state(SQLiteWorkStore(path))
         self.assertEqual(before.artifact_references, reopened.artifact_references)
         self.assertEqual(stored_state.StoredWorkItemState.PAUSED, reopened.lifecycle.work_items[1].state)
         self.assertEqual(work_models.AttemptState.PAUSED, reopened.lifecycle.attempts[0].state)
@@ -1154,7 +1157,7 @@ class SQLiteStoreTest(unittest.TestCase):
 
     def test_direct_completion_is_rejected_before_sqlite_mutation(self) -> None:
         _path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0
@@ -1170,11 +1173,11 @@ class SQLiteStoreTest(unittest.TestCase):
         )
 
         self.assertIsInstance(decision, DecisionFailure)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_review_submission_commits_exact_caller_supplied_candidate(self) -> None:
         _path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         snapshot = project_decision_snapshot(before, SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.WORKER,
@@ -1199,7 +1202,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with store.write() as transaction:
             transaction.commit(project_transition_mutation(mutation_allocation(before), decision))
 
-        committed = store.validated_snapshot()
+        committed = inspect_state(store)
         attempt = committed.lifecycle.attempts[0]
         self.assertEqual((work_models.AttemptState.REVIEW, candidate), (attempt.state, attempt.candidate_revision))
         self.assertEqual(SQLITE_NOW + timedelta(seconds=1), attempt.candidate_recorded_at)
@@ -1221,7 +1224,7 @@ class SQLiteStoreTest(unittest.TestCase):
         )
         _path, store = self._store(populated=False)
         initialize_store(store, review_state)
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT,
             decision_models.AuthorizationKind.PROJECT,
@@ -1250,7 +1253,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with store.write() as transaction:
             transaction.commit(project_transition_mutation(mutation_allocation(review_state), decision))
 
-        returned = store.validated_snapshot()
+        returned = inspect_state(store)
         returned_attempt = returned.lifecycle.attempts[0]
         self.assertEqual(
             (work_models.AttemptState.ACTIVE, None, None),

@@ -35,7 +35,11 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from tests import test_dispatch
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
-from tests.sqlite_support import advance_v19_to_current, downgrade_to_v18
+from tests.sqlite_support import (
+    advance_v19_to_current,
+    downgrade_to_v18,
+    inspect_state,
+)
 from tests.support import JsonObject, JsonValue
 from tests.test_merge_delta_and_refresh_base import (
     _advance_target_and_merge,
@@ -124,8 +128,8 @@ def _rebind_to_disposition(
     accepted_brief = fixture.store.accept_artifact_reference(
         brief_pub,
         datetime.now(UTC),
-        ownership=artifact_identity.AttemptMembership(
-            AttemptId(updated_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+        ownership=artifact_identity.source_artifact_owner(
+            WorkItemId(updated_brief.item_id), AttemptId(updated_brief.attempt_id)
         ),
     )
     assert not isinstance(accepted_brief, DecisionFailure)
@@ -142,8 +146,8 @@ def _rebind_to_disposition(
         accepted_review = fixture.store.accept_artifact_reference(
             review_pub,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(updated_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ownership=artifact_identity.source_artifact_owner(
+                WorkItemId(updated_brief.item_id), AttemptId(updated_brief.attempt_id)
             ),
         )
         assert not isinstance(accepted_review, DecisionFailure)
@@ -233,7 +237,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             {"candidate": candidate, "evidence": "Continue with the refreshed brief."},
         )
         self.assertEqual("committed", active["status"], active)
-        attempt = fixture.store.validated_snapshot().lifecycle.attempts[0]
+        attempt = inspect_state(fixture.store).lifecycle.attempts[0]
         carried = fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id)
         assert carried is not None
         self.assertEqual(work_models.BriefReviewBindingKind.CARRIED, carried.binding_kind)
@@ -302,7 +306,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             target_file=pinned_file,
             target_content=existing_text + "\naltered pinned authority on main\n",
         )
-        before_state = fixture.store.validated_snapshot()
+        before_state = inspect_state(fixture.store)
         rejected = _run_refresh_base(
             fixture,
             new_base_revision=new_base,
@@ -324,11 +328,11 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual(f"reviewed_authority:{pinned_authority.authority_id}", mismatch["field"])
         self.assertEqual(pinned_authority.reviewed_sha256, mismatch["expected"])
         self.assertNotEqual(pinned_authority.reviewed_sha256, mismatch["observed"])
-        self.assertEqual(before_state, fixture.store.validated_snapshot())
+        self.assertEqual(before_state, inspect_state(fixture.store))
 
     def test_refresh_base_carries_brief_review_provenance_without_forging_and_accepts_checkpoint(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="current-head")
-        before_state = fixture.store.validated_snapshot()
+        before_state = inspect_state(fixture.store)
         original_binding = before_state.lifecycle.brief_review_bindings[0]
         original_review_ref = fixture.store.read_artifact_reference_by_id(original_binding.review_artifact_ref_id)
         assert original_review_ref is not None
@@ -394,7 +398,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("recorded", ready_2["status"], ready_2)
 
-        after_refresh = fixture.store.validated_snapshot()
+        after_refresh = inspect_state(fixture.store)
         self.assertEqual(2, len(after_refresh.lifecycle.brief_derivations))
         current_attempt = after_refresh.lifecycle.attempts[0]
         carried_binding = next(
@@ -482,7 +486,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 },
             )["status"],
         )
-        state = bound_fixture.store.validated_snapshot()
+        state = inspect_state(bound_fixture.store)
         pkg_receipt = next(r for r in state.transition_receipts if r.outcome_schema == "checkpoint-acceptance/v2")
         assert pkg_receipt.artifact_ref_id is not None
         pkg_ref = next(r for r in state.artifact_references if r.artifact_ref_id == pkg_receipt.artifact_ref_id)
@@ -650,7 +654,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", completed["status"], completed)
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         hist = landing_decisions.index_historical_decisions(
             state.transition_receipts,
             state.lifecycle.amendments,
@@ -741,7 +745,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
 
         # Simulate v18 state where a CorrectionSourceReview existed under correction_subject for brief rev 2,
         # without a plain WorkBriefReview at ready_review_key_sha256(brief_rev_2).
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         attempt = state.lifecycle.attempts[0]
         brief_ref = next(r for r in state.artifact_references if r.artifact_ref_id == attempt.brief_artifact_ref_id)
         brief_v2 = work_briefs.decode_canonical_work_brief(read_artifact_bytes(fixture.work, brief_ref.selector))
@@ -764,14 +768,14 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         accepted_corr = fixture.store.accept_artifact_reference(
             corr_pub,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
+            ownership=artifact_identity.source_artifact_owner(attempt.item_id, attempt.attempt_id),
         )
         assert not isinstance(accepted_corr, DecisionFailure)
 
         db_path = self._assert_v18_corrupt_refusal_and_round_trip(
             fixture, fixture.work / accepted_corr.reference.selector, corr_bytes
         )
-        migrated_state = SQLiteWorkStore(db_path).validated_snapshot()
+        migrated_state = inspect_state(SQLiteWorkStore(db_path))
         self.assertEqual(1, len(migrated_state.lifecycle.brief_derivations))
         binding_v2 = next(
             b
@@ -1162,7 +1166,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual(work_models.BriefReviewBindingKind.DIRECT, ctx.brief_review_binding.binding_kind)
         self.assertEqual(ctx.brief_artifact_ref_id, ctx.brief_review_binding.reviewed_brief_artifact_ref_id)
         # Bound artifact decodes as plain WorkBriefReview!
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         ref_by_id = {ref.artifact_ref_id: ref for ref in state.artifact_references}
         bound_ref = ref_by_id[ctx.brief_review_binding.review_artifact_ref_id]
         decoded = work_briefs.decode_work_brief_review(read_artifact_bytes(fixture.work, bound_ref.selector))
@@ -1171,7 +1175,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
     def test_v18_to_v19_migration_carries_migrated_correction_across_refresh_base(self) -> None:
         """v18 brief_v1 with only CorrectionSourceReview -> refresh-base -> brief_v2 -> migrate -> accept -> validate -> export."""
         fixture = self.checkpoint_fixture(candidate_form="current-head")
-        initial_state = fixture.store.validated_snapshot()
+        initial_state = inspect_state(fixture.store)
         attempt_id = AttemptId(fixture.brief.attempt_id)
         brief_v1_ref_id = initial_state.lifecycle.attempts[0].brief_artifact_ref_id
         plain_review_ref_id = initial_state.lifecycle.brief_review_bindings[0].review_artifact_ref_id
@@ -1225,11 +1229,11 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         accepted_corr = fixture.store.accept_artifact_reference(
             corr_pub,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            ownership=artifact_identity.source_artifact_owner(WorkItemId(fixture.brief.item_id), attempt_id),
         )
         assert not isinstance(accepted_corr, DecisionFailure)
 
-        refreshed_state = fixture.store.validated_snapshot()
+        refreshed_state = inspect_state(fixture.store)
         brief_v2_ref_id = refreshed_state.lifecycle.attempts[0].brief_artifact_ref_id
         self.assertNotEqual(brief_v1_ref_id, brief_v2_ref_id)
 
@@ -1247,7 +1251,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertEqual(19, applied.resulting_version)
         advance_v19_to_current(db_path)
 
-        migrated_state = SQLiteWorkStore(db_path).validated_snapshot()
+        migrated_state = inspect_state(SQLiteWorkStore(db_path))
         bindings_by_brief = {b.brief_artifact_ref_id: b for b in migrated_state.lifecycle.brief_review_bindings}
         self.assertEqual(
             work_models.BriefReviewBindingKind.MIGRATED_CORRECTION, bindings_by_brief[brief_v1_ref_id].binding_kind
@@ -1280,7 +1284,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
         """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
         fixture = self.checkpoint_fixture(candidate_form="current-head")
-        initial_state = fixture.store.validated_snapshot()
+        initial_state = inspect_state(fixture.store)
         attempt_id = AttemptId(fixture.brief.attempt_id)
         brief_v1_ref_id = initial_state.lifecycle.attempts[0].brief_artifact_ref_id
         plain_review_ref_id = initial_state.lifecycle.brief_review_bindings[0].review_artifact_ref_id
@@ -1311,7 +1315,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         accepted_corr = fixture.store.accept_artifact_reference(
             corr_pub,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            ownership=artifact_identity.source_artifact_owner(WorkItemId(fixture.brief.item_id), attempt_id),
         )
         assert not isinstance(accepted_corr, DecisionFailure)
 
@@ -1328,7 +1332,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         assert isinstance(applied, schema_procedure.AppliedSchema), applied
 
         advance_v19_to_current(db_path)
-        pre_refresh_state = SQLiteWorkStore(db_path).validated_snapshot()
+        pre_refresh_state = inspect_state(SQLiteWorkStore(db_path))
         self.assertEqual(1, len(pre_refresh_state.lifecycle.brief_review_bindings))
         self.assertEqual(
             work_models.BriefReviewBindingKind.MIGRATED_CORRECTION,
@@ -1350,7 +1354,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", refreshed["status"], refreshed)
 
-        post_refresh_state = SQLiteWorkStore(db_path).validated_snapshot()
+        post_refresh_state = inspect_state(SQLiteWorkStore(db_path))
         brief_v2_ref_id = post_refresh_state.lifecycle.attempts[0].brief_artifact_ref_id
         self.assertNotEqual(brief_v1_ref_id, brief_v2_ref_id)
         bindings_by_brief = {b.brief_artifact_ref_id: b for b in post_refresh_state.lifecycle.brief_review_bindings}

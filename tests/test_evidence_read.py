@@ -23,7 +23,7 @@ from pinboard.application import artifact_identity
 from pinboard.application.artifacts import NewArtifact
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import common, contracts, evidence_read, execution, host_profiles, server
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
 from tests.checkpoint_support import CheckpointPackageSupport
@@ -293,8 +293,8 @@ class EvidenceReadTest(CheckpointPackageSupport):
                 accepted = fixture.store.accept_artifact_reference(
                     published,
                     SQLITE_NOW,
-                    ownership=artifact_identity.AttemptMembership(
-                        AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                    ownership=artifact_identity.source_artifact_owner(
+                        WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
                     ),
                 )
                 assert not isinstance(accepted, DecisionFailure)

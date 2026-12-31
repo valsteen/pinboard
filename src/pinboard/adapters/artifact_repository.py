@@ -8,26 +8,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import assert_never
 
+import msgspec
+
 from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
-from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity, read_blob, verify_bytes
+from pinboard.adapters.files.file_io import STATE_DATABASE_FILENAME, DurableRoots
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity, read_blob
 from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_selector
-from pinboard.adapters.sqlite.database import open_database, read_operation
+from pinboard.adapters.sqlite.database import decode_row, open_database, read_operation, select_by_ids
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import stored_state
 from pinboard.application.artifacts import ArtifactRef, NewArtifact, PreparedArtifactIdentity
 from pinboard.domain.identifiers import ArtifactRefId
-
-
-def read_reference(work_root: Path, reference: ArtifactIdentity) -> bytes:
-    with (
-        closing(
-            open_database(DurableRoots(work_root.parent, (work_root.name,)).database_path, OpenMode.READ_ONLY)
-        ) as connection,
-        read_operation(connection),
-    ):
-        return read_blob(connection, reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +63,31 @@ def read_selected_reference(
         return VerifiedSelectedArtifact(artifact_ref_id, read_blob(connection, reference))
 
 
+class _AvailableProjectionInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    selector: str
+    content_sha256: str
+    size_bytes: int
+
+
+def available_projection_inputs(work_root: Path, selectors: tuple[str, ...]) -> frozenset[PreparedArtifactIdentity]:
+    """Revalidate immutable native inputs under the board lock without rereading their payloads."""
+    with (
+        closing(open_database(work_root / STATE_DATABASE_FILENAME, OpenMode.READ_ONLY)) as connection,
+        read_operation(connection),
+    ):
+        rows = select_by_ids(
+            connection,
+            """SELECT relative_path AS selector, content_sha256, size_bytes
+               FROM artifact_refs JOIN artifact_blobs USING (artifact_ref_id)
+               WHERE relative_path IN ({ids}) AND availability = 'available'""",
+            selectors,
+        )
+        return frozenset(
+            PreparedArtifactIdentity(value.selector, value.content_sha256, value.size_bytes)
+            for value in (decode_row(row, _AvailableProjectionInput) for row in rows)
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactRepository:
     roots: DurableRoots
@@ -80,7 +97,11 @@ class ArtifactRepository:
         return self.roots.work_root
 
     def read(self, reference: ArtifactIdentity) -> bytes:
-        return read_reference(self.work_root, reference)
+        with (
+            closing(open_database(self.roots.database_path, OpenMode.READ_ONLY)) as connection,
+            read_operation(connection),
+        ):
+            return read_blob(connection, reference)
 
     def prepare(self, artifact: NewArtifact) -> ArtifactRef:
         """Prepare exact bytes for acceptance without performing an independent write."""
@@ -104,12 +125,16 @@ class SnapshotArtifactReader:
 
     def read(self, reference: ArtifactIdentity) -> bytes:
         selected = self.references.get(reference.selector)
-        if selected is None or (data := self.contents.get(selected.artifact_ref_id)) is None:
+        if (
+            selected is None
+            or (selected.kind, selected.key, selected.revision, selected.size_bytes, selected.content_sha256)
+            != (reference.kind, reference.key, reference.revision, reference.size_bytes, reference.content_sha256)
+            or (data := self.contents.get(selected.artifact_ref_id)) is None
+        ):
             raise ArtifactError(
                 ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-                f"Artifact '{reference.selector}' has no verified bytes in the selected snapshot.",
+                f"Artifact '{reference.selector}' has no verified bytes for its identity in the selected snapshot.",
             )
         if isinstance(data, ArtifactError):
             raise data
-        verify_bytes(reference, data)
         return data

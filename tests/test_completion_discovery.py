@@ -24,6 +24,9 @@ from pinboard.mcp.contracts import JsonValue
 from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 
@@ -94,7 +97,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                     {"candidate": protected.candidate_revision, "evidence": "Accepted implementation still continues."},
                 )
                 self.assertEqual("committed", continued["status"], continued)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 context = fixture.store.read_completion_context(AttemptId("work-a-1"))
                 assert context is not None
                 self.assertEqual(
@@ -111,7 +114,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", rejected["status"])
                 self.assert_bounded_completion_warning(rejected)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_original_briefs_reject_native_status_inspection_and_submission_without_recovery(self) -> None:
         for schema in ("pinboard-work-brief/v2", "pinboard-work-brief/v3"):
@@ -147,7 +150,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 self.replace_artifact_bytes(fixture, reference, msgspec.json.encode(payload, order="sorted") + b"\n")
                 lease = self.native_attempt_acquire(fixture, "original-v2-worker")
                 selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 artifacts = {
                     path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()
                 }
@@ -171,7 +174,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 self.assertEqual("rejected", rejected["status"], rejected)
                 observations = {self.json_object(row)["field"] for row in self.json_array(rejected["observed"])}
                 self.assertNotIn("brief_binding_action_input", observations)
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
                 self.assertEqual(
                     artifacts,
                     {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()},
@@ -187,7 +190,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                     if covered
                     else self.terminalize_brief(self.checkpoint_fixture())
                 )
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 result = fixture.call_advertised_tool(
                     mcp_server.ACTIONS_TOOL,
                     {
@@ -261,7 +264,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                         with self.assertRaises((msgspec.ValidationError, ValueError)):
                             msgspec.convert(invalid, type=contracts.CompletionActionsSuccess, strict=True)
                         self.assertEqual(unchanged, invalid)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
         for valid in valid_results:
             validate_advertised_result(mcp_server.ACTIONS_TOOL, valid)
@@ -328,7 +331,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                     review_condition="missing",
                     configure_brief=partial(configure, disposition=disposition),
                 )
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 result = self.focused_completion(fixture)
                 self.assertEqual("ACTION_NOT_AVAILABLE", result.get("code"), result)
                 inspection = self.assert_bounded_completion_warning(result)
@@ -339,7 +342,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                     fixture, {"role": "project", "subject": {"kind": "attempt", "attempt_id": "work-a-1"}}
                 )
                 self.assertNotIn({"kind": "complete", "subject": "work-a-1"}, self.json_array(subject["actions"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_damaged_accepted_brief_rejects_focused_completion_without_retry(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())
@@ -349,7 +352,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         assert reference is not None
         # The accepted bytes change while their recorded digest stays, which no unchanged retry repairs.
         replace_artifact_payload(fixture.work, reference.selector, b"{}\n")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
 
         result = self.focused_completion(fixture)
 
@@ -383,11 +386,11 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
             },
             result,
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_completion_context_that_vanishes_after_selection_asks_for_a_fresh_read(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
 
         # Selection reads its decision facts first; the completion context read that follows finds no attempt.
         with patch.object(SQLiteWorkStore, "read_completion_context", return_value=None):
@@ -408,7 +411,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
             },
             result,
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_continuing_completion_reports_exact_remaining_work_without_relaunch(self) -> None:
         for active in (False, True):
@@ -416,7 +419,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 fixture = self.checkpoint_fixture()
                 if active:
                     self.return_for_correction(fixture, "Continue the accepted work.", "nonterminal-warning")
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 result = self.actions_result(
                     fixture, {"role": "project", "action_id": {"kind": "complete", "subject": "work-a-1"}}
                 )
@@ -430,7 +433,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                     contract = self.json_object(action["input_contract"])
                     self.assertEqual(disposition.remaining_work, contract["remaining_work"])
                     self.assertEqual(["next-decision"], contract["obligation_ids"])
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_unresolved_replacement_completion_reports_the_pending_decision(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())
@@ -449,7 +452,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", recorded["status"], recorded)
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.actions_result(
             fixture,
             {"role": "project", "action_id": {"kind": "complete", "subject": "work-a-1"}},
@@ -457,11 +460,11 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         self.assertEqual("rejected", result["status"])
         self.assert_bounded_completion_warning(result)
         self.assertIn("unresolved replacement", str(result["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_stale_definition_completion_reports_changed_acceptance_without_relaunch(self) -> None:
         fixture = self.terminalize_brief(self.checkpoint_fixture())
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         definitions = tuple(
             value for value in snapshot.lifecycle.definition_revisions if value.item_id == WorkItemId("work-a")
         )
@@ -486,7 +489,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", revised["status"], revised)
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.actions_result(
             fixture,
             {"role": "project", "action_id": {"kind": "complete", "subject": "work-a-1"}},
@@ -494,7 +497,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
         self.assertEqual("rejected", result["status"])
         self.assert_bounded_completion_warning(result)
         self.assertIn("stale accepted attempt binding", str(result["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_native_warning_inspects_missing_evidence_and_explicit_delivery_can_complete(self) -> None:  # noqa: PLR0915 - one explicit delivery and terminal client journey
 
@@ -632,7 +635,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 self.assertEqual([], terminal.structured_content["attempts"])
 
         asyncio.run(complete())
-        terminal = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        terminal = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         item = next(row for row in terminal.lifecycle.work_items if str(row.item_id) == "work-a")
         self.assertEqual("done", item.state.value)
         receipt = next(row for row in terminal.transition_receipts if row.outcome_schema == "completion-acceptance/v2")
@@ -661,9 +664,10 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 )
         before = (fixture.work / "state.sqlite3").read_bytes()
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("full ledger read")),
-            patch.object(
-                SQLiteWorkStore, "read_project_export_batches", side_effect=AssertionError("project_export read")
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("full ledger read")),
+            patch(
+                "pinboard.adapters.sqlite.state.read_project_export_state",
+                side_effect=AssertionError("project_export read"),
             ),
         ):
             action = self.project_action(fixture, "complete:work-a-1")

@@ -11,7 +11,6 @@ from typing import Never, override
 from unittest.mock import patch
 
 from pinboard.adapters.artifact_repository import ArtifactRepository
-from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
 from pinboard.adapters.files.errors import (
     ArtifactError,
     ArtifactErrorCode,
@@ -19,6 +18,7 @@ from pinboard.adapters.files.errors import (
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.migration.legacy_artifacts import read_legacy_reference
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity
@@ -38,7 +38,10 @@ from pinboard.domain.errors import (
 )
 from tests.artifact_support import write_revision
 from tests.domain_support import expect_success
-from tests.sqlite_support import block_sqlite_commit
+from tests.sqlite_support import (
+    block_sqlite_commit,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
 
 
@@ -48,7 +51,7 @@ class _AlwaysReadOnlyArtifactStore(SQLiteWorkStore):
         self,
         published: ArtifactRef,
         accepted_at: datetime,
-        ownership: artifact_identity.Ownership | None,
+        ownership: artifact_identity.ItemArtifactOwner | None,
     ) -> Never:
         del published, accepted_at, ownership
         raise SQLiteReadOnlyError(self._path)
@@ -116,7 +119,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         store = SQLiteWorkStore(roots.database_path)
         repository = ArtifactRepository(roots)
         artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "contended", 1, ".md", b"proof\n")
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         with block_sqlite_commit(roots.database_path):
             failed = publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None)
             assert isinstance(failed, ArtifactAcceptanceFailure)
@@ -126,13 +129,13 @@ class ArtifactPersistenceTest(unittest.TestCase):
             self.assertEqual(RetryDisposition.RETRY_SAME_INPUT, failed.details.retry)
             assert isinstance(failed.details, UnpublishedFailureDetails)
             self.assertFalse((roots.work_root / failed.identity.selector).exists())
-            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
         accepted = expect_success(publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None))
         assert isinstance(accepted, AcceptedArtifactPublication)
         self.assertEqual(failed.identity.selector, accepted.reference.selector)
         self.assertTrue(accepted.ledger_changed)
-        persisted = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        persisted = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, persisted.lifecycle.project.revision)
         self.assertEqual((accepted.reference,), persisted.artifact_references)
 
@@ -141,7 +144,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         for code in (StorageErrorCode.INVARIANT_VIOLATION, StorageErrorCode.INVALID_STATE):
             with self.subTest(code=code):
                 artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, code.value, 1, ".md", b"ready\n")
@@ -156,7 +159,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
                         self.assertIn("publish_accepted_artifact", "".join(traceback.format_tb(raised.__traceback__)))
                     else:
                         self.fail("Persisted-state invariant became a publication result.")
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
                 self.assertFalse((roots.work_root / "artifacts" / "evidence" / code.value / "1.md").exists())
 
     def test_concurrent_readonly_acceptance_never_publishes_bytes(self) -> None:
@@ -166,7 +169,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         repository = ArtifactRepository(roots)
         store = _AlwaysReadOnlyArtifactStore(roots.database_path)
         artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent", 1, ".md", b"ready\n")
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         barrier = Barrier(2)
         preparers = (_BarrierArtifactPreparer(repository, barrier), _BarrierArtifactPreparer(repository, barrier))
 
@@ -181,7 +184,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             self.assertIsInstance(failure.cause, SQLiteReadOnlyError)
             self.assertEqual(RetryDisposition.DO_NOT_RETRY, failure.details.retry)
             self.assertFalse((roots.work_root / failure.identity.selector).exists())
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_accepting_transaction_verifies_bytes_and_fresh_reload_contains_reference(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -196,7 +199,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
 
         accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
 
-        reloaded = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertTrue(accepted.ledger_changed)
         self.assertIn(accepted.reference, reloaded.artifact_references)
         self.assertEqual(13, reloaded.lifecycle.project.revision)
@@ -275,11 +278,11 @@ class ArtifactPersistenceTest(unittest.TestCase):
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "review-reuse", 1, ".md", b"ready\n"),
         )
         accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
-        before_retry = store.validated_snapshot()
+        before_retry = inspect_state(store)
         retry = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
         self.assertEqual(accepted.reference, retry.reference)
         self.assertFalse(retry.ledger_changed)
-        self.assertEqual(before_retry, store.validated_snapshot())
+        self.assertEqual(before_retry, inspect_state(store))
 
     def test_expected_stale_artifact_acceptance_returns_failure_and_rolls_back(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -291,7 +294,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             roots,
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "stale-artifact", 1, ".md", b"ready\n"),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         connection = open_database(roots.database_path, OpenMode.READ_WRITE)
         connection.execute(
             """
@@ -310,7 +313,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, result.code)
         with self.assertRaises(sqlite3.ProgrammingError):
             connection.execute("SELECT 1")
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
 
 if __name__ == "__main__":

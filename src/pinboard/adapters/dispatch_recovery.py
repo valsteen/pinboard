@@ -52,7 +52,7 @@ type ReturnRound = NoReturn | CurrentReturn | HistoricalReturn
 
 
 def latest_review_event(
-    store: ports.WorkStore, attempt: query_models.NonterminalAttemptContextFacts
+    store: ports.EvidenceSelectionFacts, attempt: query_models.NonterminalAttemptContextFacts
 ) -> query_models.ReviewEventFacts | None:
     status = store.read_item_status(attempt.work_item_id)
     if status is None:

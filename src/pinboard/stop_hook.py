@@ -12,7 +12,6 @@ from typing import assert_never
 import msgspec
 
 from pinboard import hook_reminders
-from pinboard.adapters.artifact_repository import read_reference
 from pinboard.adapters.files import root as git_root
 from pinboard.application import decision_batches, queries, query_models, work_brief_models, work_briefs
 from pinboard.domain import rebind_decisions, work_models
@@ -188,14 +187,15 @@ def _ready_review_stop_reason(
 def _branch_tip_landed(
     opened: hook_reminders.CheckoutStore, attempt: query_models.ItemStatusAttempt, tip: str, base_revision: str
 ) -> bool:
-    context = opened.store.read_attempt_context(AttemptId(attempt.attempt_id))
-    early = (
-        opened.store.read_early_continuation(
-            context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+    with opened.store.evidence_snapshot() as snapshot:
+        context = snapshot.read_attempt_context(AttemptId(attempt.attempt_id))
+        early = (
+            snapshot.read_early_continuation(
+                context.attempt_id, context.brief_artifact_ref_id, context.base_revision, snapshot_ref_id=None
+            )
+            if isinstance(context, query_models.NonterminalAttemptContextFacts)
+            else None
         )
-        if isinstance(context, query_models.NonterminalAttemptContextFacts)
-        else None
-    )
     base = base_revision if early is None else early.landing.followup_preimage
     return git_root.branch_tip_on_default_target(opened.source_checkout, attempt.branch, tip, base)
 
@@ -268,18 +268,17 @@ class _ReviewRecovery(Enum):
 def _review_recovery(
     opened: hook_reminders.CheckoutStore, selected: hook_reminders.OpenHookAttempt
 ) -> _ReviewRecovery | None:
-    context = opened.store.read_attempt_context(selected.attempt.attempt_id)
-    if (
-        not isinstance(context, query_models.NonterminalAttemptContextFacts)
-        or context.project_revision != selected.facts.project_revision
-        or context.state is not work_models.AttemptState.REVIEW
-        or context.candidate_revision != selected.attempt.candidate_revision
-        or not context.work_item.replacement_resolved
-    ):
-        return None
-    brief = work_briefs.decode_canonical_accepted_brief(
-        read_reference(opened.durable.work_root, context.brief_reference)
-    )
+    with opened.store.evidence_snapshot() as snapshot:
+        context = snapshot.read_attempt_context(selected.attempt.attempt_id)
+        if (
+            not isinstance(context, query_models.NonterminalAttemptContextFacts)
+            or context.project_revision != selected.facts.project_revision
+            or context.state is not work_models.AttemptState.REVIEW
+            or context.candidate_revision != selected.attempt.candidate_revision
+            or not context.work_item.replacement_resolved
+        ):
+            return None
+        brief = work_briefs.decode_canonical_accepted_brief(snapshot.read(context.brief_reference))
     if (
         isinstance(brief, work_brief_models.WorkBriefFailure)
         or queries.validate_attempt_brief_identity(context, brief) is not None

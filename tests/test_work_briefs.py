@@ -54,6 +54,9 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseI
 from pinboard.mcp import server
 from tests.artifact_support import read_artifact_bytes
 from tests.native_support import call_native_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -1076,13 +1079,13 @@ class WorkBriefBoundaryTest(unittest.TestCase):
     def test_native_publication_is_canonical_scheduling_neutral_retryable_and_collision_safe(self) -> None:
         project, work = self.initialized_publication()
         brief = work_a_brief(project)
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         result = self.publish(project, work, brief)
         self.assertEqual("committed", result["status"])
         reference = result["reference"]
         assert isinstance(reference, dict) and isinstance(reference["selector"], str)
         self.assertEqual("artifacts/briefs/work-a-1/1.json", reference["selector"])
-        after = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
         self.assertEqual(before.authority, after.authority)
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
@@ -1092,7 +1095,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
             ("unchanged", False, []), (reused["status"], reused["state_changed"], reused["changed_surfaces"])
         )
         self.assertEqual(reference, reused["reference"])
-        self.assertEqual(after, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(after, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
         with self.assertRaises(UnexpectedToolError) as failure:
             self.publish(project, work, replace(brief, title="Different title"))
         self.assertIsInstance(failure.exception.__cause__, StorageError)
@@ -1100,11 +1103,11 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         assert isinstance(cause, StorageError)
         self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, cause.code)
         self.assertEqual(canonical_work_brief_bytes(brief), read_artifact_bytes(work, reference["selector"]))
-        self.assertEqual(after, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(after, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
     def test_native_invalid_publication_rejects_before_effects(self) -> None:
         project, work = self.initialized_publication()
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         failure = call_native_tool(
             server.BRIEF_PUBLISH_TOOL, {"project_root": str(project), "work_root": str(work), "brief": {}}
         )
@@ -1118,7 +1121,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 failure["changed_surfaces"],
             ),
         )
-        self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
     def test_native_operational_acceptance_faults_leave_fresh_store_unchanged(self) -> None:
         database_failure = StorageError(StorageErrorCode.BUSY, "database failed", retryable=True)
@@ -1129,7 +1132,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         ):
             with self.subTest(target=target, code=error.code):
                 project, work = self.initialized_publication()
-                before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
                 brief = work_a_brief(project)
                 selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
                 with patch(target, side_effect=error):
@@ -1153,13 +1156,13 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     ),
                 )
                 self.assertFalse((work / selector).exists())
-                self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
                 recovered = self.publish(project, work, brief)
                 reference = recovered["reference"]
                 assert isinstance(reference, dict)
                 self.assertEqual(selector, reference["selector"])
                 self.assertEqual(["accepted-artifact-reference", "ledger"], recovered["changed_surfaces"])
-                reloaded = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+                reloaded = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
                 self.assertEqual(before.lifecycle.project.revision + 1, reloaded.lifecycle.project.revision)
                 self.assertEqual(before.lifecycle.work_items, reloaded.lifecycle.work_items)
                 self.assertEqual(before.authority, reloaded.authority)
@@ -1167,7 +1170,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
 
     def test_native_store_verification_invariant_rolls_back_and_keeps_traceback(self) -> None:
         project, work = self.initialized_publication()
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         brief = work_a_brief(project)
         selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
         invariant = ArtifactError(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "store verification failed")
@@ -1182,13 +1185,13 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, storage_cause.code)
         self.assertIs(invariant, storage_cause.__cause__)
         self.assertFalse((work / selector).exists())
-        self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
     def test_native_programming_failures_remain_exceptional_and_roll_back(self) -> None:
         for error in (AssertionError("assertion failed"), ValueError("value failed")):
             with self.subTest(error=type(error).__name__):
                 project, work = self.initialized_publication()
-                before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
                 brief = work_a_brief(project)
                 with (
                     patch("pinboard.adapters.sqlite.persistence.read_blob", side_effect=error),
@@ -1198,7 +1201,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 self.assertIs(error, failure.exception.__cause__)
                 selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
                 self.assertFalse((work / selector).exists())
-                self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
     def test_cancelled_owner_between_validation_and_acceptance_rejects_the_published_reference(self) -> None:
         project, work = self.initialized_publication()
@@ -1231,7 +1234,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
 
     def test_native_returned_rejection_leaves_artifact_unaccepted(self) -> None:
         project, work = self.initialized_publication()
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         brief = work_a_brief(project)
         rejected = DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "acceptance changed", None)
         with patch.object(SQLiteWorkStore, "accept_artifact_reference", return_value=rejected):
@@ -1242,7 +1245,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         )
         selector = f"artifacts/briefs/{brief.attempt_id}/1.json"
         self.assertFalse((work / selector).exists())
-        self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
 
 if __name__ == "__main__":

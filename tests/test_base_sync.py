@@ -19,6 +19,9 @@ from pinboard.mcp import server as mcp_server
 from tests import test_dispatch
 from tests.artifact_support import write_revision
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 from tests.test_merge_delta_and_refresh_base import (
     _advance_target_and_merge,
@@ -45,7 +48,7 @@ def _reopened(fixture: CheckpointFixture) -> SQLiteWorkStore:
 def _attempt(fixture: CheckpointFixture) -> stored_state.StoredAttempt:
     return next(
         value
-        for value in _reopened(fixture).validated_snapshot().lifecycle.attempts
+        for value in inspect_state(_reopened(fixture)).lifecycle.attempts
         if value.attempt_id == AttemptId(fixture.brief.attempt_id)
     )
 
@@ -90,16 +93,14 @@ class BaseSyncTest(CheckpointPackageSupport):
         accepted = fixture.store.accept_artifact_reference(
             written,
             datetime.now(UTC),
-            ownership=artifact_identity.AttemptMembership(
-                AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE
-            ),
+            ownership=artifact_identity.source_artifact_owner(WorkItemId(brief.item_id), AttemptId(brief.attempt_id)),
         )
         assert not isinstance(accepted, DecisionFailure)
         return int(accepted.reference.artifact_ref_id)
 
     def _assert_refused(self, fixture: CheckpointFixture, replacement: work_brief_models.AcceptedBrief) -> JsonObject:
         reference = self._store_brief(fixture, replacement)
-        before = _reopened(fixture).validated_snapshot()
+        before = inspect_state(_reopened(fixture))
         rejected = _project_transition(
             fixture,
             "rebind-attempt",
@@ -112,7 +113,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", rejected["status"], rejected)
         self.assertEqual("unchanged", rejected["effect"], rejected)
-        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+        self.assertEqual(before, inspect_state(_reopened(fixture)))
         return rejected
 
     def _record_ready(self, fixture: CheckpointFixture, candidate: str) -> int:
@@ -141,7 +142,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         self.assertEqual("rejected", refused["status"], refused)
         self.assertNotIn("return-for-correction", str(refused["message"]))
         self.assertIn("rebind-attempt from review", str(refused["message"]))
-        generation = _reopened(fixture).validated_snapshot().authority.attempt_counters[0].generation_high_water
+        generation = inspect_state(_reopened(fixture)).authority.attempt_counters[0].generation_high_water
 
         replacement = _new_base_brief(fixture.brief, new_base, 2)
         rebound = _rebind_brief(fixture, replacement)
@@ -157,7 +158,7 @@ class BaseSyncTest(CheckpointPackageSupport):
             rebound["base_advance"],
         )
         reloaded = _reopened(fixture)
-        snapshot = reloaded.validated_snapshot()
+        snapshot = inspect_state(reloaded)
         attempt = _attempt(fixture)
         self.assertEqual(
             (work_models.AttemptState.ACTIVE, None, None, new_base),
@@ -185,7 +186,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         first = self.return_for_correction(fixture, "First finding.", "first", consolidation_decision=owner)
         candidate = self.submit_review(fixture, "Corrected", "first-correction")
         self._record_ready(fixture, candidate)
-        before = _reopened(fixture).validated_snapshot()
+        before = inspect_state(_reopened(fixture))
         refused = self.transition_result(
             fixture,
             self.project_action(fixture, f"return-for-correction:{fixture.brief.attempt_id}"),
@@ -211,7 +212,7 @@ class BaseSyncTest(CheckpointPackageSupport):
             ],
             observed,
         )
-        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+        self.assertEqual(before, inspect_state(_reopened(fixture)))
 
     def _dispatch_reviewed(
         self, fixture: CheckpointFixture, replacement: work_brief_models.WorkBrief
@@ -368,7 +369,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         self, fixture: CheckpointFixture, new_base: str, candidate: str, cause: str, *, names_base_sync: bool
     ) -> None:
         prior_review = self._record_ready(fixture, fixture.candidate_revision)
-        before = _reopened(fixture).validated_snapshot()
+        before = inspect_state(_reopened(fixture))
         refused = _run_refresh_base(
             fixture, new_base_revision=new_base, candidate=candidate, prior_candidate_review_ref_id=prior_review
         )
@@ -377,7 +378,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         self.assertIn(cause, message)
         self.assertNotIn("return-for-correction", message)
         self.assertEqual(names_base_sync, "rebind-attempt from review" in message, message)
-        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+        self.assertEqual(before, inspect_state(_reopened(fixture)))
 
     def test_refresh_refusals_name_base_sync_only_when_it_is_the_recovery(self) -> None:
         with self.subTest("divergent target"):
@@ -472,7 +473,7 @@ class BaseSyncTest(CheckpointPackageSupport):
                 action = self.project_action(fixture, f"rebind-attempt:{fixture.brief.attempt_id}")
                 recorded = change(fixture)
                 self.assertEqual("committed", recorded["status"], recorded)
-                before = _reopened(fixture).validated_snapshot()
+                before = inspect_state(_reopened(fixture))
                 refused = self.transition_result(
                     fixture,
                     action,
@@ -480,7 +481,7 @@ class BaseSyncTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", refused["status"], refused)
                 self.assertIn(cause, str(refused["message"]))
-                self.assertEqual(before, _reopened(fixture).validated_snapshot())
+                self.assertEqual(before, inspect_state(_reopened(fixture)))
 
     def test_stale_subject_revision_refuses_a_base_sync(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head")
@@ -488,7 +489,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         action = self.project_action(fixture, f"rebind-attempt:{fixture.brief.attempt_id}")
         self.return_for_correction(fixture, "A finding first.", "stale")
         self.submit_review(fixture, "Corrected", "stale-worker")
-        before = _reopened(fixture).validated_snapshot()
+        before = inspect_state(_reopened(fixture))
         refused = self.transition_result(
             fixture,
             action,
@@ -496,7 +497,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", refused["status"], refused)
         self.assertIn("changed after this action was selected", str(refused["message"]))
-        self.assertEqual(before, _reopened(fixture).validated_snapshot())
+        self.assertEqual(before, inspect_state(_reopened(fixture)))
 
     def _revise(self, fixture: CheckpointFixture, changes: JsonObject) -> JsonObject:
         current = fixture.call_advertised_tool(
@@ -525,7 +526,7 @@ class BaseSyncTest(CheckpointPackageSupport):
 
     def test_small_candidate_syncs_with_reworded_statements_but_the_same_obligations(self) -> None:
         fixture = self.checkpoint_fixture(local=True, candidate_form="current-head", submitted=False)
-        definition = fixture.store.validated_snapshot().lifecycle.definition_revisions[0].definition
+        definition = inspect_state(fixture.store).lifecycle.definition_revisions[0].definition
         assert isinstance(definition, work_models.WorkItemDefinition) and definition.route_facts is not None
         route = self.json_object(msgspec.to_builtins(definition.route_facts))
         revised = self._revise(
@@ -534,7 +535,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         self.assertEqual("committed", revised["status"], revised)
         current = next(
             value
-            for value in reversed(_reopened(fixture).validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(_reopened(fixture)).lifecycle.definition_revisions)
             if value.item_id == WorkItemId("work-a")
         )
         small = struct_replace(

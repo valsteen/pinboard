@@ -27,7 +27,6 @@ from pinboard.adapters import (
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io
 from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files.artifact_projections import projection_path
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
@@ -78,6 +77,7 @@ from pinboard.domain.identifiers import (
     AttemptId,
     HistoryId,
     ReviewId,
+    WorkItemId,
 )
 from pinboard.mcp import common, contracts, execution, input_diagnostics, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
@@ -537,7 +537,7 @@ def _record_ready_review(
     surfaces = _job_publication_surfaces(recorded.changed_surfaces)
     warning = (
         common._refresh_affected_views(
-            durable, store, AffectedViews((), (), (), recorded.aggregate_scope), datetime.now(UTC)
+            durable, store, AffectedViews((), (), (), recorded.aggregate_scope, frozenset()), datetime.now(UTC)
         ).warning
         if ChangedSurface.LEDGER in recorded.changed_surfaces
         else None
@@ -1056,7 +1056,7 @@ def _landing_review_job(
                     work_briefs.landing_review_bytes(review),
                 ),
                 now,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+                artifact_identity.source_artifact_owner(WorkItemId(selected.brief.item_id), attempt_id),
             )
             if isinstance(accepted, (DecisionFailure, ArtifactAcceptanceFailure)):
                 return _review_job_failure(
@@ -1119,6 +1119,7 @@ def _commission_landing_difference(
         store,
         artifacts,
         subject=review_operations.landing_review_prompt_subject(subject),
+        item_id=WorkItemId(selected.brief.item_id),
         prompt=prompt,
         accepted_at=now,
     )
@@ -1276,7 +1277,7 @@ def _review_job(
         choice.candidate_revision,
         recovery,
         brief.owner_task_id,
-        str(projection_path(durable.work_root, reference.content_sha256, ".json")),
+        str(prepared.accepted_brief_path),
         reference.content_sha256,
         brief.accepted_scope.revision,
         brief.accepted_scope.digest,
@@ -1503,7 +1504,7 @@ def _candidate_restore(
     token.checkpoint()
     # Entered source effects finish before cancellation can discard their terminal outcome.
     restored = candidate_evidence.restore_candidate(
-        source_checkout, durable.work_root, store, AttemptId(request.attempt_id), request.candidate
+        source_checkout, store, AttemptId(request.attempt_id), request.candidate
     )
     if isinstance(restored, DecisionFailure):
         details = restored.details
@@ -1579,5 +1580,5 @@ def _job_publication_warning(
     """Refresh a job's committed ledger reference and convert its repair warning once."""
     if "ledger" not in surfaces:
         return None
-    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), (), scope), now).warning
+    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), (), scope, frozenset()), now).warning
     return None if warning is None else contracts.WarningResult(warning.message, warning.repair)

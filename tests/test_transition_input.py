@@ -26,6 +26,9 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId, P
 from pinboard.mcp import server as mcp_server
 from tests.domain_support import action
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 
 
@@ -766,7 +769,7 @@ class RecordTextInputTest(unittest.TestCase):
             pause_action = actions_list[0]
             assert isinstance(pause_action, dict)
 
-            before = store.validated_snapshot()
+            before = inspect_state(store)
             expected_shape = '{"action_id":{"kind":"<action>","subject":"<id>"},"subject_revision":"<revision>"}'
             misplaced_cases: tuple[tuple[str, JsonObject, str], ...] = (
                 (
@@ -845,7 +848,7 @@ class RecordTextInputTest(unittest.TestCase):
                     self.assertIn("action_id", message)
                     self.assertIn("subject_revision", message)
                     self.assertIn("no action identity was decoded", message)
-                    self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                    self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
             close_rejected = call_advertised_tool(
                 mcp_server.TRANSITION_TOOL,
@@ -872,7 +875,7 @@ class RecordTextInputTest(unittest.TestCase):
             self.assertEqual({"kind": "close", "subject": "work-b"}, close_rejected["action_id"])
             self.assertEqual([{"field": "close_tool", "value": "pinboard_close"}], close_rejected["observed"])
             self.assertEqual([], close_rejected["mismatches"])
-            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
             committed = call_advertised_tool(
                 mcp_server.TRANSITION_TOOL,

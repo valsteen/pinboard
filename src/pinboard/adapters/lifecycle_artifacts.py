@@ -39,6 +39,7 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.artifacts import (
     ArtifactRef,
     BriefArtifactRef,
@@ -294,10 +295,11 @@ def _submit_review(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> ArtifactTransitionResult:
-    context = store.read_attempt_context(command.action.capability.subject)
-    if not isinstance(context, query_models.NonterminalAttemptContextFacts):
-        return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
-    brief = read_current_attempt_brief(artifacts, context)
+    with store.evidence_snapshot() as snapshot:
+        context = snapshot.read_attempt_context(command.action.capability.subject)
+        if not isinstance(context, query_models.NonterminalAttemptContextFacts):
+            return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
+        brief = read_current_attempt_brief(snapshot, context)
     if isinstance(brief, DecisionFailure):
         return brief
     snapshot = _observe_review_candidate(
@@ -375,7 +377,7 @@ class _CheckpointContext:
 
 
 def read_current_attempt_brief(
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[work_brief_models.CurrentBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read verified accepted bytes and compare the brief with current attempt facts."""
@@ -391,7 +393,7 @@ def read_current_attempt_brief(
 
 
 def _read_checkpoint_brief(
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[work_brief_models.WorkBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read the current brief of a checkpoint acceptance, which a small brief never has."""
@@ -426,8 +428,8 @@ def _small_work_review_basis(
 
 
 def _verify_bound_cross_boundary_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.StandardWorkBrief,
     *,
@@ -464,8 +466,8 @@ def _verify_bound_cross_boundary_review(
 
 
 def _checkpoint_context(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     command: decision_models.AcceptCheckpointCommand,
 ) -> DecisionResult[_CheckpointContext, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     context = store.read_attempt_context(command.action.capability.subject)
@@ -522,7 +524,7 @@ def _checkpoint_context(
 
 def _prepare_checkpoint(
     work_root: Path,
-    store: ports.WorkStore,
+    store: ports.EvidenceSelectionSnapshot,
     artifacts: ArtifactRepository,
     command: decision_models.AcceptCheckpointCommand,
     context: _CheckpointContext,
@@ -534,8 +536,7 @@ def _prepare_checkpoint(
 ):
     attempt_id = str(command.action.capability.subject)
     checkpoint_id = str(command.value.checkpoint)
-    selected = candidate_evidence.read_candidate_evidence(
-        work_root,
+    selected = candidate_evidence.read_selected_candidate_evidence(
         store,
         command.action.capability.subject,
         str(command.value.candidate),
@@ -559,9 +560,9 @@ def _prepare_checkpoint(
         review_digest,
     )
     try:
-        ready = review_operations.read_ready_record(store, artifacts, subject)
+        ready = review_operations.read_ready_record(store, store, subject)
         if ready is not None:
-            verified = review_operations.verify_review_prompt(store, artifacts, context.attempt, ready)
+            verified = review_operations.verify_review_prompt(store, store, context.attempt, ready)
             if isinstance(verified, DecisionFailure):
                 return verified
     except ArtifactError as error:
@@ -674,14 +675,15 @@ def _accept_checkpoint(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> ArtifactTransitionResult:
-    context = _checkpoint_context(store, artifacts, command)
-    if isinstance(context, DecisionFailure):
-        return context
-    if (
-        failure := service.preflight_checkpoint_candidate(store, command, operation_time, context.identity)
-    ) is not None:
-        return failure
-    published = _prepare_checkpoint(work_root, store, artifacts, command, context)
+    with store.evidence_snapshot() as snapshot:
+        context = _checkpoint_context(snapshot, snapshot, command)
+        if isinstance(context, DecisionFailure):
+            return context
+        if (
+            failure := service.preflight_checkpoint_candidate(store, command, operation_time, context.identity)
+        ) is not None:
+            return failure
+        published = _prepare_checkpoint(work_root, snapshot, artifacts, command, context)
     if isinstance(published, DecisionFailure):
         return published
     try:
@@ -803,8 +805,8 @@ def _check_completion_accounting(
 
 
 def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure validation boundary
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionSnapshot,
     command: decision_models.CoveredCompleteCommand,
 ) -> DecisionResult[
     _CompletionContext,
@@ -814,7 +816,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
     if selected is None or not isinstance(selected.attempt, query_models.NonterminalAttemptContextFacts):
         return _unchanged("Covered completion requires one current nonterminal attempt.", candidate=None)
     attempt = selected.attempt
-    brief = read_current_attempt_brief(artifacts, attempt)
+    brief = read_current_attempt_brief(store, attempt)
     if isinstance(brief, DecisionFailure):
         return brief
     if (failure := _check_completion_accounting(command, attempt.brief_reference, brief)) is not None:
@@ -837,7 +839,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
         package = checkpoint_packages.validate_selected_checkpoint_review_package(
             facts.receipt,
             reference,
-            artifacts.read(reference),
+            store.read(reference),
             attempt_id=str(attempt.attempt_id),
             item_id=str(attempt.work_item_id),
         )
@@ -858,14 +860,14 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
             if accepted is None:
                 return _unchanged("A covered checkpoint artifact identity is no longer accepted.", candidate=None)
             references.append(accepted)
-            artifact_bytes[accepted.artifact_ref_id] = artifacts.read(accepted)
+            artifact_bytes[accepted.artifact_ref_id] = store.read(accepted)
         package_brief_ref = references[0]
         package_binding = bindings_by_brief.get(package_brief_ref.artifact_ref_id)
         if package_binding is not None and package_binding.reviewed_brief_artifact_ref_id not in artifact_bytes:
             reviewed_brief_ref = store.read_artifact_reference_by_id(package_binding.reviewed_brief_artifact_ref_id)
             if reviewed_brief_ref is not None:
                 references.append(reviewed_brief_ref)
-                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = artifacts.read(reviewed_brief_ref)
+                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = store.read(reviewed_brief_ref)
         if (
             failure := checkpoint_packages.validate_checkpoint_package_closure(
                 package,
@@ -894,8 +896,9 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
             )
         )
     review = review_operations.select_completion_review(
+        work_root,
         store,
-        artifacts,
+        store,
         attempt,
         brief,
         selected.continued_submission,
@@ -1047,8 +1050,8 @@ def _landing_rejected(
 
 def _verify_landing_completion(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: _CompletionContext,
     landed: work_models.LandedCompletionInput,
     actor_task_id: str,
@@ -1170,7 +1173,8 @@ def _complete(
         return _unchanged("Covered completion requires project task and host attribution.", candidate=None)
     if command.value.reviewer_task_id == selected.actor_task_id:
         return _unchanged("The completion reviewer must differ from the invoking task.", candidate=None)
-    context = _completion_context(store, artifacts, command)
+    with store.evidence_snapshot() as snapshot:
+        context = _completion_context(work_root, snapshot, command)
     if isinstance(context, DecisionFailure):
         return context
     if (
@@ -1192,9 +1196,10 @@ def _complete(
             candidate=None,
         )
     if command.value.landed is not None:
-        landing = _verify_landing_completion(
-            source_checkout, store, artifacts, context, command.value.landed, str(selected.actor_task_id)
-        )
+        with store.evidence_snapshot() as snapshot:
+            landing = _verify_landing_completion(
+                source_checkout, snapshot, snapshot, context, command.value.landed, str(selected.actor_task_id)
+            )
         if isinstance(landing, LandingRejection):
             return landing
         local_cleanup = LocalCleanupPlan(
@@ -1264,8 +1269,8 @@ def _validate_refresh_base_checkout(
 
 def _validate_refresh_base_cross_boundary(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
     new_base_revision: str,
@@ -1337,8 +1342,8 @@ def _validate_refresh_base_cross_boundary(
 
 
 def _verify_refresh_prior_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     prior_candidate_review_ref_id: ArtifactRefId,
     candidate: str,
@@ -1400,41 +1405,42 @@ def _refresh_base(
     attempt_id = command.action.capability.subject
     value = command.value
     candidate = str(value.candidate)
-    context = store.read_attempt_context(attempt_id)
-    if (
-        not isinstance(context, query_models.NonterminalAttemptContextFacts)
-        or context.state != work_models.AttemptState.REVIEW
-        or context.candidate_revision is None
-    ):
-        return _unchanged(
-            "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
-        )
-    brief = read_current_attempt_brief(artifacts, context)
-    if isinstance(brief, DecisionFailure):
-        return brief
-    previous_base_commit = _verify_refresh_prior_review(
-        store, artifacts, context, value.prior_candidate_review_ref_id, candidate
-    )
-    if isinstance(previous_base_commit, DecisionFailure):
-        return previous_base_commit
-    checked = _validate_refresh_base_checkout(
-        source_checkout, context, previous_base_commit, value.new_base_revision, candidate
-    )
-    if isinstance(checked, DecisionFailure):
-        return checked
-    branch, observed_commit = checked
-    if (failure := validate_current_brief_definition(store, brief)) is not None:
-        return _unchanged(failure.message, candidate=candidate)
-    if (
-        isinstance(brief, work_brief_models.WorkBrief)
-        and (
-            cb_failure := _validate_refresh_base_cross_boundary(
-                source_checkout, store, artifacts, context, brief, value.new_base_revision, candidate
+    with store.evidence_snapshot() as evidence:
+        context = evidence.read_attempt_context(attempt_id)
+        if (
+            not isinstance(context, query_models.NonterminalAttemptContextFacts)
+            or context.state != work_models.AttemptState.REVIEW
+            or context.candidate_revision is None
+        ):
+            return _unchanged(
+                "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
             )
+        brief = read_current_attempt_brief(evidence, context)
+        if isinstance(brief, DecisionFailure):
+            return brief
+        previous_base_commit = _verify_refresh_prior_review(
+            evidence, evidence, context, value.prior_candidate_review_ref_id, candidate
         )
-        is not None
-    ):
-        return cb_failure
+        if isinstance(previous_base_commit, DecisionFailure):
+            return previous_base_commit
+        checked = _validate_refresh_base_checkout(
+            source_checkout, context, previous_base_commit, value.new_base_revision, candidate
+        )
+        if isinstance(checked, DecisionFailure):
+            return checked
+        branch, observed_commit = checked
+        if (failure := validate_current_brief_definition(evidence, brief)) is not None:
+            return _unchanged(failure.message, candidate=candidate)
+        if (
+            isinstance(brief, work_brief_models.WorkBrief)
+            and (
+                cb_failure := _validate_refresh_base_cross_boundary(
+                    source_checkout, evidence, evidence, context, brief, value.new_base_revision, candidate
+                )
+            )
+            is not None
+        ):
+            return cb_failure
     refreshed_brief = msgspec.structs.replace(
         brief, artifact_revision=brief.artifact_revision + 1, base_revision=value.new_base_revision
     )

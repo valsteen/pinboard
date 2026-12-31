@@ -58,6 +58,9 @@ from tests.artifact_support import read_artifact_bytes
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import action
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
 from tests.test_merge_delta_and_refresh_base import (
     _advance_target_and_merge,
@@ -731,8 +734,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         receipt = replace(context.receipt, input_schema="pinboard-candidate-snapshot/v1")
         context = replace(context, reference=reference, receipt=receipt)
-        with patch("pinboard.adapters.candidate_evidence.read_reference", return_value=encoded):
-            rejected = candidate_evidence.read_candidate_evidence_from_context(Path("/unused"), context, None)
+        rejected = candidate_evidence.read_candidate_evidence_from_context(lambda _reference: encoded, context, None)
         self.assertIsInstance(rejected, DecisionFailure)
 
     def test_working_tree_restore_rejects_each_unsafe_precondition_and_reports_changed_failure(self) -> None:
@@ -1091,7 +1093,6 @@ class CandidateSnapshotTest(unittest.TestCase):
     def test_candidate_restore_reports_every_supported_outcome(self) -> None:
         store = self.initialized_store()
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        work_root = checkout
         snapshot, context, _encoded = self.snapshot_context()
         evidence = CandidateSnapshotEvidence(
             snapshot,
@@ -1102,13 +1103,13 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
 
         self.assertIsInstance(
-            candidate_evidence.restore_candidate(checkout, work_root, store, AttemptId("work-a-1"), snapshot.candidate),
+            candidate_evidence.restore_candidate(checkout, store, AttemptId("work-a-1"), snapshot.candidate),
             DecisionFailure,
         )
-        with patch.object(candidate_evidence, "read_reference", return_value=b"invalid"):
-            self.assertIsInstance(
-                candidate_evidence.read_candidate_evidence_from_context(checkout, context, None), DecisionFailure
-            )
+        self.assertIsInstance(
+            candidate_evidence.read_candidate_evidence_from_context(lambda _reference: b"invalid", context, None),
+            DecisionFailure,
+        )
 
         rejection = CandidateRestoreRejection("wrong-head", "branch", "head")
         root_error = RootError(RootErrorCode.PROJECT_GIT_CHECKOUT_UNAVAILABLE, "unavailable")
@@ -1131,7 +1132,7 @@ class CandidateSnapshotTest(unittest.TestCase):
                 ),
             ):
                 result = candidate_evidence.restore_candidate(
-                    checkout, work_root, store, AttemptId("work-a-1"), snapshot.candidate
+                    checkout, store, AttemptId("work-a-1"), snapshot.candidate
                 )
                 self.assertIsInstance(result, expected_type)
                 if outcome is mutated:
@@ -1167,9 +1168,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         ):
             self.assertEqual(
                 CandidateRestoreSuccess(False, commit.candidate),
-                candidate_evidence.restore_candidate(
-                    checkout, work_root, store, AttemptId("work-a-1"), commit.candidate
-                ),
+                candidate_evidence.restore_candidate(checkout, store, AttemptId("work-a-1"), commit.candidate),
             )
             restore.assert_called_once()
 
@@ -1278,7 +1277,7 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         _git(fixture.project, "branch", "-f", alias, candidate)
         attempt_id = AttemptId(brief.attempt_id)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        evidence = candidate_evidence.read_candidate_evidence(fixture.work, fresh, attempt_id, candidate)
+        evidence = candidate_evidence.read_candidate_evidence(fresh, attempt_id, candidate)
         assert isinstance(evidence, CandidateSnapshotEvidence)
         context = fresh.read_attempt_context(attempt_id)
         assert isinstance(context, query_models.NonterminalAttemptContextFacts)
@@ -1370,7 +1369,7 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         rebound = _rebind_brief(fixture, replacement)
         self.assertEqual("committed", rebound["status"], rebound)
         fixture = replace(fixture, brief=replacement)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         artifacts = sorted((fixture.work / "artifacts").rglob("*"))
         (fixture.project / "tracked.txt").write_text("replacement candidate\n", encoding="utf-8")
         observed = read_working_tree_candidate(fixture.project)
@@ -1392,7 +1391,7 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
         )
         self.assertIn("independently assess its full clean HEAD commit", str(stale["message"]))
         self.assertEqual([{"field": "current_candidate", "expected": base, "observed": head}], stale["mismatches"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual(artifacts, sorted((fixture.work / "artifacts").rglob("*")))
 
         ready = self.observe_replacement_readiness(fixture, history_id, reason, head)
@@ -1688,9 +1687,7 @@ class BoundBaseSnapshotTest(CheckpointPackageSupport):
                 self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
                 _git(fixture.project, "branch", "-f", alias, old_base)
                 attempt_id = AttemptId(fixture.brief.attempt_id)
-                evidence = candidate_evidence.read_candidate_evidence(
-                    fixture.work, fixture.store, attempt_id, candidate
-                )
+                evidence = candidate_evidence.read_candidate_evidence(fixture.store, attempt_id, candidate)
                 assert isinstance(evidence, CandidateSnapshotEvidence)
                 self.assertEqual(fixture.brief.base_revision, evidence.snapshot.accepted_base_revision)
                 self.assertEqual(new_base, evidence.snapshot.preimage_revision)

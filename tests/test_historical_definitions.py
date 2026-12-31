@@ -15,6 +15,11 @@ from pinboard.domain import work_models
 from pinboard.domain.identifiers import WorkItemId
 from tests import test_mcp as mcp_support
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_all_generated_view_facts,
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, board_reader, rebuild_facts, with_definition_dependencies
 
 
@@ -125,7 +130,7 @@ class HistoricalDefinitionTest(unittest.TestCase):
             "committed", self.revise("work-c", {**current, "objective": "A fresh stored current value."})["status"]
         )
         reopened = SQLiteWorkStore(self.roots.database_path)
-        state = reopened.validated_snapshot()
+        state = inspect_state(reopened)
         accepted = next(
             value for value in state.lifecycle.definition_revisions if value.item_id == "work-c" and value.revision == 3
         )
@@ -160,12 +165,12 @@ class HistoricalDefinitionTest(unittest.TestCase):
         history = msgspec.convert(page, type=query_models.ItemDefinitionHistory)
         self.assertEqual(original, msgspec.json.encode(history.revisions[-1].definition, order="sorted") + b"\n")
         self.assertEqual(terminal, msgspec.json.encode(self.current("work-b")["definition"], order="sorted") + b"\n")
-        exported = project_export.project_export_from_state(reopened.read_project_export_batches()[0], (), (), (), ())
+        exported = project_export.project_export_from_state(inspect_project_export_state(reopened), (), (), (), ())
         decoded = msgspec.json.decode(msgspec.json.encode(exported), type=project_export.ProjectExportV13)
         row = next(value for value in decoded.definition_revisions if value.item_id == "work-b")
         self.assertEqual(terminal, msgspec.json.encode(row.definition, order="sorted") + b"\n")
         refreshed = rebuild_facts(
-            reopened.read_all_generated_view_facts(SQLITE_NOW),
+            inspect_all_generated_view_facts(reopened, SQLITE_NOW),
             self.roots.work_root,
             {},
             board_reader(self.roots.work_root, reopened),
@@ -196,7 +201,7 @@ class HistoricalDefinitionTest(unittest.TestCase):
                 with self.assertRaises(StorageError):
                     self.store.read_item_definition(WorkItemId("work-b"))
                 with self.assertRaises(StorageError):
-                    self.store.validated_snapshot()
+                    inspect_state(self.store)
         self.replace_original("work-b", original)
         with closing(sqlite3.connect(self.roots.database_path)) as connection, connection:
             connection.execute(
@@ -204,19 +209,17 @@ class HistoricalDefinitionTest(unittest.TestCase):
                 ("0" * 64, "0" * 64),
             )
         with self.assertRaises(StorageError):
-            self.store.validated_snapshot()
+            inspect_state(self.store)
 
     def test_live_historical_definition_cannot_authorize_current_execution(self) -> None:
         self.replace_original("work-c", self.historical_payload("work-c"))
         with self.assertRaises(StorageError):
-            self.store.validated_snapshot()
+            inspect_state(self.store)
         with self.assertRaises(StorageError):
             self.store.read_current_parallel_snapshot(SQLITE_NOW)
 
     def test_terminal_dependency_facts_preserve_mixed_cycle_and_lifecycle_rejections(self) -> None:
-        state = with_definition_dependencies(
-            self.store.validated_snapshot(), WorkItemId("work-b"), (WorkItemId("work-c"),)
-        )
+        state = with_definition_dependencies(inspect_state(self.store), WorkItemId("work-b"), (WorkItemId("work-c"),))
         current = next(value for value in state.lifecycle.definition_revisions if value.item_id == "work-b")
         payload = stored_state.stored_definition_bytes(current.definition)
         assert isinstance(payload, bytes)
@@ -239,14 +242,14 @@ class HistoricalDefinitionTest(unittest.TestCase):
         self.assertEqual("ITEM_DEPENDENCY_CYCLE", rejected["code"])
         terminal_rejection = self.revise("work-b", live)
         self.assertEqual("ACTION_NOT_AVAILABLE", terminal_rejection["code"])
-        self.store.validated_snapshot()
+        inspect_state(self.store)
         historical["dependencies"] = ["intake-work"]
         self.replace_original("work-b", msgspec.json.encode(historical, order="sorted") + b"\n")
         with closing(sqlite3.connect(self.roots.database_path)) as connection, connection:
             connection.execute("UPDATE item_dependencies SET dependency_id = 'intake-work' WHERE item_id = 'work-b'")
         self.assertEqual("committed", self.revise("work-c", {**live, "dependencies": ["work-b"]})["status"])
-        self.store.validated_snapshot()
+        inspect_state(self.store)
         with closing(sqlite3.connect(self.roots.database_path)) as connection, connection:
             connection.execute("DELETE FROM item_dependencies WHERE item_id = 'work-b'")
         with self.assertRaises(StorageError):
-            self.store.validated_snapshot()
+            inspect_state(self.store)

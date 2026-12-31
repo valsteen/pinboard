@@ -6,9 +6,7 @@ from itertools import product
 from pathlib import Path
 
 from pinboard.adapters import candidate_evidence, dispatch_operations
-from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import root
-from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import candidate_snapshots, query_models, work_brief_models
 from pinboard.domain.errors import DecisionFailure
@@ -18,6 +16,9 @@ from tests.artifact_support import read_artifact_bytes
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject, JsonValue
 
 
@@ -73,9 +74,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                 result = self.submit_declared(fixture, candidate, [".DS_Store"])
                 self.assertEqual("committed", result["status"], result)
                 store = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                evidence = candidate_evidence.read_candidate_evidence(
-                    fixture.work, store, AttemptId("work-a-1"), candidate
-                )
+                evidence = candidate_evidence.read_candidate_evidence(store, AttemptId("work-a-1"), candidate)
                 assert not isinstance(evidence, DecisionFailure)
                 snapshot = evidence.snapshot
                 self.assertEqual("pinboard-candidate-snapshot/v3", snapshot.schema)
@@ -134,13 +133,11 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                 self.git(target, "reset", "--hard", snapshot.preimage_revision)
                 excluded = target / ".DS_Store"
                 excluded.write_bytes(b"recovery local bytes")
-                restored = candidate_evidence.restore_candidate(
-                    target, fixture.work, store, AttemptId("work-a-1"), candidate
-                )
+                restored = candidate_evidence.restore_candidate(target, store, AttemptId("work-a-1"), candidate)
                 self.assertEqual(root.CandidateRestoreSuccess(True, candidate), restored)
                 self.assertEqual(
                     root.CandidateRestoreSuccess(False, candidate),
-                    candidate_evidence.restore_candidate(target, fixture.work, store, AttemptId("work-a-1"), candidate),
+                    candidate_evidence.restore_candidate(target, store, AttemptId("work-a-1"), candidate),
                 )
                 self.assertEqual(b"recovery local bytes", excluded.read_bytes())
                 self.assertEqual(b"private local bytes", local.read_bytes())
@@ -151,7 +148,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
         lease = self.native_attempt_acquire(fixture, "rejection-worker")
         selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
         for paths in (["missing.txt"], ["tracked.txt"]):
-            before = fixture.store.validated_snapshot()
+            before = inspect_state(fixture.store)
             result = self.transition_result(
                 fixture,
                 selected,
@@ -162,7 +159,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                 },
             )
             self.assertEqual("rejected", result["status"], result)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         (fixture.project / "local.txt").write_text("local", encoding="utf-8")
         receipt = self.json_object(selected["action_id"])
         stale = selected | {"subject_revision": "0", "action_id": receipt}
@@ -387,9 +384,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                     submitted = self.transition_result(fixture, selected, {"candidate": candidate})
                 self.assertEqual("committed", submitted["status"], submitted)
                 store = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                evidence = candidate_evidence.read_candidate_evidence(
-                    fixture.work, store, AttemptId("work-a-1"), candidate
-                )
+                evidence = candidate_evidence.read_candidate_evidence(store, AttemptId("work-a-1"), candidate)
                 assert not isinstance(evidence, DecisionFailure)
                 reference = evidence.reference
                 returned = self.transition_result(
@@ -414,16 +409,15 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                     reference.content_sha256,
                     reference.size_bytes,
                 )
-                artifacts = ArtifactRepository(resolve_durable_roots(fixture.project))
-                result = dispatch_operations._read_correction_snapshot(
-                    store,
-                    artifacts,
-                    fixture.project,
-                    fixture.brief,
-                    HistoryId(history_id),
-                    identity,
-                    "Repair candidate.",
-                )
+                with store.evidence_snapshot() as selected:
+                    result = dispatch_operations._read_correction_snapshot(
+                        selected,
+                        fixture.project,
+                        fixture.brief,
+                        HistoryId(history_id),
+                        identity,
+                        "Repair candidate.",
+                    )
                 assert isinstance(result, dispatch_operations.VerifiedReturnedCandidate)
                 self.assertEqual(evidence.snapshot, result.evidence.snapshot)
                 arguments: JsonObject = {
@@ -466,13 +460,13 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                             reference.artifact_ref_id, self.json_object(verified["source"])["artifact_ref_id"]
                         )
                 (fixture.project / "tracked.txt").write_text("wrong candidate\n", encoding="utf-8")
-                rejected = dispatch_operations._read_correction_snapshot(
-                    store,
-                    artifacts,
-                    fixture.project,
-                    fixture.brief,
-                    HistoryId(history_id),
-                    identity,
-                    "Repair candidate.",
-                )
+                with store.evidence_snapshot() as selected:
+                    rejected = dispatch_operations._read_correction_snapshot(
+                        selected,
+                        fixture.project,
+                        fixture.brief,
+                        HistoryId(history_id),
+                        identity,
+                        "Repair candidate.",
+                    )
                 self.assertIsInstance(rejected, dispatch_operations.DispatchFailure)

@@ -43,6 +43,10 @@ from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, work_root_durable
 from tests.test_proposals import proposal
 
@@ -152,9 +156,9 @@ class InitiativeTest(CheckpointPackageSupport):
         self.assertEqual("2026-10-16", value.assessments[0].provenance.reason.date.isoformat())
         self.assertEqual("Project owner", value.assessments[0].provenance.reason.human)
         self.assertEqual("initiative-test", value.assessments[0].provenance.task_id)
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         self.assertEqual((value,), snapshot.initiatives)
-        exported = fixture.store.read_project_export_batches()[0]
+        exported = inspect_project_export_state(fixture.store)
         self.assertEqual((value,), exported.initiatives)
         code, output, error = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, error)
@@ -277,7 +281,7 @@ class InitiativeTest(CheckpointPackageSupport):
             initial_queue + 2, SQLiteWorkStore(fixture.work / "state.sqlite3").read_overview_page(0, 1).queue_revision
         )
 
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         workflow = reloaded.initiatives[0]
         self.assertEqual(
             (WorkItemId("assigned-proposal"),),
@@ -304,7 +308,7 @@ class InitiativeTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("PROPOSAL_INVALID", rejected["code"], rejected)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
         cleared = self.operation(
             fixture,
@@ -321,7 +325,7 @@ class InitiativeTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", cleared["status"], cleared)
-        after_clear = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        after_clear = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         closed = next(
             value for value in after_clear.off_roadmap_episodes if value.item_id == WorkItemId("off-roadmap-proposal")
         )
@@ -361,7 +365,7 @@ class InitiativeTest(CheckpointPackageSupport):
             {"expected_revision": self.read(fixture).subject_revision, "item_id": "work-a"},
         )
         self.assertEqual("committed", added["status"], added)
-        after_add = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        after_add = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         work_a_episode = next(
             value for value in after_add.off_roadmap_episodes if value.item_id == WorkItemId("work-a")
         )
@@ -388,14 +392,14 @@ class InitiativeTest(CheckpointPackageSupport):
             {"expected_revision": self.read(fixture).subject_revision, "item_id": "work-a"},
         )
         self.assertEqual("committed", removed["status"], removed)
-        final = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        final = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertFalse(
             any(value.item_id == WorkItemId("work-a") and value.closed is None for value in final.off_roadmap_episodes)
         )
-        exported = fixture.store.read_project_export_batches()[0]
+        exported = inspect_project_export_state(fixture.store)
         self.assertEqual(final.off_roadmap_episodes, exported.off_roadmap_episodes)
 
-        before_rollback = fixture.store.validated_snapshot()
+        before_rollback = inspect_state(fixture.store)
         original_persist = initiative_storage.persist_disposition
 
         def persist_then_fail(
@@ -418,11 +422,11 @@ class InitiativeTest(CheckpointPackageSupport):
                 HostId("local"),
                 SQLITE_NOW,
             )
-        self.assertEqual(before_rollback, fixture.store.validated_snapshot())
+        self.assertEqual(before_rollback, inspect_state(fixture.store))
 
     def test_board_without_initiatives_requires_exact_no_initiatives_intent(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         intents: tuple[tuple[str, JsonObject], ...] = (
             (
                 "initiative",
@@ -470,7 +474,7 @@ class InitiativeTest(CheckpointPackageSupport):
                 message = rejected["message"]
                 assert isinstance(message, str)
                 self.assertIn("exact no-initiatives intent", message)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
         accepted = proposal()
         accepted["proposal_id"] = "valid-no-initiatives"
@@ -540,7 +544,7 @@ class InitiativeTest(CheckpointPackageSupport):
             self.assertFalse(any(assessment.evaluation_context == expected_context for assessment in value.assessments))
             self.assertEqual(original.goal, value.assessments[0].evaluated_goal)
             self.assertEqual(original.success_signal, value.assessments[0].evaluated_signal)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = self.mutate(
             fixture,
             "assess",
@@ -552,20 +556,20 @@ class InitiativeTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("ASSESSMENT_CONTEXT_STALE", refused["code"], refused)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         page = (fixture.work / "views" / "board.html").read_text()
         self.assertIn("Not assessed", page)
         self.assertIn(original.success_signal, page)
 
     def test_unchanged_refusals_strict_decode_and_failed_transaction(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         self.assertEqual("rejected", self.operation(fixture, "read", {"initiative_id": "absent"})["status"])
         self.assertEqual(
             "rejected", self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-a"})["status"]
         )
         self.assertEqual("rejected", self.operation(fixture, "roadmap", {"extra": True})["status"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.create(fixture)
         refusals: tuple[tuple[str, JsonObject, str], ...] = (
             (
@@ -584,11 +588,11 @@ class InitiativeTest(CheckpointPackageSupport):
             ("member-remove", {"expected_revision": 1, "item_id": "work-a"}, "MEMBERSHIP_ABSENT"),
         )
         for operation, fields, code in refusals:
-            before = fixture.store.validated_snapshot()
+            before = inspect_state(fixture.store)
             result = self.mutate(fixture, operation, fields)
             self.assertEqual(code, result["code"], result)
-            self.assertEqual(before, fixture.store.validated_snapshot())
-        before = fixture.store.validated_snapshot()
+            self.assertEqual(before, inspect_state(fixture.store))
+        before = inspect_state(fixture.store)
         original_persist = initiative_storage.persist
 
         def fail_after_effect(
@@ -619,7 +623,7 @@ class InitiativeTest(CheckpointPackageSupport):
                 initiatives.Accepted(2, 1),
                 provenance,
             )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         result = self.mutate(fixture, "member-add", {"expected_revision": 1, "item_id": "work-a"})
         self.assertEqual("committed", result["status"], result)
         duplicate = self.mutate(fixture, "member-add", {"expected_revision": 2, "item_id": "work-a"})
@@ -680,7 +684,10 @@ class InitiativeTest(CheckpointPackageSupport):
             transaction.connection.execute(
                 "UPDATE initiative_contexts SET goal = 'another goal' WHERE initiative_id = 'workflow'"
             )
-        for read in (fixture.store.validated_snapshot, fixture.store.read_project_export_batches):
+        for read in (
+            lambda store=fixture.store: inspect_state(store),
+            lambda store=fixture.store: inspect_project_export_state(store),
+        ):
             with self.assertRaises(StorageError) as damaged:
                 read()
             self.assertEqual(StorageErrorCode.INVALID_STATE, damaged.exception.code)
@@ -706,12 +713,15 @@ class InitiativeTest(CheckpointPackageSupport):
                 self.create(fixture)
                 result = self.mutate(fixture, operation, {"expected_revision": 1, **first})
                 self.assertEqual("committed", result["status"], result)
-                first_revision = fixture.store.validated_snapshot().lifecycle.project.revision
+                first_revision = inspect_state(fixture.store).lifecycle.project.revision
                 result = self.mutate(fixture, operation, {"expected_revision": 2, **second})
                 self.assertEqual("committed", result["status"], result)
                 with fixture.store.write() as transaction:
                     transaction.connection.execute(damage, (first_revision,))
-                for read in (fixture.store.validated_snapshot, fixture.store.read_project_export_batches):
+                for read in (
+                    lambda store=fixture.store: inspect_state(store),
+                    lambda store=fixture.store: inspect_project_export_state(store),
+                ):
                     with self.assertRaises(StorageError) as damaged:
                         read()
                     self.assertEqual(StorageErrorCode.INVALID_STATE, damaged.exception.code)
@@ -725,7 +735,7 @@ class InitiativeTest(CheckpointPackageSupport):
                 "UPDATE initiative_revisions SET revision = 999 WHERE initiative_id = 'workflow'"
             )
         with self.assertRaises(StorageError):
-            fixture.store.validated_snapshot()
+            inspect_state(fixture.store)
 
     def test_malformed_link_remains_safe_text_without_losing_committed_assessment(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -801,7 +811,7 @@ class InitiativeTest(CheckpointPackageSupport):
         # Simulate the existing item's successful terminal disposition; initiative writes never own it.
         removed_position = next(
             item.queue_position
-            for item in fixture.store.validated_snapshot().lifecycle.work_items
+            for item in inspect_state(fixture.store).lifecycle.work_items
             if item.item_id == "work-a"
         )
         assert removed_position is not None
@@ -818,7 +828,7 @@ class InitiativeTest(CheckpointPackageSupport):
         value = SQLiteWorkStore(fixture.work / "state.sqlite3").read_roadmap(SQLITE_NOW)
         self.assertEqual(1, value.totals.delivered)
         self.assertEqual((), next(item.dependencies for item in value.facts.items if item.item_id == "work-a"))
-        self.assertEqual(value, roadmap.from_state(fixture.store.validated_snapshot(), SQLITE_NOW))
+        self.assertEqual(value, roadmap.from_state(inspect_state(fixture.store), SQLITE_NOW))
         code, output, error = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, code, (output, error))
         page = (fixture.work / "views" / "board.html").read_text()
@@ -968,7 +978,7 @@ class InitiativeTest(CheckpointPackageSupport):
         )
         value = self.read(fixture)
         self.assertEqual((2, 1), (value.subject_revision, len(value.memberships)))
-        self.assertEqual((value,), fixture.store.validated_snapshot().initiatives)
+        self.assertEqual((value,), inspect_state(fixture.store).initiatives)
 
     def test_older_refresh_cannot_overwrite_newer_snapshot(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -993,7 +1003,7 @@ class InitiativeTest(CheckpointPackageSupport):
             result = generated_views.refresh(
                 work_root_durable(fixture.work),
                 fixture.store,
-                AffectedViews((), (), (), AggregateViewScope.BOARD_AND_MAP),
+                AffectedViews((), (), (), AggregateViewScope.BOARD_AND_MAP, frozenset()),
                 SQLITE_NOW,
             )
             self.assertIsNone(result.warning)
@@ -1073,7 +1083,7 @@ class InitiativeTest(CheckpointPackageSupport):
 
         # Absent lease.
         live = fixture.store.read_roadmap(acquired_at)
-        self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), acquired_at), live)
+        self.assertEqual(roadmap.from_state(inspect_state(fixture.store), acquired_at), live)
         self.assertFalse(item_preparing(live))
 
         # Active non-expired lease.
@@ -1090,7 +1100,7 @@ class InitiativeTest(CheckpointPackageSupport):
         )
         active_now = acquired_at + timedelta(minutes=5)
         live = fixture.store.read_roadmap(active_now)
-        self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), active_now), live)
+        self.assertEqual(roadmap.from_state(inspect_state(fixture.store), active_now), live)
         self.assertTrue(item_preparing(live))
         self.assertEqual(roadmap.InProgress(True), live.statuses[item_id])
         history_html = initiative_history.render(live)
@@ -1113,7 +1123,7 @@ class InitiativeTest(CheckpointPackageSupport):
         # Expired lease (at and after expires_at).
         for expired_now in (expires_at, expires_at + timedelta(seconds=1)):
             live = fixture.store.read_roadmap(expired_now)
-            self.assertEqual(roadmap.from_state(fixture.store.validated_snapshot(), expired_now), live)
+            self.assertEqual(roadmap.from_state(inspect_state(fixture.store), expired_now), live)
             self.assertFalse(item_preparing(live))
 
         # Released lease.
@@ -1127,9 +1137,7 @@ class InitiativeTest(CheckpointPackageSupport):
             )
         )
         live = fixture.store.read_roadmap(acquired_at + timedelta(minutes=11))
-        self.assertEqual(
-            roadmap.from_state(fixture.store.validated_snapshot(), acquired_at + timedelta(minutes=11)), live
-        )
+        self.assertEqual(roadmap.from_state(inspect_state(fixture.store), acquired_at + timedelta(minutes=11)), live)
         self.assertFalse(item_preparing(live))
 
         # Revoked lease.
@@ -1156,7 +1164,5 @@ class InitiativeTest(CheckpointPackageSupport):
             )
         )
         live = fixture.store.read_roadmap(acquired_at + timedelta(minutes=14))
-        self.assertEqual(
-            roadmap.from_state(fixture.store.validated_snapshot(), acquired_at + timedelta(minutes=14)), live
-        )
+        self.assertEqual(roadmap.from_state(inspect_state(fixture.store), acquired_at + timedelta(minutes=14)), live)
         self.assertFalse(item_preparing(live))

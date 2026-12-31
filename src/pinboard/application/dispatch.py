@@ -18,7 +18,7 @@ from pinboard.application.dispatch_models import (
     DispatchResult,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
-from pinboard.application.ports import WorkStore
+from pinboard.application.ports import EvidenceSelectionFacts, WorkStore
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
@@ -28,7 +28,7 @@ from pinboard.domain.errors import (
     FailureMismatch,
     RetryDisposition,
 )
-from pinboard.domain.identifiers import AttemptId, ReviewId
+from pinboard.domain.identifiers import AttemptId, ReviewId, WorkItemId
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +46,7 @@ class AcceptedDispatchReview:
 
 
 def _rediscover_dispatch_action(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     supplied: decision_models.DispatchAction,
     now: datetime,
 ) -> DispatchResult[decision_models.Action | None]:
@@ -76,7 +76,7 @@ def _rediscover_dispatch_action(
 
 
 def _current_dispatch_action(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     supplied: decision_models.DispatchAction,
     now: datetime,
 ) -> DispatchResult[decision_models.DispatchAction]:
@@ -118,7 +118,7 @@ def _current_dispatch_action(
 
 
 def select_dispatch(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     action: decision_models.Action,
     now: datetime,
 ) -> DispatchResult[SelectedDispatch]:
@@ -142,7 +142,7 @@ def select_dispatch(
 
 
 def _find_ready_review_reference(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     attempt_id: AttemptId,
     review_key_sha256: str,
 ) -> stored_state.EvidenceArtifactReference | None:
@@ -153,6 +153,7 @@ def _find_ready_review_reference(
 def publish_dispatch_review(
     store: WorkStore,
     artifacts: DispatchArtifactPort,
+    item_id: WorkItemId,
     attempt_id: AttemptId,
     review_key_sha256: str,
     candidate: bytes,
@@ -160,10 +161,11 @@ def publish_dispatch_review(
     accepted_at: datetime,
 ) -> DispatchResult[AcceptedDispatchReview] | ArtifactAcceptanceFailure:
     key = f"{attempt_id}-brief-review-{review_key_sha256}"
-    existing = _find_ready_review_reference(store, attempt_id, review_key_sha256)
-    if existing is not None:
-        if artifacts.read(existing) == candidate:
+    with store.evidence_snapshot() as snapshot:
+        existing = _find_ready_review_reference(snapshot, attempt_id, review_key_sha256)
+        if existing is not None and snapshot.read(existing) == candidate:
             return AcceptedDispatchReview(existing, (), AggregateViewScope.BOARD_ONLY)
+    if existing is not None:
         rejected_acceptance = publish_accepted_evidence(
             store,
             artifacts,
@@ -172,7 +174,7 @@ def publish_dispatch_review(
             ".json",
             candidate,
             accepted_at,
-            artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            artifact_identity.source_artifact_owner(item_id, attempt_id),
         )
         if isinstance(rejected_acceptance, ArtifactAcceptanceFailure):
             return rejected_acceptance
@@ -212,7 +214,7 @@ def publish_dispatch_review(
         ".json",
         candidate,
         accepted_at,
-        artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+        artifact_identity.source_artifact_owner(item_id, attempt_id),
     )
     if isinstance(accepted_publication, ArtifactAcceptanceFailure):
         return accepted_publication

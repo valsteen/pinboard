@@ -546,6 +546,7 @@ class WriteResult:
     affected_item_ids: tuple[WorkItemId, ...]
     affected_attempt_ids: tuple[AttemptId, ...]
     aggregate_scope: AggregateViewScope
+    purged_artifact_digests: frozenset[str]
 
 
 def write(  # noqa: C901, PLR0912, PLR0915
@@ -722,17 +723,18 @@ def write(  # noqa: C901, PLR0912, PLR0915
                 "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
                 (revision, queue_write.queue_revision_increment, now.isoformat()),
             )
-            purged_items, purged_attempts = queue_write.purge_after_writes(connection)
+            purged = queue_write.purge_after_writes(connection)
             updated = _load(connection, item_id)
             if updated is None:
                 raise ValueError("Committed review item disappeared.")
-            deduped_items = tuple(dict.fromkeys((*affected_items, *purged_items)))
+            deduped_items = tuple(dict.fromkeys((*affected_items, *purged.item_ids)))
             held_attempts = read_held_attempt_ids(connection, deduped_items)
             return WriteResult(
                 updated,
                 deduped_items,
-                tuple(dict.fromkeys((*held_attempts, *purged_attempts))),
+                tuple(dict.fromkeys((*held_attempts, *purged.attempt_ids))),
                 hotspot_map.aggregate_scope_for_action(kind),
+                purged.digests,
             )
     finally:
         connection.close()

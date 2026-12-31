@@ -23,7 +23,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters import generated_views
 from pinboard.adapters.files import map_page
 from pinboard.adapters.files import views as views_module
-from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
+from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, ViewRefreshError
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
@@ -74,6 +74,11 @@ from tests.artifact_support import replace_artifact_payload, write_revision
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool, call_native_tool
+from tests.sqlite_support import (
+    inspect_all_generated_view_facts,
+    inspect_generated_view_facts,
+    inspect_state,
+)
 from tests.support import (
     HOLD_UNBLOCKER,
     SQLITE_NOW,
@@ -460,7 +465,7 @@ class BoardProjectionTest(unittest.TestCase):
 
     def _rebuild(self, roots: DurableRoots, store: SQLiteWorkStore, now: datetime = SQLITE_NOW) -> None:
         result = rebuild_facts(
-            store.read_all_generated_view_facts(now), roots.work_root, {}, board_reader(roots.work_root, store), now
+            inspect_all_generated_view_facts(store, now), roots.work_root, {}, board_reader(roots.work_root, store), now
         )
         self.assertIsNone(result.warning)
 
@@ -517,7 +522,7 @@ class BoardProjectionTest(unittest.TestCase):
         for briefs in (no_briefs, {AttemptId("paused-work-1"): brief}):
             with self.subTest(brief_backed=bool(briefs)):
                 result = rebuild_facts(
-                    store.read_all_generated_view_facts(SQLITE_NOW),
+                    inspect_all_generated_view_facts(store, SQLITE_NOW),
                     roots.work_root,
                     briefs,
                     board_reader(roots.work_root, store),
@@ -533,9 +538,9 @@ class BoardProjectionTest(unittest.TestCase):
                 self.assertIn("## On hold", text)
                 self.assertIn("Work started, but nobody is working on it now because it is on hold.", text)
                 expected = derive_expected_view_bytes(
-                    store.validated_snapshot(),
+                    inspect_state(store),
                     briefs,
-                    loaded_board_history(roots.work_root, store.validated_snapshot()),
+                    loaded_board_history(roots.work_root, inspect_state(store)),
                     now=SQLITE_NOW,
                 ).views
                 self.assertEqual(expected["attempts/paused-work-1.md"], rendered)
@@ -567,7 +572,7 @@ class BoardProjectionTest(unittest.TestCase):
             ],
             [value.item_id for value in _page_items(html)],
         )
-        state = store.validated_snapshot()
+        state = inspect_state(store)
         self.assertEqual(
             {
                 name: derive_expected_view_bytes(
@@ -664,7 +669,7 @@ class BoardProjectionTest(unittest.TestCase):
         accepted = expect_success(store.accept_artifact_reference(published, LATER, ownership=None))
         self.assertIs(hotspot_map.AggregateViewScope.BOARD_ONLY, accepted.aggregate_scope)
 
-        reloaded = store.validated_snapshot()
+        reloaded = inspect_state(store)
         self.assertEqual(LATER, reloaded.lifecycle.project.updated_at)
         expected = derive_expected_view_bytes(
             reloaded, {}, loaded_board_history(roots.work_root, reloaded), now=LATER
@@ -722,9 +727,9 @@ class BoardProjectionTest(unittest.TestCase):
             self._rebuild(roots, store)
             outputs.append({name: (view_root / name).read_bytes() for name in BOARD_FILES})
             expected = derive_expected_view_bytes(
-                store.validated_snapshot(),
+                inspect_state(store),
                 {},
-                loaded_board_history(roots.work_root, store.validated_snapshot()),
+                loaded_board_history(roots.work_root, inspect_state(store)),
                 now=SQLITE_NOW,
             ).views
             self.assertEqual(outputs[-1], {name: expected[name] for name in BOARD_FILES})
@@ -782,7 +787,7 @@ class BoardProjectionTest(unittest.TestCase):
             (view_root / selector).write_text(selector)
 
         refreshed = refresh_facts(
-            store.read_generated_view_facts((), (), (), SQLITE_NOW),
+            inspect_generated_view_facts(store, (), (), (), SQLITE_NOW),
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
@@ -793,9 +798,9 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertIsNone(refreshed.warning)
         self.assertEqual(rebuilt, {name: (view_root / name).read_bytes() for name in AGGREGATE_FILES})
         expected = derive_expected_view_bytes(
-            store.validated_snapshot(),
+            inspect_state(store),
             {},
-            loaded_board_history(roots.work_root, store.validated_snapshot()),
+            loaded_board_history(roots.work_root, inspect_state(store)),
             now=SQLITE_NOW,
         ).views
         self.assertEqual(rebuilt, {name: expected[name] for name in AGGREGATE_FILES})
@@ -810,7 +815,7 @@ class BoardProjectionTest(unittest.TestCase):
         before = {path: _file_identity(path) for path in paths}
 
         refreshed = refresh_facts(
-            store.read_generated_view_facts((), (), (), LATER),
+            inspect_generated_view_facts(store, (), (), (), LATER),
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
@@ -1018,7 +1023,7 @@ class BoardProjectionTest(unittest.TestCase):
         project, roots, store = self._ledger(state)
         fresh = SQLiteWorkStore(roots.database_path)
         with contextlib.closing(sqlite_store.open_database(roots.database_path, OpenMode.READ_ONLY)) as connection:
-            self.assertEqual(hotspot_map.from_state(fresh.validated_snapshot()), sqlite_map.read(connection))
+            self.assertEqual(hotspot_map.from_state(inspect_state(fresh)), sqlite_map.read(connection))
         self._rebuild(roots, store)
         path = roots.work_root / "views" / "map.html"
         rendered = path.read_bytes()
@@ -1111,7 +1116,7 @@ class BoardProjectionTest(unittest.TestCase):
                 actor_host_id=HostId("studio"),
             )
         )
-        fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(roots.database_path))
         delivered = next(item for item in fresh.lifecycle.work_items if item.item_id == item_id)
         self.assertIs(stored_state.StoredWorkItemState.DONE, delivered.state)
         self.assertEqual(plan_at, delivered.updated_at)
@@ -1266,7 +1271,7 @@ class BoardProjectionTest(unittest.TestCase):
                     for value in board.items
                 )
                 result = rebuild_facts(
-                    store.read_all_generated_view_facts(SQLITE_NOW),
+                    inspect_all_generated_view_facts(store, SQLITE_NOW),
                     roots.work_root,
                     {},
                     _FixedBoard(query_models.BoardPortfolio(items)),
@@ -1325,7 +1330,7 @@ class BoardProjectionTest(unittest.TestCase):
         )
 
         rebuild_facts(
-            store.read_all_generated_view_facts(SQLITE_NOW),
+            inspect_all_generated_view_facts(store, SQLITE_NOW),
             roots.work_root,
             {},
             _FixedBoard(query_models.BoardPortfolio(items)),
@@ -1412,7 +1417,7 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertEqual("committed", created["effect"])
         self.assertEqual("do-not-retry", created["retry"])
         self.assertEqual(["ledger"], created["changed_surfaces"])
-        receipts = SQLiteWorkStore(roots.database_path).validated_snapshot().transition_receipts
+        receipts = inspect_state(SQLiteWorkStore(roots.database_path)).transition_receipts
         receipt = next(receipt for receipt in receipts if receipt.history_id == created["history_id"])
         self.assertEqual(decision_models.ActionKind.INSPECT, receipt.action_kind)
         self.assertEqual(f"inspect:proposal:{item_id}", receipt.action_id)
@@ -1465,7 +1470,7 @@ class BoardProjectionTest(unittest.TestCase):
             side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "disk full"),
         ):
             refreshed = refresh_facts(
-                store.read_generated_view_facts((), (), (), SQLITE_NOW),
+                inspect_generated_view_facts(store, (), (), (), SQLITE_NOW),
                 roots.work_root,
                 {},
                 board_reader(roots.work_root, store),
@@ -1475,7 +1480,7 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertIsNotNone(refreshed.warning)
         with patch.object(views_module.fcntl, "flock", side_effect=OSError("no locks available")):
             unlocked = rebuild_facts(
-                store.read_all_generated_view_facts(SQLITE_NOW),
+                inspect_all_generated_view_facts(store, SQLITE_NOW),
                 roots.work_root,
                 {},
                 board_reader(roots.work_root, store),
@@ -1586,7 +1591,7 @@ class BoardProjectionTest(unittest.TestCase):
         def refresh(portfolio: ports.BoardReader) -> None:
             try:
                 result = refresh_facts(
-                    store.read_generated_view_facts((), (), (), SQLITE_NOW),
+                    inspect_generated_view_facts(store, (), (), (), SQLITE_NOW),
                     roots.work_root,
                     {},
                     portfolio,
@@ -1634,9 +1639,9 @@ class BoardProjectionTest(unittest.TestCase):
         self.assertIn("required-before-work-c", markdown)
         self.assertIn("required-before-work-c", [value.item_id for value in _page_items(html)])
         expected = derive_expected_view_bytes(
-            store.validated_snapshot(),
+            inspect_state(store),
             {},
-            loaded_board_history(roots.work_root, store.validated_snapshot()),
+            loaded_board_history(roots.work_root, inspect_state(store)),
             now=SQLITE_NOW,
         ).views
         self.assertEqual(expected["board.md"], markdown.encode())
@@ -1677,7 +1682,7 @@ class BoardProjectionTest(unittest.TestCase):
         if holder.stdin is not None:
             holder.stdin.close()
         refreshed = refresh_facts(
-            store.read_generated_view_facts((), (), (), SQLITE_NOW),
+            inspect_generated_view_facts(store, (), (), (), SQLITE_NOW),
             roots.work_root,
             {},
             board_reader(roots.work_root, store),
@@ -1801,7 +1806,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         return self.json_object(self.standing(fixture)["condition"])
 
     def committed_at(self, fixture: CheckpointFixture, history_id: int) -> str:
-        receipts = fixture.store.validated_snapshot().transition_receipts
+        receipts = inspect_state(fixture.store).transition_receipts
         return _utc_instant(next(value for value in receipts if int(value.history_id) == history_id).committed_at)
 
     def rebuild(self, fixture: CheckpointFixture) -> None:
@@ -1819,7 +1824,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         self.assertEqual("delivered", delivered.status)
         self.rebuild(fixture)
         self.assertEqual(before_map, _map_data(path.read_text(encoding="utf-8")))
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         attempt_ids = {entry.attempt_id for entry in before.lifecycle.attempts if entry.item_id == WorkItemId("work-a")}
         generations = sum(entry.attempt_id in attempt_ids for entry in before.authority.attempt_generations)
         self.assertGreater(generations, 0)
@@ -1868,7 +1873,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
             mcp_server.ATTEMPT_INSPECT_TOOL, self.json_object(json.loads(next_input))
         )
         self.assertIs(True, self.json_object(inspected["continuation"])["terminal"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual(outputs, {p: _file_identity(p) for p in views_root.rglob("*") if p.is_file()})
         self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
 
@@ -1909,7 +1914,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         assert current is not None
         self.assertEqual(revoked["generation"], current.generation)
         history_id = revoked["history_id"]
-        self.assertIn(history_id, {receipt.history_id for receipt in reopened.validated_snapshot().transition_receipts})
+        self.assertIn(history_id, {receipt.history_id for receipt in inspect_state(reopened).transition_receipts})
         self.assertEqual(before_map, _file_identity(path))
         self.assertEqual((0, "OK WORK_STATE_VALID\n", ""), self.run_cli(*fixture.common, "validate"))
 
@@ -2000,7 +2005,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
     def grow_unrelated_history(self, fixture: CheckpointFixture, count: int) -> None:
         """Add retained receipts, acceptances and finished attempts that no live card shows."""
 
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         brief_id = next(
             value.artifact_ref_id
             for value in snapshot.artifact_references
@@ -2151,13 +2156,13 @@ class BoardHistoryTest(ItemLifecycleSupport):
         ready = self.condition(fixture)
         ready_reference = next(
             value
-            for value in fixture.store.validated_snapshot().artifact_references
+            for value in inspect_state(fixture.store).artifact_references
             if value.artifact_ref_id == self.json_object(recorded["candidate_review"])["artifact_ref_id"]
         )
         self.assertEqual(("reviewed-ready", _utc_instant(ready_reference.created_at)), (ready["kind"], ready["at"]))
         self.assertIsNone(recorded["warning"])
         self.assert_board_parity(fixture)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(
             (fixture.work / "views" / "board.html").read_bytes(),
             derive_expected_view_bytes(
@@ -2176,14 +2181,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
         fixture = self.checkpoint_fixture()
         self.return_for_review(fixture, "Rework.")
         candidate = self.submit_candidate(fixture, "reviewed")
-        original_open = os.open
-
-        def refuse_board_lock(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
-            if Path(path).name == "board.lock":
-                raise PermissionError("board lock denied")
-            return original_open(path, flags, mode)
-
-        with patch.object(views_module.os, "open", refuse_board_lock):
+        with patch.object(views_module, "board_view_lock", side_effect=ViewRefreshError("board lock denied")):
             recorded = self.record_ready(fixture, candidate)
 
         warning = self.json_object(recorded["warning"])
@@ -2446,14 +2444,14 @@ class BoardHistoryTest(ItemLifecycleSupport):
             refresh = generated_views.refresh(
                 work_root_durable(fixture.work),
                 fixture.store,
-                AffectedViews((), (), (), hotspot_map.AggregateViewScope.BOARD_AND_MAP),
+                AffectedViews((), (), (), hotspot_map.AggregateViewScope.BOARD_AND_MAP, frozenset()),
                 now,
             )
             self.assertIsNone(refresh.warning)
             view_root = fixture.work / "views"
             live_bytes = {name: (view_root / name).read_bytes() for name in ("board.md", "board.html", "map.html")}
             rebuilt = rebuild_facts(
-                fixture.store.read_all_generated_view_facts(now),
+                inspect_all_generated_view_facts(fixture.store, now),
                 fixture.work,
                 {},
                 board_reader(fixture.work, fixture.store),
@@ -2462,7 +2460,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
             self.assertIsNone(rebuilt.warning)
             for name, expected in live_bytes.items():
                 self.assertEqual(expected, (view_root / name).read_bytes(), name)
-            state = fixture.store.validated_snapshot()
+            state = inspect_state(fixture.store)
             expected = derive_expected_view_bytes(
                 state,
                 {},
@@ -2664,7 +2662,7 @@ class BoardHistoryTest(ItemLifecycleSupport):
             int,
         )
         result = rebuild_facts(
-            store.read_all_generated_view_facts(SQLITE_NOW),
+            inspect_all_generated_view_facts(store, SQLITE_NOW),
             roots.work_root,
             {},
             board_reader(roots.work_root, store),

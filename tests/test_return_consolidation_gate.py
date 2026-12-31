@@ -14,7 +14,7 @@ from unittest.mock import patch
 import msgspec
 
 from pinboard import hook_reminders, stop_hook
-from pinboard.adapters import lifecycle_operations, review_diff_shape, review_operations, review_prompts
+from pinboard.adapters import lifecycle_operations, review_diff_shape, review_prompts, review_status
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.dispatch_operations import (
     CorrectionDispatch,
@@ -63,6 +63,10 @@ from pinboard.mcp import execution as mcp_execution
 from tests import test_correction_source_review
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
 
@@ -446,7 +450,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", return_1["status"], return_1)
         reloaded_1 = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        latest_1 = reloaded_1.validated_snapshot().transition_receipts[-1]
+        latest_1 = inspect_state(reloaded_1).transition_receipts[-1]
         self.assertEqual("return-for-correction/v1", latest_1.input_schema)
         active_context_1 = reloaded_1.read_diff_shape_context(attempt_id, latest_1.history_id)
         assert active_context_1 is not None
@@ -489,7 +493,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", return_2["status"], return_2)
         reloaded_2 = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        latest_2 = reloaded_2.validated_snapshot().transition_receipts[-1]
+        latest_2 = inspect_state(reloaded_2).transition_receipts[-1]
         self.assertEqual("pinboard-return-for-correction/v2", latest_2.input_schema)
         decoded_2 = checkpoint_packages.decode_correction_receipt(latest_2, str(attempt_id))
         assert isinstance(decoded_2, checkpoint_packages.DecodedCorrectionReceipt)
@@ -501,7 +505,10 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         assert active_context_2 is not None
         self.assertEqual(2, active_context_2.correction_return_count)
         active_summary_2 = review_diff_shape.analyze_diff_shape_context(
-            fixture.project, fixture.work, active_context_2, projected_return_increment=0
+            fixture.project,
+            ArtifactRepository(file_io.resolve_durable_roots(fixture.project, fixture.work)).read,
+            active_context_2,
+            projected_return_increment=0,
         )
         assert isinstance(active_summary_2.signal, diff_shape.DiffShapeElevated)
         self.assertIn(diff_shape.DiffShapeTrigger.SAME_DIRECTORY_FANOUT, active_summary_2.signal.triggers)
@@ -527,7 +534,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", return_3["status"], return_3)
-        latest_3 = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1]
+        latest_3 = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts[-1]
         self.assertEqual("pinboard-return-for-correction/v2", latest_3.input_schema)
         decoded_3 = checkpoint_packages.decode_correction_receipt(latest_3, str(attempt_id))
         assert isinstance(decoded_3, checkpoint_packages.DecodedCorrectionReceipt)
@@ -565,11 +572,11 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             "require an explicit consolidation_decision",
             str(self._assert_return_rejected(fixture, action_4, no_consolidation)["message"]),
         )
-        before_approval = fixture.store.validated_snapshot()
+        before_approval = inspect_state(fixture.store)
         accepted = self.transition_result(fixture, action_4, {**payload, "human_continue": approval})
         self.assertEqual("committed", accepted["status"], accepted)
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        after_approval = reloaded.validated_snapshot()
+        after_approval = inspect_state(reloaded)
         self.assertEqual(work_models.AttemptState.ACTIVE, after_approval.lifecycle.attempts[0].state)
         self.assertEqual(
             before_approval.authority.attempt_counters[0].generation_high_water + 1,
@@ -587,7 +594,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             latest_4.input_schema,
             self._return_context_schema(fixture.project, fixture.work, attempt_id, latest_4.history_id),
         )
-        self.assertTrue(reloaded.read_project_export_batches())
+        self.assertTrue(inspect_project_export_state(reloaded))
 
     def test_review_loop_pause_resume_and_continue_uses_post_resume_revision(self) -> None:
         fixture = self.checkpoint_fixture(base_files=(("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")))
@@ -637,7 +644,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         durable = file_io.resolve_durable_roots(fixture.project, fixture.work)
         paused_status = queries.project_item_status(
             fixture.store,
-            review_operations.AttemptStatusArtifactReader(durable, fixture.store),
+            review_status.AttemptStatusArtifactReader(durable, fixture.store, ArtifactRepository(durable)),
             WorkItemId(fixture.brief.item_id),
             SQLITE_NOW,
             views.board_pages(fixture.work),
@@ -802,12 +809,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
     def _assert_return_rejected(
         self, fixture: CheckpointFixture, action: JsonObject, payload: JsonObject
     ) -> JsonObject:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = self.transition_result(fixture, action, payload)
         self.assertEqual("rejected", rejected["status"], rejected)
         self.assertEqual("unchanged", rejected["effect"], rejected)
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID.value, rejected["code"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         return rejected
 
     def _fact_values(self, result: JsonObject, field: str) -> list[contracts.JsonValue]:
@@ -900,7 +907,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         )
         candidate = self.submit_review(fixture, "Round four candidate", "worker-four")
         action = self.project_action(fixture, f"return-for-correction:{attempt}")
-        baseline = fixture.store.validated_snapshot()
+        baseline = inspect_state(fixture.store)
         stale = self._preview_return(fixture, initial["subject_revision"], consolidation)
         self.assertEqual(
             ("rejected", "refresh-action", "unchanged"), (stale["status"], stale["retry"], stale["effect"])
@@ -910,7 +917,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             ("ready", True, candidate, "unchanged"),
             (preview["status"], preview["requires_human_continue"], preview["candidate"], preview["effect"]),
         )
-        self.assertEqual(baseline, fixture.store.validated_snapshot())
+        self.assertEqual(baseline, inspect_state(fixture.store))
         payload: JsonObject = {"reason": "Current finding.", "consolidation_decision": consolidation}
         refusal = self._assert_return_rejected(fixture, action, payload)
         observations = self.json_array(preview["observed"])
@@ -946,12 +953,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
 
         payload["human_continue"] = self.correction_approval(fixture, action, candidate, "Continue this fourth return.")
         self.assertEqual("committed", self.transition_result(fixture, action, payload)["status"])
-        after = fixture.store.validated_snapshot()
+        after = inspect_state(fixture.store)
         illegal = self._preview_return(fixture, action["subject_revision"], consolidation)
         self.assertEqual(
             ("rejected", "ACTION_NOT_AVAILABLE", []), (illegal["status"], illegal["code"], illegal["observed"])
         )
-        self.assertEqual(after, fixture.store.validated_snapshot())
+        self.assertEqual(after, inspect_state(fixture.store))
 
     def test_proposed_return_revalidates_action_after_observing_evidence(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -1045,7 +1052,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         state = replace(state, lifecycle=replace(state.lifecycle, definition_revisions=definitions))
         with patch("tests.checkpoint_support.complete_sqlite_state", return_value=state):
             fixture = self.checkpoint_fixture()
-        baseline = fixture.store.validated_snapshot()
+        baseline = inspect_state(fixture.store)
         attempt = next(value for value in baseline.lifecycle.attempts if value.attempt_id == fixture.brief.attempt_id)
 
         rejected = self._preview_return(fixture, str(attempt.subject_revision), None)
@@ -1055,7 +1062,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             (rejected["status"], rejected["code"], rejected["retry"], rejected["effect"]),
         )
         self.assertEqual([digest], self._fact_values(rejected, "definition_digest"))
-        self.assertEqual(baseline, fixture.store.validated_snapshot())
+        self.assertEqual(baseline, inspect_state(fixture.store))
 
     def test_historical_rounds_keep_receipt_identity_and_report_available_reasons(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -1254,7 +1261,10 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture()
         missing_snapshot_context = ports.DiffShapeContextFacts(None, None, None, 1)
         missing_summary = review_diff_shape.analyze_diff_shape_context(
-            fixture.project, fixture.work, missing_snapshot_context, projected_return_increment=1
+            fixture.project,
+            ArtifactRepository(file_io.resolve_durable_roots(fixture.project, fixture.work)).read,
+            missing_snapshot_context,
+            projected_return_increment=1,
         )
         assert isinstance(missing_summary.signal, diff_shape.DiffShapeElevated)
         self.assertIn(diff_shape.DiffShapeTrigger.REPEATED_CORRECTION_RETURNS, missing_summary.signal.triggers)
@@ -1276,14 +1286,14 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", returned["status"], returned)
-        latest = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1]
+        latest = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts[-1]
         self.assertEqual("pinboard-return-for-correction/v2", latest.input_schema)
 
     def test_correction_dispatch_prompt_injects_hotspots_and_consolidation_mandate(self) -> None:
         fixture = self.active_fixture()
         brief = fixture.brief
         brief_bytes = canonical_work_brief_bytes(brief)
-        reference = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().artifact_references[0]
+        reference = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).artifact_references[0]
         review_bytes = ready_review(brief)
         environment = _test_environment(fixture.project, brief.branch, brief.base_revision)
         summary = diff_shape.analyze_diff(
@@ -1514,7 +1524,7 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
         )
 
         reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        self.assertTrue(reloaded.read_project_export_batches())
+        self.assertTrue(inspect_project_export_state(reloaded))
         protected_revision = int(str(approval["subject_revision"]))
         for field, stale_value in (("subject_revision", str(protected_revision - 1)), ("candidate", "a" * 40)):
             with self.subTest(field=field):
@@ -1538,9 +1548,9 @@ class ConsolidationDispatchEndToEndTest(unittest.TestCase):
                 self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
                 self.assertEqual("unchanged", rejected["effect"], rejected)
                 with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
-                    reloaded.validated_snapshot()
+                    inspect_state(reloaded)
                 with self.assertRaisesRegex(StorageError, "stale human_continue binding"):
-                    reloaded.read_project_export_batches()
+                    inspect_project_export_state(reloaded)
 
     def _replace_stored_approval(
         self,

@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import assert_never
 
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_status
 from pinboard.adapters.artifact_repository import SnapshotArtifactReader
-from pinboard.adapters.files.artifact_projections import materialize
+from pinboard.adapters.files.artifact_projections import materialize, remove_cold_projections
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
@@ -50,12 +50,18 @@ class ComposedBoardReader:
     def _project_board(
         self, live: query_models.LiveBoardRecords, evidence: ports.BoardEvidenceReader, now: datetime
     ) -> query_models.BoardPortfolio:
-        history = review_operations.read_board_history(self.durable, evidence, live.records, evidence.read_artifacts)
+        history = review_status.read_board_history(self.durable, evidence, live.records, evidence.read_artifacts)
         return queries.project_live_portfolio(live.portfolio, history, now)
 
 
 def affected_views_for_effect(effect: CommittedEffect) -> AffectedViews:
-    return AffectedViews(effect.work_item_ids, effect.attempt_ids, (effect.receipt.history_id,), effect.aggregate_scope)
+    return AffectedViews(
+        effect.work_item_ids,
+        effect.attempt_ids,
+        (effect.receipt.history_id,),
+        effect.aggregate_scope,
+        effect.purged_artifact_digests,
+    )
 
 
 def refresh(
@@ -65,6 +71,9 @@ def refresh(
     now: datetime,
 ) -> ViewRefreshResult | UnavailableViewRefresh:
     def load() -> ViewInputs | ViewRefreshResult:
+        if purged := affected.purged_artifact_digests:
+            available = store.read_available_sibling_digests(purged)
+            remove_cold_projections(durable.work_root, purged - available)
         snapshot = store.read_generated_view_snapshot(affected.items, affected.attempts, affected.history_receipts, now)
         facts = snapshot.facts
         rendered = read_attempt_views(snapshot)

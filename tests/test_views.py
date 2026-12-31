@@ -17,6 +17,11 @@ from pinboard.application.work_brief_views import build_attempt_brief_views, bui
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import work_models
 from tests.artifact_support import write_revision
+from tests.sqlite_support import (
+    inspect_all_generated_view_facts,
+    inspect_generated_view_facts,
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     board_reader,
@@ -47,8 +52,8 @@ class GeneratedViewsTest(unittest.TestCase):
 
     def test_generated_views_are_stable_across_unrelated_project_revisions(self) -> None:
         work_root, store = self._state()
-        state = store.validated_snapshot()
-        facts = store.read_all_generated_view_facts(SQLITE_NOW)
+        state = inspect_state(store)
+        facts = inspect_all_generated_view_facts(store, SQLITE_NOW)
 
         result = rebuild_facts(facts, work_root, {}, board_reader(work_root, store), SQLITE_NOW)
 
@@ -94,7 +99,7 @@ class GeneratedViewsTest(unittest.TestCase):
 
     def test_item_view_labels_allowed_deferral(self) -> None:
         work_root, store = self._state()
-        state = store.validated_snapshot()
+        state = inspect_state(store)
         revisions = state.lifecycle.definition_revisions
         revision = next(value for value in revisions if value.item_id == work_models.WorkItemId("work-a"))
         assert isinstance(revision.definition, work_models.WorkItemDefinition)
@@ -131,9 +136,9 @@ class GeneratedViewsTest(unittest.TestCase):
             "pinboard.adapters.files.views.atomic_replace",
             side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "disk full"),
         ):
-            receipt = store.validated_snapshot().transition_receipts[0]
+            receipt = inspect_state(store).transition_receipts[0]
             result = refresh_facts(
-                store.read_generated_view_facts((), (), (receipt.history_id,), SQLITE_NOW),
+                inspect_generated_view_facts(store, (), (), (receipt.history_id,), SQLITE_NOW),
                 work_root,
                 {},
                 board_reader(work_root, store),
@@ -153,7 +158,11 @@ class GeneratedViewsTest(unittest.TestCase):
         view_root = work_root / "views"
 
         first = rebuild_facts(
-            store.read_all_generated_view_facts(SQLITE_NOW), work_root, {}, board_reader(work_root, store), SQLITE_NOW
+            inspect_all_generated_view_facts(store, SQLITE_NOW),
+            work_root,
+            {},
+            board_reader(work_root, store),
+            SQLITE_NOW,
         )
 
         self.assertIsNone(first.warning)
@@ -161,7 +170,11 @@ class GeneratedViewsTest(unittest.TestCase):
         before = {path: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) for path in paths}
 
         second = rebuild_facts(
-            store.read_all_generated_view_facts(SQLITE_NOW), work_root, {}, board_reader(work_root, store), SQLITE_NOW
+            inspect_all_generated_view_facts(store, SQLITE_NOW),
+            work_root,
+            {},
+            board_reader(work_root, store),
+            SQLITE_NOW,
         )
 
         self.assertIsNone(second.warning)
@@ -192,7 +205,7 @@ class GeneratedViewsTest(unittest.TestCase):
         state = replace(state, artifact_references=(reference, *state.artifact_references[1:]))
         store = SQLiteWorkStore(roots.database_path)
         initialize_store(store, state)
-        facts = store.read_all_generated_view_facts(SQLITE_NOW)
+        facts = inspect_all_generated_view_facts(store, SQLITE_NOW)
         attempt_briefs = expect_work_brief_success(
             build_selected_attempt_brief_views(facts.attempts, ArtifactRepository(roots))
         )
@@ -205,7 +218,7 @@ class GeneratedViewsTest(unittest.TestCase):
         self.assertNotIn("database_revision:", text)
         self.assertIn("typed-json-cutover", text)
         path.unlink()
-        facts = store.read_all_generated_view_facts(SQLITE_NOW)
+        facts = inspect_all_generated_view_facts(store, SQLITE_NOW)
         rebuild_facts(
             facts,
             roots.work_root,

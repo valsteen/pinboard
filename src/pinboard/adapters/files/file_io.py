@@ -37,6 +37,9 @@ def read_verified_input(path: Path, expected_sha256: str) -> bytes | SelectedInp
     return content
 
 
+STATE_DATABASE_FILENAME = "state.sqlite3"
+
+
 @dataclass(frozen=True, slots=True)
 class DurableRoots:
     anchor: Path
@@ -52,7 +55,7 @@ class DurableRoots:
 
     @property
     def database_path(self) -> Path:
-        return self.work_root / "state.sqlite3"
+        return self.work_root / STATE_DATABASE_FILENAME
 
 
 @dataclass(frozen=True, slots=True)

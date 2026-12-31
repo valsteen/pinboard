@@ -12,6 +12,9 @@ from pinboard.domain.identifiers import CheckpointId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_DEFINITION, JsonObject, JsonValue
 from tests.test_close_and_completion_enforcement import SubmittedCandidateSupport
 
@@ -95,11 +98,11 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
     def assert_publication_refused(
         self, fixture: CheckpointFixture, brief: work_brief_models.WorkBrief, message: str
     ) -> None:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = self.publish(fixture, brief)
         self.assertEqual(("WORK_BRIEF_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
         self.assertIn(message, str(refused["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def publish_and_bind(self, fixture: CheckpointFixture, brief: work_brief_models.WorkBrief) -> CheckpointFixture:
         published = self.publish(fixture, brief)
@@ -203,7 +206,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
             "obligations": [reviewed, *done],
         }
         payload = self.completion_request(fixture, candidate, reviewer, []) | {"accounting": accounting}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for index, row in enumerate(done):
             obligations: list[JsonValue] = [reviewed, *done]
             obligations[index + 1] = {"kind": "reviewed", "obligation_id": row["obligation_id"]}
@@ -212,7 +215,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
             )
             self.assertEqual(("TRANSITION_INPUT_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
             self.assertIn(str(row["obligation_id"]), str(refused["message"]))
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual("committed", self.transition_result(fixture, action, payload)["status"])
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
@@ -266,7 +269,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.record_commissioned_review(bound, candidate, "last-reviewer")
         checkpoint_receipt = next(
             row
-            for row in fixture.store.validated_snapshot().transition_receipts
+            for row in inspect_state(fixture.store).transition_receipts
             if row.artifact_ref_id == fixture.package_reference.artifact_ref_id
         )
         action = self.project_action(bound, "complete:work-a-1")

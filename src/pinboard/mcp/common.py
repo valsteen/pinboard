@@ -238,7 +238,7 @@ def _refresh_published_ledger(
     match details:
         case PublishedFailureDetails() if ChangedSurface.LEDGER in details.changed_surfaces:
             return _refresh_affected_views(
-                durable, store, AffectedViews((), (), (), details.aggregate_scope), now
+                durable, store, AffectedViews((), (), (), details.aggregate_scope, frozenset()), now
             ).warning
         case PublishedFailureDetails() | UnpublishedFailureDetails() | FailureDetails() | None:
             # Only a publication that changed durable surfaces can have committed the ledger.

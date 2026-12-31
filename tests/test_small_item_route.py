@@ -24,6 +24,9 @@ from pinboard.mcp import server as mcp_server
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_native_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_DEFINITION, SQLITE_DIGEST, SQLITE_NOW, complete_sqlite_state, initialize_store
 from tests.support import test_definition as fixture_definition
 from tests.test_proposals import proposal
@@ -269,7 +272,7 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 )
                 self.assertEqual(("delivery", "Correct the product line"), (current["checkpoint_id"], current["title"]))
 
-                before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(roots.database_path))
                 dispatch_discovery = await call(
                     mcp_server.ACTIONS_TOOL,
                     {"role": "project", "action_id": {"kind": "dispatch", "subject": "small-1-1"}},
@@ -303,7 +306,7 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 self.assertEqual(
                     "DISPATCH_BRIEF_INVALID", refused.structured_content["code"], refused.structured_content
                 )
-                self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
                 acquired = await call(
                     mcp_server.ATTEMPT_AUTHORITY_TOOL,
@@ -438,7 +441,7 @@ class SmallItemRouteTest(CheckpointPackageSupport):
                 self.assertIn(completed["status"], {"committed", "committed-with-warning"}, completed)
 
         asyncio.run(scenario())
-        terminal = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        terminal = inspect_state(SQLiteWorkStore(roots.database_path))
         item = next(row for row in terminal.lifecycle.work_items if row.item_id == WorkItemId("small-1"))
         self.assertEqual("done", item.state.value)
         cli_roots = ("--project-root", str(project), "--work-root", str(roots.work_root))
@@ -631,7 +634,7 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
             roots = resolve_durable_roots(project)
             initialize_database(roots, SQLITE_NOW)
             initialize_store(SQLiteWorkStore(roots.database_path), state)
-            before = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            before = inspect_state(SQLiteWorkStore(roots.database_path))
             selected = replace_struct(brief, accepted_scope=work_brief_models.AcceptedScope(1, digest))
             result = call_native_tool(
                 mcp_server.BRIEF_PUBLISH_TOOL,
@@ -641,7 +644,7 @@ class SmallBriefPublicationTest(CheckpointPackageSupport):
                     "brief": msgspec.to_builtins(selected),
                 },
             )
-            unchanged = before == SQLiteWorkStore(roots.database_path).validated_snapshot()
+            unchanged = before == inspect_state(SQLiteWorkStore(roots.database_path))
             if result["status"] == "committed":
                 reference = self.json_object(result["reference"])
                 reloaded = work_briefs.decode_canonical_accepted_brief(

@@ -28,7 +28,7 @@ from pinboard.domain.errors import (
     DescribedCode,
     FailureDetails,
 )
-from pinboard.domain.identifiers import RUNTIME_IDENTITY, AttemptId, HostId
+from pinboard.domain.identifiers import RUNTIME_IDENTITY, AttemptId, HostId, WorkItemId
 
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\n]+\z")]
 
@@ -265,6 +265,7 @@ def publish_agent_prompt(
     artifacts: DispatchArtifactPort,
     *,
     subject: AgentPromptSubject,
+    item_id: WorkItemId,
     prompt: str,
     accepted_at: datetime,
 ) -> DecisionResult[
@@ -284,7 +285,7 @@ def publish_agent_prompt(
             content,
         ),
         accepted_at,
-        artifact_identity.AttemptMembership(AttemptId(subject.attempt_id), artifact_identity.AttemptRole.SOURCE),
+        artifact_identity.source_artifact_owner(item_id, AttemptId(subject.attempt_id)),
     )
     if isinstance(accepted, (DecisionFailure, ArtifactAcceptanceFailure)):
         return accepted

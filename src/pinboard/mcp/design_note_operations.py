@@ -7,7 +7,6 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, root
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.models import AffectedViews
@@ -119,7 +118,7 @@ def _publish(
             warning = refresh(
                 durable,
                 common.compose_store(durable),
-                AffectedViews((request.item_id,), (), (), AggregateViewScope.BOARD_ONLY),
+                AffectedViews((request.item_id,), (), (), AggregateViewScope.BOARD_ONLY, frozenset()),
                 now,
             ).warning
             publication = (result.note, result.committed_revision)
@@ -146,24 +145,23 @@ def _publish(
 
 
 def _read(
-    store: storage.SQLiteDesignNotes, durable: file_io.DurableRoots, checkout: Path, request: contracts.Read
+    store: storage.SQLiteDesignNotes, checkout: Path, request: contracts.Read
 ) -> execution.TypedOperationResult[contracts.Result]:
     selection = store.read(request.item_id, None if request.note_revision is msgspec.UNSET else request.note_revision)
     if isinstance(selection, storage.MissingItem):
         return _missing_item(selection)
-    selected, pin = selection.note, selection.current_pin
-    if selected is None:
+    pin = selection.current_pin
+    if isinstance(selection, storage.MissingNote):
         return _rejected(
             "note-not-found",
             f"Item '{request.item_id}' has no selected design note.",
             "Use design-note history to select an accepted revision, or publish a note for the current definition.",
             pin,
         )
-    try:
-        content = ArtifactRepository(durable).read(selected.reference)
-    except ArtifactPurgedError as error:
-        return _rejected("artifact-purged", str(error), "Use design-note history for its accepted metadata.", pin)
-    note = design_notes.verify_note(selected.link, selected.reference, content)
+    content = selection.content
+    if isinstance(content, ArtifactPurgedError):
+        return _rejected("artifact-purged", str(content), "Use design-note history for its accepted metadata.", pin)
+    note = design_notes.verify_note(selection.note.link, selection.note.reference, content)
     if pin is None:
         return _rejected(
             "stored-note-invalid",
@@ -205,7 +203,7 @@ def _read(
         contracts.ReadResult(
             schema=_SCHEMA,
             status="read",
-            metadata=design_notes.metadata(selected.link, selected.reference),
+            metadata=design_notes.metadata(selection.note.link, selection.note.reference),
             note=note,
             freshness=freshness,
             state_changed=False,
@@ -288,7 +286,7 @@ def operate(
             case contracts.PublishFile():
                 return _publish_file(store, durable, request)
             case contracts.Read():
-                return _read(store, durable, checkout, request)
+                return _read(store, checkout, request)
             case contracts.History():
                 return _history(store, request)
             case _ as unreachable:

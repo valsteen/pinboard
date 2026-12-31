@@ -13,6 +13,9 @@ from pinboard.domain import history, work_models
 from pinboard.domain.identifiers import AttemptId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_proposals import proposal
 
@@ -187,7 +190,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             "committed",
             self.revise(fixture, "replacement-work", [*carries, {**self.own("extra"), "origin": None}])["status"],
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         stale = fixture.call_advertised_tool(
             mcp_server.CANCEL_TOOL,
             {
@@ -203,7 +206,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", stale["status"], stale)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertIn("source-work@1/obligation/first", (fixture.work / "views" / "board.html").read_text())
         terminal_coverage = self.coverage(fixture, "source-work", None)["coverage"]
         self.assertEqual(
@@ -269,12 +272,12 @@ class ObligationCoverageTest(CheckpointPackageSupport):
                 self.assertEqual("committed", dependencies(fixture, "replacement-work", [], ["usable"])["status"])
                 self.assertEqual("committed", dependencies(fixture, "dependent-work", ["source-work"], [])["status"])
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                before = fresh.validated_snapshot()
+                before = inspect_state(fresh)
                 refused = self.close(fixture, "source-work", "done", "Close source.")
                 self.assertEqual("REPLACEMENT_STALE", refused["code"], refused)
                 self.assertEqual("unchanged", refused["effect"])
                 self.assertIn("whole replacement item", str(refused["message"]))
-                self.assertEqual(before, fresh.validated_snapshot())
+                self.assertEqual(before, inspect_state(fresh))
                 refused = self.close(fixture, "source-work", "superseded", "Close source as superseded.")
                 self.assertEqual("LIVE_DEPENDENTS", refused["code"], refused)
                 self.assertEqual(("unchanged", "correct-input"), (refused["effect"], refused["retry"]), refused)
@@ -292,11 +295,11 @@ class ObligationCoverageTest(CheckpointPackageSupport):
                     },
                     observed,
                 )
-                self.assertEqual(before, fresh.validated_snapshot())
+                self.assertEqual(before, inspect_state(fresh))
                 checkpoint_target: list[JsonValue] = [{"item": "replacement-work", "checkpoint": "usable"}]
                 rejected_revision = dependencies(fixture, "dependent-work", checkpoint_target, [])
                 self.assertEqual("ITEM_DEFINITION_INVALID", rejected_revision["code"], rejected_revision)
-                self.assertEqual(before, fresh.validated_snapshot())
+                self.assertEqual(before, inspect_state(fresh))
                 targets: list[JsonValue] = checkpoint_target if checkpoint else ["replacement-work"]
                 if checkpoint:
                     with predecessor_checkpoint_fixture():
@@ -347,7 +350,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
                     self.assertEqual("revoked", authority_before.status.value)
                 closed = self.close(fixture, "work-a", "superseded", "Close work-a as superseded.")
                 self.assertEqual("committed", closed["status"], closed)
-                fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 item = next(value for value in fresh.lifecycle.work_items if value.item_id == "work-a")
                 attempt = next(value for value in fresh.lifecycle.attempts if value.attempt_id == "work-a-1")
                 self.assertEqual((stored_state.StoredWorkItemState.SUPERSEDED, None), (item.state, item.queue_position))
@@ -403,10 +406,10 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", cancelled["status"], cancelled)
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         refused = self.close(fixture, "source-work", "superseded", "Close source.")
         self.assertEqual(("REPLACEMENT_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_unresolvable_origins_reject_intake_and_revision_without_changing_state(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -417,23 +420,23 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             ("source-work", 1, "missing-obligation"),
         ):
             with self.subTest(item=item, revision=revision, obligation=obligation):
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 values = [self.carried("carrying", item, revision, obligation)]
                 result = self.create(fixture, "replacement-work", values, "source-work")
                 self.assertEqual("rejected", result["status"], result)
                 self.assertEqual("ITEM_DEFINITION_INVALID", result["code"])
                 self.assertIn(item, str(result["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 revised = self.revise(fixture, "source-work", values)
                 self.assertEqual("rejected", revised["status"], revised)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_focused_close_reports_unreportable_replacement_coverage_without_retry(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.assertEqual("committed", self.create(fixture, "source-work", [self.own("first")], None)["status"])
         carries = [self.carried("owner", "source-work", 1, "first")]
         self.assertEqual("committed", self.create(fixture, "replacement-work", carries, "source-work")["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         read = SQLiteWorkStore.read_obligation_coverage
 
         def without_replacement_definition(
@@ -474,7 +477,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             },
             result,
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_older_source_origin_is_provenance_and_never_current_coverage(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -523,7 +526,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
         row = coverage["obligations"][0]
         assert isinstance(row, dict)
         self.assertEqual("uncovered", row["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         close = fixture.call_advertised_tool(
             mcp_server.ACTIONS_TOOL,
             {
@@ -535,7 +538,7 @@ class ObligationCoverageTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", close["status"], close)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         preview = fixture.call_advertised_tool(
             mcp_server.CANCEL_TOOL,
             {"request": {**self.roots(fixture), "operation": "preview", "item_id": "work-a"}},

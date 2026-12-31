@@ -2,12 +2,14 @@
 
 import sqlite3
 import zlib
+from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Literal, assert_never
 
 import msgspec
 
+from pinboard.adapters.files.artifacts import validate_reference_selector
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite.artifact_reachability import closed_only_artifacts
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
@@ -76,7 +78,40 @@ def insert_blob(
     )
 
 
-def purge_closed_payloads(connection: sqlite3.Connection) -> tuple[tuple[WorkItemId, ...], tuple[AttemptId, ...]]:
+class _DigestRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    content_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class PurgedPayloads:
+    item_ids: tuple[WorkItemId, ...]
+    attempt_ids: tuple[AttemptId, ...]
+    digests: frozenset[str]
+
+
+def read_available_digests(connection: sqlite3.Connection) -> frozenset[str]:
+    rows = connection.execute(
+        """SELECT DISTINCT refs.content_sha256
+           FROM artifact_blobs AS blobs INDEXED BY artifact_blobs_available
+           JOIN artifact_refs AS refs USING (artifact_ref_id)
+           WHERE blobs.availability = 'available'"""
+    )
+    return frozenset(decode_row(row, _DigestRow).content_sha256 for row in rows)
+
+
+def read_available_sibling_digests(connection: sqlite3.Connection, digests: frozenset[str]) -> frozenset[str]:
+    rows = select_by_ids(
+        connection,
+        """SELECT DISTINCT refs.content_sha256
+           FROM artifact_refs AS refs INDEXED BY artifact_refs_by_digest
+           JOIN artifact_blobs AS blobs USING (artifact_ref_id)
+           WHERE refs.content_sha256 IN ({ids}) AND blobs.availability = 'available'""",
+        digests,
+    )
+    return frozenset(decode_row(row, _DigestRow).content_sha256 for row in rows)
+
+
+def purge_closed_payloads(connection: sqlite3.Connection) -> PurgedPayloads:
     """Clear closed-only bytes after the closure writes and identify the views that used them."""
     purged = tuple(ArtifactRefId(row[0]) for row in connection.execute(PURGE_CLOSED_PAYLOADS_SQL))
     item_ids = {
@@ -91,7 +126,13 @@ def purge_closed_payloads(connection: sqlite3.Connection) -> tuple[tuple[WorkIte
             connection, "SELECT attempt_id FROM artifact_attempt_bindings WHERE artifact_ref_id IN ({ids})", purged
         )
     }
-    return tuple(sorted(item_ids)), tuple(sorted(attempt_ids))
+    digests = frozenset(
+        decode_row(row, _DigestRow).content_sha256
+        for row in select_by_ids(
+            connection, "SELECT content_sha256 FROM artifact_refs WHERE artifact_ref_id IN ({ids})", purged
+        )
+    )
+    return PurgedPayloads(tuple(sorted(item_ids)), tuple(sorted(attempt_ids)), digests)
 
 
 def _decode_payload(blob: _BlobRow | None, reference: ArtifactIdentity) -> bytes | ArtifactError:
@@ -155,6 +196,7 @@ def _decode_available_payload(blob: _BlobRow, reference: ArtifactIdentity) -> by
 def read_blob(connection: sqlite3.Connection, reference: ArtifactIdentity) -> bytes:
     """Read an exact identity and its explicit availability without scanning ownership or history."""
 
+    validate_reference_selector(reference)
     row = connection.execute(
         """
         SELECT refs.artifact_ref_id, blobs.availability, blobs.content_encoding, blobs.payload
@@ -171,12 +213,16 @@ def read_blob(connection: sqlite3.Connection, reference: ArtifactIdentity) -> by
             reference.size_bytes,
         ),
     ).fetchone()
-    if row is None:
+    accepted = None if row is None else decode_row(row, _BlobRow)
+    if accepted is None or (
+        isinstance(reference, (stored_state.ArtifactReference, stored_state.EvidenceArtifactReference))
+        and reference.artifact_ref_id != accepted.artifact_ref_id
+    ):
         raise ArtifactError(
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
             f"Artifact '{reference.selector}' does not match an accepted reference.",
         )
-    selected = _decode_payload(decode_row(row, _BlobRow), reference)
+    selected = _decode_payload(accepted, reference)
     if isinstance(selected, ArtifactError):
         raise selected
     return selected
@@ -194,10 +240,15 @@ def read_selected_blob_results(
         (reference.artifact_ref_id for reference in references),
     )
     rows = {row.artifact_ref_id: row for row in (decode_row(stored, _BlobRow) for stored in selected)}
-    return {
-        reference.artifact_ref_id: _decode_payload(rows.get(reference.artifact_ref_id), reference)
-        for reference in references
-    }
+    results: dict[ArtifactRefId, bytes | ArtifactError] = {}
+    for reference in references:
+        try:
+            validate_reference_selector(reference)
+        except ArtifactError as error:
+            results[reference.artifact_ref_id] = error
+        else:
+            results[reference.artifact_ref_id] = _decode_payload(rows.get(reference.artifact_ref_id), reference)
+    return results
 
 
 def read_selected_contents(
@@ -231,6 +282,6 @@ def read_verified_contents(
     if wrongly_purged := selected.purged - closed_only:
         raise ArtifactError(
             ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifacts {sorted(wrongly_purged)} are owned by live work or still unbound and cannot be purged.",
+            f"Artifacts {sorted(wrongly_purged)} are owned by live work and cannot be purged.",
         )
     return selected

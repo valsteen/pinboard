@@ -20,6 +20,9 @@ from pinboard.domain import history
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
 
@@ -143,7 +146,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         )
         package_reference = next(
             value
-            for value in fixture.store.validated_snapshot().artifact_references
+            for value in inspect_state(fixture.store).artifact_references
             if value.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.PACKAGE)
         )
         package = msgspec.json.decode(
@@ -230,7 +233,7 @@ class RecordTextJourneyTest(RecordTextSupport):
                 "brief_artifact_ref_id": self.publish_brief(fixture, rebound_brief),
             },
         )
-        rebind_receipt = fixture.store.validated_snapshot().transition_receipts[-1]
+        rebind_receipt = inspect_state(fixture.store).transition_receipts[-1]
         self.assertEqual("rebind-attempt", rebind_receipt.action_kind.value)
         self.assertEqual(
             PAUSE_REASON,
@@ -240,7 +243,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual(("rebound", PAUSE_REASON), (self.condition(fixture)["kind"], self.condition_text(fixture)))
         self.assert_item_view_pause_reason(fixture)
 
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         evidence = {
             str(receipt.action_kind.value): msgspec.json.decode(
                 bytes(receipt.outcome_payload),
@@ -435,7 +438,7 @@ class RecordTextProjectionTest(RecordTextSupport):
         package = self.package(fixture)
         receipt = next(
             value
-            for value in fixture.store.validated_snapshot().transition_receipts
+            for value in inspect_state(fixture.store).transition_receipts
             if value.outcome_schema == "checkpoint-acceptance/v2"
         )
         for evidence, accepted in ((package.acceptance_evidence, True), (package.acceptance_evidence + "\n", False)):

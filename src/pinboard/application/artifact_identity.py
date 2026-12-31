@@ -1,12 +1,13 @@
 """Typed lifecycle addresses and explicit, possibly overlapping attempt membership."""
 
+from dataclasses import dataclass
 from enum import Enum
 from hashlib import sha256
 from typing import Annotated, assert_never
 
 import msgspec
 
-from pinboard.domain.identifiers import AttemptId, CheckpointId
+from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 
 type AttemptIdentity = Annotated[AttemptId, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
 type CheckpointIdentity = Annotated[CheckpointId, msgspec.Meta(pattern=r"\A[a-z0-9]+(?:-[a-z0-9]+)*\z")]
@@ -50,6 +51,18 @@ class CompletionAddress(msgspec.Struct, tag="completion", tag_field="scope", fro
 
 type Ownership = AttemptMembership | CheckpointAddress | CompletionAddress
 type LifecycleAddress = CheckpointAddress | CompletionAddress
+
+
+@dataclass(frozen=True, slots=True)
+class ItemArtifactOwner:
+    """The actual item and its canonical attempt relationship for a current write."""
+
+    item_id: WorkItemId
+    relationship: Ownership
+
+
+def source_artifact_owner(item_id: WorkItemId, attempt_id: AttemptId) -> ItemArtifactOwner:
+    return ItemArtifactOwner(item_id, AttemptMembership(attempt_id, AttemptRole.SOURCE))
 
 
 def artifact_key(address: LifecycleAddress) -> str:

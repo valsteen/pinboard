@@ -59,6 +59,7 @@ class CommittedEffect:
     attempt_ids: tuple[AttemptId, ...]
     continuation_attempt_id: AttemptId | None
     aggregate_scope: hotspot_map.AggregateViewScope
+    purged_artifact_digests: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,12 +15,12 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.database import open_database
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.migration import schema_procedure, schema_queue_revision_v19
+from pinboard.adapters.sqlite.migration.legacy_artifacts import read_legacy_reference
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -40,6 +40,9 @@ from pinboard.domain import decision_models, work_models
 from pinboard.mcp import tool_names
 from pinboard.mcp.contracts import StorageRecoveryUnchanged
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 CORPUS_ROOT = Path(__file__).resolve().parent / "fixtures" / "predecessor_corpus"
@@ -610,7 +613,7 @@ class PredecessorSqliteBoardTest(TestCase):
         self.assertEqual("published", published["status"], published)
         history = call_advertised_tool(tool_names.DESIGN_NOTE_TOOL, {"request": {**selection, "operation": "history"}})
         self.assertEqual([published["metadata"]], history["notes"])
-        state = SQLiteWorkStore(db).validated_snapshot()
+        state = inspect_state(SQLiteWorkStore(db))
         self.assertEqual(1, len(state.design_notes))
         self.assertEqual("intake-work", state.design_notes[0].item_id)
         current = call_advertised_tool(tool_names.OVERVIEW_TOOL, {**roots, "max_items": 1, "continuation": None})

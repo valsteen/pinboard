@@ -21,6 +21,9 @@ from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -601,7 +604,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
     def test_unreadable_brief_of_a_ready_reviewed_attempt_exits_zero_silently(self) -> None:
         fixture, _head = self._ready_commit_fixture()
         _update_origin_main(fixture.project, fixture.brief.base_revision)
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         attempt = next(value for value in snapshot.lifecycle.attempts if value.attempt_id == "work-a-1")
         brief = next(
             value for value in snapshot.artifact_references if value.artifact_ref_id == attempt.brief_artifact_ref_id

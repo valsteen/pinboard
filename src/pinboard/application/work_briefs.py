@@ -28,7 +28,7 @@ from pinboard.application.artifacts import (
 )
 from pinboard.application.brief_source_models import BriefSourceFailure, BriefSourcePlan, parse_authority_selector
 from pinboard.application.brief_sources import BriefSourceSelector
-from pinboard.application.ports import StaleWriteCode, WorkStore
+from pinboard.application.ports import EvidenceSelectionFacts, StaleWriteCode, WorkStore
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, WorkItemId
@@ -88,7 +88,7 @@ def publish_work_brief(
             canonical_work_brief_bytes(brief),
         ),
         accepted_at,
-        artifact_identity.AttemptMembership(AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE),
+        artifact_identity.source_artifact_owner(WorkItemId(brief.item_id), AttemptId(brief.attempt_id)),
     )
 
 
@@ -316,7 +316,7 @@ def _validate_definition_work_brief_agreement(
 
 
 def validate_current_brief_definition(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
@@ -471,7 +471,7 @@ def checkpoint_package_key(brief: work_brief_models.AcceptedBrief) -> str:
 
 
 def validate_executable_work_brief(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     brief: work_brief_models.AcceptedBrief,
     observed_checkout: work_models.CheckoutSelection,
 ) -> work_brief_models.WorkBriefFailure | None:
@@ -930,7 +930,7 @@ def export_work_brief_draft(
 
 
 def read_accepted_brief(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     reader: ArtifactReader,
     brief_artifact_ref_id: ArtifactRefId,
 ) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedBriefRecord]:
@@ -960,7 +960,7 @@ def read_accepted_brief(
 
 
 def read_accepted_work_brief(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     reader: ArtifactReader,
     brief_artifact_ref_id: ArtifactRefId,
 ) -> work_brief_models.WorkBriefResult[work_brief_models.AcceptedWorkBrief]:
@@ -985,7 +985,6 @@ def read_accepted_work_brief(
 
 def publish_brief_review_needs_correction(
     store: WorkStore,
-    reader: ArtifactReader,
     publisher: ArtifactPreparer,
     brief_artifact_ref_id: ArtifactRefId,
     review: work_brief_models.WorkBriefReviewNeedsCorrection,
@@ -1001,7 +1000,8 @@ def publish_brief_review_needs_correction(
     A confirmed rollback leaves acceptance unchanged. An unconfirmed write requires
     exact readback. This operation has no authority, lifecycle, or readiness effect.
     """
-    selected = read_accepted_work_brief(store, reader, brief_artifact_ref_id)
+    with store.evidence_snapshot() as snapshot:
+        selected = read_accepted_work_brief(snapshot, snapshot, brief_artifact_ref_id)
     if isinstance(selected, work_brief_models.WorkBriefFailure):
         return selected
     if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief):
@@ -1018,12 +1018,14 @@ def publish_brief_review_needs_correction(
         ".json",
         canonical_work_brief_review_needs_correction_bytes(review),
         accepted_at,
-        artifact_identity.AttemptMembership(AttemptId(selected.brief.attempt_id), artifact_identity.AttemptRole.SOURCE),
+        artifact_identity.source_artifact_owner(
+            WorkItemId(selected.brief.item_id), AttemptId(selected.brief.attempt_id)
+        ),
     )
 
 
 def read_brief_review_status(
-    store: WorkStore,
+    store: EvidenceSelectionFacts,
     reader: ArtifactReader,
     brief_artifact_ref_id: ArtifactRefId,
 ) -> work_brief_models.WorkBriefResult[work_brief_models.BriefReviewStatus]:

@@ -21,6 +21,9 @@ from pinboard.mcp import contracts, execution, host_profiles, read_operations, s
 from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import call_advertised_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 
@@ -55,7 +58,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
                 "sources": [{"authority_id": "example", "families": ["behavior"], "selector": "SOURCE.md"}],
             },
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         planned = read_operations._brief_sources(
             {"request": request},
             execution.CancellationToken(),
@@ -91,7 +94,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         assert isinstance(recovered, contracts.BriefSourceBatchResult)
         self.assertIn("changed source", recovered.text)
         self.assertNotEqual(planned.record, replanned.record)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_corrupt_accepted_bytes_name_the_resource_and_remain_untouched(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -99,7 +102,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         assert isinstance(context, query_models.NonterminalAttemptContextFacts)
         reference = context.brief_reference
         replace_artifact_payload(fixture.work, reference.selector, b"corrupt")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         before_db = (fixture.work / "state.sqlite3").read_bytes()
         reply = read_operations._lookup_brief(
             {
@@ -115,19 +118,19 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         self.assertEqual("do-not-retry", reply.record.retry)
         self.assertIn(reference.selector, reply.record.message)
         self.assertEqual(before_db, (fixture.work / "state.sqlite3").read_bytes())
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_terminal_cancellation_refusal_supplies_an_item_read(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work), "item_id": "work-b"}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = call_advertised_tool(server.CANCEL_TOOL, {"request": roots | {"operation": "preview"}})
         self.assertEqual("rejected", rejected["status"])
         diagnostic = str(rejected["recovery"])
         next_input, _ = json.JSONDecoder().raw_decode(diagnostic[diagnostic.index("{") :])
         current = call_advertised_tool(server.ITEM_STATUS_TOOL, next_input)
         self.assertEqual("work-b", current["item_id"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_cli_view_warning_keeps_repair_without_replaying_close(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -199,7 +202,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         failed = fixture.work / "state.sqlite3"
         denied = PermissionError(errno.EACCES, "Permission denied", str(failed))
         close = ("close", "work-c", "--outcome", "done", "--reason", "Human requested this close.")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for arguments, status_value, retry, effect, next_actions in (
             (("status", "--json"), "rejected", "retry-same-input", "unchanged", ()),
             (
@@ -244,7 +247,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
                 self.assertTrue(error.startswith("CLI_FILESYSTEM_ERROR: "), error)
                 self.assertIn(f"EACCES (Permission denied) on '{failed}'", error)
                 self.assertIn(effect_text, error)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         catalog_status, catalog, _ = self.run_cli("code-catalog", "--code", "CLI_FILESYSTEM_ERROR", "--json")
         self.assertEqual(0, catalog_status)
         self.assertIn("effect is unknown until inspected", str(json.loads(catalog)["meaning"]))
@@ -260,7 +263,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
 
     def test_migration_preview_and_reverse_do_not_advertise_an_apply_plan(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         failure = SchemaProcedureFailure("selected database cannot satisfy this preview", (), "correct-input")
         for arguments, expected, forbidden in (
             ((), "pinboard migrate-schema", "--apply"),
@@ -280,7 +283,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
                 self.assertIn(expected, str(observations["next_step"]))
                 self.assertNotIn(forbidden, str(observations["next_step"]))
                 self.assertEqual([], reply["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_withdrawn_replacement_revision_can_be_corrected_from_the_native_refusal(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -294,7 +297,7 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         }
         recorded = self.transition_result(fixture, self.project_action(fixture, "record-replacement:work-c"), payload)
         self.assertEqual("committed", recorded["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = self.transition_result(
             fixture, self.project_action(fixture, "record-replacement:work-c"), payload | {"status": "current"}
         )
@@ -304,14 +307,14 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
             for value in self.json_array(refused["observed"])
         }
         self.assertEqual(1, observations["current_relation_revision"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         corrected = self.transition_result(
             fixture,
             self.project_action(fixture, "record-replacement:work-c"),
             payload | {"status": "current", "expected_relation_revision": observations["current_relation_revision"]},
         )
         self.assertEqual("committed", corrected["status"])
-        self.assertEqual(2, fixture.store.validated_snapshot().replacements.planned_replacements[-1].relation_revision)
+        self.assertEqual(2, inspect_state(fixture.store).replacements.planned_replacements[-1].relation_revision)
 
     def test_cli_trace_preflight_reports_confirmed_auxiliary_writes_before_target(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

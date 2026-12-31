@@ -14,7 +14,8 @@ import msgspec
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
 from pinboard import hook_reminders, stop_hook
-from pinboard.adapters import review_operations
+from pinboard.adapters import review_status
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, views
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.sqlite import database
@@ -32,7 +33,12 @@ from pinboard.mcp import server
 from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
-from tests.sqlite_support import downgrade_to_v12, downgrade_to_v18, use_v1_pause_receipt
+from tests.sqlite_support import (
+    downgrade_to_v12,
+    downgrade_to_v18,
+    inspect_state,
+    use_v1_pause_receipt,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject
 from tests.test_codex_hook import _link_default_board
 from tests.test_merge_delta_and_refresh_base import (
@@ -93,7 +99,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 },
             ],
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         selected = fixture.store.read_item_status(WorkItemId("work-a"))
         assert selected is not None
         unavailable = fixture.call_advertised_tool(
@@ -114,7 +120,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("ACTION_NOT_AVAILABLE", unavailable["code"], unavailable)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual(
             0,
             self.run_cli(
@@ -132,7 +138,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             )[0],
         )
         action = self.project_action(fixture, "resume:work-a")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for condition in ("partial", "duplicate", "unknown", "missing-condition", "missing-words"):
             with self.subTest(condition=condition):
                 malformed = deepcopy(answers)
@@ -151,12 +157,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
                 if condition == "partial":
                     self.assertIn("queue-placement", str(rejected["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_batch_receipt_and_reference_roll_back_together(self) -> None:
         fixture = self.active_fixture()
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         append = sqlite_state.append_history
 
         def append_then_fail(
@@ -170,7 +176,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             self.assertRaises(UnexpectedToolError),
         ):
             self.transition_result(fixture, action, pause_payload())
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_selected_batch_read_is_indexed_and_full_validation_finds_missing_projection(self) -> None:
         fixture = self.active_fixture()
@@ -178,7 +184,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             "committed",
             self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause_payload())["status"],
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with closing(database.open_database(fixture.work / "state.sqlite3", OpenMode.READ_WRITE)) as connection:
             statements: list[str] = []
             connection.set_trace_callback(statements.append)
@@ -234,7 +240,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             with self.assertRaisesRegex(StorageError, "Decision 'input-policy' conflicting_authorities"):
                 read_decision_batches(connection, (AttemptId("work-a-1"),))
             connection.rollback()
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def assert_current_batch(self, fixture: CheckpointFixture, question: str, answer: str | None) -> None:
         roots = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
@@ -292,7 +298,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
     def test_v12_preview_apply_reload_export_validate_and_exact_reversal(self) -> None:  # noqa: PLR0915 - one persisted migration, refresh and reversal journey
         fixture = self.checkpoint_fixture()
         path = fixture.work / "state.sqlite3"
-        expected = fixture.store.validated_snapshot()
+        expected = inspect_state(fixture.store)
         rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
         markdown_views = tuple(
@@ -384,7 +390,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         for view in markdown_views:
             self.assertIn("authority: sqlite-v23", view.read_text())
             self.assertNotIn("authority: sqlite-v12", view.read_text())
-        self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
+        self.assertEqual(expected, inspect_state(SQLiteWorkStore(path)))
         exported = self.run_json_cli(*fixture.common, "export")
         self.assertEqual(23, self.json_object(exported["project"])["schema_version"])
         validated = self.run_json_cli(*fixture.common, "validate")
@@ -445,7 +451,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             with self.subTest(failure=type(failure).__name__):
                 fixture = self.checkpoint_fixture()
                 path = fixture.work / "state.sqlite3"
-                expected = fixture.store.validated_snapshot()
+                expected = inspect_state(fixture.store)
                 downgrade_to_v18(path)
                 lineage_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                 self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
@@ -472,7 +478,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 self.assertIn("Schema migration committed", warning)
                 self.assertIn("pinboard views rebuild", warning)
                 self.assertIn("do not replay the migration", warning)
-                self.assertEqual(expected, SQLiteWorkStore(path).validated_snapshot())
+                self.assertEqual(expected, inspect_state(SQLiteWorkStore(path)))
 
     def test_native_pause_reloads_and_resolves_mixed_versions_without_rewriting_evidence(self) -> None:  # noqa: PLR0915 - one persisted two-batch journey
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
@@ -527,12 +533,12 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             fixture,
             {key: value for key, value in expected.items() if key not in {"stop_kind", "conflicting_authorities"}},
         )
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         resume = self.project_action(fixture, "resume:work-a")
         refused = self.transition_result(fixture, resume, {})
         self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
         self.assertIn("input-policy", str(refused["message"]))
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
         words = "Reject it exactly as supplied.\nKeep the human's words."
         resumed = self.transition_result(
             fixture,
@@ -582,7 +588,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             {
                 "branch": fixture.brief.branch,
                 "base_revision": fixture.brief.base_revision,
-                "brief_artifact_ref_id": int(fresh.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id),
+                "brief_artifact_ref_id": int(inspect_state(fresh).lifecycle.attempts[0].brief_artifact_ref_id),
             },
         )
         self.assertEqual("committed", rebind["status"], rebind)
@@ -608,10 +614,10 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), second)["status"],
         )
         self.assert_current_batch(fixture, "Which input policy now?", None)
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         stale = self.transition_result(fixture, resume, {})
         self.assertEqual("rejected", stale["status"], stale)
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
         exported = self.run_json_cli(*fixture.common, "export")
         transitions = [self.json_object(row) for row in self.json_array(exported["transitions"])]
         (historical,) = (row for row in transitions if row["input_schema"] == "pinboard-pause-decisions/v1")
@@ -632,7 +638,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
     def test_strict_batches_and_own_worker_pause_preserve_independent_inputs(self) -> None:
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for condition in ("missing", "duplicate-id", "invalid-id", "duplicate-option", "recommendation", "unknown"):
             with self.subTest(condition=condition):
                 malformed = deepcopy(pause_payload())
@@ -652,7 +658,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                     malformed["extra"] = True
                 rejected = self.transition_result(fixture, action, malformed)
                 self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         lease = self.native_attempt_acquire(fixture, "batch-worker")
         own = self.native_actions(fixture, "pause", "work-a-1", role="worker", lease=lease)
         paused = self.transition_result(fixture, own, pause_payload())
@@ -663,22 +669,22 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         first = fresh.decision_batch.decisions[0]
         assert isinstance(first, decision_batches.CurrentDecisionView)
         self.assertEqual(work_models.PauseStopKind.PRODUCT_TRADEOFF, first.stop_kind)
-        paused_snapshot = fixture.store.validated_snapshot()
+        paused_snapshot = inspect_state(fixture.store)
         replay = self.transition_result(fixture, own, pause_payload())
         self.assertEqual("rejected", replay["status"], replay)
-        self.assertEqual(paused_snapshot, fixture.store.validated_snapshot())
+        self.assertEqual(paused_snapshot, inspect_state(fixture.store))
         other = self.checkpoint_fixture()
-        before = other.store.validated_snapshot()
+        before = inspect_state(other.store)
         rejected = self.transition_result(
             other, self.project_action(other, "return-for-correction:work-a-1"), pause_payload()
         )
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
-        self.assertEqual(before, other.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(other.store))
 
     def test_current_pause_rejects_legacy_or_invalid_provenance_without_effect(self) -> None:
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for condition, diagnostic in (
             ("v1", "schema"),
             ("missing-kind", "stop_kind"),
@@ -730,7 +736,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                     (rejected["effect"], rejected["state_changed"], rejected["changed_surfaces"]),
                     rejected,
                 )
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_published_pause_reloads_tradeoff_and_external_ceiling_at_their_minima(self) -> None:
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)
@@ -760,7 +766,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         fixture = replace(self.checkpoint_fixture(), call_native_tool=call_advertised_tool)
         lease = self.native_attempt_acquire(fixture, "review-worker")
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         payload = pause_payload()
         payload["schema"] = "pinboard-pause-decisions/v3"
         self.json_object(self.json_array(payload["decisions"])[0])["stop_kind"] = "review-loop-circuit-breaker"
@@ -787,7 +793,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             rejected,
         )
         self.assertIn("active item", str(rejected["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def _attempt_candidate_row(self, db: Path, attempt_id: str) -> tuple[str, str | None, str | None]:
         with closing(sqlite3.connect(db)) as conn:
@@ -811,7 +817,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         now = datetime.now(UTC)
 
         # Pause is legal on REVIEW; block is not.
-        before_block = fixture.store.validated_snapshot()
+        before_block = inspect_state(fixture.store)
         selected_attempt = fixture.store.read_attempt_context(AttemptId("work-a-1"))
         assert isinstance(selected_attempt, query_models.NonterminalAttemptContextFacts)
         blocked_review = fixture.call_advertised_tool(
@@ -832,7 +838,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("ACTION_NOT_AVAILABLE", blocked_review["code"], blocked_review)
-        self.assertEqual(before_block, fixture.store.validated_snapshot())
+        self.assertEqual(before_block, inspect_state(fixture.store))
 
         paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause_payload())
         self.assertEqual("committed", paused["status"], paused)
@@ -842,7 +848,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         )
 
         # Status and overview report paused; Stop hook stays silent.
-        reader = review_operations.AttemptStatusArtifactReader(durable, fixture.store)
+        reader = review_status.AttemptStatusArtifactReader(durable, fixture.store, ArtifactRepository(durable))
         board = views.board_pages(fixture.work)
         status_item = queries.project_item_status(fixture.store, reader, WorkItemId("work-a"), now, board)
         assert isinstance(status_item, query_models.ItemStatus)
@@ -1123,7 +1129,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         self.assertEqual("committed", paused["status"], paused)
 
         durable = file_io.resolve_durable_roots(fixture.project, fixture.work)
-        reader = review_operations.AttemptStatusArtifactReader(durable, fixture.store)
+        reader = review_status.AttemptStatusArtifactReader(durable, fixture.store, ArtifactRepository(durable))
         board = views.board_pages(fixture.work)
         status_item = queries.project_item_status(fixture.store, reader, WorkItemId("work-a"), datetime.now(UTC), board)
         assert isinstance(status_item, query_models.ItemStatus)
@@ -1323,15 +1329,15 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             ],
         }
         store = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         resume_action = self.project_action(fixture, "resume:work-a")
         omitted = self.transition_result(fixture, resume_action, answers)
         self.assertEqual("TRANSITION_INPUT_INVALID", omitted["code"], omitted)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         rejected = self.transition_result(fixture, resume_action, answers | {"brief_artifact_ref_id": reference})
         self.assertEqual("TRANSITION_INPUT_INVALID", rejected["code"], rejected)
         self.assertIn("base_revision", str(rejected["mismatches"]))
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         same_brief = answers | {"brief_artifact_ref_id": None}
         if not rebind_first:
             resumed = self.transition_result(fixture, resume_action, same_brief)
@@ -1468,11 +1474,11 @@ class PauseDecisionsTest(CheckpointPackageSupport):
                 },
             ],
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         resume_action = self.project_action(fixture, "resume:work-a")
         refused = self.transition_result(fixture, resume_action, answers | {"brief_artifact_ref_id": bound_ref})
         self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         resumed = self.transition_result(fixture, resume_action, answers)
         self.assertEqual("committed", resumed["status"], resumed)
 

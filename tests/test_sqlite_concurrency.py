@@ -47,6 +47,9 @@ from pinboard.domain.proposal_models import CreateProposalOperation, ProposalInt
 from tests.artifact_support import write_revision
 from tests.decision_support import project_decision_snapshot
 from tests.domain_support import expect_success, plain_pause
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, TEST_ROUTE_FACTS, complete_sqlite_state, initialize_store, mutation_allocation
 
 
@@ -56,7 +59,7 @@ def _commit_same_pause(
     results: multiprocessing.queues.Queue[str],
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
-    before = store.validated_snapshot()
+    before = inspect_state(store)
     snapshot = project_decision_snapshot(before, SQLITE_NOW)
     actor = decision_models.ActorAuthority(decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0)
     actions = expect_success(available_actions(snapshot, actor))
@@ -80,7 +83,7 @@ def _commit_same_rebind(
     results: multiprocessing.queues.Queue[str],
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
-    before = store.validated_snapshot()
+    before = inspect_state(store)
     snapshot = project_decision_snapshot(before, SQLITE_NOW)
     actor = decision_models.ActorAuthority(decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0)
     actions = expect_success(available_actions(snapshot, actor))
@@ -112,7 +115,7 @@ def _commit_same_checkpoint(
 ) -> None:
     roots = resolve_durable_roots(Path(project_path))
     store = SQLiteWorkStore(Path(database_path))
-    before = store.validated_snapshot()
+    before = inspect_state(store)
     snapshot = project_decision_snapshot(before, SQLITE_NOW)
     actor = decision_models.ActorAuthority(
         decision_models.Role.PROJECT,
@@ -193,7 +196,7 @@ def _commit_same_definition_revision(
     results: multiprocessing.queues.Queue[str],
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
-    before = store.validated_snapshot()
+    before = inspect_state(store)
     snapshot = project_decision_snapshot(before, SQLITE_NOW)
     actor = decision_models.ActorAuthority(decision_models.Role.PROJECT, decision_models.AuthorizationKind.PROJECT, 0)
     actions = expect_success(available_actions(snapshot, actor))
@@ -238,7 +241,7 @@ def _acquire_same_preparation(
     results: multiprocessing.queues.Queue[str],
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
-    snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+    snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
     item = snapshot.work_item(WorkItemId("work-c"))
     definition = snapshot.definition(WorkItemId("work-c"))
     assert item is not None
@@ -269,7 +272,7 @@ def _race_preparation_and_prerequisite_proposal(
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
     if operation_kind == "preparation":
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         item = snapshot.work_item(WorkItemId("work-c"))
         definition = snapshot.definition(WorkItemId("work-c"))
         assert item is not None
@@ -333,7 +336,7 @@ def _activate_same_prepared_item(
     results: multiprocessing.queues.Queue[str],
 ) -> None:
     store = SQLiteWorkStore(Path(database_path))
-    snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+    snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
     authority = snapshot.command_preparation_authorities[0]
     actor = decision_models.ActorAuthority(
         decision_models.Role.PREPARER,
@@ -345,7 +348,7 @@ def _activate_same_prepared_item(
     actions = expect_success(available_actions(snapshot, actor))
     action = next(value for value in actions if value.kind == decision_models.ActionKind.ACTIVATE)
     assert isinstance(action, decision_models.ActivateAction)
-    state_artifact_ref_id = store.validated_snapshot().artifact_references[0].artifact_ref_id
+    state_artifact_ref_id = inspect_state(store).artifact_references[0].artifact_ref_id
     selected_command = decision_models.ActivateCommand(
         action,
         work_models.ActivateInput(
@@ -434,7 +437,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         observed = (results.get(), results.get())
         self.assertEqual(1, sum(value.startswith("committed:") for value in observed))
         self.assertIn("ACTION_NOT_AVAILABLE", observed)
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(authority_models.PreparationLeaseStatus.REVOKED, after.authority.preparation_leases[0].state)
         self.assertEqual(1, sum(value.attempt_id == AttemptId("work-c-1") for value in after.lifecycle.attempts))
 
@@ -444,7 +447,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
         initialize_store(store, complete_sqlite_state())
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         context = multiprocessing.get_context("spawn")
         barrier = context.Barrier(2)
@@ -464,7 +467,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         preparation_won = bool(after.authority.preparation_leases)
         proposal_won = any(
@@ -478,7 +481,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         initialize_database(roots, SQLITE_NOW)
         store = SQLiteWorkStore(roots.database_path)
         initialize_store(store, complete_sqlite_state())
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         context = multiprocessing.get_context("spawn")
         barrier = context.Barrier(2)
@@ -498,7 +501,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(1, len(after.authority.preparation_leases))
         self.assertEqual(1, after.authority.preparation_counters[0].generation_high_water)
@@ -526,7 +529,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        self.assertEqual(13, store.validated_snapshot().lifecycle.project.revision)
+        self.assertEqual(13, inspect_state(store).lifecycle.project.revision)
 
     def test_concurrent_rebind_commits_lineage_and_fence_once(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -582,7 +585,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        rebound = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        rebound = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(13, rebound.lifecycle.project.revision)
         self.assertEqual(
             ("codex/corrected-work-a", "corrected-base", 99, 2, revised_digest),
@@ -604,7 +607,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         store = SQLiteWorkStore(roots.database_path)
         state = complete_sqlite_state()
         initialize_store(store, state)
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         authority = snapshot.command_attempt_authorities[0]
         actor = decision_models.ActorAuthority(
             decision_models.Role.WORKER,
@@ -624,10 +627,10 @@ class SQLiteConcurrencyTest(unittest.TestCase):
         )
         submit_decision = expect_success(decide(snapshot, submit_command, SQLITE_NOW))
         assert isinstance(submit_decision, decision_models.TransitionDecision)
-        state = store.validated_snapshot()
+        state = inspect_state(store)
         with store.write() as transaction:
             transaction.commit(project_transition_mutation(mutation_allocation(state), submit_decision))
-        state = store.validated_snapshot()
+        state = inspect_state(store)
 
         context = multiprocessing.get_context("spawn")
         barrier = context.Barrier(2)
@@ -647,7 +650,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        reloaded = store.validated_snapshot()
+        reloaded = inspect_state(store)
         self.assertEqual(state.lifecycle.project.revision + 1, reloaded.lifecycle.project.revision)
         self.assertEqual(len(state.artifact_references) + 4, len(reloaded.artifact_references))
         self.assertEqual(len(state.transition_receipts) + 1, len(reloaded.transition_receipts))
@@ -683,7 +686,7 @@ class SQLiteConcurrencyTest(unittest.TestCase):
             self.assertEqual(0, worker.exitcode)
 
         self.assertCountEqual(("committed", "ACTION_NOT_AVAILABLE"), (results.get(), results.get()))
-        reloaded = store.validated_snapshot()
+        reloaded = inspect_state(store)
         revisions = tuple(
             value for value in reloaded.lifecycle.definition_revisions if value.item_id == WorkItemId("work-c")
         )

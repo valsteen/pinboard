@@ -23,7 +23,7 @@ from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import authority_operations, query_models, service, stored_state
 from pinboard.application.mutation_models import ProposalCreationResult
 from pinboard.application.ports import WorkStore
@@ -49,7 +49,10 @@ from tests.artifact_support import replace_artifact_payload
 from tests.decision_support import discover_actions
 from tests.domain_support import expect_success
 from tests.native_support import call_native_tool
-from tests.sqlite_support import sync_test_unblocker
+from tests.sqlite_support import (
+    inspect_state,
+    sync_test_unblocker,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 from tests.test_proposals import proposal as proposal_input
 from tests.work_brief_support import work_a_brief
@@ -79,7 +82,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             )
             assert not isinstance(result, DecisionFailure)
             fresh = SQLiteWorkStore(work / "state.sqlite3")
-            snapshot = fresh.validated_snapshot()
+            snapshot = inspect_state(fresh)
             revisions.append(snapshot.lifecycle.project.revision)
             created = fresh.read_item_status(WorkItemId("proposal-1"))
             assert created is not None and created.work_item.queue_position is not None
@@ -553,7 +556,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         project, work, _store = self.initialized_state(self.state_with_preparation(unrelated_count=64))
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             self.record_store_reads() as attempt_reads,
         ):
             stdout = self.native(
@@ -572,7 +575,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assert_keyed_status_queries(work / "state.sqlite3", attempt_statements)
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             patch("pinboard.mcp.mutation_operations.datetime") as clock,
             self.record_store_reads() as preparation_reads,
         ):
@@ -770,7 +773,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         project, work, _store = self.initialized_state(self.state_with_preparation(unrelated_count=64))
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             self.record_store_reads() as item_reads,
         ):
             stdout = self.native(
@@ -988,7 +991,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         project, work, _store = self.initialized_state(self.state_with_unrelated_attempt_authority(count=64))
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             self.record_store_reads() as branch_reads,
         ):
             owners = self.native(
@@ -1040,7 +1043,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         )
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             patch("pinboard.mcp.read_operations.datetime") as clock,
             self.record_store_reads() as preview_reads,
         ):
@@ -1106,24 +1109,24 @@ class AuthorityStatusReadTest(unittest.TestCase):
         )
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             patch.object(
-                SQLiteWorkStore,
+                SQLiteEvidenceSnapshot,
                 "read_attempt_inspection_context",
                 autospec=True,
-                side_effect=SQLiteWorkStore.read_attempt_inspection_context,
+                side_effect=SQLiteEvidenceSnapshot.read_attempt_inspection_context,
             ) as contexts,
             patch.object(
-                SQLiteWorkStore,
+                SQLiteEvidenceSnapshot,
                 "read_artifact_reference_by_id",
                 autospec=True,
-                side_effect=SQLiteWorkStore.read_artifact_reference_by_id,
+                side_effect=SQLiteEvidenceSnapshot.read_artifact_reference_by_id,
             ) as references,
             patch.object(
-                SQLiteWorkStore,
+                SQLiteEvidenceSnapshot,
                 "read_candidate_snapshot_context",
                 autospec=True,
-                side_effect=SQLiteWorkStore.read_candidate_snapshot_context,
+                side_effect=SQLiteEvidenceSnapshot.read_candidate_snapshot_context,
             ) as snapshots,
             self.record_store_reads() as attempt_reads,
         ):
@@ -1151,6 +1154,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             authority_tables
             | {
                 "artifact_refs",
+                "artifact_blobs",
                 "artifact_ownership",
                 "attempts",
                 "attempt_amendments",
@@ -1171,7 +1175,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assertEqual(1, contexts.call_count)
         self.assertEqual(1, references.call_count)
         self.assertEqual(1, snapshots.call_count)
-        self.assert_keyed_status_queries(database, statements, expected_operations=4)
+        self.assert_keyed_status_queries(database, statements, expected_operations=1)
 
         raw = sqlite3.connect(database)
         try:
@@ -1192,11 +1196,11 @@ class AuthorityStatusReadTest(unittest.TestCase):
         result_path = work / "attempts" / "work-a-1" / "result.md"
         result_path.parent.mkdir(parents=True)
         result_path.write_text("Candidate evidence.\n", encoding="utf-8")
-        before_review = store.validated_snapshot()
+        before_review = inspect_state(store)
         unrelated_before = (unrelated_view.read_bytes(), unrelated_view.stat().st_mtime_ns)
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             self.record_store_reads() as review_reads,
             self.rejected_storage(),
         ):
@@ -1215,11 +1219,11 @@ class AuthorityStatusReadTest(unittest.TestCase):
                 },
             )
 
-        after_review = store.validated_snapshot()
+        after_review = inspect_state(store)
         self.assertEqual(before_review, after_review)
         self.assertEqual(unrelated_before, (unrelated_view.read_bytes(), unrelated_view.stat().st_mtime_ns))
         review_tables, review_statements = review_reads
-        self.assertEqual(read_tables - authority_tables - {"artifact_ownership"}, review_tables)
+        self.assertEqual(read_tables - authority_tables - {"artifact_ownership", "artifact_blobs"}, review_tables)
         self.assert_keyed_status_queries(database, review_statements)
 
     def test_attempt_inspection_rejects_live_review_without_snapshot(self) -> None:
@@ -1261,7 +1265,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         )
         project, work, store = self.initialized_attempt_context(legacy)
 
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         with self.rejected_storage():
             self.native(
                 mcp_server.ATTEMPT_INSPECT_TOOL,
@@ -1271,7 +1275,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
             )
         with self.assertRaisesRegex(StorageError, "no accepted snapshot artifact"):
             store.read_candidate_snapshot_context(AttemptId("work-a-1"))
-        self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
     def test_terminal_attempt_inspection_reads_only_identity_and_parent_outcome(self) -> None:
         state = self.state_with_unrelated_attempt_authority()
@@ -1302,7 +1306,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         project, work, _store = self.initialized_state(state)
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             self.record_store_reads() as reads,
         ):
             stdout = self.native(
@@ -1316,7 +1320,7 @@ class AuthorityStatusReadTest(unittest.TestCase):
         self.assertTrue(self.json_object(stdout["continuation"])["terminal"])
         tables, statements = reads
         self.assertEqual({"attempts", "project_meta", "work_items"}, tables)
-        self.assert_keyed_status_queries(work / "state.sqlite3", statements, expected_operations=2)
+        self.assert_keyed_status_queries(work / "state.sqlite3", statements, expected_operations=1)
 
     def test_attempt_inspection_rejects_selected_corruption_and_ignores_unrelated_corruption(self) -> None:
         state = self.state_with_unrelated_attempt_authority()
@@ -1616,8 +1620,8 @@ class AuthorityStatusReadTest(unittest.TestCase):
         for request, expected_tables in cases:
             with (
                 self.subTest(operation=request["operation"]),
-                patch.object(
-                    SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")
+                patch(
+                    "pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")
                 ),
                 self.record_store_reads() as reads,
             ):

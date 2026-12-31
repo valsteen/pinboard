@@ -20,7 +20,7 @@ class CurrentCandidateReview:
 
 
 def _commissioned_prompt_reference(
-    store: ports.WorkStore, subject: dispatch_models.ReviewerPromptSubject, reviewer_prompt_sha256: str
+    store: ports.EvidenceSelectionFacts, subject: dispatch_models.ReviewerPromptSubject, reviewer_prompt_sha256: str
 ) -> stored_state.ArtifactReference | None:
     reference = store.read_artifact_reference(
         work_models.ArtifactKind.EVIDENCE, dispatch_models.agent_prompt_key(subject, reviewer_prompt_sha256), 1
@@ -119,7 +119,7 @@ def verify_ready_record(
 
 
 def read_ready_record(
-    store: ports.WorkStore, artifacts: dispatch_models.DispatchArtifactPort, subject: ReadyRecordSubject
+    store: ports.EvidenceSelectionFacts, artifacts: ArtifactReader, subject: ReadyRecordSubject
 ) -> CurrentCandidateReview | None:
     ready = verify_ready_record(
         subject, store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, subject.key, 1), artifacts

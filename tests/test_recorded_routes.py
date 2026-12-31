@@ -19,6 +19,9 @@ from pinboard.mcp import instruction_models, tool_names
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject, complete_sqlite_state
 from tests.test_proposals import proposal
 from tests.work_brief_support import CHECKPOINT_ID, work_a_brief
@@ -71,7 +74,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
             ),
         )
         self.assertEqual("committed", accepted["status"], accepted)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         reference = next(
             row
             for row in reloaded.artifact_references
@@ -114,7 +117,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
 
     def test_instruction_advisories_are_native_read_only_before_their_effects(self) -> None:
         fixture = self.checkpoint_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
 
         async def scenario() -> None:
             with native_tools(IsolationReason.CLIENT_NEGOTIATION) as native:
@@ -191,7 +194,7 @@ class RecordedRouteNativeTest(CheckpointPackageSupport):
                     self.assertFalse(absent_board.exists())
 
         asyncio.run(scenario())
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_classified_intake_reloads_exact_route_and_rejects_unknown_vocabulary(self) -> None:
         fixture = self.active_fixture()

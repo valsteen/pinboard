@@ -29,3 +29,4 @@ class AffectedViews:
     attempts: tuple[AttemptId, ...]
     history_receipts: tuple[HistoryId, ...]
     aggregate_scope: AggregateViewScope
+    purged_artifact_digests: frozenset[str]

@@ -23,6 +23,9 @@ from pinboard.mcp import read_operations
 from pinboard.mcp import server as mcp_server
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 
 
 def _codex_stop_payload(
@@ -818,7 +821,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
         (attempt,) = facts.attempts
         selector = attempt.brief_reference.selector
         content = read_artifact_bytes(fixture.work, selector)
-        original_ledger = fixture.store.validated_snapshot()
+        original_ledger = inspect_state(fixture.store)
         observed: list[query_models.ItemStatus | None] = []
 
         def read_without_brief(
@@ -861,7 +864,7 @@ class CodexStopHookTest(CheckpointPackageSupport):
                         (selected,) = status.attempts
                         self.assertEqual(state, selected.state)
                         self.assertIsInstance(selected.current_checkpoint, query_models.UnreadableCurrentCheckpoint)
-        self.assertEqual(original_ledger, fixture.store.validated_snapshot())
+        self.assertEqual(original_ledger, inspect_state(fixture.store))
 
     def test_session_id_fallback_covers_linked_worktree_attempts_from_main_checkout(self) -> None:
         fixture = self.checkpoint_fixture()

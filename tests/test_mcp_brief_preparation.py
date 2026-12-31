@@ -33,6 +33,7 @@ from pinboard.mcp import contracts, host_profiles, server
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import read_operations as mcp_reads
 from tests import test_mcp
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.native_support import call_advertised_tool
 from tests.test_work_brief_contract import complete_starter, json_object, select_structural_variant
 from tests.work_brief_support import example_work_brief, work_a_brief, work_c_brief
@@ -74,8 +75,7 @@ class McpBriefPreparationTest(unittest.TestCase):
                     self.assertEqual(
                         hashlib.sha256(work_briefs.canonical_work_brief_bytes(brief)).hexdigest(), recovered["sha256"]
                     )
-                    accepted = durable.work_root / str(recovered["selector"])
-                    saved = accepted.read_bytes()
+                    saved = read_artifact_bytes(durable.work_root, str(recovered["selector"]))
                     before = {path: path.read_bytes() for path in durable.work_root.rglob("*") if path.is_file()}
                     missing = call_advertised_tool(str(lookup["tool"]), arguments | {"artifact_revision": 3})
                     self.assertEqual("BRIEF_NOT_FOUND", missing["code"])
@@ -84,13 +84,13 @@ class McpBriefPreparationTest(unittest.TestCase):
                         before, {path: path.read_bytes() for path in durable.work_root.rglob("*") if path.is_file()}
                     )
                     try:
-                        accepted.write_bytes(b"damaged")
+                        replace_artifact_payload(durable.work_root, str(recovered["selector"]), b"damaged")
                         rejected = call_advertised_tool(str(lookup["tool"]), arguments)
                         self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"])
                         self.assertEqual("do-not-retry", rejected["retry"])
-                        self.assertEqual(b"damaged", accepted.read_bytes())
+                        self.assertEqual(rejected, call_advertised_tool(str(lookup["tool"]), arguments))
                     finally:
-                        accepted.write_bytes(saved)
+                        replace_artifact_payload(durable.work_root, str(recovered["selector"]), saved)
 
     @override
     def setUp(self) -> None:

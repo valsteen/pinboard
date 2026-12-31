@@ -43,7 +43,7 @@ type TransitionCommit = tuple[
     Literal[True],
     Literal["committed"],
     Literal["do-not-retry"],
-    contracts.PublicationSurfaces | contracts.ReferenceSurfaces | contracts.LedgerSurface,
+    contracts.ReferenceSurfaces | contracts.LedgerSurface,
 ]
 
 

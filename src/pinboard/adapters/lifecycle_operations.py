@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, assert_never
 
 from pinboard.adapters import base_sync, early_continuations, review_diff_shape, review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.adapters.files.root import classify_checkout, observe_checkout_identity
 from pinboard.adapters.transition_input import (
@@ -105,8 +105,7 @@ def _input_failure(
 
 def resolve_activation(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionSnapshot,
     pending: PendingActivation,
 ) -> DecisionResult[decision_models.ActivateCommand, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     action = pending.action
@@ -115,7 +114,7 @@ def resolve_activation(
     reference = store.read_artifact_reference_by_id(artifact_ref_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return _input_failure("Activation requires one existing brief artifact reference.", ())
-    brief = decode_canonical_accepted_brief(artifacts.read(reference))
+    brief = decode_canonical_accepted_brief(store.read(reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(f"The selected brief artifact is invalid: {brief.message}", ())
     if (failure := validate_executable_work_brief(store, brief, classify_checkout(source_checkout))) is not None:
@@ -331,47 +330,48 @@ def _observe_correction_return_history(
     work_models.CorrectionReturnHistory,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
-    context = store.read_proposed_correction_return(attempt_id)
-    if context is None:
-        return DecisionFailure(
-            DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt for this correction return is unavailable.", None
-        )
-    rounds: list[work_models.CommittedCorrectionReturn] = []
-    recent_returned_candidates: list[str | None] = []
-    for index, round_facts in enumerate(context.returned_rounds):
-        receipt = round_facts.receipt
-        if receipt.input_schema == "decision/v1":
-            historical = checkpoint_packages.read_historical_receipt_outcome(
-                receipt.outcome_schema, bytes(receipt.outcome_payload)
+    with store.evidence_snapshot() as snapshot:
+        context = snapshot.read_proposed_correction_return(attempt_id)
+        if context is None:
+            return DecisionFailure(
+                DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt for this correction return is unavailable.", None
             )
-            reason = None if historical is None else historical.evidence
+        rounds: list[work_models.CommittedCorrectionReturn] = []
+        recent_returned_candidates: list[str | None] = []
+        for index, round_facts in enumerate(context.returned_rounds):
+            receipt = round_facts.receipt
+            if receipt.input_schema == "decision/v1":
+                historical = checkpoint_packages.read_historical_receipt_outcome(
+                    receipt.outcome_schema, bytes(receipt.outcome_payload)
+                )
+                reason = None if historical is None else historical.evidence
+                rounds.append(
+                    work_models.CommittedCorrectionReturn(receipt.history_id, _reason_headline(reason), "unavailable")
+                )
+                if index < 2:
+                    # Legacy outcome candidates cannot prove the identity of a canonical correction snapshot.
+                    recent_returned_candidates.append(None)
+                continue
+            returned = checkpoint_packages.decode_correction_receipt(receipt, attempt_id)
+            if isinstance(returned, DecisionFailure):
+                return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, returned.message, returned.details)
             rounds.append(
-                work_models.CommittedCorrectionReturn(receipt.history_id, _reason_headline(reason), "unavailable")
+                work_models.CommittedCorrectionReturn(
+                    receipt.history_id, _reason_headline(returned.outcome.evidence), returned.consolidation_decision
+                )
             )
             if index < 2:
-                # Legacy outcome candidates cannot prove the identity of a canonical correction snapshot.
-                recent_returned_candidates.append(None)
-            continue
-        returned = checkpoint_packages.decode_correction_receipt(receipt, attempt_id)
-        if isinstance(returned, DecisionFailure):
-            return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, returned.message, returned.details)
-        rounds.append(
-            work_models.CommittedCorrectionReturn(
-                receipt.history_id, _reason_headline(returned.outcome.evidence), returned.consolidation_decision
-            )
+                recent_returned_candidates.append(returned.outcome.candidate)
+        summary, repeated_paths = review_diff_shape.observe_proposed_correction_return(
+            source_checkout, snapshot.read, context, tuple(recent_returned_candidates)
         )
-        if index < 2:
-            recent_returned_candidates.append(returned.outcome.candidate)
-    summary, repeated_paths = review_diff_shape.observe_proposed_correction_return(
-        source_checkout, artifacts.work_root, context, tuple(recent_returned_candidates)
-    )
-    diagnostic_summary = diff_shape.format_diff_shape_summary(summary).lstrip("\n").removeprefix("- ")
-    return work_models.CorrectionReturnHistory(
-        tuple(reversed(rounds)),
-        repeated_paths,
-        diagnostic_summary,
-        base_sync.has_ready_review(store, artifacts, attempt_id),
-    )
+        diagnostic_summary = diff_shape.format_diff_shape_summary(summary).lstrip("\n").removeprefix("- ")
+        return work_models.CorrectionReturnHistory(
+            tuple(reversed(rounds)),
+            repeated_paths,
+            diagnostic_summary,
+            base_sync.has_ready_review(artifacts.work_root, snapshot, attempt_id),
+        )
 
 
 def _validate_bound_schema(
@@ -386,22 +386,21 @@ def _validate_bound_schema(
 
 
 def _reviewed_rebind_candidate(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     value: work_models.RebindAttemptInput,
 ) -> str | None:
     if value.early_landing is not None or value.base_revision == attempt.base_revision:
         return None
     _, continued = store.read_active_routing(attempt)
-    ready = review_operations.applicable_continued_review(store, artifacts, attempt, continued)
+    ready = review_operations.applicable_continued_review(store, store, attempt, continued)
     return None if ready is None else ready.review.candidate
 
 
 def _observe_brief_checkout(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionSnapshot,
     command: decision_models.TransitionCommand,
     brief: work_brief_models.AcceptedBrief,
 ) -> DecisionResult[
@@ -415,25 +414,22 @@ def _observe_brief_checkout(
         query_models.NonterminalAttemptContextFacts,
     ):
         return classify_checkout(source_checkout), command
-    proof = base_sync.observe_base_sync(store, artifacts, attempt, command.value.brief_artifact_ref_id, brief)
+    proof = base_sync.observe_base_sync(work_root, store, attempt, command.value.brief_artifact_ref_id, brief)
     if isinstance(proof, DecisionFailure):
         return proof
-    reviewed = (
-        proof.candidate if proof is not None else _reviewed_rebind_candidate(store, artifacts, attempt, command.value)
-    )
+    reviewed = proof.candidate if proof is not None else _reviewed_rebind_candidate(store, attempt, command.value)
     return early_continuations.prepare_rebind(
-        source_checkout, store, artifacts, attempt, replace(command, base_sync=proof), reviewed
+        source_checkout, store, store, attempt, replace(command, base_sync=proof), reviewed
     )
 
 
 def _resume_with_bound_brief(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionSnapshot,
     command: decision_models.ResumeCommand,
     attempt: query_models.ItemStatusAttemptFacts,
 ) -> DecisionResult[decision_models.ResumeCommand, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    brief = decode_attempt_brief(attempt, attempt.brief_reference, artifacts)
+    brief = decode_attempt_brief(attempt, attempt.brief_reference, store)
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(brief.message, ())
     if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
@@ -452,8 +448,8 @@ def _resume_with_bound_brief(
 
 def _bind_transition_brief(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionSnapshot,
     command: decision_models.TransitionCommand,
 ) -> DecisionResult[
     decision_models.TransitionCommand,
@@ -468,7 +464,7 @@ def _bind_transition_brief(
                 and held.attempts
                 and reference_id in (None, held.attempts[0].brief_reference.artifact_ref_id)
             ):
-                return _resume_with_bound_brief(source_checkout, store, artifacts, command, held.attempts[0])
+                return _resume_with_bound_brief(source_checkout, store, command, held.attempts[0])
             if reference_id is None:
                 return command
             operation = "resume"
@@ -476,7 +472,7 @@ def _bind_transition_brief(
             attempt = store.read_attempt_context(command.action.capability.subject)
             if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
                 return command
-            return _validate_bound_schema(artifacts.read(attempt.brief_reference)) or command
+            return _validate_bound_schema(store.read(attempt.brief_reference)) or command
         case decision_models.RebindAttemptCommand(value=value):
             reference_id = value.brief_artifact_ref_id
             operation = "rebind"
@@ -504,10 +500,10 @@ def _bind_transition_brief(
     reference = store.read_artifact_reference_by_id(reference_id)
     if reference is None or reference.kind != work_models.ArtifactKind.BRIEF:
         return _input_failure(f"The {operation} operation requires one existing brief artifact reference.", ())
-    brief = decode_canonical_accepted_brief(artifacts.read(reference))
+    brief = decode_canonical_accepted_brief(store.read(reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(f"The selected brief artifact is invalid: {brief.message}", ())
-    observed = _observe_brief_checkout(source_checkout, store, artifacts, command, brief)
+    observed = _observe_brief_checkout(source_checkout, work_root, store, command, brief)
     if isinstance(observed, DecisionFailure):
         return observed
     checkout, command = observed
@@ -586,7 +582,8 @@ def select_transition(
         ]
     )
     if isinstance(decoded, PendingActivation):
-        command = resolve_activation(source_checkout, store, artifacts, decoded)
+        with store.evidence_snapshot() as snapshot:
+            command = resolve_activation(source_checkout, snapshot, decoded)
     elif isinstance(decoded, PendingAmendment):
         command = resolve_amendment(store, artifacts, decoded)
     elif isinstance(decoded, PendingReturnForCorrection):
@@ -595,7 +592,8 @@ def select_transition(
         command = decoded
     if isinstance(command, DecisionFailure):
         return command
-    command = _bind_transition_brief(source_checkout, store, artifacts, command)
+    with store.evidence_snapshot() as snapshot:
+        command = _bind_transition_brief(source_checkout, artifacts.work_root, snapshot, command)
     if isinstance(command, DecisionFailure):
         return command
     if isinstance(
@@ -614,23 +612,22 @@ def select_transition(
 def transition_brief_identity(
     store: ports.WorkStore,
     command: decision_models.TransitionCommand,
-    artifacts: ArtifactRepository,
 ) -> DecisionResult[WorkBriefIdentity | None, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     if not artifact_publication.binds_work_brief(command):
         return None
-    reference = None
-    if (reference_id := command.value.brief_artifact_ref_id) is not None:
-        reference = store.read_artifact_reference_by_id(reference_id)
-    elif isinstance(command, decision_models.ResumeCommand):
-        held = store.read_item_status(command.action.capability.subject)
-        if held is not None and held.attempts:
-            reference = held.attempts[0].brief_reference
-    return read_selected_work_brief_identity(reference, artifacts)
+    with store.evidence_snapshot() as snapshot:
+        reference = None
+        if (reference_id := command.value.brief_artifact_ref_id) is not None:
+            reference = snapshot.read_artifact_reference_by_id(reference_id)
+        elif isinstance(command, decision_models.ResumeCommand):
+            held = snapshot.read_item_status(command.action.capability.subject)
+            if held is not None and held.attempts:
+                reference = held.attempts[0].brief_reference
+        return read_selected_work_brief_identity(reference, snapshot)
 
 
 def commit_direct_transition(
     store: ports.WorkStore,
-    artifacts: ArtifactRepository,
     selected: SelectedDirectTransition,
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
@@ -638,7 +635,7 @@ def commit_direct_transition(
     """Commit a transition whose contract has no candidate or evidence publication phase."""
 
     command = selected.command
-    brief_identity = transition_brief_identity(store, command, artifacts)
+    brief_identity = transition_brief_identity(store, command)
     if isinstance(brief_identity, DecisionFailure):
         return brief_identity
     return service.decide_and_commit_transition(

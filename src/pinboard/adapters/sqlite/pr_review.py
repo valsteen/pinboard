@@ -28,6 +28,7 @@ from pinboard.adapters.sqlite.lifecycle import (
     read_held_attempt_ids,
 )
 from pinboard.adapters.sqlite.models import ItemIdRow, OpenMode
+from pinboard.adapters.sqlite.queue import QueueEffect
 from pinboard.application import cancellation_models, hotspot_map, pr_reviews, query_models, stored_state
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import decision_models, decisions, work_models
@@ -545,6 +546,7 @@ class WriteResult:
     affected_item_ids: tuple[WorkItemId, ...]
     affected_attempt_ids: tuple[AttemptId, ...]
     aggregate_scope: AggregateViewScope
+    purged_artifact_digests: frozenset[str]
 
 
 def write(  # noqa: C901, PLR0912, PLR0915
@@ -585,24 +587,28 @@ def write(  # noqa: C901, PLR0912, PLR0915
                         "UPDATE work_items SET state = 'review', subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.BriefReview():
                     kind = decision_models.ActionKind.REVIEW_PR_BRIEF
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.HeadObservation():
                     kind = decision_models.ActionKind.OBSERVE_PR_HEAD
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.ReviewRound():
                     kind = decision_models.ActionKind.RECORD_PR_ROUND
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.ReviewClose():
                     kind = decision_models.ActionKind.CLOSE_PR_REVIEW
                     after = "done" if payload.outcome == "accepted" else "dropped"
@@ -636,7 +642,6 @@ def write(  # noqa: C901, PLR0912, PLR0915
                     if payload.outcome == "accepted":
                         snapshot = read_selected_decision_facts(
                             connection,
-                            path.parent,
                             query_models.DecisionScope(
                                 (item_id,), (), (), (item_id,), (), (), (), (), (), read_current_amendments=False
                             ),
@@ -679,6 +684,7 @@ def write(  # noqa: C901, PLR0912, PLR0915
                             "UPDATE work_items SET queue_position = ? WHERE item_id = ?",
                             (value.queue_position - 1, value.item_id),
                         )
+                    effect = QueueEffect.ITEMS_CLOSED
                 case _ as unreachable:
                     assert_never(unreachable)
             canonical = msgspec.json.encode(payload, order="sorted").decode("utf-8")
@@ -710,20 +716,25 @@ def write(  # noqa: C901, PLR0912, PLR0915
                     connection, pre_release_items, released_holds, HistoryId(history_id), revision, now
                 )
             ) is not None:
+                connection.rollback()
                 return failure
+            queue_write = effect.write_plan()
             connection.execute(
                 "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
-                (revision, int(isinstance(payload, pr_reviews.ReviewClose)), now.isoformat()),
+                (revision, queue_write.queue_revision_increment, now.isoformat()),
             )
+            purged = queue_write.purge_after_writes(connection)
             updated = _load(connection, item_id)
             if updated is None:
                 raise ValueError("Committed review item disappeared.")
-            deduped_items = tuple(dict.fromkeys(affected_items))
+            deduped_items = tuple(dict.fromkeys((*affected_items, *purged.item_ids)))
+            held_attempts = read_held_attempt_ids(connection, deduped_items)
             return WriteResult(
                 updated,
                 deduped_items,
-                read_held_attempt_ids(connection, deduped_items),
+                tuple(dict.fromkeys((*held_attempts, *purged.attempt_ids))),
                 hotspot_map.aggregate_scope_for_action(kind),
+                purged.digests,
             )
     finally:
         connection.close()

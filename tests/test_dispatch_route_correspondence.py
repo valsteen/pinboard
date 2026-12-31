@@ -12,14 +12,15 @@ import msgspec
 
 from pinboard.adapters import dispatch_operations, dispatch_recovery
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import action_models, query_models, work_brief_models, work_briefs
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId, HistoryId
 from pinboard.mcp import server
 from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject, JsonValue
 from tests.work_brief_support import correction_dispatch_review, ready_review
 
@@ -66,10 +67,10 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         return fixture.call_advertised_tool(server.DISPATCH_TOOL, self.roots(fixture) | {"dispatch": choice})
 
     def assert_rejects_unchanged(self, fixture: CheckpointFixture, choice: JsonObject, code: str) -> JsonObject:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.dispatch(fixture, choice)
         self.assertEqual(("rejected", code, "unchanged"), (result["status"], result["code"], result["effect"]), result)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         return result
 
     def return_context(self, fixture: CheckpointFixture, history_id: int, selection: str) -> JsonObject:
@@ -133,7 +134,7 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                             "request": self.roots(fixture)
                             | {
                                 "operation": "status",
-                                "brief_artifact_ref_id": fixture.store.validated_snapshot()
+                                "brief_artifact_ref_id": inspect_state(fixture.store)
                                 .artifact_references[0]
                                 .artifact_ref_id,
                             }
@@ -256,13 +257,13 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
                     "review_id": "exact-with-unbindable-omission",
                     "correction_history_id": history_id,
                 }
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 refusal = self.return_context(fixture, history_id, "current-candidate")
                 self.assertEqual(
                     ("rejected", "DISPATCH_CHECKOUT_MISMATCH", "unchanged"),
                     (refusal["status"], refusal["code"], refusal["effect"]),
                 )
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 self.assertIn("rename the offending path components", str(refusal["message"]))
                 self.assertIn(extra.name, str(refusal["message"]))
                 self.assertIn(valid_path.name, str(refusal["observed"]))
@@ -597,14 +598,14 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
             check=True,
             capture_output=True,
         )
-        blocked = dispatch_operations.observe_dispatch_route(
-            fixture.store,
-            ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work)),
-            fixture.project,
-            attempt,
-            changed_brief,
-            dispatch_recovery.CurrentReturn(HistoryId(history_id)),
-        )
+        with fixture.store.evidence_snapshot() as selected:
+            blocked = dispatch_operations.observe_dispatch_route(
+                selected,
+                fixture.project,
+                attempt,
+                changed_brief,
+                dispatch_recovery.CurrentReturn(HistoryId(history_id)),
+            )
         assert isinstance(blocked, dispatch_recovery.DispatchPrerequisite)
         self.assertEqual(
             {"snapshot_base", "checkout_branch", "checkout_head"}, {value.field for value in blocked.mismatches}
@@ -662,7 +663,6 @@ class DispatchRouteCorrespondenceTest(CheckpointPackageSupport):
         history_id = self.returned_history(wt_fixture)
         returned_evidence = dispatch_operations.read_returned_evidence(
             wt_fixture.store,
-            ArtifactRepository(resolve_durable_roots(wt_fixture.project, wt_fixture.work)),
             AttemptId(wt_fixture.brief.attempt_id),
             HistoryId(history_id),
         )

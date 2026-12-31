@@ -41,6 +41,10 @@ from pinboard.domain.identifiers import (
 )
 from tests.decision_support import BOARD, discover_actions
 from tests.domain_support import expect_success, held_unblocker
+from tests.sqlite_support import (
+    inspect_generated_view_facts,
+    inspect_state,
+)
 from tests.support import (
     SQLITE_DIGEST,
     SQLITE_NOW,
@@ -66,7 +70,7 @@ class SQLiteQueriesTest(unittest.TestCase):
     def test_overview_and_parallel_preview_read_only_sqlite_state(self) -> None:
         store = self._store()
 
-        state = store.validated_snapshot()
+        state = inspect_state(store)
         overview = project_portfolio(state, SQLITE_NOW)
         self.assertEqual(
             ("intake-work", "work-a", "work-c", "zz-proposal-a"),
@@ -104,7 +108,7 @@ class SQLiteQueriesTest(unittest.TestCase):
             )
 
             with self.subTest(relation=relation.kind.value):
-                item = project_portfolio(store.validated_snapshot(), SQLITE_NOW)[-1]
+                item = project_portfolio(inspect_state(store), SQLITE_NOW)[-1]
                 self.assertEqual((), item.depends_on)
                 self.assertTrue(item.eligible)
                 self.assertIsNotNone(item.proposal_origin)
@@ -123,11 +127,11 @@ class SQLiteQueriesTest(unittest.TestCase):
         )
         store = self._store(replace(state, proposals=replace(state.proposals, proposals=(returned,))))
 
-        full = project_portfolio(store.validated_snapshot(), SQLITE_NOW)
+        full = project_portfolio(inspect_state(store), SQLITE_NOW)
         focused = tuple(
             value.overview
-            for value in store.read_generated_view_facts(
-                tuple(WorkItemId(value.item_id) for value in full), (), (), SQLITE_NOW
+            for value in inspect_generated_view_facts(
+                store, tuple(WorkItemId(value.item_id) for value in full), (), (), SQLITE_NOW
             ).items
             if value.overview is not None
         )
@@ -152,11 +156,11 @@ class SQLiteQueriesTest(unittest.TestCase):
         state = replace(state, replacements=stored_state.ReplacementRecords((relation,), ()))
         store = self._store(state)
 
-        full = project_portfolio(store.validated_snapshot(), SQLITE_NOW)
+        full = project_portfolio(inspect_state(store), SQLITE_NOW)
         focused = tuple(
             value.overview
-            for value in store.read_generated_view_facts(
-                tuple(WorkItemId(value.item_id) for value in full), (), (), SQLITE_NOW
+            for value in inspect_generated_view_facts(
+                store, tuple(WorkItemId(value.item_id) for value in full), (), (), SQLITE_NOW
             ).items
             if value.overview is not None
         )
@@ -269,7 +273,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v22",
+                "sqlite-v23",
                 "12",
                 "work-a",
                 "Work work-a",
@@ -310,7 +314,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertEqual(
             query_models.ItemStatus(
                 "pinboard-item-status/v7",
-                "sqlite-v22",
+                "sqlite-v23",
                 "12",
                 "work-b",
                 "Work work-b",
@@ -337,7 +341,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         )
         self.assertNotIn(
             "work-b",
-            tuple(item.item_id for item in project_portfolio(store.validated_snapshot(), SQLITE_NOW)),
+            tuple(item.item_id for item in project_portfolio(inspect_state(store), SQLITE_NOW)),
         )
 
     def test_item_status_returns_terminal_siblings_with_non_null_attempt_arrays(self) -> None:
@@ -578,7 +582,7 @@ class SQLiteQueriesTest(unittest.TestCase):
     def test_action_and_query_failure_matrix_is_stable_and_read_only(self) -> None:
         state = complete_sqlite_state()
         store = self._store(state)
-        loaded = store.validated_snapshot()
+        loaded = inspect_state(store)
         observer = expect_success(discover_actions(loaded, decision_models.Role.OBSERVER, now=SQLITE_NOW))
         project = expect_success(discover_actions(loaded, decision_models.Role.PROJECT, now=SQLITE_NOW))
         worker = expect_success(
@@ -599,7 +603,7 @@ class SQLiteQueriesTest(unittest.TestCase):
         self.assertIsInstance(missing_worker, DecisionFailure)
         assert isinstance(missing_worker, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ATTEMPT_LEASE_REQUIRED, missing_worker.code)
-        self.assertEqual(state, store.validated_snapshot())
+        self.assertEqual(state, inspect_state(store))
 
         invalid_selection = select_parallel_preview(store, selected=("missing",), now=SQLITE_NOW)
         self.assertIsInstance(invalid_selection, query_models.ParallelSelectionInvalid)
@@ -1185,7 +1189,7 @@ class BoardProjectionQueriesTest(unittest.TestCase):
 
     def test_complete_state_selection_matches_the_live_board_read(self) -> None:
         store, live = self._live()
-        selected = select_board_records(store.validated_snapshot())
+        selected = select_board_records(inspect_state(store))
         self.assertEqual(live.records.attempts, selected.attempts)
         self.assertEqual(
             {value.item_id: value.revisions for value in live.records.definition_histories},

@@ -5,6 +5,7 @@ Post-mutation verification failures retain that actual effect and forbid replay.
 The integration content check only reads the ledger, accepted artifacts and Git.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,18 +14,17 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.files.errors import ArtifactError, RootError, RootErrorCode
 from pinboard.application import (
     candidate_snapshots,
     checkpoint_packages,
-    dispatch_models,
     ports,
     queries,
     query_models,
     stored_state,
     work_brief_models,
 )
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import work_models
 from pinboard.domain.errors import (
@@ -114,7 +114,7 @@ def snapshot_observed_candidate(
 
 
 def verify_review_snapshot_binding(
-    artifacts: dispatch_models.DispatchArtifactPort,
+    artifacts: ArtifactReader,
     reference: stored_state.ArtifactReference,
     review: work_brief_models.CandidateReview,
     brief: work_brief_models.AcceptedBrief,
@@ -139,32 +139,42 @@ def verify_review_snapshot_binding(
 
 
 def read_candidate_evidence(
-    work_root: Path,
     store: ports.WorkStore,
     attempt_id: AttemptId,
     candidate: str | None,
 ) -> DecisionResult[
     candidate_snapshots.CandidateSnapshotEvidence, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]
 ]:
-    context = store.read_candidate_snapshot_context(attempt_id)
+    with store.evidence_snapshot() as snapshot:
+        return read_selected_candidate_evidence(snapshot, attempt_id, candidate)
+
+
+def read_selected_candidate_evidence(
+    snapshot: ports.EvidenceSelectionSnapshot,
+    attempt_id: AttemptId,
+    candidate: str | None,
+) -> DecisionResult[
+    candidate_snapshots.CandidateSnapshotEvidence, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]
+]:
+    context = snapshot.read_candidate_snapshot_context(attempt_id)
     if context is None:
         return DecisionFailure(
             DecisionFailureCode.TRANSITION_INPUT_INVALID,
             "The attempt has no accepted candidate snapshot.",
             None,
         )
-    return read_candidate_evidence_from_context(work_root, context, candidate)
+    return read_candidate_evidence_from_context(snapshot.read, context, candidate)
 
 
 def read_candidate_evidence_from_context(
-    work_root: Path,
+    read: Callable[[stored_state.ArtifactReference], bytes],
     context: query_models.CandidateSnapshotContextFacts | query_models.HistoricalCandidateSnapshotFacts,
     candidate: str | None,
 ) -> DecisionResult[
     candidate_snapshots.CandidateSnapshotEvidence, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]
 ]:
     try:
-        encoded = read_reference(work_root, context.reference)
+        encoded = read(context.reference)
         return candidate_snapshots.verify_candidate_snapshot_context(context, candidate, encoded)
     except (ArtifactError, ValueError) as error:
         return DecisionFailure(DecisionFailureCode.TRANSITION_INPUT_INVALID, str(error), None)
@@ -224,12 +234,11 @@ def observe_candidate_lineage(
 
 def restore_candidate(
     source_checkout: Path,
-    work_root: Path,
     store: ports.WorkStore,
     attempt_id: AttemptId,
     candidate: str,
 ) -> DecisionResult[root.CandidateRestoreSuccess, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
-    evidence = read_candidate_evidence(work_root, store, attempt_id, candidate)
+    evidence = read_candidate_evidence(store, attempt_id, candidate)
     if isinstance(evidence, DecisionFailure):
         return evidence
     snapshot = evidence.snapshot
@@ -304,15 +313,14 @@ def restore_candidate(
 
 
 def _checkpoint_snapshot(
-    work_root: Path,
-    store: ports.WorkStore,
+    store: ports.EvidenceSelectionSnapshot,
     selected: query_models.CheckpointSelection,
 ) -> candidate_snapshots.CandidateSnapshot | IntegrationEvidenceInvalid:
     """Verify a checkpoint package and the candidate snapshot bytes it names."""
 
     package_reference = selected.package_reference
     try:
-        package_bytes = read_reference(work_root, package_reference)
+        package_bytes = store.read(package_reference)
     except ArtifactError as error:
         return IntegrationEvidenceInvalid(selected.attempt_id, package_reference, str(error))
     package = checkpoint_packages.validate_selected_checkpoint_review_package(
@@ -338,7 +346,7 @@ def _checkpoint_snapshot(
             "The checkpoint package candidate snapshot identity does not resolve to its accepted artifact reference.",
         )
     try:
-        snapshot = candidate_snapshots.decode_candidate_snapshot(read_reference(work_root, candidate_reference))
+        snapshot = candidate_snapshots.decode_candidate_snapshot(store.read(candidate_reference))
     except (ArtifactError, msgspec.DecodeError, ValueError) as error:
         return IntegrationEvidenceInvalid(selected.attempt_id, candidate_reference, str(error))
     if (snapshot.attempt_id, snapshot.item_id, snapshot.candidate) != (
@@ -355,38 +363,30 @@ def _checkpoint_snapshot(
 
 
 def _verified_snapshot(
-    work_root: Path, context: query_models.CandidateSnapshotContextFacts
+    read: Callable[[stored_state.ArtifactReference], bytes], context: query_models.CandidateSnapshotContextFacts
 ) -> candidate_snapshots.CandidateSnapshot | IntegrationEvidenceInvalid:
-    evidence = read_candidate_evidence_from_context(work_root, context, context.candidate_revision)
+    evidence = read_candidate_evidence_from_context(read, context, context.candidate_revision)
     if isinstance(evidence, DecisionFailure):
         return IntegrationEvidenceInvalid(context.attempt_id, context.reference, evidence.message)
     return evidence.snapshot
 
 
 def _integration_source(
-    work_root: Path,
-    store: ports.WorkStore,
+    store: ports.EvidenceSelectionSnapshot,
     selected: query_models.IntegrationSourceSelection,
 ) -> tuple[candidate_snapshots.CandidateSnapshot, query_models.IntegrationSource] | IntegrationEvidenceInvalid:
     """Verify the selected candidate's accepted snapshot bytes and name the source they came from."""
 
     match selected:
         case query_models.ProtectedReviewSelection(snapshot=context):
-            snapshot = _verified_snapshot(work_root, context)
+            snapshot = _verified_snapshot(store.read, context)
             if isinstance(snapshot, IntegrationEvidenceInvalid):
                 return snapshot
             return snapshot, query_models.ProtectedReviewIntegrationSource(
                 str(context.attempt_id), snapshot.candidate, candidate_snapshots.compared_from_revision(snapshot)
             )
-        case query_models.CompletionSelection(snapshot=context):
-            snapshot = _verified_snapshot(work_root, context)
-            if isinstance(snapshot, IntegrationEvidenceInvalid):
-                return snapshot
-            return snapshot, query_models.CompletionIntegrationSource(
-                str(context.attempt_id), snapshot.candidate, candidate_snapshots.compared_from_revision(snapshot)
-            )
         case query_models.CheckpointSelection():
-            snapshot = _checkpoint_snapshot(work_root, store, selected)
+            snapshot = _checkpoint_snapshot(store, selected)
             if isinstance(snapshot, IntegrationEvidenceInvalid):
                 return snapshot
             return snapshot, query_models.AcceptedCheckpointIntegrationSource(
@@ -427,20 +427,20 @@ def _observe_presence(
 
 def observe_item_integration(
     source_checkout: Path,
-    work_root: Path,
     store: ports.WorkStore,
     work_item_id: WorkItemId,
     target: str,
 ) -> ItemIntegrationObservation:
     """Report whether an item's reviewed candidate diff is present in a caller-named target's content."""
 
-    facts = store.read_integration_facts(work_item_id)
-    if facts is None:
-        return DecisionFailure(DecisionFailureCode.ITEM_NOT_FOUND, f"Item '{work_item_id}' was not found.", None)
-    selected = queries.select_integration_source(facts)
-    if isinstance(selected, query_models.IntegrationCandidateUnavailable | query_models.DamagedTransitionReceipt):
-        return selected
-    verified = _integration_source(work_root, store, selected)
+    with store.evidence_snapshot() as snapshot:
+        facts = snapshot.read_integration_facts(work_item_id)
+        if facts is None:
+            return DecisionFailure(DecisionFailureCode.ITEM_NOT_FOUND, f"Item '{work_item_id}' was not found.", None)
+        selected = queries.select_integration_source(facts)
+        if isinstance(selected, query_models.IntegrationCandidateUnavailable | query_models.DamagedTransitionReceipt):
+            return selected
+        verified = _integration_source(snapshot, selected)
     if not isinstance(verified, tuple):
         return verified
     snapshot, source = verified
@@ -450,7 +450,7 @@ def observe_item_integration(
     target_revision, content = presence
     return query_models.ItemIntegration(
         "pinboard-item-integration/v1",
-        "sqlite-v22",
+        "sqlite-v23",
         str(facts.project_revision),
         str(facts.work_item_id),
         target,

@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, assert_never
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -31,6 +31,11 @@ from pinboard.adapters.sqlite.migration.database import (
 )
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import inspect_v15_migration, migrate_v15_database
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import migrate_v13_database
+from pinboard.adapters.sqlite.migration.schema_artifact_blobs_v22 import (
+    inspect_v22_migration,
+    migrate_v22_database,
+    verify_v22_legacy_artifacts,
+)
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import (
     inspect_v16_migration,
     migrate_v16_database,
@@ -535,55 +540,94 @@ class ReviewPauseRestorePlan(
     backup_sha256: str
 
 
-type SchemaPlan = (
-    CompatibilityForwardPlan
-    | CompatibilityUnchangedPlan
-    | CompatibilityReversePlan
-    | CompatibilityAdvancePlanV2
-    | CompatibilityCurrentPlanV2
-    | CompatibilityRestorePlanV2
+class ArtifactBlobAdvancePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-advance", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    source_version: Literal[22]
+    target_version: Literal[23]
+    source_sha256: str
+    postimage_sha256: str
+    imported_artifact_count: Annotated[int, msgspec.Meta(ge=0)]
+    purged_artifact_count: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class ArtifactBlobCurrentPlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-current", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    source_sha256: str
+
+
+class ArtifactBlobRestorePlan(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="artifact-blob-restore", tag_field="kind"
+):
+    schema: Literal["pinboard-schema-plan/v17"]
+    database_path: str
+    forward_plan_id: str
+    postimage_sha256: str
+    backup_sha256: str
+
+
+AdvancePlan = (
+    CompatibilityAdvancePlanV2
     | OwnershipAdvancePlan
-    | OwnershipCurrentPlan
-    | OwnershipRestorePlan
     | DependencyAdvancePlan
-    | DependencyCurrentPlan
-    | DependencyRestorePlan
     | DecisionBatchAdvancePlan
-    | DecisionBatchCurrentPlan
-    | DecisionBatchRestorePlan
     | MembershipAdvancePlan
-    | MembershipCurrentPlan
-    | MembershipRestorePlan
     | UnblockerAdvancePlan
-    | UnblockerCurrentPlan
-    | UnblockerRestorePlan
     | AmendmentAdvancePlan
-    | AmendmentCurrentPlan
-    | AmendmentRestorePlan
     | HoldReleaseAdvancePlan
-    | HoldReleaseCurrentPlan
-    | HoldReleaseRestorePlan
     | AmendmentLifetimeAdvancePlan
-    | AmendmentLifetimeCurrentPlan
-    | AmendmentLifetimeRestorePlan
     | BehavioralAmendmentAdvancePlan
     | CheckpointHoldAdvancePlan
-    | BehavioralAmendmentCurrentPlan
-    | CheckpointHoldCurrentPlan
-    | BehavioralAmendmentRestorePlan
-    | CheckpointHoldRestorePlan
     | BriefLineageAdvancePlan
     | QueueRevisionAdvancePlan
     | DesignNoteAdvancePlan
     | ReviewPauseAdvancePlan
+    | ArtifactBlobAdvancePlan
+)
+
+
+type SchemaPlan = (
+    CompatibilityForwardPlan
+    | CompatibilityUnchangedPlan
+    | CompatibilityReversePlan
+    | AdvancePlan
+    | CompatibilityCurrentPlanV2
+    | CompatibilityRestorePlanV2
+    | OwnershipCurrentPlan
+    | OwnershipRestorePlan
+    | DependencyCurrentPlan
+    | DependencyRestorePlan
+    | DecisionBatchCurrentPlan
+    | DecisionBatchRestorePlan
+    | MembershipCurrentPlan
+    | MembershipRestorePlan
+    | UnblockerCurrentPlan
+    | UnblockerRestorePlan
+    | AmendmentCurrentPlan
+    | AmendmentRestorePlan
+    | HoldReleaseCurrentPlan
+    | HoldReleaseRestorePlan
+    | AmendmentLifetimeCurrentPlan
+    | AmendmentLifetimeRestorePlan
+    | BehavioralAmendmentCurrentPlan
+    | CheckpointHoldCurrentPlan
+    | BehavioralAmendmentRestorePlan
+    | CheckpointHoldRestorePlan
     | BriefLineageCurrentPlan
     | QueueRevisionCurrentPlan
     | DesignNoteCurrentPlan
     | ReviewPauseCurrentPlan
+    | ArtifactBlobCurrentPlan
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan
     | ReviewPauseRestorePlan
+    | ArtifactBlobRestorePlan
 )
 
 
@@ -598,7 +642,7 @@ class AppliedSchema:
     plan_id: str
     direction: Literal["forward", "reverse", "unchanged"]
     changed_surfaces: tuple[str, ...]
-    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+    resulting_version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,6 +650,13 @@ class SchemaProcedureFailure:
     message: str
     changed_surfaces: tuple[str, ...]
     retry: Literal["correct-input", "retry-same-input"]
+
+
+@dataclass(frozen=True, slots=True)
+class _ArtifactBlobReversalRefusal:
+    """Keep the exact v22 reversal diagnosis when applying a saved plan."""
+
+    failure: SchemaProcedureFailure
 
 
 type SchemaApplication = AppliedSchema | SchemaProcedureFailure
@@ -636,6 +687,7 @@ def _identity(plan: SchemaPlan) -> str:
             QueueRevisionRestorePlan,
             DesignNoteRestorePlan,
             ReviewPauseRestorePlan,
+            ArtifactBlobRestorePlan,
         ),
     ):
         return f"reverse-{plan.forward_plan_id}-{digest}"
@@ -873,6 +925,15 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
             return SchemaProcedureFailure(f"Schema preview refused the v15 step: {error}", (), "correct-input")
         plan = AmendmentLifetimeAdvancePlan("pinboard-schema-plan/v10", str(path), 15, 16, source, postimage)
         return PlannedSchema(_identity(plan), plan)
+    if version == 22:
+        try:
+            source, (imported, purged), postimage = inspect_v22_migration(path)
+        except (ArtifactError, StorageError, ValueError, msgspec.ValidationError) as error:
+            return SchemaProcedureFailure(f"Schema preview refused the v22 step: {error}", (), "correct-input")
+        plan = ArtifactBlobAdvancePlan(
+            "pinboard-schema-plan/v17", str(path), 22, 23, source, postimage, imported, purged
+        )
+        return PlannedSchema(_identity(plan), plan)
     if version == 21:
         try:
             source, postimage = inspect_v21_migration(path)
@@ -928,53 +989,34 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
     elif version == 13 and postimage is not None:
         plan = AmendmentAdvancePlan("pinboard-schema-plan/v8", str(path), 13, 14, source, postimage)
     else:
-        plan = ReviewPauseCurrentPlan("pinboard-schema-plan/v16", str(path), source)
+        plan = ArtifactBlobCurrentPlan("pinboard-schema-plan/v17", str(path), source)
     return PlannedSchema(_identity(plan), plan)
 
 
-def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
+def preview_schema(
     path: Path, reverse_forward_id: str | None = None, labels: Path | None = None
 ) -> PlannedSchema | SchemaProcedureFailure:
     """Preview the selected advancement or unchanged-state reversal; only the v12 step takes hold labels."""
     if reverse_forward_id is None:
         return _preview_advancement(path, labels)
+    reversal = _preview_schema_reversal(path, reverse_forward_id)
+    return reversal.failure if isinstance(reversal, _ArtifactBlobReversalRefusal) else reversal
+
+
+def _preview_schema_reversal(  # noqa: C901, PLR0912 - exact reversal families
+    path: Path, reverse_forward_id: str
+) -> PlannedSchema | SchemaProcedureFailure | _ArtifactBlobReversalRefusal:
     folder = path.parent / "migration"
     try:
         forward = _read_plan(folder, reverse_forward_id)
         if isinstance(forward, CompatibilityForwardPlan):
             return _preview_v6_compatibility(path, reverse_forward_id)
-        if not isinstance(
-            forward,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-            ),
-        ) or forward.database_path != str(path):
+        if not isinstance(forward, AdvancePlan) or forward.database_path != str(path):
             return SchemaProcedureFailure(
                 "The selected current forward schema plan is unavailable at this work root.", (), "correct-input"
             )
         backup = folder / f"{reverse_forward_id}.v{forward.source_version}"
-        backup_digest = sha256(backup.read_bytes()).hexdigest()
-        if backup_digest != forward.source_sha256:
-            return SchemaProcedureFailure(
-                f"The retained exact v{forward.source_version} backup differs from its forward plan.",
-                (),
-                "correct-input",
-            )
-        version, source, _ = inspect_current_schema_migration(path)
+        backup_digest = forward.source_sha256
         match forward:
             case CompatibilityAdvancePlanV2():
                 plan = CompatibilityRestorePlanV2(
@@ -1032,30 +1074,66 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 plan = DesignNoteRestorePlan(
                     "pinboard-schema-plan/v15", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
+            case ArtifactBlobAdvancePlan():
+                plan = ArtifactBlobRestorePlan(
+                    "pinboard-schema-plan/v17", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
+                )
+                return _verify_artifact_blob_reversal_plan(path, backup, forward, plan)
             case ReviewPauseAdvancePlan():
                 plan = ReviewPauseRestorePlan(
                     "pinboard-schema-plan/v16", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
             case _ as unreachable:
                 assert_never(unreachable)
-        if version == forward.target_version:
-            if current_schema_logical_digest(path) != forward.postimage_sha256:
-                return SchemaProcedureFailure(
-                    "The migrated ledger changed after schema migration; retain later writes and diagnose before reversal.",
-                    (),
-                    "correct-input",
-                )
-        elif (
-            version != forward.source_version or source != backup_digest or _read_plan(folder, _identity(plan)) != plan
-        ):
+        return _verify_reversal_plan(path, backup, forward, plan)
+    except (ArtifactError, OSError, StorageError, ValueError, msgspec.ValidationError) as error:
+        return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+
+
+def _verify_reversal_plan(
+    path: Path, backup: Path, forward: AdvancePlan, plan: SchemaPlan
+) -> PlannedSchema | SchemaProcedureFailure:
+    if sha256(backup.read_bytes()).hexdigest() != forward.source_sha256:
+        return SchemaProcedureFailure(
+            f"The retained exact v{forward.source_version} backup differs from its forward plan.",
+            (),
+            "correct-input",
+        )
+    version, source, _ = inspect_current_schema_migration(path)
+    plan_id = _identity(plan)
+    if version == forward.target_version:
+        if current_schema_logical_digest(path) != forward.postimage_sha256:
             return SchemaProcedureFailure(
-                "The forward migration has not committed or its predecessor changed; preserve the ledger and resume its original plan before reversal.",
+                "The migrated ledger changed after schema migration; retain later writes and diagnose before reversal.",
                 (),
                 "correct-input",
             )
-        return PlannedSchema(_identity(plan), plan)
-    except (OSError, StorageError, ValueError, msgspec.ValidationError) as error:
-        return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+    elif (
+        version != forward.source_version
+        or source != forward.source_sha256
+        or _read_plan(backup.parent, plan_id) != plan
+    ):
+        return SchemaProcedureFailure(
+            "The forward migration has not committed or its predecessor changed; preserve the ledger and resume its original plan before reversal.",
+            (),
+            "correct-input",
+        )
+    return PlannedSchema(plan_id, plan)
+
+
+def _verify_artifact_blob_reversal_plan(
+    path: Path, backup: Path, forward: ArtifactBlobAdvancePlan, plan: ArtifactBlobRestorePlan
+) -> PlannedSchema | _ArtifactBlobReversalRefusal:
+    try:
+        reversal = _verify_reversal_plan(path, backup, forward, plan)
+        if isinstance(reversal, SchemaProcedureFailure):
+            return _ArtifactBlobReversalRefusal(reversal)
+        verify_v22_legacy_artifacts(backup, path.parent)
+    except (ArtifactError, OSError, StorageError, ValueError, msgspec.ValidationError) as error:
+        return _ArtifactBlobReversalRefusal(
+            SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+        )
+    return reversal
 
 
 def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> SchemaApplication:  # noqa: C901, PLR0912, PLR0915 - one bound migration commit point
@@ -1098,6 +1176,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 QueueRevisionCurrentPlan,
                 DesignNoteCurrentPlan,
                 ReviewPauseCurrentPlan,
+                ArtifactBlobCurrentPlan,
             ),
         ):
             match selected:
@@ -1129,6 +1208,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     expected_version = 20
                 case DesignNoteCurrentPlan():
                     expected_version = 21
+                case ArtifactBlobCurrentPlan():
+                    expected_version = 23
                 case ReviewPauseCurrentPlan():
                     expected_version = 22
                 case _ as unreachable:
@@ -1138,26 +1219,7 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     "The unchanged current-schema plan no longer matches the database.", (), "correct-input"
                 )
             return AppliedSchema(plan_id, "unchanged", (), expected_version)
-        if isinstance(
-            selected,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-            ),
-        ):
+        if isinstance(selected, AdvancePlan):
             selected_labels: LabelInput | None = None
             if isinstance(selected, UnblockerAdvancePlan):
                 read = _read_selected_labels(labels)
@@ -1246,6 +1308,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     migrated = migrate_v19_database(path, selected.postimage_sha256)
                 case DesignNoteAdvancePlan():
                     migrated = migrate_v20_database(path, selected.postimage_sha256)
+                case ArtifactBlobAdvancePlan():
+                    migrated = migrate_v22_database(path, selected.postimage_sha256)
                 case ReviewPauseAdvancePlan():
                     migrated = migrate_v21_database(path, selected.postimage_sha256)
                 case _ as unreachable:
@@ -1259,32 +1323,15 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     "correct-input",
                 )
             return AppliedSchema(plan_id, "forward", tuple(changed), selected.target_version)
-        reverse_preview = preview_schema(path, selected.forward_plan_id)
+        reverse_preview = _preview_schema_reversal(path, selected.forward_plan_id)
+        if isinstance(reverse_preview, _ArtifactBlobReversalRefusal):
+            return reverse_preview.failure
         if not isinstance(reverse_preview, PlannedSchema) or selected != reverse_preview.plan:
             return SchemaProcedureFailure(
                 "The reverse schema plan no longer matches its predecessor; preserve later writes.", (), "correct-input"
             )
         forward = _read_plan(folder, selected.forward_plan_id)
-        if not isinstance(
-            forward,
-            (
-                CompatibilityAdvancePlanV2,
-                OwnershipAdvancePlan,
-                DependencyAdvancePlan,
-                DecisionBatchAdvancePlan,
-                MembershipAdvancePlan,
-                UnblockerAdvancePlan,
-                AmendmentAdvancePlan,
-                HoldReleaseAdvancePlan,
-                AmendmentLifetimeAdvancePlan,
-                BehavioralAmendmentAdvancePlan,
-                CheckpointHoldAdvancePlan,
-                BriefLineageAdvancePlan,
-                QueueRevisionAdvancePlan,
-                DesignNoteAdvancePlan,
-                ReviewPauseAdvancePlan,
-            ),
-        ):
+        if not isinstance(forward, AdvancePlan):
             return SchemaProcedureFailure("The original forward migration is unavailable.", (), "correct-input")
         if version == forward.source_version and source == selected.backup_sha256:
             return AppliedSchema(plan_id, "reverse", (), forward.source_version)
@@ -1328,10 +1375,11 @@ def _restore_predecessor(
     | BriefLineageRestorePlan
     | QueueRevisionRestorePlan
     | DesignNoteRestorePlan
-    | ReviewPauseRestorePlan,
+    | ReviewPauseRestorePlan
+    | ArtifactBlobRestorePlan,
     source: str,
     backup: bytes,
-    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+    version: Literal[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
     changed: list[str],
 ) -> SchemaApplication:
     """Clear SQLite's empty sidecars, then publish and restore the exact predecessor."""

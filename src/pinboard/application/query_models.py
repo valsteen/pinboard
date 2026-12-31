@@ -146,6 +146,7 @@ class AttemptProjectionFacts:
     """The held attempt's item hold sentence; none while the attempt is not paused or blocked."""
     amendments: tuple[stored_state.StoredAttemptAmendment, ...]
     """Every amendment recorded on the attempt, in recording order."""
+    acceptance_receipts: tuple[stored_state.StoredTransitionReceipt, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +163,13 @@ class GeneratedViewFacts:
     receipts: tuple[HistoryProjectionFacts, ...]
     amendments: tuple[stored_state.StoredAttemptAmendment, ...]
     """The amendments the selected receipts recorded."""
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedViewSnapshot:
+    facts: GeneratedViewFacts
+    references: tuple[stored_state.ArtifactReference, ...]
+    payloads: artifacts.VerifiedArtifactContents
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,7 +634,7 @@ class CompletionRecoveryRequired:
 
 
 type ItemStatusSchema = Literal["pinboard-item-status/v7"]
-type ItemStatusAuthority = Literal["sqlite-v22"]
+type ItemStatusAuthority = Literal["sqlite-v23"]
 
 
 type DamagedReceiptActionKind = Literal[
@@ -1071,13 +1079,6 @@ class IntegrationLiveAttemptFacts:
 
 
 @dataclass(frozen=True, slots=True)
-class IntegrationClosingAttemptFacts:
-    attempt_id: AttemptId
-    candidate_revision: str | None
-    candidate_snapshot: CandidateSnapshotContextFacts | None
-
-
-@dataclass(frozen=True, slots=True)
 class IntegrationFacts:
     """Keyed facts from which the item's reviewed candidate for an integration check is selected."""
 
@@ -1085,8 +1086,6 @@ class IntegrationFacts:
     work_item_id: WorkItemId
     state: stored_state.StoredWorkItemState
     current_attempt: IntegrationLiveAttemptFacts | None
-    closure_action: decision_models.ActionKind | released_receipt_compatibility.HistoricalActionKind | None
-    closing_attempt: IntegrationClosingAttemptFacts | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1104,12 +1103,7 @@ class CheckpointSelection:
     package_reference: stored_state.ArtifactReference
 
 
-@dataclass(frozen=True, slots=True)
-class CompletionSelection:
-    snapshot: CandidateSnapshotContextFacts
-
-
-type IntegrationSourceSelection = ProtectedReviewSelection | CheckpointSelection | CompletionSelection
+type IntegrationSourceSelection = ProtectedReviewSelection | CheckpointSelection
 
 
 class IntegrationUnavailableReason(DescribedCode):
@@ -1117,13 +1111,9 @@ class IntegrationUnavailableReason(DescribedCode):
         "no-reviewed-candidate",
         "There is no reviewed candidate whose content can be compared with the target.",
     )
-    CLOSURE_UNKNOWN = (
-        "closure-unknown",
-        "The terminal item's closing receipt is missing, so its closure outcome is unknown.",
-    )
-    CLOSED_WITHOUT_COMPLETION = (
-        "closed-without-completion",
-        "The item closed without a completion candidate to compare with the target.",
+    ITEM_CLOSED = (
+        "item-closed",
+        "Integration evidence is available only for live items.",
     )
     CHECKPOINT_WITHOUT_CANDIDATE_SNAPSHOT = (
         "checkpoint-without-candidate-snapshot",
@@ -1168,17 +1158,7 @@ class AcceptedCheckpointIntegrationSource(
     compared_from_revision: str
 
 
-class CompletionIntegrationSource(
-    msgspec.Struct, tag="completion", tag_field="kind", frozen=True, forbid_unknown_fields=True
-):
-    attempt_id: str
-    candidate_revision: str
-    compared_from_revision: str
-
-
-type IntegrationSource = (
-    ProtectedReviewIntegrationSource | AcceptedCheckpointIntegrationSource | CompletionIntegrationSource
-)
+type IntegrationSource = ProtectedReviewIntegrationSource | AcceptedCheckpointIntegrationSource
 
 
 class ItemIntegration(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -1309,6 +1289,15 @@ class OverviewItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     preparation: PreparationStatusView | None
     hold: unblockers.HoldDescription | None
     """The plain hold sentence while the item is paused or blocked; none for work that is not held."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProposalContinuationAttempt:
+    attempt_id: AttemptId
+    item_id: WorkItemId
+    state: work_models.AttemptState
+    branch: str
+    brief_reference: stored_state.ArtifactReference
 
 
 @dataclass(frozen=True, slots=True)
@@ -1757,7 +1746,7 @@ class OverviewCursor(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class DiscoveryPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-overview/v11"]
-    authority: Literal["sqlite-v22"]
+    authority: Literal["sqlite-v23"]
     revision: str
     queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     items: Annotated[tuple[DiscoveryItem, ...], msgspec.Meta(max_length=200)]
@@ -1845,7 +1834,7 @@ def project_definition(definition: stored_state.StoredDefinition) -> DefinitionV
 
 class ItemDefinition(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition/v1"]
-    authority: Literal["sqlite-v22"]
+    authority: Literal["sqlite-v23"]
     project_revision: int
     item_id: str
     item_subject_revision: int
@@ -1868,7 +1857,7 @@ class ItemDefinitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_field
 
 class ItemDefinitionHistory(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-item-definition-history/v1"]
-    authority: Literal["sqlite-v22"]
+    authority: Literal["sqlite-v23"]
     project_revision: int
     item_id: str
     revisions: tuple[ItemDefinitionHistoryRow, ...]

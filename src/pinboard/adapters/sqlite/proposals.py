@@ -17,9 +17,9 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     append_definition_revision,
     increment_item_state_count,
-    make_queue_space,
     replace_dependencies,
 )
+from pinboard.adapters.sqlite.queue import make_queue_space
 from pinboard.application import released_receipt_compatibility, stored_state
 from pinboard.application.mutation_models import ProposalCreationMutation
 from pinboard.application.ports import StaleWriteCode

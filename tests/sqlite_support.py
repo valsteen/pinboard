@@ -1,21 +1,30 @@
-"""Test-only insertion of complete SQLite aggregate fixtures."""
+"""Test-only insertion and inspection of SQLite aggregate fixtures."""
 
 import contextlib
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import replace
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
+from typing import Concatenate
 from unittest.mock import patch
 
 import msgspec
 
 from pinboard.adapters.sqlite import database as sqlite_database
+from pinboard.adapters.sqlite import generated_view_facts
+from pinboard.adapters.sqlite import state as sqlite_state
+from pinboard.adapters.sqlite import store as sqlite_store
+from pinboard.adapters.sqlite.artifact_blobs import insert_blob, read_blob
 from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
+from pinboard.adapters.sqlite.artifacts import read_artifacts
 from pinboard.adapters.sqlite.database import APPLICATION, SCHEMA_VERSION
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import upgrade_v15_connection
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import upgrade_v13_connection
+from pinboard.adapters.sqlite.migration.schema_artifact_blobs_v22 import _upgrade as upgrade_v22_connection
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import upgrade_v16_connection
 from pinboard.adapters.sqlite.migration.schema_brief_lineage_v18 import upgrade_v18_connection
 from pinboard.adapters.sqlite.migration.schema_checkpoint_holds_v17 import upgrade_v17_connection
@@ -23,11 +32,72 @@ from pinboard.adapters.sqlite.migration.schema_design_notes_v20 import _upgrade_
 from pinboard.adapters.sqlite.migration.schema_holds_v14 import upgrade_v14_connection
 from pinboard.adapters.sqlite.migration.schema_queue_revision_v19 import _upgrade_v19_connection
 from pinboard.adapters.sqlite.migration.schema_review_pause_v21 import _upgrade_v21_connection
+from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
 from pinboard.adapters.sqlite.state import _validate_current_state, append_history
-from pinboard.application import decision_batches, pause_decisions_compatibility, stored_state, unblockers
+from pinboard.application import (
+    artifact_identity,
+    decision_batches,
+    pause_decisions_compatibility,
+    project_export,
+    query_models,
+    stored_state,
+    unblockers,
+)
 from pinboard.domain import work_models
+from pinboard.domain.identifiers import AttemptId, HistoryId, WorkItemId
 from tests.domain_support import TEST_HOLD
+
+
+def trace_evidence_read[**Params, Result](
+    operation: Callable[Concatenate[sqlite_store.SQLiteEvidenceSnapshot, Params], Result],
+    label: str,
+    observed: list[tuple[str, sqlite3.Connection]],
+) -> Callable[Concatenate[sqlite_store.SQLiteEvidenceSnapshot, Params], Result]:
+    """Record the exact connection behind an evidence operation while using its real read."""
+
+    def trace(selected: sqlite_store.SQLiteEvidenceSnapshot, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
+        observed.append((label, selected.connection))
+        return operation(selected, *args, **kwargs)
+
+    return trace
+
+
+@contextlib.contextmanager
+def _inspect_snapshot(store: sqlite_store.SQLiteWorkStore) -> Generator[sqlite3.Connection]:
+    with (
+        contextlib.closing(sqlite_store.open_database(store._path, OpenMode.READ_ONLY)) as connection,
+        sqlite_database.read_operation(connection),
+    ):
+        yield connection
+
+
+def inspect_state(store: sqlite_store.SQLiteWorkStore) -> stored_state.StoredWorkState:
+    with _inspect_snapshot(store) as connection:
+        return sqlite_state.read_state(connection)
+
+
+def inspect_project_export_state(store: sqlite_store.SQLiteWorkStore) -> project_export.ProjectExportState:
+    with _inspect_snapshot(store) as connection:
+        return sqlite_state.read_project_export_state(connection)
+
+
+def inspect_generated_view_facts(
+    store: sqlite_store.SQLiteWorkStore,
+    item_ids: tuple[WorkItemId, ...],
+    attempt_ids: tuple[AttemptId, ...],
+    history_ids: tuple[HistoryId, ...],
+    now: datetime,
+) -> query_models.GeneratedViewFacts:
+    with _inspect_snapshot(store) as connection:
+        return generated_view_facts.read_generated_view_facts(connection, item_ids, attempt_ids, history_ids, now)
+
+
+def inspect_all_generated_view_facts(
+    store: sqlite_store.SQLiteWorkStore, now: datetime
+) -> query_models.GeneratedViewFacts:
+    with _inspect_snapshot(store) as connection:
+        return generated_view_facts.read_all_generated_view_facts(connection, now)
 
 
 def use_v1_pause_receipt(path: Path, history_id: int) -> bytes:
@@ -61,7 +131,49 @@ def use_v1_pause_receipt(path: Path, history_id: int) -> bytes:
     return encoded
 
 
+def downgrade_to_v22(path: Path) -> None:
+    """Create the released layout for tests that exercise predecessor tooling."""
+    statements = {name: sql for _, name, _, sql in sqlite_database._build_v22_schema_signature()}
+    with migration_database.migration_connection(path) as connection, sqlite_database.write_transaction(connection):
+        connection.row_factory = sqlite3.Row
+        if sqlite_database._read_pinboard_schema_version(connection) == 22:
+            return
+        for reference in read_artifacts(connection):
+            row = connection.execute(
+                "SELECT 1 FROM artifact_blobs WHERE artifact_ref_id = ?", (reference.artifact_ref_id,)
+            ).fetchone()
+            if row is None:
+                continue
+            data = read_blob(connection, reference)
+            selector = path.parent / reference.selector
+            selector.parent.mkdir(parents=True, exist_ok=True)
+            selector.write_bytes(data)
+        for kind, name, _, _ in sqlite_database._build_expected_schema_signature():
+            if kind in ("trigger", "view", "index") and name not in statements:
+                connection.execute(f"DROP {kind.upper()} {name}")
+        connection.execute("DROP TABLE artifact_blobs")
+        connection.execute("ALTER TABLE artifact_ownership RENAME TO artifact_ownership_v23")
+        connection.execute(str(statements["artifact_ownership"]))
+        connection.execute(
+            """INSERT INTO artifact_ownership
+               SELECT artifact_ref_id, attempt_id, ownership_json FROM artifact_ownership_v23"""
+        )
+        connection.execute("DROP TABLE artifact_ownership_v23")
+        connection.execute(str(statements["artifact_ownership_by_attempt"]))
+        connection.execute(str(statements["artifact_ownership_by_identity"]))
+        connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v23")
+        connection.execute(str(statements["project_meta"]))
+        connection.execute(
+            """INSERT INTO project_meta
+               SELECT singleton, application, 22, revision, queue_revision, host_epoch, created_at, updated_at
+               FROM project_meta_v23"""
+        )
+        connection.execute("DROP TABLE project_meta_v23")
+        sqlite_database._verify_v22_schema(connection)
+
+
 def downgrade_to_v21(path: Path) -> None:
+    downgrade_to_v22(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v21_schema_signature()}
     with migration_database.migration_connection(path) as connection:
         connection.execute("PRAGMA foreign_keys = OFF")
@@ -118,6 +230,7 @@ def advance_v19_to_current(path: Path) -> None:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
         _upgrade_v21_connection(connection, None)
+        upgrade_v22_connection(connection, path.parent, None)
 
 
 @contextlib.contextmanager
@@ -143,6 +256,7 @@ def downgrade_to_v18(path: Path) -> None:
     downgrade_to_v19(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v18_schema_signature()}
     with migration_database.migration_connection(path) as connection, sqlite_database.write_transaction(connection):
+        connection.row_factory = sqlite3.Row
         connection.execute("DROP INDEX brief_review_bindings_by_attempt")
         connection.execute("DROP TABLE brief_review_bindings")
         connection.execute("DROP INDEX brief_derivations_by_attempt")
@@ -162,6 +276,7 @@ def downgrade_to_v17(path: Path) -> None:
     downgrade_to_v18(path)
     statements = {name: sql for _, name, _, sql in sqlite_database._build_v17_schema_signature()}
     with migration_database.migration_connection(path) as connection, sqlite_database.write_transaction(connection):
+        connection.row_factory = sqlite3.Row
         connection.execute("ALTER TABLE project_meta RENAME TO project_meta_v18")
         connection.execute(str(statements["project_meta"]))
         connection.execute(
@@ -272,7 +387,7 @@ def advanced_v17_copy(path: Path) -> Path:
 def advanced_v16_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v16 facts."""
 
-    copy = path.with_name("state-v22-from-v16-check.sqlite3")
+    copy = path.with_name("state-v23-from-v16-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v16_connection(connection, None)
@@ -281,13 +396,14 @@ def advanced_v16_copy(path: Path) -> Path:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
         _upgrade_v21_connection(connection, None)
+        upgrade_v22_connection(connection, path.parent, None)
     return copy
 
 
 def advanced_v15_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v15 facts."""
 
-    copy = path.with_name("state-v22-from-v15-check.sqlite3")
+    copy = path.with_name("state-v23-from-v15-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v15_connection(connection, None)
@@ -297,13 +413,14 @@ def advanced_v15_copy(path: Path) -> Path:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
         _upgrade_v21_connection(connection, None)
+        upgrade_v22_connection(connection, path.parent, None)
     return copy
 
 
 def advanced_v14_copy(path: Path) -> Path:
     """Advance a copy so current readers can check v14 facts."""
 
-    copy = path.with_name("state-v22-from-v14-check.sqlite3")
+    copy = path.with_name("state-v23-from-v14-check.sqlite3")
     copy.write_bytes(path.read_bytes())
     with migration_database.migration_connection(copy) as connection:
         upgrade_v14_connection(connection, None)
@@ -314,6 +431,7 @@ def advanced_v14_copy(path: Path) -> Path:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
         _upgrade_v21_connection(connection, None)
+        upgrade_v22_connection(connection, path.parent, None)
     return copy
 
 
@@ -339,8 +457,8 @@ def downgrade_to_v13(path: Path) -> None:
         connection.execute("PRAGMA foreign_keys = ON")
 
 
-def advanced_v13_copy(path: Path) -> Path:
-    """Copy a v13 ledger beside itself and advance only the copy, so current readers can check v13 facts."""
+def advanced_v13_state(path: Path) -> stored_state.StoredWorkState:
+    """Read v13 lifecycle facts through the v22 compatibility reader on a copy."""
 
     copy = path.with_name("state-v22-from-v13-check.sqlite3")
     copy.write_bytes(path.read_bytes())
@@ -354,7 +472,7 @@ def advanced_v13_copy(path: Path) -> Path:
         _upgrade_v19_connection(connection, None)
         _upgrade_v20_connection(connection, None)
         _upgrade_v21_connection(connection, None)
-    return copy
+        return sqlite_state.read_compatibility_state(connection)
 
 
 def downgrade_to_v12(path: Path) -> None:
@@ -401,6 +519,7 @@ def sync_test_unblocker(connection: sqlite3.Connection, item_id: str) -> None:
 def _insert_artifacts(
     connection: sqlite3.Connection,
     records: tuple[stored_state.ArtifactReference, ...],
+    attempt_items: Mapping[AttemptId, WorkItemId],
 ) -> None:
     connection.executemany(
         """
@@ -424,9 +543,20 @@ def _insert_artifacts(
             for value in records
         ),
     )
+    # Legacy fixture files are only seed data. Tests of current readers exercise the SQLite payload.
+    work_root = Path(connection.execute("PRAGMA database_list").fetchone()[2]).parent
     for value in records:
+        source = work_root / value.selector
+        if source.is_file():
+            data = source.read_bytes()
+            if len(data) == value.size_bytes and sha256(data).hexdigest() == value.content_sha256:
+                insert_blob(connection, value.artifact_ref_id, value, data)
         for owner in value.owners:
-            accept_ownership(connection, value.artifact_ref_id, owner)
+            accept_ownership(
+                connection,
+                value.artifact_ref_id,
+                artifact_identity.ItemArtifactOwner(attempt_items[owner.attempt_id], owner),
+            )
 
 
 def _insert_lifecycle(connection: sqlite3.Connection, records: stored_state.LifecycleRecords) -> None:
@@ -693,7 +823,11 @@ def insert_initial_state(connection: sqlite3.Connection, state: stored_state.Sto
     if occupied != 0 or current_revision is None or current_revision[0] != 0:
         raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, "Initial state requires a new empty database.")
     connection.execute("PRAGMA defer_foreign_keys = ON")
-    _insert_artifacts(connection, state.artifact_references)
+    _insert_artifacts(
+        connection,
+        state.artifact_references,
+        {attempt.attempt_id: attempt.item_id for attempt in state.lifecycle.attempts},
+    )
     _insert_lifecycle(connection, state.lifecycle)
     for item_state in stored_state.StoredWorkItemState:
         connection.execute(

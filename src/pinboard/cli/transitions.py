@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 import msgspec
 
 from pinboard.adapters import lifecycle_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.transition_input import TransitionInputFailure, parse_close_input
 from pinboard.application import actions, ports, query_models
@@ -105,7 +104,6 @@ def close(
         return CommandFailure(decoded.code, decoded.message, decoded.details)
     committed = lifecycle_operations.commit_direct_transition(
         store,
-        ArtifactRepository(durable),
         lifecycle_operations.SelectedDirectTransition(decoded, command.task_id, command.host_id),
         datetime.now(UTC),
         lambda: datetime.now(UTC),

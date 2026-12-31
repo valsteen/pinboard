@@ -3,7 +3,7 @@
 import asyncio
 import atexit
 import io
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from enum import Enum
 from functools import cache
@@ -16,7 +16,7 @@ from mcp_types import CallToolResult
 
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
-from tests.support import JsonObject
+from tests.support import JsonObject, JsonValue
 
 
 class IsolationReason(Enum):
@@ -133,3 +133,19 @@ def validate_advertised_result(tool: str, result: CallToolResult | JsonObject) -
 
 def call_native_tool(tool: str, arguments: JsonObject) -> JsonObject:
     return _process_native_tools().call_native_tool(tool, arguments)
+
+
+def artifact_read_arguments(roots: Mapping[str, JsonValue], reference: Mapping[str, JsonValue]) -> JsonObject:
+    reference_id = reference.get("artifact_ref_id", reference.get("accepted_artifact_reference_id"))
+    return {
+        "request": {
+            "operation": "artifact-start",
+            **roots,
+            "source": {
+                "kind": "artifact",
+                "artifact_ref_id": reference_id,
+                **{field: reference[field] for field in ("selector", "sha256", "size_bytes")},
+            },
+            "max_batch_bytes": "host-profile",
+        }
+    }

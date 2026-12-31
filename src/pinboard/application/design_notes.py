@@ -134,6 +134,7 @@ def validate_notes(
     links: tuple[DesignNoteLink, ...],
     references: tuple[stored_state.ArtifactReference, ...],
     verified_artifacts: Mapping[ArtifactRefId, bytes],
+    purged: frozenset[ArtifactRefId],
 ) -> tuple[tuple[str, str], ...]:
     """Report all malformed, unbound, or noncanonical note evidence in a complete snapshot."""
     by_id = {reference.artifact_ref_id: reference for reference in references}
@@ -143,6 +144,10 @@ def validate_notes(
         seen.add(link.artifact_ref_id)
         reference = by_id.get(link.artifact_ref_id)
         selector = f"artifacts/designs/{link.item_id}/{link.note_revision}.json"
+        if reference is not None and link.artifact_ref_id in purged:
+            if not reference_matches(link, reference):
+                invalid.append((selector, f"Design-note artifact {link.artifact_ref_id} has a different identity."))
+            continue
         if reference is None or (data := verified_artifacts.get(link.artifact_ref_id)) is None:
             invalid.append((selector, f"Design-note artifact {link.artifact_ref_id} is unavailable."))
             continue

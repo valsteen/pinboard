@@ -44,6 +44,10 @@ from tests.checkpoint_support import (
     predecessor_checkpoint_fixture,
 )
 from tests.domain_support import action, attempt_record, expect_success
+from tests.sqlite_support import (
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_DIGEST as DIGEST
 from tests.support import JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -383,7 +387,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
         if follow_up is not None:
             value["relation"] = {"kind": "follow-up", "item": follow_up}
             related_id = WorkItemId(str(follow_up["item"] if isinstance(follow_up, dict) else follow_up))
-            state = fixture.store.validated_snapshot()
+            state = inspect_state(fixture.store)
             value["related_disposition"] = {
                 "kind": "related",
                 "item_id": related_id,
@@ -673,7 +677,7 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
         history_id: int,
         expected_waited: tuple[str, ...],
     ) -> None:
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         states = {str(item.item_id): item.state.value for item in fresh.lifecycle.work_items}
         self.assertEqual("ready", states["unstarted-ready-dep"])
         for kept in (
@@ -740,10 +744,10 @@ class _HoldReleaseSupport(CheckpointPackageSupport):
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = msgspec.json.decode(
             self.run_cli(*fixture.common, "export", "--json")[1],
-            type=project_export.ProjectExportV12,
+            type=project_export.ProjectExportV13,
             strict=True,
         )
-        self.assertEqual(("pinboard-project-export/v12", "sqlite-v22"), (exported.schema, exported.authority))
+        self.assertEqual(("pinboard-project-export/v13", "sqlite-v23"), (exported.schema, exported.authority))
         self.assertTrue(any(row.attempt_id == "started-dep-1" for row in exported.amendments))
         self.assertTrue(
             any(
@@ -765,12 +769,12 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
     def _run_pr_review_close(self, fixture: CheckpointFixture, item_id: str, outcome: str) -> int:
         current = next(
             value
-            for value in reversed(fixture.store.validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(fixture.store).lifecycle.definition_revisions)
             if str(value.item_id) == item_id
         )
         subject_revision = next(
             value.subject_revision
-            for value in fixture.store.validated_snapshot().lifecycle.work_items
+            for value in inspect_state(fixture.store).lifecycle.work_items
             if str(value.item_id) == item_id
         )
         started = fixture.call_advertised_tool(
@@ -852,12 +856,10 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             },
         )
         self.assertEqual("committed", closed["status"], closed)
-        return int(
-            SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().transition_receipts[-1].history_id
-        )
+        return int(inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).transition_receipts[-1].history_id)
 
     def _completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         checkpoint = next(
             value
             for value in state.transition_receipts
@@ -883,7 +885,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         }
 
     def assert_map_delivery_receipt(self, fixture: CheckpointFixture, item_id: str, history_id: int) -> None:
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         receipt = next(row for row in fresh.transition_receipts if row.history_id == history_id)
         map_html = (fixture.work / "views" / "map.html").read_bytes()
         encoded = map_html.split(b'id="map-data">', 1)[1].split(b"</script>", 1)[0]
@@ -943,7 +945,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             )
             self._run_pr_review_close(fixture, "stopped-pr", "stopped")
             self.cancel_item(fixture, "cancelled-work")
-            fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+            fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
             self.assertEqual((), fresh.lifecycle.released_holds)
             for dependent_id, cancelled_target in (
                 ("waits-on-stopped", "stopped-pr"),
@@ -983,7 +985,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
             )
             self.assertEqual("committed", accepted["status"], accepted)
             cp_history_id = int(str(accepted["history_id"]))
-            fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+            fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
             states = {str(item.item_id): item.state.value for item in fresh.lifecycle.work_items}
             self.assertEqual("ready", states["cp-unstarted"])
             self.assertEqual("blocked", states["whole-unstarted"])
@@ -1107,7 +1109,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         self.assertEqual("blocked", self.item_status(fixture, "started-self")["state"])
         self.assertTrue(self.json_object(self.item_status(fixture, "started-self")["hold"])["resume_needed"])
 
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(
             {
                 WorkItemId("waits-on-proposal"),
@@ -1159,7 +1161,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         self.assertEqual("pinboard-consolidation-binding/v3", binding_obj["schema"])
         held_subject_revision = next(
             value.subject_revision
-            for value in fixture.store.validated_snapshot().lifecycle.work_items
+            for value in inspect_state(fixture.store).lifecycle.work_items
             if str(value.item_id) == "held-consumer"
         )
         self.assertEqual(
@@ -1194,7 +1196,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         )
         self.assertEqual("committed", confirmed["status"], confirmed)
         history_id = int(str(confirmed["history_id"]))
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual("ready", self.item_status(fixture, "held-consumer")["state"])
         self.assertEqual(
             (WorkItemId("held-consumer"),),
@@ -1272,7 +1274,7 @@ class UnclassifiedUnstartedResumeTest(_HoldReleaseSupport):
     ) -> None:
         current = next(
             value
-            for value in fixture.store.validated_snapshot().lifecycle.definition_revisions
+            for value in inspect_state(fixture.store).lifecycle.definition_revisions
             if str(value.item_id) == item_id and value.revision == 1
         )
         assert isinstance(current.definition, work_models.WorkItemDefinition)
@@ -1478,7 +1480,7 @@ class BoardAndOverviewResumeReadinessTest(_HoldReleaseSupport):
                 mcp_server.OVERVIEW_TOOL,
                 {**self.roots(fixture), "max_items": 3, "continuation": continuation},
             )
-            self.assertEqual(("pinboard-overview/v11", "sqlite-v22"), (page["schema"], page["authority"]))
+            self.assertEqual(("pinboard-overview/v11", "sqlite-v23"), (page["schema"], page["authority"]))
             self.assertLessEqual(len(msgspec.json.encode(page)), 8000)
             for raw in self.json_array(page["items"]):
                 row = self.json_object(raw)
@@ -1512,10 +1514,10 @@ class AutomaticHoldReleaseValidationTest(_HoldReleaseSupport):
                 ("stuck-unstarted", '{"items":["done-dep"],"kind":"items"}'),
             )
         with self.assertRaises(StorageError) as stuck_err:
-            SQLiteWorkStore(path).validated_snapshot()
+            inspect_state(SQLiteWorkStore(path))
         self.assertIn("stuck-unstarted", str(stuck_err.exception))
         with self.assertRaises(StorageError) as export_err:
-            SQLiteWorkStore(path).read_project_export_batches()
+            inspect_project_export_state(SQLiteWorkStore(path))
         self.assertIn("stuck-unstarted", str(export_err.exception))
         validate_res = self.run_json_cli_allow_error(*fixture.common, "validate")
         self.assertFalse(validate_res["valid"])
@@ -1530,9 +1532,9 @@ class AutomaticHoldReleaseValidationTest(_HoldReleaseSupport):
                 (latest_id, "stuck-unstarted", "blocked", 1, '{"kind":"human-decision","question":"Invalid?"}'),
             )
         with self.assertRaises(StorageError):
-            SQLiteWorkStore(path).validated_snapshot()
+            inspect_state(SQLiteWorkStore(path))
         with self.assertRaises(StorageError):
-            SQLiteWorkStore(path).read_project_export_batches()
+            inspect_project_export_state(SQLiteWorkStore(path))
         validate_malformed = self.run_json_cli_allow_error(*fixture.common, "validate")
         self.assertFalse(validate_malformed["valid"])
 

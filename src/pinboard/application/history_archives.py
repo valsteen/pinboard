@@ -483,24 +483,33 @@ def verify_archive(
     return supplied
 
 
+def archive_memberships(
+    reference: stored_state.ArtifactReference,
+) -> tuple[artifact_identity.AttemptMembership, ...]:
+    return tuple(
+        owner
+        for owner in reference.owners
+        if isinstance(owner, artifact_identity.AttemptMembership)
+        and owner.role == artifact_identity.AttemptRole.ARCHIVE
+    )
+
+
 def verify_archives(
     state: candidate_snapshots.CandidateSnapshotState,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
+    purged: frozenset[ArtifactRefId],
 ) -> work_brief_models.BriefEvidenceResult[Mapping[AttemptId, HistoryArchive]]:
     archives: dict[AttemptId, HistoryArchive] = {}
     attempts = {str(value.attempt_id): value for value in state.lifecycle.attempts}
     for reference in state.artifact_references:
-        owners = tuple(
-            owner
-            for owner in reference.owners
-            if isinstance(owner, artifact_identity.AttemptMembership)
-            and owner.role == artifact_identity.AttemptRole.ARCHIVE
-        )
+        owners = archive_memberships(reference)
         if not owners:
             continue
         if len(owners) != 1:
             return _failure("An archive certificate must name one exact terminal attempt.")
         attempt = attempts.get(str(owners[0].attempt_id))
+        if attempt is not None and reference.artifact_ref_id in purged:
+            continue
         if attempt is None or reference.artifact_ref_id not in artifact_bytes:
             return _failure("Accepted historical archive lacks its terminal attempt or verified certificate bytes.")
         facts = select_archive_facts(

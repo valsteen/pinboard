@@ -24,7 +24,7 @@ from pinboard.domain.identifiers import AttemptId, HostId, LeaseId, TaskId, Work
 
 
 def attempt_authority_status(
-    store: ports.WorkStore, attempt_id: AttemptId, observed_at: datetime
+    store: ports.EvidenceSelectionFacts, attempt_id: AttemptId, observed_at: datetime
 ) -> query_models.AttemptAuthorityStatus | None:
     retained = store.read_attempt_authority_status(attempt_id)
     if (

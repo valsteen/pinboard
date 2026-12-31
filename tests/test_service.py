@@ -55,6 +55,9 @@ from tests.decision_support import (
     project_inactive_attempt_authority,
 )
 from tests.domain_support import action, expect_transition_command, plain_pause
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_DIGEST,
     SQLITE_NOW,
@@ -105,7 +108,7 @@ class ServiceTest(unittest.TestCase):
     def _project_action[ActionT: decision_models.Action](
         self, store: SQLiteWorkStore, action_type: type[ActionT], subject: str | None = None
     ) -> ActionT:
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         actor = decision_models.ActorAuthority(
             decision_models.Role.PROJECT,
             decision_models.AuthorizationKind.PROJECT,
@@ -154,7 +157,7 @@ class ServiceTest(unittest.TestCase):
     def _worker_action[ActionT: decision_models.Action](
         self, store: SQLiteWorkStore, action_type: type[ActionT]
     ) -> ActionT:
-        snapshot = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(store), SQLITE_NOW)
         authority = snapshot.command_attempt_authorities[0]
         actor = decision_models.ActorAuthority(
             decision_models.Role.WORKER,
@@ -171,7 +174,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_decide_and_commit_transition_uses_one_locked_snapshot(self) -> None:
         store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         action = self._project_action(store, decision_models.PauseAction)
         result = non_checkpoint_command(
             decision_models.PauseCommand(action, plain_pause("Pause at a stable checkpoint."))
@@ -180,7 +183,7 @@ class ServiceTest(unittest.TestCase):
         outcome = self._commit_transition(store, result, SQLITE_NOW + timedelta(seconds=1))
 
         self.assertNotIsInstance(outcome, DecisionFailure)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
 
@@ -231,7 +234,7 @@ class ServiceTest(unittest.TestCase):
             replace(identity, accepted_scope_revision=2),
             replace(identity, accepted_scope_digest="f" * 64),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         for mismatch in mismatches:
             with self.subTest(mismatch=mismatch):
@@ -244,7 +247,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertIsInstance(result, DecisionFailure)
                 assert isinstance(result, DecisionFailure)
                 self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, result.code)
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
     def test_active_and_paused_rebind_commit_exact_lineage_and_authority_fence(self) -> None:
         for item_state, attempt_state in (
@@ -331,7 +334,7 @@ class ServiceTest(unittest.TestCase):
                     current_definition.digest,
                     (),
                 )
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 for mismatch in (
                     replace(
                         identity,
@@ -355,7 +358,7 @@ class ServiceTest(unittest.TestCase):
                         transition_brief_identity=mismatch,
                     )
                     self.assertIsInstance(mismatched, DecisionFailure)
-                    self.assertEqual(before, store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(store))
 
                 receipt = self._commit_transition(
                     store,
@@ -365,7 +368,7 @@ class ServiceTest(unittest.TestCase):
                 )
 
                 self.assertNotIsInstance(receipt, DecisionFailure)
-                reopened = SQLiteWorkStore(database_path).validated_snapshot()
+                reopened = inspect_state(SQLiteWorkStore(database_path))
                 rebound = reopened.lifecycle.attempts[0]
                 self.assertEqual(
                     replace(
@@ -395,11 +398,11 @@ class ServiceTest(unittest.TestCase):
                     transition_brief_identity=identity,
                 )
                 self.assertIsInstance(stale, DecisionFailure)
-                self.assertEqual(reopened, store.validated_snapshot())
+                self.assertEqual(reopened, inspect_state(store))
 
     def test_decide_and_commit_transition_accepts_exact_live_worker_authority(self) -> None:
         store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         action = self._worker_action(store, decision_models.SubmitReviewAction)
         command = non_checkpoint_command(
             decision_models.SubmitReviewCommand(action, work_models.SubmitReviewInput(CandidateId("candidate-review")))
@@ -409,11 +412,11 @@ class ServiceTest(unittest.TestCase):
         assert not isinstance(committed_mutation, DecisionFailure)
         self.assertEqual(before.lifecycle.project.revision + 1, committed_mutation.receipt.project_revision)
         self.assertEqual(ActionId("submit-review:work-a-1"), committed_mutation.receipt.transition.action_id)
-        self.assertEqual("review", store.validated_snapshot().lifecycle.attempts[0].state.value)
+        self.assertEqual("review", inspect_state(store).lifecycle.attempts[0].state.value)
 
     def test_final_authorization_rechecks_expiry_after_locked_facts_are_read(self) -> None:
         store, database_path = self._store_with_state(complete_sqlite_state())
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         selected = self._worker_action(store, decision_models.SubmitReviewAction)
         authority = selected.capability.command_authority
         assert authority is not None
@@ -435,7 +438,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIsInstance(result, DecisionFailure)
         assert isinstance(result, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ATTEMPT_AUTHORITY_REQUIRED, result.code)
-        self.assertEqual(before, SQLiteWorkStore(database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(database_path)))
 
     def test_positive_item_state_variants_reload_from_fresh_stores(self) -> None:
         for action_type, initial, payload, expected in (
@@ -472,7 +475,7 @@ class ServiceTest(unittest.TestCase):
                 result = self._commit_transition(store, command, SQLITE_NOW + timedelta(seconds=1))
 
                 self.assertNotIsInstance(result, DecisionFailure)
-                reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+                reloaded = inspect_state(SQLiteWorkStore(database_path))
                 item = next(
                     value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("intake-work")
                 )
@@ -502,7 +505,7 @@ class ServiceTest(unittest.TestCase):
                 result = self._commit_transition(store, command, SQLITE_NOW + timedelta(seconds=1))
 
                 self.assertNotIsInstance(result, DecisionFailure)
-                reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+                reloaded = inspect_state(SQLiteWorkStore(database_path))
                 item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("work-a"))
                 attempt = next(
                     value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1")
@@ -529,7 +532,7 @@ class ServiceTest(unittest.TestCase):
         submitted = self._commit_transition(store, submit, SQLITE_NOW + timedelta(seconds=1))
         self.assertNotIsInstance(submitted, DecisionFailure)
         submitted_store = SQLiteWorkStore(database_path)
-        submitted_attempt = submitted_store.validated_snapshot().lifecycle.attempts[0]
+        submitted_attempt = inspect_state(submitted_store).lifecycle.attempts[0]
         self.assertEqual("protected-candidate", submitted_attempt.candidate_revision)
         brief_identity = CurrentAttemptWorkBriefIdentity(
             "work-a-1",
@@ -590,6 +593,7 @@ class ServiceTest(unittest.TestCase):
                 candidate_artifact.selector,
                 candidate_artifact.content_sha256,
                 candidate_artifact.size_bytes,
+                candidate_artifact.content,
             ),
             ResultArtifactRef(
                 result_artifact.key,
@@ -597,6 +601,7 @@ class ServiceTest(unittest.TestCase):
                 result_artifact.selector,
                 result_artifact.content_sha256,
                 result_artifact.size_bytes,
+                result_artifact.content,
             ),
             EvidenceArtifactRef(
                 review_artifact.key,
@@ -604,6 +609,7 @@ class ServiceTest(unittest.TestCase):
                 review_artifact.selector,
                 review_artifact.content_sha256,
                 review_artifact.size_bytes,
+                review_artifact.content,
             ),
             EvidenceArtifactRef(
                 package_artifact.key,
@@ -611,9 +617,10 @@ class ServiceTest(unittest.TestCase):
                 package_artifact.selector,
                 package_artifact.content_sha256,
                 package_artifact.size_bytes,
+                package_artifact.content,
             ),
         )
-        before_acceptance = submitted_store.validated_snapshot()
+        before_acceptance = inspect_state(submitted_store)
 
         preflight_rejection = preflight_checkpoint_candidate(
             submitted_store,
@@ -624,7 +631,7 @@ class ServiceTest(unittest.TestCase):
 
         assert isinstance(preflight_rejection, DecisionFailure)
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, preflight_rejection.code)
-        self.assertEqual(before_acceptance, submitted_store.validated_snapshot())
+        self.assertEqual(before_acceptance, inspect_state(submitted_store))
 
         rejected = decide_and_commit_checkpoint_acceptance(
             submitted_store,
@@ -639,7 +646,7 @@ class ServiceTest(unittest.TestCase):
 
         assert isinstance(rejected, DecisionFailure)
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
-        self.assertEqual(before_acceptance, submitted_store.validated_snapshot())
+        self.assertEqual(before_acceptance, inspect_state(submitted_store))
         accept = checkpoint_command(
             decision_models.AcceptCheckpointCommand(
                 accept_action,
@@ -677,7 +684,7 @@ class ServiceTest(unittest.TestCase):
                 transition_brief_identity=brief_identity,
             )
 
-        self.assertEqual(before_acceptance, SQLiteWorkStore(database_path).validated_snapshot())
+        self.assertEqual(before_acceptance, inspect_state(SQLiteWorkStore(database_path)))
 
         with reject_table_deletes("work_items"):
             accepted = decide_and_commit_checkpoint_acceptance(
@@ -692,7 +699,7 @@ class ServiceTest(unittest.TestCase):
             )
 
         self.assertNotIsInstance(accepted, DecisionFailure)
-        reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(database_path))
         item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("work-a"))
         attempt = next(value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         authority = reloaded.authority.attempt_leases[0]
@@ -745,11 +752,11 @@ class ServiceTest(unittest.TestCase):
                 work_models.AcceptReviewAndContinueInput(CandidateId("different-candidate"), "This must not commit."),
             )
         )
-        before_mismatch = submitted_store.validated_snapshot()
+        before_mismatch = inspect_state(submitted_store)
         rejected = self._commit_transition(submitted_store, mismatch, SQLITE_NOW + timedelta(seconds=2))
         assert isinstance(rejected, DecisionFailure)
         self.assertEqual(DecisionFailureCode.TRANSITION_INPUT_INVALID, rejected.code)
-        self.assertEqual(before_mismatch, submitted_store.validated_snapshot())
+        self.assertEqual(before_mismatch, inspect_state(submitted_store))
         accept_action = self._project_action(submitted_store, decision_models.AcceptReviewAndContinueAction)
         accept = non_checkpoint_command(
             decision_models.AcceptReviewAndContinueCommand(
@@ -764,7 +771,7 @@ class ServiceTest(unittest.TestCase):
         accepted = self._commit_transition(submitted_store, accept, SQLITE_NOW + timedelta(seconds=3))
 
         self.assertNotIsInstance(accepted, DecisionFailure)
-        reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(database_path))
         item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("work-a"))
         attempt = next(value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         authority = reloaded.authority.attempt_leases[0]
@@ -822,7 +829,7 @@ class ServiceTest(unittest.TestCase):
         assert isinstance(closed, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, closed.code)
         self.assertEqual("Action 'close:work-a' is no longer legal.", closed.message)
-        reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(database_path))
         item = next(value for value in reloaded.lifecycle.work_items if value.item_id == WorkItemId("work-a"))
         attempt = next(value for value in reloaded.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         authority = reloaded.authority.attempt_leases[0]
@@ -835,7 +842,7 @@ class ServiceTest(unittest.TestCase):
     def test_attempt_authority_renewal_and_release_persist_exact_generation(self) -> None:
         state = complete_sqlite_state()
         store, _database_path = self._store_with_state(state)
-        current = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW).command_attempt_authorities[0]
+        current = project_decision_snapshot(inspect_state(store), SQLITE_NOW).command_attempt_authorities[0]
         renewed = decide_and_commit_attempt_authority_change(
             store,
             authority_models.RenewAttemptAuthority(
@@ -845,7 +852,7 @@ class ServiceTest(unittest.TestCase):
             ),
         )
         self.assertNotIsInstance(renewed, DecisionFailure)
-        current = project_decision_snapshot(store.validated_snapshot(), SQLITE_NOW).command_attempt_authorities[0]
+        current = project_decision_snapshot(inspect_state(store), SQLITE_NOW).command_attempt_authorities[0]
 
         with reject_table_deletes("work_items"):
             released = decide_and_commit_attempt_authority_change(
@@ -854,7 +861,7 @@ class ServiceTest(unittest.TestCase):
             )
 
         self.assertNotIsInstance(released, DecisionFailure)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         self.assertEqual(4, after.authority.attempt_counters[0].generation_high_water)
         self.assertEqual(authority_models.AttemptLeaseStatus.RELEASED, after.authority.attempt_leases[0].state)
 
@@ -888,7 +895,7 @@ class ServiceTest(unittest.TestCase):
 
         normal_state = complete_sqlite_state()
         normal_store, _normal_database_path = self._store_with_state(normal_state)
-        snapshot = project_decision_snapshot(normal_store.validated_snapshot(), SQLITE_NOW)
+        snapshot = project_decision_snapshot(inspect_state(normal_store), SQLITE_NOW)
         current = snapshot.command_attempt_authorities[0]
         released = decide_and_commit_attempt_authority_change(
             normal_store,
@@ -896,7 +903,7 @@ class ServiceTest(unittest.TestCase):
         )
         self.assertNotIsInstance(released, DecisionFailure)
         proof = project_inactive_attempt_authority(
-            normal_store.validated_snapshot(),
+            inspect_state(normal_store),
             current.attempt,
             SQLITE_NOW + timedelta(seconds=2),
         )
@@ -914,9 +921,9 @@ class ServiceTest(unittest.TestCase):
             ),
         )
         self.assertNotIsInstance(transferred, DecisionFailure)
-        next_authority = project_decision_snapshot(
-            normal_store.validated_snapshot(), SQLITE_NOW
-        ).command_attempt_authorities[0]
+        next_authority = project_decision_snapshot(inspect_state(normal_store), SQLITE_NOW).command_attempt_authorities[
+            0
+        ]
         revoked = decide_and_commit_attempt_authority_change(
             normal_store,
             authority_models.RevokeAttemptAuthority(
@@ -931,7 +938,7 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIsInstance(revoked, DecisionFailure)
         self.assertEqual(
             authority_models.AttemptLeaseStatus.REVOKED,
-            normal_store.validated_snapshot().authority.attempt_leases[0].state,
+            inspect_state(normal_store).authority.attempt_leases[0].state,
         )
 
     def test_decide_and_commit_transition_rejects_stale_action_before_decision(self) -> None:
@@ -943,17 +950,17 @@ class ServiceTest(unittest.TestCase):
 
         first = self._commit_transition(store, command, SQLITE_NOW + timedelta(seconds=1))
         self.assertNotIsInstance(first, DecisionFailure)
-        committed = store.validated_snapshot()
+        committed = inspect_state(store)
 
         rejected = self._commit_transition(store, command, SQLITE_NOW + timedelta(seconds=2))
 
         assert isinstance(rejected, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, rejected.code)
-        self.assertEqual(committed, store.validated_snapshot())
+        self.assertEqual(committed, inspect_state(store))
 
     def test_direct_completion_cannot_bypass_reviewed_terminal_evidence(self) -> None:
         store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         prior_attempt = before.authority.attempt_leases[0]
         action = self._project_action(store, decision_models.CompleteAction)
         command = non_checkpoint_command(
@@ -963,14 +970,14 @@ class ServiceTest(unittest.TestCase):
         rejected = self._commit_transition(store, command, SQLITE_NOW + timedelta(seconds=1))
 
         self.assertIsInstance(rejected, DecisionFailure)
-        self.assertEqual(before, store.validated_snapshot())
-        self.assertEqual(prior_attempt, store.validated_snapshot().authority.attempt_leases[0])
+        self.assertEqual(before, inspect_state(store))
+        self.assertEqual(prior_attempt, inspect_state(store).authority.attempt_leases[0])
 
     def test_sqlite_proposal_intake_is_placed_at_the_back_without_changing_current_work(self) -> None:
         state = complete_sqlite_state()
         state = replace(state, proposals=replace(state.proposals, proposals=(), evidence=(), freshness=()))
         store, _database_path = self._store_with_state(state)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         created_at = SQLITE_NOW - timedelta(days=1)
         recorded_at = SQLITE_NOW + timedelta(seconds=1)
         intake = ProposalIntake(
@@ -1007,7 +1014,7 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIsInstance(receipt, DecisionFailure)
         assert isinstance(duplicate, DecisionFailure)
         self.assertEqual(DecisionFailureCode.PROPOSAL_ALREADY_EXISTS, duplicate.code)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         self.assertEqual(
             (ProposalId("sqlite-proposal"),), tuple(value.proposal_id for value in after.proposals.proposals)
         )
@@ -1041,7 +1048,7 @@ class ServiceTest(unittest.TestCase):
         state = complete_sqlite_state()
         state = replace(state, proposals=replace(state.proposals, proposals=(), evidence=(), freshness=()))
         store, _database_path = self._store_with_state(state)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         intake = ProposalIntake(
             ProposalId("required-first"),
             SQLITE_NOW,
@@ -1073,7 +1080,7 @@ class ServiceTest(unittest.TestCase):
         receipt = self._create_proposal(store, CreateProposalOperation(intake), SQLITE_NOW + timedelta(seconds=1))
 
         self.assertNotIsInstance(receipt, DecisionFailure)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         positions = {
             str(value.item_id): value.queue_position
             for value in after.lifecycle.work_items
@@ -1106,7 +1113,7 @@ class ServiceTest(unittest.TestCase):
         state = complete_sqlite_state()
         state = replace(state, proposals=replace(state.proposals, proposals=(), evidence=(), freshness=()))
         store, database_path = self._store_with_state(state)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         intake = ProposalIntake(
             ProposalId("replacement-work"),
             SQLITE_NOW,
@@ -1139,7 +1146,7 @@ class ServiceTest(unittest.TestCase):
         result = self._create_proposal(store, CreateProposalOperation(intake), SQLITE_NOW + timedelta(seconds=1))
 
         self.assertNotIsInstance(result, DecisionFailure)
-        reopened = SQLiteWorkStore(database_path).validated_snapshot()
+        reopened = inspect_state(SQLiteWorkStore(database_path))
         self.assertEqual(1, len(reopened.replacements.planned_replacements))
         relation = reopened.replacements.planned_replacements[0]
         self.assertEqual(WorkItemId("work-c"), relation.affected_item_id)
@@ -1180,14 +1187,14 @@ class ServiceTest(unittest.TestCase):
             initiatives.NoRelatedDisposition(),
             6,
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         result = self._create_proposal(store, CreateProposalOperation(intake), SQLITE_NOW + timedelta(seconds=1))
 
         self.assertIsInstance(result, DecisionFailure)
         assert isinstance(result, DecisionFailure)
         self.assertEqual(DecisionFailureCode.PROPOSAL_INVALID, result.code)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_sqlite_proposal_intake_rejects_a_missing_related_item_before_persistence(self) -> None:
         state = complete_sqlite_state()
@@ -1219,13 +1226,13 @@ class ServiceTest(unittest.TestCase):
             membership_intent=initiatives.NoInitiativesIntent(),
             related_disposition=initiatives.ExpectedRelatedDisposition(WorkItemId("does-not-exist"), (), False),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         result = self._create_proposal(store, CreateProposalOperation(intake), SQLITE_NOW + timedelta(seconds=1))
 
         assert isinstance(result, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ITEM_NOT_FOUND, result.code)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_proposal_relationships_reject_missing_identities_before_sqlite(self) -> None:
         merge_store = self._store()
@@ -1233,12 +1240,12 @@ class ServiceTest(unittest.TestCase):
         merge_command = non_checkpoint_command(
             decision_models.MergeProposalCommand(merge, work_models.MergeProposalInput(WorkItemId("missing-target")))
         )
-        before = merge_store.validated_snapshot()
+        before = inspect_state(merge_store)
         merge_rejected = self._commit_transition(merge_store, merge_command, SQLITE_NOW + timedelta(seconds=1))
         self.assertIsInstance(merge_rejected, DecisionFailure)
         assert isinstance(merge_rejected, DecisionFailure)
         self.assertEqual(DecisionFailureCode.ITEM_NOT_FOUND, merge_rejected.code)
-        self.assertEqual(before, merge_store.validated_snapshot())
+        self.assertEqual(before, inspect_state(merge_store))
 
     def test_attempt_transfer_setup_cannot_use_direct_completion(self) -> None:
         store = self._store()
@@ -1248,11 +1255,11 @@ class ServiceTest(unittest.TestCase):
                 complete_action, work_models.EvidenceInput("Terminal transfer must stay fenced.")
             )
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         rejected = self._commit_transition(store, complete_command, SQLITE_NOW + timedelta(seconds=1))
 
         self.assertIsInstance(rejected, DecisionFailure)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
 
 if __name__ == "__main__":

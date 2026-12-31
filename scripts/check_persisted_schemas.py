@@ -238,12 +238,18 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
         schema_procedure.ReviewPauseCurrentPlan,
         schema_procedure.ReviewPauseRestorePlan,
     ),
+    "pinboard-schema-plan/v17": (
+        schema_procedure.ArtifactBlobAdvancePlan,
+        schema_procedure.ArtifactBlobCurrentPlan,
+        schema_procedure.ArtifactBlobRestorePlan,
+    ),
     "pinboard-design-note/v1": (design_notes.DesignNote,),
     # Portable project export (transitively covers ProjectExportCheckpointPackageV3 and CompletionReviewPackageV1..V4)
     "pinboard-project-export/v9": (project_export.ProjectExport,),
     "pinboard-project-export/v10": (project_export.ProjectExportV10,),
     "pinboard-project-export/v11": (project_export.ProjectExportV11,),
     "pinboard-project-export/v12": (project_export.ProjectExportV12,),
+    "pinboard-project-export/v13": (project_export.ProjectExportV13,),
 }
 
 # Structs declaring a pinboard-*/vN tag that are already transitively frozen inside a registered parent schema.

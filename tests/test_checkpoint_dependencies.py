@@ -25,7 +25,12 @@ from pinboard.mcp import server as mcp_server
 from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
-from tests.sqlite_support import advance_v19_to_current, downgrade_to_v17, use_v1_pause_receipt
+from tests.sqlite_support import (
+    advance_v19_to_current,
+    downgrade_to_v17,
+    inspect_state,
+    use_v1_pause_receipt,
+)
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
 from tests.test_record_text import RecordTextSupport
@@ -82,7 +87,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         value = proposal()
         value.update(proposal_id=item_id, relation={"kind": "follow-up", "item": target})
         related_item = WorkItemId(str(target["item"] if isinstance(target, dict) else target))
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         value["related_disposition"] = {
             "kind": "related",
             "item_id": related_item,
@@ -250,7 +255,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 if route.startswith("resume"):
                     # An already active v17 attempt could have a live worker at upgrade.
                     with patch(
-                        "pinboard.adapters.sqlite.decision_reads.pending_checkpoint_rebinds", return_value=frozenset()
+                        "pinboard.adapters.sqlite.decision_reads._pending_checkpoint_rebinds", return_value=frozenset()
                     ):
                         lease = self.native_attempt_acquire(fixture, "existing-worker")
                 downgrade_to_v17(fixture.work / "state.sqlite3")
@@ -340,7 +345,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                     self.put_on_checkpoint_hold(fixture, hold)
                 if case in {"rebound", "explicit"}:
                     self.rebind_after_checkpoint(fixture)
-                prior = fixture.store.validated_snapshot()
+                prior = inspect_state(fixture.store)
                 downgrade_to_v17(path)
                 original = path.read_bytes()
                 preview = self.run_json_cli(*fixture.common, "migrate-schema")
@@ -355,13 +360,13 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 self.assertEqual("sqlite-v18", result["authority"])
                 self.assertEqual(original, (path.parent / "migration" / f"{plan_id}.v17").read_bytes())
                 reversals = [(plan_id, original)]
-                for authority in ("sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22"):
+                for authority in ("sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22", "sqlite-v23"):
                     snapshot = path.read_bytes()
                     step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
                     result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
                     self.assertEqual(authority, result["authority"])
                     reversals.append((step, snapshot))
-                fresh = SQLiteWorkStore(path).validated_snapshot()
+                fresh = inspect_state(SQLiteWorkStore(path))
                 self.assertEqual(prior.transition_receipts, fresh.transition_receipts)
                 self.assertEqual(prior.artifact_references, fresh.artifact_references)
                 self.assertEqual(prior.lifecycle.project.revision, fresh.lifecycle.project.revision)
@@ -382,7 +387,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         fixture = self.checkpoint_fixture(local=True)
         checkpoint = fixture.brief.checkpoint.checkpoint_id
         target: JsonObject = {"item": "work-a", "checkpoint": checkpoint}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         invalid = self.create(fixture, "new-checkpoint", target)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (invalid["status"], invalid["code"]))
         self.assertIn(f"work-a checkpoint {checkpoint}", str(invalid["message"]))
@@ -390,7 +395,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(
             (False, "unchanged", []), (invalid["state_changed"], invalid["effect"], invalid["changed_surfaces"])
         )
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
         with predecessor_checkpoint_fixture():
             created = self.create(fixture, "after-checkpoint", target)
@@ -406,7 +411,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         accepted = self.transition_result(fixture, action, self.json_object(json.loads(fixture.payload.read_bytes())))
         self.assertEqual("committed", accepted["status"], accepted)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        state = fresh.validated_snapshot()
+        state = inspect_state(fresh)
         self.assertEqual(1, len(state.lifecycle.checkpoint_acceptances))
         self.assertEqual(WorkItemId("work-a"), state.lifecycle.checkpoint_acceptances[0].item_id)
         links = {value.item_id: value for value in state.lifecycle.dependencies if value.item_id.startswith("after-")}
@@ -496,10 +501,10 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertIsInstance(cancel_status, roadmap.CannotProceed)
         assert isinstance(cancel_status, roadmap.CannotProceed)
         self.assertIsInstance(cancel_status.reason, roadmap.CancelledPrerequisite)
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         invalid = self.create(fixture, "after-cancel-accepted", target)
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (invalid["status"], invalid["code"]))
-        self.assertEqual(before, fresh.validated_snapshot())
+        self.assertEqual(before, inspect_state(fresh))
 
     def rebind_to_next_phase(self, fixture: CheckpointFixture) -> None:
         """Move work-a's current accepted brief to a later checkpoint so the first one is no longer declared."""
@@ -595,7 +600,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self.assertEqual(("A clarified objective.", (dependency,)), (reloaded.objective, reloaded.dependencies))
         self.assertEqual(0, self.overview(fixture)["brief-child"]["unsatisfied_dependency_count"])
 
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         changed = self.revise(
             fixture,
             "brief-child",
@@ -604,7 +609,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         )
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (changed["status"], changed["code"]))
         self.assertIn("work-a checkpoint later-phase", str(changed["message"]))
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_revision_keeps_a_checkpoint_dependency_no_authoring_route_could_verify_again(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -629,14 +634,14 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         target: JsonObject = {"item": "work-a", "checkpoint": fixture.brief.checkpoint.checkpoint_id}
         self.assertEqual("committed", self.create(fixture, "bare-child", "work-a")["status"])
         self.rebind_to_next_phase(fixture)
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         revised = self.revise(fixture, "bare-child", "Start after the accepted checkpoint.", dependencies=[target])
         self.assertEqual(("rejected", "ITEM_DEFINITION_INVALID"), (revised["status"], revised["code"]))
         self.assertIn("whole producer's exact item ID", str(revised["message"]))
         self.assertEqual(
             (False, "unchanged", []), (revised["state_changed"], revised["effect"], revised["changed_surfaces"])
         )
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual((WorkItemId("work-a"),), self.reloaded_definition(fixture, "bare-child").dependencies)
 
     def test_started_items_refuse_even_satisfied_edges_and_companion_proposals(self) -> None:
@@ -665,7 +670,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                     )
                     self.assertEqual("committed", result["status"], result)
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
-                before = fresh.validated_snapshot()
+                before = inspect_state(fresh)
                 self.assertEqual(
                     stage, next(item.state.value for item in before.lifecycle.work_items if item.item_id == "work-a")
                 )
@@ -698,7 +703,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                     self.assertIn("Started item 'work-a'", str(rejection["message"]))
                     self.assertIn(edge, str(rejection["message"]))
                     self.assertIn("follow-up with whole-item prerequisites", str(rejection["message"]))
-                self.assertEqual(before, fresh.validated_snapshot())
+                self.assertEqual(before, inspect_state(fresh))
                 clarified = self.revise(fixture, "work-a", "Clarify only.", title="Edited title")
                 self.assertEqual("committed", clarified["status"], clarified)
                 self.assertEqual("Edited title", self.reloaded_definition(fixture, "work-a").title)
@@ -840,7 +845,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
         self._activate_independent_child(fixture, "held-child")
         initial = next(
             value
-            for value in reversed(fixture.store.validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(fixture.store).lifecycle.definition_revisions)
             if value.item_id == WorkItemId("held-child")
         )
         initial_bytes = stored_state.stored_definition_bytes(initial.definition)
@@ -907,7 +912,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
 
         current = next(
             value
-            for value in reversed(fixture.store.validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(fixture.store).lifecycle.definition_revisions)
             if value.item_id == WorkItemId("held-child")
         )
         definition_bytes = stored_state.stored_definition_bytes(current.definition)
@@ -981,24 +986,24 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
             "host_id": "local",
             "ttl_seconds": 600,
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         blocked = fixture.call_advertised_tool(
             mcp_server.PREPARATION_AUTHORITY_TOOL, {"request": {**request, "item_id": "campaign-child"}}
         )
         self.assertEqual(("rejected", "ACTION_NOT_AVAILABLE"), (blocked["status"], blocked["code"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         prepared = fixture.call_advertised_tool(
             mcp_server.PREPARATION_AUTHORITY_TOOL, {"request": {**request, "item_id": "checkpoint-child"}}
         )
         self.assertEqual("committed", prepared["status"], prepared)
-        self.assertEqual(1, len(fixture.store.validated_snapshot().authority.preparation_leases))
-        before = fixture.store.validated_snapshot()
+        self.assertEqual(1, len(inspect_state(fixture.store).authority.preparation_leases))
+        before = inspect_state(fixture.store)
         conflict = fixture.call_advertised_tool(
             mcp_server.PREPARATION_AUTHORITY_TOOL,
             {"request": {**request, "item_id": "checkpoint-child", "task_id": "other-preparer"}},
         )
         self.assertEqual("rejected", conflict["status"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_receipt_lookup_is_batched_indexed_and_independent_of_retained_attempts(self) -> None:
         fixture = self.accepted_package_fixture(local=True)
@@ -1094,7 +1099,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
 
     def test_full_validation_detects_missing_and_mismatched_receipt_projection(self) -> None:
         fixture = self.accepted_package_fixture(local=True)
-        state = fixture.store.validated_snapshot()
+        state = inspect_state(fixture.store)
         fact = state.lifecycle.checkpoint_acceptances[0]
         with closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection:
             for corruption in ("missing", "mismatched"):
@@ -1111,7 +1116,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                             )
                         connection.commit()
                         with self.assertRaises(StorageError):
-                            fixture.store.validated_snapshot()
+                            inspect_state(fixture.store)
                         if corruption == "mismatched":
                             connection.row_factory = sqlite3.Row
                             with self.assertRaises(StorageError):
@@ -1128,4 +1133,4 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                             (fact.history_id, fact.item_id, fact.checkpoint_id),
                         )
                         connection.commit()
-                    self.assertEqual(state, fixture.store.validated_snapshot())
+                    self.assertEqual(state, inspect_state(fixture.store))

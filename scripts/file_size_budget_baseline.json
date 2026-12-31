@@ -97,11 +97,6 @@
       "max_bytes": 209500
     },
     {
-      "path": "tests/test_dispatch.py",
-      "max_lines": 2028,
-      "max_bytes": 92497
-    },
-    {
       "path": "tests/test_mcp.py",
       "max_lines": 6757,
       "max_bytes": 331282

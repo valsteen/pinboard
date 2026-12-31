@@ -463,30 +463,26 @@ def _apply_transition_constraints(definitions: dict[str, JsonSchemaValue]) -> No
 
 def _prompt_flags(surfaces: tuple[str, ...]) -> dict[str, JsonSchemaValue]:
     flags: dict[str, JsonSchemaValue] = {}
-    if "immutable-artifact" not in surfaces:
-        flags["artifact_created"] = {"const": False}
-    if "ledger" not in surfaces:
+    if "accepted-artifact-reference" not in surfaces:
         flags["ledger_changed"] = {"const": False}
     return {"properties": {"prompt_reference": {"properties": flags}}}
 
 
 def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> None:
     """Advertise that a published prompt's flags only report effects its result surfaces name."""
-    published_sets = (
-        ("immutable-artifact",),
-        ("accepted-artifact-reference", "ledger"),
-        ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-    )
-    for name in ("DispatchReady", "ReviewJobReady", "ReviewJobWithBaseContext", "LandingDifferenceCommissioned"):
+    for name in ("ReviewJobReady", "ReviewJobWithBaseContext", "LandingDifferenceCommissioned"):
         definition = definitions.get(name)
         if isinstance(definition, dict):
-            definition["oneOf"] = [
-                {
-                    "properties": {"changed_surfaces": {"const": list[JsonSchemaValue](surfaces)}},
-                    "allOf": [_prompt_flags(surfaces)],
-                }
-                for surfaces in published_sets
-            ]
+            definition["allOf"] = [_prompt_flags(("accepted-artifact-reference", "ledger"))]
+    dispatch = definitions.get("DispatchReady")
+    if isinstance(dispatch, dict):
+        dispatch["oneOf"] = [
+            {
+                "properties": {"changed_surfaces": {"const": list[JsonSchemaValue](surfaces)}},
+                "allOf": [_prompt_flags(surfaces)],
+            }
+            for surfaces in (("accepted-artifact-reference", "ledger"), ("ledger",))
+        ]
     for name in (
         "DispatchReadyUnchanged",
         "ReviewJobReadyUnchanged",

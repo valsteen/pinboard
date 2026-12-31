@@ -20,7 +20,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters.files import decision_views, html_hold, initiative_history, map_page
+from pinboard.adapters.files import decision_views, design_note_views, html_hold, initiative_history, map_page
 from pinboard.adapters.files.errors import FileIOError, ViewRefreshError
 from pinboard.adapters.files.file_io import atomic_replace, ensure_child_directory, remove_replaceable_file
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewRefreshResult, ViewWarning
@@ -37,7 +37,9 @@ from pinboard.application import (
     stored_state,
     unblockers,
     work_brief_models,
+    work_brief_views,
 )
+from pinboard.application.artifacts import VerifiedArtifactContents
 from pinboard.application.queries import (
     damaged_receipt_message,
     damaged_receipt_recovery,
@@ -55,7 +57,7 @@ def _dependency_key(value: stored_state.ItemDependency) -> tuple[str, int]:
 
 
 def _render_header(kind: str) -> str:
-    return f"---\nkind: {kind}\nauthority: sqlite-v22\n---\n\n> {NOTICE}\n\n"
+    return f"---\nkind: {kind}\nauthority: sqlite-v23\n---\n\n> {NOTICE}\n\n"
 
 
 def _render_decision_batch(batch: decision_batches.DecisionBatchView | None) -> str:
@@ -127,7 +129,7 @@ def _render_item(
     pause_reason: str | None,
     decision_batch: decision_batches.DecisionBatchView | None,
     released_holds: tuple[query_models.ItemReleasedHoldView, ...],
-    note: design_notes.DesignNoteMetadata | None,
+    note: design_note_views.DesignNoteView | None,
 ) -> bytes:
     dependency_reasons = (
         tuple(f"{value.item_id}: {value.reason}" for value in overview_item.dependency_reasons)
@@ -192,13 +194,7 @@ def _render_item(
         + next_step
         + _render_item_released_holds(released_holds)
         + _render_decision_batch(decision_batch)
-        + (
-            ""
-            if note is None
-            else "## Design note (advisory)\n\n"
-            f"[Revision {note.note_revision}](../../{note.selector}) for definition "
-            f"revision {note.definition_pin.revision}, observed at `{note.observed_base_revision}`.\n\n"
-        )
+        + design_note_views.render_link(note)
         + "## Original intake context\n\n"
         + "Recorded when this work was saved; original context, not the current plan.\n\n"
         + f"- Next action at intake: {item.next_action if item.next_action is not None else 'none'}\n"
@@ -309,13 +305,7 @@ def _render_attempt(
     hold_section = _render_amendments(amendments) + hold_section
     if (brief := attempt_briefs.get(attempt.attempt_id)) is not None:
         return brief + hold_section
-    state = (
-        "superseded (item superseded)"
-        if item_state == stored_state.StoredWorkItemState.SUPERSEDED
-        else "cancelled (item dropped)"
-        if item_state == stored_state.StoredWorkItemState.DROPPED
-        else attempt.state.value
-    )
+    state = work_brief_views.describe_attempt_state(attempt, item_state)
     return (
         _render_header("work-attempt-view")
         + f"# Attempt {attempt.attempt_id}\n\n"
@@ -2558,7 +2548,7 @@ def _render_board_html(board: query_models.BoardPortfolio, projection: roadmap.P
 
 
 @contextmanager
-def _board_lock(view_root: Path) -> Generator[None]:
+def board_view_lock(view_root: Path) -> Generator[None]:
     """Hold the exclusive board lock; the kernel releases it when this process exits."""
 
     path = view_root / BOARD_LOCK
@@ -2614,6 +2604,7 @@ def _write_board(
 class ViewInputs:
     facts: query_models.GeneratedViewFacts
     attempt_briefs: Mapping[AttemptId, bytes]
+    artifact_contents: VerifiedArtifactContents
 
 
 def refresh_facts(
@@ -2627,7 +2618,7 @@ def refresh_facts(
 
     try:
         view_root = ensure_child_directory(work_root, "views")
-        with _board_lock(view_root):
+        with board_view_lock(view_root):
             selected = load()
             if isinstance(selected, ViewRefreshResult):
                 return selected
@@ -2680,11 +2671,20 @@ def _write_facts(inputs: ViewInputs, view_root: Path) -> tuple[query_models.Dama
     attempt_briefs = inputs.attempt_briefs
     if facts.items:
         item_root = ensure_child_directory(view_root, "items")
+        if any(selected.design_note is not None for selected in facts.items):
+            ensure_child_directory(view_root, design_note_views.DIRECTORY)
         for selected in facts.items:
             item = selected.work_item
             if isinstance(selected.pause_reason, query_models.DamagedTransitionReceipt):
                 damaged.append(selected.pause_reason)
                 continue
+            note = design_note_views.select_view(item.item_id, selected.design_note, inputs.artifact_contents)
+            if note is not None:
+                path = view_root / note.selector
+                if note.content is None:
+                    remove_replaceable_file(path)
+                else:
+                    atomic_replace(path, note.content)
             atomic_replace(
                 item_root / f"{item.item_id}.md",
                 _render_item(
@@ -2696,7 +2696,7 @@ def _write_facts(inputs: ViewInputs, view_root: Path) -> tuple[query_models.Dama
                     selected.pause_reason,
                     selected.decision_batch,
                     selected.released_holds,
-                    selected.design_note,
+                    note,
                 ),
             )
     if facts.attempts:
@@ -2731,7 +2731,7 @@ def rebuild_facts[
 
     try:
         view_root = ensure_child_directory(work_root, "views")
-        with _board_lock(view_root):
+        with board_view_lock(view_root):
             selected = load()
             if not isinstance(selected, ViewInputs):
                 return selected
@@ -2766,6 +2766,7 @@ class ExpectedViews:
 
     views: Mapping[str, bytes]
     damaged: tuple[query_models.DamagedTransitionReceipt, ...]
+    absent_notes: tuple[str, ...]
 
 
 def derive_expected_view_bytes(
@@ -2773,6 +2774,7 @@ def derive_expected_view_bytes(
     attempt_briefs: Mapping[AttemptId, bytes],
     board_history: query_models.BoardHistoryFacts,
     *,
+    artifact_contents: VerifiedArtifactContents,
     now: datetime,
 ) -> ExpectedViews:
     """Return every generated selector and its canonical bytes for one SQLite snapshot and its decoded board facts."""
@@ -2827,11 +2829,18 @@ def derive_expected_view_bytes(
             notes[link.item_id] = design_notes.metadata(link, reference)
     expected_views: dict[str, bytes] = {}
     damaged: list[query_models.DamagedTransitionReceipt] = []
+    absent_notes: list[str] = []
     for item in state.lifecycle.work_items:
         pause_reason = pause_reasons.get(item.item_id)
         if isinstance(pause_reason, query_models.DamagedTransitionReceipt):
             damaged.append(pause_reason)
             continue
+        note = design_note_views.select_view(item.item_id, notes.get(item.item_id), artifact_contents)
+        if note is not None:
+            if note.content is None:
+                absent_notes.append(note.selector)
+            else:
+                expected_views[note.selector] = note.content
         expected_views[f"items/{item.item_id}.md"] = _render_item(
             item,
             view_inputs.dependencies[item.item_id],
@@ -2841,7 +2850,7 @@ def derive_expected_view_bytes(
             pause_reason,
             batches_by_item.get(item.item_id),
             tuple(released_by_item.get(item.item_id, ())),
-            notes.get(item.item_id),
+            note,
         )
     expected_views.update(
         (
@@ -2876,4 +2885,4 @@ def derive_expected_view_bytes(
             )
         )
     )
-    return ExpectedViews(MappingProxyType(expected_views), tuple(damaged))
+    return ExpectedViews(MappingProxyType(expected_views), tuple(damaged), tuple(absent_notes))

@@ -2,7 +2,7 @@
 
 Read methods own only their read connection. Write methods delegate to the
 SQLite persistence owner, which owns transaction lifetime and effects. This
-module never obtains time, reads artifact bytes directly, or invokes callbacks.
+module never obtains time or invokes callbacks.
 """
 
 import sqlite3
@@ -11,10 +11,12 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import assert_never
+from typing import assert_never, override
 
 import msgspec
 
+from pinboard.adapters.artifact_repository import SnapshotArtifactReader
+from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import cancellation, continued_completion, design_notes, overview, pr_review, review_base
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import diff_shape as diff_shape_storage
@@ -25,8 +27,15 @@ from pinboard.adapters.sqlite import planning as planning_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import (
     read_amendment_facts,
-    read_amendments_by_history,
     read_attempt_amendments,
+)
+from pinboard.adapters.sqlite.artifact_blobs import (
+    ArtifactIdentity,
+    read_available_digests,
+    read_available_sibling_digests,
+    read_blob,
+    read_selected_blob_results,
+    read_verified_contents,
 )
 from pinboard.adapters.sqlite.artifacts import (
     decode_reference_rows,
@@ -60,34 +69,26 @@ from pinboard.adapters.sqlite.database import (
 )
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches, read_landing_decisions
 from pinboard.adapters.sqlite.decision_reads import (
+    SelectedBriefReader,
     pending_checkpoint_rebinds,
     read_current_snapshot,
     read_selected_decision_facts,
 )
-from pinboard.adapters.sqlite.dependencies import read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.generated_view_facts import read_all_generated_view_facts, read_generated_view_facts
 from pinboard.adapters.sqlite.lifecycle import (
     NonterminalAttemptContextSelection,
     OpenAttemptRow,
     TerminalAttemptContextSelection,
-    current_definition_anchor,
-    decode_definition_revision,
     read_attempt_context,
     read_branch_owners,
     read_brief_definitions,
-    read_current_definitions,
     read_definition_histories,
-    read_history_receipts_by_ids,
-    read_item_closure,
-    read_item_released_hold_views,
     read_item_status,
     read_item_unblockers,
     read_latest_checkpoint_acceptance,
     read_parallel_preview_lifecycle,
     read_receipts_at_revisions,
-    read_recorded_pause_reasons,
-    read_released_holds_by_history_ids,
-    read_selected_dependency_states,
     reject_damaged_pause_receipt,
 )
 from pinboard.adapters.sqlite.lifecycle import (
@@ -101,6 +102,7 @@ from pinboard.adapters.sqlite.models import (
     CandidateSnapshotAttemptRow,
     HistoryIdRow,
     ItemIdRow,
+    ItemStateRevisionRow,
     OpenMode,
     ProjectRevisionRow,
     StateCountRow,
@@ -111,6 +113,8 @@ from pinboard.adapters.sqlite.proposals import (
     read_proposals_by_ids,
 )
 from pinboard.adapters.sqlite.replacements import read_current_replacements
+from pinboard.adapters.sqlite.view_artifacts import BoardEvidenceReader
+from pinboard.adapters.sqlite.view_artifacts import read_generated_view_snapshot as select_generated_view_snapshot
 from pinboard.application import (
     amendments,
     artifact_identity,
@@ -118,7 +122,7 @@ from pinboard.application import (
     cancellation_models,
     candidate_snapshots,
     consolidation_models,
-    history_archives,
+    hotspot_map,
     initiative_records,
     landing_decisions,
     obligation_coverage,
@@ -130,7 +134,11 @@ from pinboard.application import (
     stored_state,
     work_briefs,
 )
-from pinboard.application.artifacts import ArtifactRef, BriefArtifactRef
+from pinboard.application.artifacts import (
+    ArtifactPayloadFailure,
+    ArtifactRef,
+    VerifiedArtifactContents,
+)
 from pinboard.application.candidate_identity import WORKING_TREE_CANDIDATE_PREFIX
 from pinboard.application.ports import ArtifactReferenceAcceptance, StaleWriteCode
 from pinboard.application.project_export import ProjectExportState
@@ -163,321 +171,9 @@ class _ItemUpdatedAtRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     updated_at: datetime
 
 
-class _IntegrationItemRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    item_id: WorkItemId
-    state: stored_state.StoredWorkItemState
-    subject_revision: int
-
-
 class _IntegrationAttemptRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     attempt_id: AttemptId
     candidate_revision: str | None
-
-
-class _SelectedAttemptLinkRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    item_id: WorkItemId
-    attempt_id: AttemptId
-    state: work_models.AttemptState
-    subject_revision: int
-
-
-def _read_archive_projections(
-    connection: sqlite3.Connection,
-    attempt_ids: tuple[AttemptId, ...],
-    selected_attempt_records: dict[AttemptId, stored_state.StoredAttempt],
-) -> dict[AttemptId, tuple[stored_state.ArtifactReference, stored_state.ArchiveHistoryFacts]]:
-    archive_references = {
-        owner.attempt_id: value
-        for value in decode_reference_rows(
-            connection,
-            select_by_ids(
-                connection,
-                """SELECT artifact_refs.artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-                          relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-                   FROM artifact_ownership JOIN artifact_refs USING (artifact_ref_id) WHERE ownership_json IN ({ids})""",
-                tuple(
-                    artifact_identity.canonical_ownership(
-                        artifact_identity.AttemptMembership(value, artifact_identity.AttemptRole.ARCHIVE)
-                    )
-                    for value in attempt_ids
-                ),
-            ),
-        )
-        for owner in value.owners
-        if isinstance(owner, artifact_identity.AttemptMembership)
-        and owner.role == artifact_identity.AttemptRole.ARCHIVE
-    }
-    archived_attempt_ids = tuple(value for value in attempt_ids if value in archive_references)
-    # Read candidate references; the shared selector preserves exact links and original ownership.
-    archive_sources = decode_reference_rows(
-        connection,
-        select_by_ids(
-            connection,
-            """SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-                      relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-               FROM artifact_refs WHERE artifact_ref_id IN (
-                   SELECT artifact_ref_id FROM artifact_ownership WHERE attempt_id IN ({ids})
-               ) ORDER BY artifact_ref_id""",
-            archived_attempt_ids,
-        ),
-    )
-    # Subject text supplies candidates; the shared selector resolves receipt-family ownership.
-    archive_history_ids = tuple(
-        decode_row(row, HistoryIdRow).history_id
-        for row in select_by_ids(
-            connection,
-            "SELECT history_id FROM transition_history WHERE subject_id IN ({ids}) ORDER BY history_id",
-            archived_attempt_ids,
-        )
-    )
-    archive_receipts = tuple(read_history_receipts_by_ids(connection, archive_history_ids).values())
-    archive_definitions = tuple(
-        decode_definition_revision(row)
-        for row in select_by_ids(
-            connection,
-            """SELECT item_id, definition_revision AS revision, definition_digest AS digest,
-                      definition_json, reason, source_task_id, before_digest, after_digest,
-                      accepted_project_revision, accepted_at
-               FROM work_item_definition_revisions WHERE item_id IN ({ids}) ORDER BY item_id, definition_revision""",
-            tuple(dict.fromkeys(selected_attempt_records[value].item_id for value in archived_attempt_ids)),
-        )
-    )
-    return {
-        attempt_id: (
-            archive_references[attempt_id],
-            history_archives.select_archive_facts(
-                selected_attempt_records[attempt_id], archive_sources, archive_receipts, archive_definitions
-            ),
-        )
-        for attempt_id in archived_attempt_ids
-    }
-
-
-def _read_selected_attempts(
-    connection: sqlite3.Connection, attempt_ids: tuple[AttemptId, ...]
-) -> dict[AttemptId, stored_state.StoredAttempt]:
-    return {
-        attempt.attempt_id: attempt
-        for attempt in (
-            decode_row(row, stored_state.StoredAttempt)
-            for row in select_by_ids(
-                connection,
-                """SELECT attempt_id, item_id, state, branch, base_revision, provenance,
-                          brief_artifact_ref_id, result_artifact_ref_id, candidate_revision,
-                          candidate_recorded_at, accepted_scope_revision, accepted_scope_digest,
-                          subject_revision, recorded_at, updated_at
-                   FROM attempts WHERE attempt_id IN ({ids})""",
-                attempt_ids,
-            )
-        )
-    }
-
-
-def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every projection a view refresh renders
-    connection: sqlite3.Connection,
-    item_ids: tuple[WorkItemId, ...],
-    attempt_ids: tuple[AttemptId, ...],
-    history_ids: tuple[HistoryId, ...],
-    now: datetime,
-) -> query_models.GeneratedViewFacts:
-    project_row = connection.execute("SELECT revision FROM project_meta WHERE singleton = 1").fetchone()
-    if project_row is None:
-        raise StorageError(StorageErrorCode.INVALID_STATE, "Project metadata is missing.")
-    project_revision = decode_row(project_row, ProjectRevisionRow).revision
-    selected_attempt_records = _read_selected_attempts(connection, attempt_ids)
-    view_item_ids = item_ids
-    # A held attempt's view carries its item's hold sentence, so its item is projected even when that item's own
-    # view is not refreshed.
-    item_ids = tuple(
-        dict.fromkeys(
-            (
-                *item_ids,
-                *(
-                    attempt.item_id
-                    for attempt in selected_attempt_records.values()
-                    if attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}
-                ),
-            )
-        )
-    )
-    selected_items = {
-        item.item_id: item
-        for item in (
-            decode_row(row, stored_state.StoredWorkItem)
-            for row in select_by_ids(
-                connection,
-                """SELECT item_id, state, timing, source, outcome_evidence, next_action, notes,
-                          subject_revision, recorded_at, updated_at, queue_position
-                   FROM work_items WHERE item_id IN ({ids})""",
-                item_ids,
-            )
-        )
-    }
-    selected_definitions = read_current_definitions(connection, item_ids)
-    selected_dependencies = read_selected_dependency_states(connection, item_ids)
-    accepted = read_accepted_checkpoints(
-        connection, (value.target for values in selected_dependencies.values() for value in values)
-    )
-    live_item_ids = tuple(
-        item_id
-        for item_id in item_ids
-        if item_id in selected_items and stored_state.live_work_state(selected_items[item_id].state) is not None
-    )
-    attempt_links = tuple(
-        decode_row(row, _SelectedAttemptLinkRow)
-        for row in select_by_ids(
-            connection,
-            """SELECT item_id, attempt_id, state, subject_revision FROM attempts INDEXED BY one_live_attempt_per_item
-               WHERE item_id IN ({ids}) AND state != 'done'""",
-            live_item_ids,
-        )
-    )
-    selected_attempts = {link.item_id: link.attempt_id for link in attempt_links}
-    batches = read_decision_batches(connection, selected_attempts.values())
-    pause_reasons = read_recorded_pause_reasons(
-        connection, ((link.attempt_id, link.state, link.subject_revision) for link in attempt_links)
-    )
-    proposal_ids = tuple(
-        dict.fromkeys(
-            ProposalId(proposal_id)
-            for item_id in live_item_ids
-            for proposal_id in (item_id, *(value.dependency_id for value in selected_dependencies.get(item_id, ())))
-        )
-    )
-    selected_proposals_by_id = read_proposals_by_ids(connection, proposal_ids)
-    selected_preparations = read_preparation_authority_statuses(connection, live_item_ids)
-    replacements, dispositions = read_current_replacements(connection, live_item_ids)
-    held = read_item_unblockers(connection, live_item_ids)
-    replacements_by_item = {value.affected_item: value for value in replacements}
-    dispositions_by_item = {value.affected_item: value for value in dispositions}
-    review_history_by_item = sqlite_state.read_review_history_for_items(connection, item_ids)
-    item_released_holds = read_item_released_hold_views(connection, view_item_ids)
-    item_notes = design_notes.read_latest_metadata(connection, view_item_ids)
-    items: list[query_models.ItemProjectionFacts] = []
-    for item_id in item_ids:
-        item = selected_items.get(item_id)
-        definition = selected_definitions.get(item_id)
-        if item is None or definition is None:
-            raise StorageError(StorageErrorCode.INVALID_STATE, "An affected item projection is missing.")
-        dependency_rows = selected_dependencies.get(item_id, ())
-        dependencies = tuple(value.target for value in dependency_rows)
-        live_state = stored_state.live_work_state(item.state)
-        projected: query_models.OverviewItem | None = None
-        if live_state is not None:
-            attempt_id = selected_attempts.get(item_id)
-            item_proposal_ids = tuple(
-                dict.fromkeys(
-                    (ProposalId(item_id), *(ProposalId(work_models.dependency_item(value)) for value in dependencies))
-                )
-            )
-            selected_proposals = tuple(
-                proposal
-                for proposal_id in item_proposal_ids
-                if (proposal := selected_proposals_by_id.get(proposal_id)) is not None
-            )
-            projected = queries.project_item_overview(
-                query_models.ItemOverviewFacts(
-                    work_models.WorkItem(
-                        item.item_id,
-                        live_state,
-                        item.timing.value if item.timing is not None else None,
-                        dependencies,
-                        attempt_id,
-                        item.source,
-                        item.next_action,
-                        item.notes,
-                        item.queue_position,
-                        item.outcome_evidence,
-                        unblocker=held.get(item_id),
-                    ),
-                    tuple((value.target, stored_state.prerequisite_outcome(value.state)) for value in dependency_rows),
-                    accepted,
-                    current_definition_anchor(definition),
-                    selected_proposals,
-                    selected_preparations.get(item_id),
-                    replacements_by_item.get(item_id),
-                    dispositions_by_item.get(item_id),
-                ),
-                now,
-            )
-        items.append(
-            query_models.ItemProjectionFacts(
-                item,
-                dependencies,
-                projected,
-                definition,
-                review_history_by_item.get(item_id, ()),
-                None if (attempt_id := selected_attempts.get(item_id)) is None else pause_reasons.get(attempt_id),
-                None if attempt_id is None else batches.get(attempt_id),
-                item_released_holds.get(item_id, ()),
-                item_notes.get(item_id),
-            )
-        )
-    holds = {value.work_item.item_id: value.overview.hold for value in items if value.overview is not None}
-    items = [value for value in items if value.work_item.item_id in view_item_ids]
-    brief_references = read_artifact_references_by_ids(
-        connection,
-        tuple(
-            attempt.brief_artifact_ref_id
-            for attempt in selected_attempt_records.values()
-            if attempt.state != work_models.AttemptState.DONE
-        ),
-    )
-    archives = _read_archive_projections(connection, attempt_ids, selected_attempt_records)
-    parent_states = {
-        decode_row(row, _IntegrationItemRow).item_id: decode_row(row, _IntegrationItemRow).state
-        for row in select_by_ids(
-            connection,
-            "SELECT item_id, state, subject_revision FROM work_items WHERE item_id IN ({ids})",
-            tuple(attempt.item_id for attempt in selected_attempt_records.values()),
-        )
-    }
-    attempt_amendments = read_attempt_amendments(connection, attempt_ids, current_only=False)
-    attempts: list[query_models.AttemptProjectionFacts] = []
-    for attempt_id in attempt_ids:
-        attempt = selected_attempt_records.get(attempt_id)
-        if attempt is None:
-            raise StorageError(StorageErrorCode.INVALID_STATE, "An affected attempt projection is missing.")
-        reference = brief_references.get(attempt.brief_artifact_ref_id)
-        attempts.append(
-            query_models.AttemptProjectionFacts(
-                attempt,
-                parent_states[attempt.item_id],
-                None
-                if attempt.state == work_models.AttemptState.DONE
-                or reference is None
-                or reference.kind != work_models.ArtifactKind.BRIEF
-                else BriefArtifactRef(
-                    reference.key,
-                    reference.revision,
-                    reference.selector,
-                    reference.content_sha256,
-                    reference.size_bytes,
-                    reference.kind,
-                ),
-                archives.get(attempt_id),
-                holds.get(attempt.item_id)
-                if attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}
-                else None,
-                attempt_amendments.get(attempt_id, ()),
-            )
-        )
-    selected_receipts = read_history_receipts_by_ids(connection, history_ids)
-    released_holds_by_history = read_released_holds_by_history_ids(connection, history_ids)
-    receipts = tuple(
-        query_models.HistoryProjectionFacts(receipt, released_holds_by_history.get(history_id, ()))
-        for history_id in history_ids
-        if (receipt := selected_receipts.get(history_id)) is not None
-    )
-    if len(receipts) != len(history_ids):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "An affected history projection is missing.")
-    return query_models.GeneratedViewFacts(
-        project_revision,
-        tuple(items),
-        tuple(attempts),
-        receipts,
-        tuple(read_amendments_by_history(connection, history_ids).values()),
-    )
 
 
 def _read_overview_proposals(
@@ -517,12 +213,12 @@ def _read_live_portfolio_facts(
 
 
 def _read_live_board_records(
-    connection: sqlite3.Connection, work_root: Path, now: datetime
+    connection: sqlite3.Connection, now: datetime, read_brief_payloads: SelectedBriefReader
 ) -> query_models.LiveBoardRecords:
     snapshot = read_current_snapshot(
         connection,
-        work_root,
         now,
+        read_brief_payloads,
         include_proposals=False,
         include_action_authorities=False,
         include_pause_reasons=False,
@@ -628,7 +324,6 @@ def _read_board_records(connection: sqlite3.Connection, snapshot: LedgerSnapshot
 
 def _read_attempt_inspection_facts(
     connection: sqlite3.Connection,
-    work_root: Path,
     attempt_id: AttemptId,
 ) -> query_models.AttemptContextFacts | query_models.DamagedTransitionReceipt | None:
     selected = read_attempt_context(connection, attempt_id)
@@ -677,7 +372,7 @@ def _read_attempt_inspection_facts(
                 selected.pause_reason,
                 read_decision_batches(connection, (selected.attempt_id,)).get(selected.attempt_id),
                 read_amendment_facts(connection, selected.attempt_id, selected.work_item.work_item_id),
-                selected.attempt_id in pending_checkpoint_rebinds(connection, work_root, (selected.attempt_id,)),
+                selected.attempt_id in pending_checkpoint_rebinds(connection, (selected.attempt_id,)),
                 brief_review_binding=read_brief_review_binding(connection, selected.brief_artifact_ref_id),
             )
         case _ as unreachable:
@@ -686,12 +381,11 @@ def _read_attempt_inspection_facts(
 
 def _read_attempt_context_facts(
     connection: sqlite3.Connection,
-    work_root: Path,
     attempt_id: AttemptId,
 ) -> query_models.AttemptContextFacts | None:
     """Read one attempt context for decision reads, which reject a damaged pause receipt as invalid state."""
 
-    selected = _read_attempt_inspection_facts(connection, work_root, attempt_id)
+    selected = _read_attempt_inspection_facts(connection, attempt_id)
     if isinstance(selected, query_models.DamagedTransitionReceipt):
         reject_damaged_pause_receipt(selected)
     return selected
@@ -769,9 +463,7 @@ def _read_integration_facts(
 ) -> query_models.IntegrationFacts | None:
     """Read the keyed and indexed facts an integration check selects its reviewed candidate from.
 
-    The read touches the item row, its live attempt or a completion's closing attempt,
-    the receipt at a terminal item's subject revision, the live attempt's latest
-    checkpoint acceptance and its package reference, and one candidate snapshot.
+    Terminal items supply only identity and state. Live items supply current protected or checkpoint evidence.
     """
 
     project_row = connection.execute("SELECT revision FROM project_meta WHERE singleton = 1").fetchone()
@@ -783,29 +475,9 @@ def _read_integration_facts(
     ).fetchone()
     if item_row is None:
         return None
-    item = decode_row(item_row, _IntegrationItemRow)
+    item = decode_row(item_row, ItemStateRevisionRow)
     current_attempt = None
-    closure_action = None
-    closing_attempt = None
-    if stored_state.live_work_state(item.state) is None:
-        closure = read_item_closure(connection, item.item_id, item.subject_revision)
-        if closure is not None:
-            closure_action = closure.action_kind
-            closing = closure.closing_attempt
-            closing_attempt = (
-                None
-                if closing is None
-                else query_models.IntegrationClosingAttemptFacts(
-                    closing.attempt_id,
-                    closing.candidate_revision,
-                    None
-                    if closing.candidate_revision is None
-                    else _read_candidate_snapshot_context_facts(
-                        connection, closing.attempt_id, closing.candidate_revision
-                    ),
-                )
-            )
-    else:
+    if stored_state.live_work_state(item.state) is not None:
         attempt_row = connection.execute(
             """
             SELECT attempt_id, candidate_revision
@@ -837,16 +509,282 @@ def _read_integration_facts(
         item.item_id,
         item.state,
         current_attempt,
-        closure_action,
-        closing_attempt,
     )
 
 
+class _ProposalContinuationRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    attempt_id: AttemptId
+    item_id: WorkItemId
+    state: work_models.AttemptState
+    branch: str
+    brief_artifact_ref_id: ArtifactRefId
+
+
 @dataclass(frozen=True, slots=True)
-class SQLiteReviewJobSnapshot:
+class SQLiteEvidenceSnapshot:
+    """Select exact facts and verified artifact bytes on the caller's one read transaction."""
+
     connection: sqlite3.Connection
-    work_root: Path
-    collect_diff_shape_evidence: bool
+    verified: dict[ArtifactIdentity, bytes]
+
+    def read(self, reference: ArtifactIdentity) -> bytes:
+        if (content := self.verified.get(reference)) is not None:
+            return content
+        content = read_blob(self.connection, reference)
+        self.verified[reference] = content
+        return content
+
+    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> SnapshotArtifactReader:
+        return SnapshotArtifactReader.from_references(
+            references, read_selected_blob_results(self.connection, references)
+        )
+
+    def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
+        return read_selected_decision_facts(self.connection, scope, now)
+
+    def read_artifact_reference(
+        self, kind: work_models.ArtifactKind, key: str, revision: int
+    ) -> stored_state.ArtifactReference | None:
+        connection = self.connection
+        return read_artifact_reference(connection, kind, key, revision)
+
+    def read_latest_artifact_reference(
+        self, kind: work_models.ArtifactKind, key: str
+    ) -> stored_state.ArtifactReference | None:
+        connection = self.connection
+        return read_latest_artifact_reference(connection, kind, key)
+
+    def read_evidence_reference(self, key: str, revision: int) -> stored_state.EvidenceArtifactReference | None:
+        connection = self.connection
+        return read_evidence_reference(connection, key, revision)
+
+    def read_latest_evidence_reference(self, key: str) -> stored_state.EvidenceArtifactReference | None:
+        connection = self.connection
+        return read_latest_evidence_reference(connection, key)
+
+    def read_artifact_reference_by_id(self, artifact_ref_id: ArtifactRefId) -> stored_state.ArtifactReference | None:
+        connection = self.connection
+        return read_artifact_reference_by_id(connection, artifact_ref_id)
+
+    def read_artifact_references_by_ids(
+        self, artifact_ref_ids: tuple[ArtifactRefId, ...]
+    ) -> Mapping[ArtifactRefId, stored_state.ArtifactReference]:
+        connection = self.connection
+        return read_artifact_references_by_ids(connection, artifact_ref_ids)
+
+    def read_attempt_authority_status(self, attempt_id: AttemptId) -> query_models.AttemptAuthorityStatus | None:
+        connection = self.connection
+        return read_attempt_authority_status(connection, attempt_id)
+
+    def read_brief_definitions(
+        self, item_ids: tuple[WorkItemId, ...]
+    ) -> dict[WorkItemId, stored_state.ItemDefinitionRevision]:
+        connection = self.connection
+        return read_brief_definitions(connection, item_ids)
+
+    def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts:
+        connection = self.connection
+        return select_item_definition(connection, work_item_id)
+
+    def read_item_status(self, work_item_id: WorkItemId) -> query_models.ItemStatusFacts | None:
+        connection = self.connection
+        lifecycle = read_item_status(connection, work_item_id)
+        if lifecycle is None:
+            return None
+        if lifecycle.work_item.state == stored_state.StoredWorkItemState.REVIEW and not lifecycle.attempts:
+            pr_review.validate_review_history(connection, (work_item_id,))
+        preparation = read_preparation_authority_status(connection, work_item_id)
+        proposal_ids = (
+            ProposalId(work_item_id),
+            *(
+                ProposalId(work_models.dependency_item(history.dependency_from_payload(value.target)))
+                for value in lifecycle.dependencies
+            ),
+        )
+        selected_proposals = read_proposals_by_ids(connection, proposal_ids)
+        replacements, dispositions = read_current_replacements(connection, (work_item_id,))
+        return query_models.ItemStatusFacts(
+            lifecycle.project_revision,
+            lifecycle.work_item,
+            lifecycle.definition,
+            lifecycle.attempts,
+            lifecycle.closure,
+            preparation,
+            lifecycle.dependencies,
+            lifecycle.dependency_outcomes,
+            read_decision_batches(connection, (attempt.attempt_id for attempt in lifecycle.attempts)),
+            tuple(selected_proposals.values()),
+            None if not replacements else replacements[0],
+            None if not dispositions else dispositions[0],
+            read_item_unblockers(connection, (work_item_id,)).get(work_item_id),
+            design_notes.read_latest_metadata(connection, (work_item_id,)).get(work_item_id),
+        )
+
+    def read_integration_facts(self, work_item_id: WorkItemId) -> query_models.IntegrationFacts | None:
+        connection = self.connection
+        return _read_integration_facts(connection, work_item_id)
+
+    def read_branch_owners(self, branch: str) -> query_models.BranchOwnersFacts:
+        connection = self.connection
+        return read_branch_owners(connection, branch)
+
+    def read_attempt_context(self, attempt_id: AttemptId) -> query_models.AttemptContextFacts | None:
+        connection = self.connection
+        return _read_attempt_context_facts(connection, attempt_id)
+
+    def read_proposal_continuation_attempts(self) -> tuple[query_models.ProposalContinuationAttempt, ...]:
+        rows = tuple(
+            decode_row(row, _ProposalContinuationRow)
+            for row in self.connection.execute(
+                """SELECT attempt_id, item_id, state, branch, brief_artifact_ref_id
+                   FROM attempts INDEXED BY one_live_attempt_per_item
+                   WHERE state != 'done' AND state IN ('active', 'review') ORDER BY item_id"""
+            )
+        )
+        references = self.read_artifact_references_by_ids(tuple(row.brief_artifact_ref_id for row in rows))
+        attempts: list[query_models.ProposalContinuationAttempt] = []
+        for row in rows:
+            brief = references.get(row.brief_artifact_ref_id)
+            if brief is None or brief.kind != work_models.ArtifactKind.BRIEF:
+                raise StorageError(StorageErrorCode.INVALID_STATE, "An open attempt has no accepted brief reference.")
+            attempts.append(
+                query_models.ProposalContinuationAttempt(row.attempt_id, row.item_id, row.state, row.branch, brief)
+            )
+        return tuple(attempts)
+
+    def read_attempt_inspection_context(
+        self, attempt_id: AttemptId
+    ) -> query_models.AttemptContextFacts | query_models.DamagedTransitionReceipt | None:
+        connection = self.connection
+        return _read_attempt_inspection_facts(connection, attempt_id)
+
+    def read_active_routing(
+        self, attempt: query_models.NonterminalAttemptContextFacts
+    ) -> tuple[query_models.AttemptAuthorityStatus | None, query_models.ContinuedCompletionSubmission | None]:
+        connection = self.connection
+        return (
+            read_attempt_authority_status(connection, attempt.attempt_id),
+            continued_completion.read_continued_completion_submission(connection, attempt),
+        )
+
+    def read_candidate_snapshot_context(
+        self, attempt_id: AttemptId
+    ) -> query_models.CandidateSnapshotContextFacts | None:
+        connection = self.connection
+        return _read_candidate_snapshot_context_facts(connection, attempt_id, None)
+
+    def read_historical_candidate_submission(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.HistoricalCandidateSnapshotFacts | None:
+        connection = self.connection
+        item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
+        if item_id is None:
+            return None
+        submission = diff_shape_storage.read_historical_submission(connection, attempt_id, item_id, history_id)
+        if submission is None or str(submission.receipt.subject_id) != str(attempt_id):
+            return None
+        return submission
+
+    def read_bound_base_commit(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.GitCommitId | None:
+        connection = self.connection
+        return review_base.read_bound_base_commit(connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id)
+
+    def read_early_continuation(
+        self,
+        attempt_id: AttemptId,
+        brief_ref_id: ArtifactRefId,
+        base_revision: str,
+        *,
+        snapshot_ref_id: ArtifactRefId | None,
+    ) -> work_models.ObservedEarlyContinuation | None:
+        connection = self.connection
+        return review_base.read_early_continuation(connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id)
+
+    def read_returned_candidate_context(
+        self, attempt_id: AttemptId, history_id: HistoryId
+    ) -> query_models.ReturnedCandidateContextFacts | None:
+        """Read only the named attempt identity, exact return and its selected original submission."""
+        connection = self.connection
+        item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
+        if item_id is None:
+            return None
+        receipt = sqlite_state.read_history_receipt(connection, history_id)
+        if receipt is None:
+            return None
+        snapshot = diff_shape_storage.read_returned_candidate_snapshot(connection, attempt_id, item_id, receipt)
+        return query_models.ReturnedCandidateContextFacts(receipt, snapshot)
+
+    def read_correction_return_count(self, attempt_id: AttemptId) -> int:
+        connection = self.connection
+        return diff_shape_storage.count_correction_returns(connection, attempt_id)
+
+    def read_diff_shape_context(
+        self, attempt_id: AttemptId, correction_history_id: HistoryId
+    ) -> ports.DiffShapeContextFacts | None:
+        connection = self.connection
+        return diff_shape_storage.read_diff_shape_context_facts(connection, attempt_id, correction_history_id)
+
+    def read_proposed_correction_return(self, attempt_id: AttemptId) -> ports.ProposedCorrectionReturnFacts | None:
+        connection = self.connection
+        return diff_shape_storage.read_proposed_correction_return(
+            connection,
+            attempt_id,
+            lambda conn, aid: _read_candidate_snapshot_context_facts(conn, aid, None),
+        )
+
+    def read_completion_context(self, attempt_id: AttemptId) -> query_models.CompletionContextFacts | None:
+        connection = self.connection
+        attempt = _read_attempt_context_facts(connection, attempt_id)
+        if attempt is None:
+            return None
+        receipts = sqlite_state.read_checkpoint_receipts(connection, (attempt_id,)).get(attempt_id, ())
+        references = read_artifact_references_by_ids(
+            connection,
+            tuple(receipt.artifact_ref_id for receipt in receipts if receipt.artifact_ref_id is not None),
+        )
+        return query_models.CompletionContextFacts(
+            attempt,
+            tuple(
+                query_models.CompletionCheckpointFacts(
+                    receipt,
+                    None if receipt.artifact_ref_id is None else references.get(receipt.artifact_ref_id),
+                )
+                for receipt in receipts
+            ),
+            continued_completion.read_continued_completion_submission(connection, attempt)
+            if isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+            else None,
+        )
+
+    def read_landing_decisions(
+        self, attempt: query_models.NonterminalAttemptContextFacts
+    ) -> landing_decisions.LandingDecisionBasis | None:
+        connection = self.connection
+        return read_landing_decisions(connection, attempt)
+
+    def read_brief_review_binding(self, brief_artifact_ref_id: ArtifactRefId) -> work_models.BriefReviewBinding | None:
+        connection = self.connection
+        return read_brief_review_binding(connection, brief_artifact_ref_id)
+
+    def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
+        connection = self.connection
+        return read_brief_derivation_chain(connection, brief_artifact_ref_id)
+
+    def read_brief_lineage_for_attempt(
+        self, attempt_id: AttemptId
+    ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]:
+        connection = self.connection
+        return (
+            read_brief_derivations_for_attempts(connection, (attempt_id,)),
+            read_brief_review_bindings_for_attempts(connection, (attempt_id,)),
+        )
 
     def read_review_job_context(
         self,
@@ -856,8 +794,26 @@ class SQLiteReviewJobSnapshot:
         result_sha256: str | None,
         review_sha256: str | None,
     ) -> query_models.ReviewJobContextFacts | None:
+        return SQLiteReviewJobSnapshot(self.connection, self.verified, False).read_review_job_context(
+            attempt_id, checkpoint_history_id, correction_history_id, result_sha256, review_sha256
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SQLiteReviewJobSnapshot(SQLiteEvidenceSnapshot):
+    collect_diff_shape_evidence: bool
+
+    @override
+    def read_review_job_context(
+        self,
+        attempt_id: AttemptId,
+        checkpoint_history_id: HistoryId | None,
+        correction_history_id: HistoryId | None,
+        result_sha256: str | None,
+        review_sha256: str | None,
+    ) -> query_models.ReviewJobContextFacts | None:
         connection = self.connection
-        attempt = _read_attempt_context_facts(connection, self.work_root, attempt_id)
+        attempt = _read_attempt_context_facts(connection, attempt_id)
         if attempt is None:
             return None
         candidate_snapshot = _read_candidate_snapshot_context_facts(connection, attempt_id, None)
@@ -997,7 +953,7 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return consolidation_storage.read_facts(connection, self._path.parent, plan, now)
+                return consolidation_storage.read_facts(connection, plan, now)
         finally:
             connection.close()
 
@@ -1057,21 +1013,21 @@ class SQLiteWorkStore:
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    def validated_snapshot(self) -> stored_state.StoredWorkState:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return sqlite_state.read_state(connection)
-        finally:
-            connection.close()
+    def read_validation_snapshot(
+        self,
+    ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            state = sqlite_state.read_state(connection)
+            try:
+                payloads = read_verified_contents(connection, state.artifact_references)
+            except ArtifactError as error:
+                return state, ArtifactPayloadFailure(error.code.value, str(error))
+            return state, payloads
 
-    def read_project_export_batches(self) -> tuple[ProjectExportState, ...]:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return (sqlite_state.read_project_export_state(connection),)
-        finally:
-            connection.close()
+    def read_project_export_snapshot(self) -> tuple[ProjectExportState, VerifiedArtifactContents]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            state = sqlite_state.read_project_export_state(connection)
+            return state, read_verified_contents(connection, state.artifact_references)
 
     def read_project_status(self) -> query_models.ProjectStatusFacts:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1140,56 +1096,32 @@ class SQLiteWorkStore:
     def read_artifact_reference(
         self, kind: work_models.ArtifactKind, key: str, revision: int
     ) -> stored_state.ArtifactReference | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_artifact_reference(connection, kind, key, revision)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_artifact_reference(kind, key, revision)
 
     def read_latest_artifact_reference(
         self, kind: work_models.ArtifactKind, key: str
     ) -> stored_state.ArtifactReference | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_latest_artifact_reference(connection, kind, key)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_latest_artifact_reference(kind, key)
 
     def read_evidence_reference(self, key: str, revision: int) -> stored_state.EvidenceArtifactReference | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_evidence_reference(connection, key, revision)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_evidence_reference(key, revision)
 
     def read_latest_evidence_reference(self, key: str) -> stored_state.EvidenceArtifactReference | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_latest_evidence_reference(connection, key)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_latest_evidence_reference(key)
 
     def read_artifact_reference_by_id(self, artifact_ref_id: ArtifactRefId) -> stored_state.ArtifactReference | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_artifact_reference_by_id(connection, artifact_ref_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_artifact_reference_by_id(artifact_ref_id)
 
     def read_artifact_references_by_ids(
         self, artifact_ref_ids: tuple[ArtifactRefId, ...]
     ) -> Mapping[ArtifactRefId, stored_state.ArtifactReference]:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_artifact_references_by_ids(connection, artifact_ref_ids)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_artifact_references_by_ids(artifact_ref_ids)
 
     def _read_current_project_snapshot(self, now: datetime, *, include_proposals: bool) -> LedgerSnapshot:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1197,8 +1129,8 @@ class SQLiteWorkStore:
             with read_operation(connection):
                 return read_current_snapshot(
                     connection,
-                    self._path.parent,
                     now,
+                    lambda refs: read_selected_blob_results(connection, refs),
                     include_proposals=include_proposals,
                     include_action_authorities=True,
                     include_pause_reasons=True,
@@ -1262,7 +1194,7 @@ class SQLiteWorkStore:
                         )
                     case _ as unreachable:
                         assert_never(unreachable)
-                return read_selected_decision_facts(connection, self._path.parent, scope, now).snapshot
+                return read_selected_decision_facts(connection, scope, now).snapshot
         finally:
             connection.close()
 
@@ -1270,12 +1202,8 @@ class SQLiteWorkStore:
         return self._read_current_project_snapshot(now, include_proposals=False)
 
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_selected_decision_facts(connection, self._path.parent, scope, now)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_decision_facts(scope, now)
 
     def read_overview_page(self, after_position: int, max_items: int) -> query_models.DiscoveryFacts:
         connection = open_database(self._path, OpenMode.READ_ONLY)
@@ -1305,84 +1233,56 @@ class SQLiteWorkStore:
         connection = open_database(self._path, OpenMode.READ_ONLY)
         try:
             with read_operation(connection):
-                return _read_live_board_records(connection, self._path.parent, now)
-        finally:
-            connection.close()
-
-    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords:
-        """Add the map metadata only for aggregate view publication, under the board's read transaction."""
-
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return query_models.AggregateViewRecords(
-                    _read_live_board_records(connection, self._path.parent, now), hotspot_map_storage.read(connection)
+                return _read_live_board_records(
+                    connection, now, lambda refs: read_selected_blob_results(connection, refs)
                 )
         finally:
             connection.close()
 
-    def read_candidate_review_references(self, keys: tuple[str, ...]) -> dict[str, stored_state.ArtifactReference]:
-        """Read each accepted candidate-review reference by its exact key: one keyed statement per key."""
+    @contextmanager
+    def board_projection(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> Generator[tuple[query_models.LiveBoardRecords | query_models.AggregateViewRecords, ports.BoardEvidenceReader]]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            evidence = BoardEvidenceReader(connection, {})
+            live = _read_live_board_records(connection, now, evidence.read_blob_results)
+            match scope:
+                case hotspot_map.AggregateViewScope.BOARD_ONLY:
+                    yield live, evidence
+                case hotspot_map.AggregateViewScope.BOARD_AND_MAP:
+                    yield (
+                        query_models.AggregateViewRecords(live, hotspot_map_storage.read(connection)),
+                        evidence,
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
 
-        if not keys:
-            return {}
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return {
-                    key: reference
-                    for key in keys
-                    if (reference := read_artifact_reference(connection, work_models.ArtifactKind.EVIDENCE, key, 1))
-                    is not None
-                }
-        finally:
-            connection.close()
+    def read_available_artifact_digests(self) -> frozenset[str]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return read_available_digests(connection)
 
-    def read_generated_view_facts(
+    def read_available_sibling_digests(self, digests: frozenset[str]) -> frozenset[str]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return read_available_sibling_digests(connection, digests)
+
+    def read_generated_view_snapshot(
         self,
         work_item_ids: tuple[WorkItemId, ...],
         attempt_ids: tuple[AttemptId, ...],
         history_ids: tuple[HistoryId, ...],
         now: datetime,
-    ) -> query_models.GeneratedViewFacts:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return _read_generated_view_facts(connection, work_item_ids, attempt_ids, history_ids, now)
-        finally:
-            connection.close()
+    ) -> query_models.GeneratedViewSnapshot:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            facts = read_generated_view_facts(connection, work_item_ids, attempt_ids, history_ids, now)
+            return select_generated_view_snapshot(connection, facts)
 
-    def read_all_generated_view_facts(self, now: datetime) -> query_models.GeneratedViewFacts:
-        """Read every declared generated projection, excluding unrelated stored state."""
-
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                item_ids = tuple(
-                    decode_row(row, ItemIdRow).item_id
-                    for row in connection.execute("SELECT item_id FROM work_items ORDER BY item_id").fetchall()
-                )
-                attempt_ids = tuple(
-                    decode_row(row, AttemptIdRow).attempt_id
-                    for row in connection.execute("SELECT attempt_id FROM attempts ORDER BY attempt_id").fetchall()
-                )
-                history_ids = tuple(
-                    decode_row(row, HistoryIdRow).history_id
-                    for row in connection.execute(
-                        "SELECT history_id FROM transition_history ORDER BY history_id"
-                    ).fetchall()
-                )
-                return _read_generated_view_facts(connection, item_ids, attempt_ids, history_ids, now)
-        finally:
-            connection.close()
+    def read_all_generated_view_snapshot(self, now: datetime) -> query_models.GeneratedViewSnapshot:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            return select_generated_view_snapshot(connection, read_all_generated_view_facts(connection, now))
 
     def read_attempt_authority_status(self, attempt_id: AttemptId) -> query_models.AttemptAuthorityStatus | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_attempt_authority_status(connection, attempt_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_attempt_authority_status(attempt_id)
 
     def read_preparation_authority_status(
         self, work_item_id: WorkItemId
@@ -1397,123 +1297,52 @@ class SQLiteWorkStore:
     def read_brief_definitions(
         self, item_ids: tuple[WorkItemId, ...]
     ) -> dict[WorkItemId, stored_state.ItemDefinitionRevision]:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_brief_definitions(connection, item_ids)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_brief_definitions(item_ids)
 
     def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return select_item_definition(connection, work_item_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_item_definition(work_item_id)
 
     def read_item_status(self, work_item_id: WorkItemId) -> query_models.ItemStatusFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                lifecycle = read_item_status(connection, work_item_id)
-                if lifecycle is None:
-                    return None
-                if lifecycle.work_item.state == stored_state.StoredWorkItemState.REVIEW and not lifecycle.attempts:
-                    pr_review.validate_review_history(connection, (work_item_id,))
-                preparation = read_preparation_authority_status(connection, work_item_id)
-                proposal_ids = (
-                    ProposalId(work_item_id),
-                    *(
-                        ProposalId(work_models.dependency_item(history.dependency_from_payload(value.target)))
-                        for value in lifecycle.dependencies
-                    ),
-                )
-                selected_proposals = read_proposals_by_ids(connection, proposal_ids)
-                replacements, dispositions = read_current_replacements(connection, (work_item_id,))
-                return query_models.ItemStatusFacts(
-                    lifecycle.project_revision,
-                    lifecycle.work_item,
-                    lifecycle.definition,
-                    lifecycle.attempts,
-                    lifecycle.closure,
-                    preparation,
-                    lifecycle.dependencies,
-                    lifecycle.dependency_outcomes,
-                    read_decision_batches(connection, (attempt.attempt_id for attempt in lifecycle.attempts)),
-                    tuple(selected_proposals.values()),
-                    None if not replacements else replacements[0],
-                    None if not dispositions else dispositions[0],
-                    read_item_unblockers(connection, (work_item_id,)).get(work_item_id),
-                    design_notes.read_latest_metadata(connection, (work_item_id,)).get(work_item_id),
-                )
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_item_status(work_item_id)
 
     def read_integration_facts(self, work_item_id: WorkItemId) -> query_models.IntegrationFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return _read_integration_facts(connection, work_item_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_integration_facts(work_item_id)
 
     def read_branch_owners(self, branch: str) -> query_models.BranchOwnersFacts:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_branch_owners(connection, branch)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_branch_owners(branch)
 
     def read_attempt_context(self, attempt_id: AttemptId) -> query_models.AttemptContextFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return _read_attempt_context_facts(connection, self._path.parent, attempt_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_attempt_context(attempt_id)
 
     def read_attempt_inspection_context(
         self, attempt_id: AttemptId
     ) -> query_models.AttemptContextFacts | query_models.DamagedTransitionReceipt | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return _read_attempt_inspection_facts(connection, self._path.parent, attempt_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_attempt_inspection_context(attempt_id)
 
     def read_active_routing(
         self, attempt: query_models.NonterminalAttemptContextFacts
     ) -> tuple[query_models.AttemptAuthorityStatus | None, query_models.ContinuedCompletionSubmission | None]:
-        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            return (
-                read_attempt_authority_status(connection, attempt.attempt_id),
-                continued_completion.read_continued_completion_submission(connection, attempt),
-            )
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_active_routing(attempt)
 
     def read_candidate_snapshot_context(
         self, attempt_id: AttemptId
     ) -> query_models.CandidateSnapshotContextFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return _read_candidate_snapshot_context_facts(connection, attempt_id, None)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_candidate_snapshot_context(attempt_id)
 
     def read_historical_candidate_submission(
         self, attempt_id: AttemptId, history_id: HistoryId
     ) -> query_models.HistoricalCandidateSnapshotFacts | None:
-        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
-            if item_id is None:
-                return None
-            submission = diff_shape_storage.read_historical_submission(connection, attempt_id, item_id, history_id)
-            if submission is None or str(submission.receipt.subject_id) != str(attempt_id):
-                return None
-            return submission
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_historical_candidate_submission(attempt_id, history_id)
 
     def read_bound_base_commit(
         self,
@@ -1523,9 +1352,9 @@ class SQLiteWorkStore:
         *,
         snapshot_ref_id: ArtifactRefId | None,
     ) -> work_models.GitCommitId | None:
-        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            return review_base.read_bound_base_commit(
-                connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_bound_base_commit(
+                attempt_id, brief_ref_id, base_revision, snapshot_ref_id=snapshot_ref_id
             )
 
     def read_early_continuation(
@@ -1536,10 +1365,15 @@ class SQLiteWorkStore:
         *,
         snapshot_ref_id: ArtifactRefId | None,
     ) -> work_models.ObservedEarlyContinuation | None:
-        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-            return review_base.read_early_continuation(
-                connection, attempt_id, brief_ref_id, base_revision, snapshot_ref_id
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_early_continuation(
+                attempt_id, brief_ref_id, base_revision, snapshot_ref_id=snapshot_ref_id
             )
+
+    @contextmanager
+    def evidence_snapshot(self) -> Generator[SQLiteEvidenceSnapshot]:
+        with closing(open_database(self._path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
+            yield SQLiteEvidenceSnapshot(connection, {})
 
     @contextmanager
     def review_job_snapshot(self, *, collect_diff_shape_evidence: bool) -> Generator[SQLiteReviewJobSnapshot]:
@@ -1548,7 +1382,7 @@ class SQLiteWorkStore:
             closing(open_database(self._path, OpenMode.READ_ONLY)) as connection,
             read_operation(connection),
         ):
-            yield SQLiteReviewJobSnapshot(connection, self._path.parent, collect_diff_shape_evidence)
+            yield SQLiteReviewJobSnapshot(connection, {}, collect_diff_shape_evidence)
 
     def read_review_job_context(
         self,
@@ -1567,116 +1401,46 @@ class SQLiteWorkStore:
         self, attempt_id: AttemptId, history_id: HistoryId
     ) -> query_models.ReturnedCandidateContextFacts | None:
         """Read only the named attempt identity, exact return and its selected original submission."""
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                item_id = diff_shape_storage.read_attempt_item_id(connection, attempt_id)
-                if item_id is None:
-                    return None
-                receipt = sqlite_state.read_history_receipt(connection, history_id)
-                if receipt is None:
-                    return None
-                snapshot = diff_shape_storage.read_returned_candidate_snapshot(connection, attempt_id, item_id, receipt)
-                return query_models.ReturnedCandidateContextFacts(receipt, snapshot)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_returned_candidate_context(attempt_id, history_id)
 
     def read_correction_return_count(self, attempt_id: AttemptId) -> int:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return diff_shape_storage.count_correction_returns(connection, attempt_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_correction_return_count(attempt_id)
 
     def read_diff_shape_context(
         self, attempt_id: AttemptId, correction_history_id: HistoryId
     ) -> ports.DiffShapeContextFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return diff_shape_storage.read_diff_shape_context_facts(connection, attempt_id, correction_history_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_diff_shape_context(attempt_id, correction_history_id)
 
     def read_proposed_correction_return(self, attempt_id: AttemptId) -> ports.ProposedCorrectionReturnFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return diff_shape_storage.read_proposed_correction_return(
-                    connection,
-                    attempt_id,
-                    lambda conn, aid: _read_candidate_snapshot_context_facts(conn, aid, None),
-                )
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_proposed_correction_return(attempt_id)
 
     def read_completion_context(self, attempt_id: AttemptId) -> query_models.CompletionContextFacts | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                attempt = _read_attempt_context_facts(connection, self._path.parent, attempt_id)
-                if attempt is None:
-                    return None
-                receipts = sqlite_state.read_checkpoint_receipts(connection, (attempt_id,)).get(attempt_id, ())
-                references = read_artifact_references_by_ids(
-                    connection,
-                    tuple(receipt.artifact_ref_id for receipt in receipts if receipt.artifact_ref_id is not None),
-                )
-                return query_models.CompletionContextFacts(
-                    attempt,
-                    tuple(
-                        query_models.CompletionCheckpointFacts(
-                            receipt,
-                            None if receipt.artifact_ref_id is None else references.get(receipt.artifact_ref_id),
-                        )
-                        for receipt in receipts
-                    ),
-                    continued_completion.read_continued_completion_submission(connection, attempt)
-                    if isinstance(attempt, query_models.NonterminalAttemptContextFacts)
-                    else None,
-                )
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_completion_context(attempt_id)
 
     def read_landing_decisions(
         self, attempt: query_models.NonterminalAttemptContextFacts
     ) -> landing_decisions.LandingDecisionBasis | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_landing_decisions(connection, attempt)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_landing_decisions(attempt)
 
     def read_brief_review_binding(self, brief_artifact_ref_id: ArtifactRefId) -> work_models.BriefReviewBinding | None:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_brief_review_binding(connection, brief_artifact_ref_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_brief_review_binding(brief_artifact_ref_id)
 
     def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return read_brief_derivation_chain(connection, brief_artifact_ref_id)
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_brief_derivation_chain(brief_artifact_ref_id)
 
     def read_brief_lineage_for_attempt(
         self, attempt_id: AttemptId
     ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]:
-        connection = open_database(self._path, OpenMode.READ_ONLY)
-        try:
-            with read_operation(connection):
-                return (
-                    read_brief_derivations_for_attempts(connection, (attempt_id,)),
-                    read_brief_review_bindings_for_attempts(connection, (attempt_id,)),
-                )
-        finally:
-            connection.close()
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_brief_lineage_for_attempt(attempt_id)
 
     def record_dispatch_review_binding(
         self, binding: work_models.BriefReviewBinding, action: decision_models.DispatchAction
@@ -1810,9 +1574,8 @@ class SQLiteWorkStore:
 
     def accept_artifact_reference(
         self,
-        work_root: Path,
         published: ArtifactRef,
         accepted_at: datetime,
-        ownership: artifact_identity.Ownership | None,
+        ownership: artifact_identity.ItemArtifactOwner | None,
     ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
-        return persist_artifact_reference(self._path, work_root, published, accepted_at, ownership)
+        return persist_artifact_reference(self._path, published, accepted_at, ownership)

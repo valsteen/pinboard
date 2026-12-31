@@ -1,9 +1,9 @@
 """Observe the proof that a ready-reviewed attempt can leave review only to sync its base."""
 
+from pathlib import Path
 from typing import Final, Literal, assert_never
 
 from pinboard.adapters import review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.root import BaseAdvanceProblem
 from pinboard.application import agreed_work, ports, query_models, work_brief_models
 from pinboard.domain import work_models
@@ -45,15 +45,15 @@ def describe_base_advance_problem(problem: BaseAdvanceProblem, previous: str, ac
             assert_never(unreachable)
 
 
-def has_ready_review(store: ports.WorkStore, artifacts: ArtifactRepository, attempt_id: AttemptId) -> bool:
+def has_ready_review(work_root: Path, snapshot: ports.EvidenceSelectionSnapshot, attempt_id: AttemptId) -> bool:
     return not isinstance(
-        review_operations.observe_commissioned_ready_review(store, artifacts, attempt_id), DecisionFailure
+        review_operations.selected_commissioned_ready_review(work_root, snapshot, attempt_id), DecisionFailure
     )
 
 
 def observe_base_sync(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     replacement_ref_id: ArtifactRefId,
     replacement: work_brief_models.AcceptedBrief,
@@ -68,7 +68,7 @@ def observe_base_sync(
         attempt.work_item.current_definition_digest,
     ) != (attempt.accepted_scope_revision, attempt.accepted_scope_digest):
         return None
-    ready = review_operations.observe_commissioned_ready_review(store, artifacts, attempt.attempt_id)
+    ready = review_operations.selected_commissioned_ready_review(work_root, store, attempt.attempt_id)
     if isinstance(ready, DecisionFailure):
         return _refuse(
             DecisionFailureCode.ACTION_NOT_AVAILABLE,

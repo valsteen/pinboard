@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal, override
 
 from pinboard.application.artifact_publication import PublishedFailureDetails
+from pinboard.diagnostic_codes import ARTIFACT_PURGED_MEANING
 from pinboard.domain.errors import (
     DecisionFailureCode,
     DescribedCode,
@@ -16,6 +17,7 @@ from pinboard.domain.errors import (
 
 
 class DispatchErrorCode(DescribedCode):
+    ARTIFACT_PURGED = ("ARTIFACT_PURGED", ARTIFACT_PURGED_MEANING)
     DISPATCH_ACTION_INVALID = (
         "DISPATCH_ACTION_INVALID",
         "The dispatch action receipt failed validation for this operation.",
@@ -97,10 +99,6 @@ class DispatchErrorCode(DescribedCode):
         "DISPATCH_REVIEW_READ_FAILED",
         "The selected dispatch brief review could not be read or verified.",
     )
-    DISPATCH_PROMPT_PUBLICATION_FAILED = (
-        "DISPATCH_PROMPT_PUBLICATION_FAILED",
-        "The worker prompt could not be published; inspect changed surfaces before retrying.",
-    )
     DISPATCH_AUTHORITY_RECHECK_FAILED = (
         "DISPATCH_AUTHORITY_RECHECK_FAILED",
         "Dispatch authority could not be verified again before prompt publication.",
@@ -134,12 +132,12 @@ type DispatchResult[T] = T | DispatchFailure
 class CorrectionReadDetails:
     observed: tuple[FailureFact, ...]
     mismatches: tuple[FailureMismatch, ...]
-    retry: Literal[RetryDisposition.CORRECT_INPUT]
+    retry: Literal[RetryDisposition.CORRECT_INPUT, RetryDisposition.DO_NOT_RETRY]
 
 
 @dataclass(frozen=True, slots=True)
 class CorrectionReadFailure:
-    """A failed correction or returned-evidence read; each one asks the caller to correct its selection or binding.
+    """A failed correction or returned-evidence read with the recovery for its exact selection.
 
     Dispatch paths that share these reads report the same facts as a ``DispatchFailure``.
     """

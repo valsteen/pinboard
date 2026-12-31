@@ -14,6 +14,8 @@ from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace
 
 from pinboard.adapters import dispatch_operations as dispatch_brief
+from pinboard.adapters.artifact_repository import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository as SQLiteArtifactRepository
 from pinboard.adapters.dispatch_operations import (
     DispatchErrorCode,
     DispatchFailure,
@@ -22,21 +24,18 @@ from pinboard.adapters.dispatch_operations import (
     _render_dispatch_prompt,
     prepare_dispatch,
 )
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.root import classify_checkout
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import artifact_identity, diff_shape, stored_state, work_brief_models
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublishedFailureDetails,
 )
-from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, BriefArtifactRef, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, BriefArtifactRef, NewArtifact
 from pinboard.application.dispatch_models import (
     FRESH_CONTEXT_REQUIRED,
     DispatchEnvironment,
@@ -52,16 +51,19 @@ from pinboard.application.work_briefs import (
 from pinboard.cli import work_views
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult, FailureDetails
-from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, HostId, ReviewId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, HostId, ReviewId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import seed_brief_review_binding
 from tests.decision_support import discover_actions
 from tests.dispatch_support import prepare_dispatch_from_artifact
 from tests.dispatch_support import render_ordinary_prompt as _render_ordinary
 from tests.domain_support import expect_success
-from tests.native_support import call_advertised_tool, call_native_tool
-from tests.sqlite_support import block_sqlite_commit
+from tests.native_support import artifact_read_arguments, call_advertised_tool, call_native_tool
+from tests.sqlite_support import (
+    block_sqlite_commit,
+    inspect_state,
+)
 from tests.support import SQLITE_DIGEST, SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
 from tests.work_brief_support import CHECKPOINT_ID, needs_correction_review, ready_review, work_a_brief
 
@@ -72,8 +74,8 @@ def dispatch_environment_enc_hook(value: FreshContextRequired) -> bool:
     raise TypeError(f"unsupported dispatch environment value: {value!r}")
 
 
-def expect_dispatch_success[T](result: DispatchResult[T] | ArtifactAcceptanceFailure | ArtifactWriteFailure) -> T:
-    if isinstance(result, (DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+def expect_dispatch_success[T](result: DispatchResult[T] | ArtifactAcceptanceFailure) -> T:
+    if isinstance(result, (DispatchFailure, ArtifactAcceptanceFailure)):
         raise AssertionError(str(result))
     return result
 
@@ -126,10 +128,10 @@ class DispatchTest(unittest.TestCase):
 
         with patch("tests.test_dispatch.complete_sqlite_state", return_value=state):
             project, roots, store, _, action, environment = self.initialized(brief_content=brief_bytes)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         result = self.native_dispatch(project, roots, self.dispatch_choice(action(), environment, None, "unused", None))
         self.assertEqual("ready", result["status"], result)
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         review_status = call_native_tool(
             mcp_server.BRIEF_REVIEW_TOOL,
@@ -166,10 +168,8 @@ class DispatchTest(unittest.TestCase):
                 msgspec.json.encode(payload, order="sorted") + b"\n",
             ),
         )
-        accepted = expect_success(
-            store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, ownership=None)
-        )
-        brief_ref_id = store.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id
+        accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, ownership=None))
+        brief_ref_id = inspect_state(store).lifecycle.attempts[0].brief_artifact_ref_id
         seed_brief_review_binding(
             roots.database_path,
             work_models.BriefReviewBinding(
@@ -180,14 +180,14 @@ class DispatchTest(unittest.TestCase):
                 work_models.BriefReviewBindingKind.DIRECT,
             ),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         rejected = self.native_dispatch(
             project, roots, self.dispatch_choice(action(), environment, None, "unused", None)
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_INVALID", rejected["code"], rejected)
         self.assertFalse(rejected["state_changed"])
         self.assertEqual([], rejected["changed_surfaces"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertFalse(
             any("-worker-prompt-" in path.name for path in (roots.work_root / "artifacts" / "evidence").iterdir())
         )
@@ -195,7 +195,7 @@ class DispatchTest(unittest.TestCase):
     def test_dispatch_recheck_invariant_after_publication_keeps_traceback(self) -> None:
         project, roots, store, brief, action, environment = self.initialized()
         choice = self.dispatch_choice(action(), environment, ready_review(brief), "invariant-review", None)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         invariant = StorageError(StorageErrorCode.INVARIANT_VIOLATION, "accepted authority changed unexpectedly")
         with (
             patch("pinboard.adapters.dispatch_operations.recheck_dispatch_authority", side_effect=invariant),
@@ -203,7 +203,7 @@ class DispatchTest(unittest.TestCase):
         ):
             self.native_dispatch(project, roots, choice)
         self.assertIs(invariant, raised.exception.__cause__)
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 2, after.lifecycle.project.revision)
 
     def dispatch_choice(
@@ -339,7 +339,7 @@ class DispatchTest(unittest.TestCase):
         def action() -> decision_models.DispatchAction:
             actions = expect_success(
                 discover_actions(
-                    store.validated_snapshot(),
+                    inspect_state(store),
                     decision_models.Role.PROJECT,
                     now=SQLITE_NOW,
                 )
@@ -377,7 +377,7 @@ class DispatchTest(unittest.TestCase):
         for invalidity, content in (("legacy", legacy_bytes), ("checkout-mismatch", mismatch_bytes)):
             with self.subTest(invalidity=invalidity):
                 project, roots, store, _brief, action, environment = self.initialized(brief_content=content)
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 failure = expect_dispatch_failure(
                     prepare_dispatch(
                         store,
@@ -395,7 +395,7 @@ class DispatchTest(unittest.TestCase):
                     self.assertIn("Cannot decode canonical work brief", failure.message)
                 else:
                     self.assertIn("checkout", failure.message)
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
     def test_direct_typed_dispatch_validates_identity_sources_review_and_prompt(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -790,12 +790,12 @@ class DispatchTest(unittest.TestCase):
                     choice=supplied_review(first_review, ReviewId("first-review")),
                 )
             )
-        self.assertIs(store, select.call_args.args[0])
+        self.assertIsInstance(select.call_args.args[0], SQLiteEvidenceSnapshot)
         self.assertIs(store, publish_review.call_args.args[0])
         self.assertIs(store, recheck.call_args.args[0])
 
         self.assertIn(f"Checkpoint: {CHECKPOINT_ID}", prompt)
-        after_first = store.validated_snapshot()
+        after_first = inspect_state(store)
         ready = tuple(
             reference
             for reference in after_first.artifact_references
@@ -821,7 +821,7 @@ class DispatchTest(unittest.TestCase):
             )
         )
         self.assertEqual(prompt, reused)
-        self.assertEqual(after_first, store.validated_snapshot())
+        self.assertEqual(after_first, inspect_state(store))
 
         identical_retry = expect_dispatch_success(
             prepare_dispatch(
@@ -836,7 +836,7 @@ class DispatchTest(unittest.TestCase):
             )
         )
         self.assertEqual(prompt, identical_retry)
-        self.assertEqual(after_first, store.validated_snapshot())
+        self.assertEqual(after_first, inspect_state(store))
 
         collision = prepare_dispatch(
             store,
@@ -853,11 +853,9 @@ class DispatchTest(unittest.TestCase):
         )
         expect_dispatch_failure(collision, DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION)
         self.assertTrue(
-            any(
-                "rejected-later-review" in reference.key for reference in store.validated_snapshot().artifact_references
-            )
+            any("rejected-later-review" in reference.key for reference in inspect_state(store).artifact_references)
         )
-        before_identical_retry = store.validated_snapshot()
+        before_identical_retry = inspect_state(store)
         identical_retry = prepare_dispatch(
             store,
             ArtifactRepository(roots),
@@ -878,9 +876,9 @@ class DispatchTest(unittest.TestCase):
         assert isinstance(repeated_collision.details, FailureDetails)
         self.assertEqual("unchanged", repeated_collision.details.effect.value)
         self.assertEqual((), repeated_collision.details.changed_surfaces)
-        self.assertEqual(before_identical_retry, store.validated_snapshot())
+        self.assertEqual(before_identical_retry, inspect_state(store))
 
-    def test_native_dispatch_reports_new_ready_and_collision_artifacts_after_database_failure(self) -> None:
+    def test_native_dispatch_rolls_back_ready_and_collision_artifacts_after_database_failure(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
 
         review_bytes = ready_review(value)
@@ -891,8 +889,8 @@ class DispatchTest(unittest.TestCase):
         database_failure = StorageError(StorageErrorCode.BUSY, "database failed", retryable=True)
         with patch.object(SQLiteWorkStore, "accept_artifact_reference", side_effect=database_failure):
             ready_failure = self.native_dispatch(project, roots, choice(action(), "new-ready"))
-        self.assertEqual("failed-after-publication", ready_failure["status"])
-        self.assertEqual(["immutable-artifact"], ready_failure["changed_surfaces"])
+        self.assertEqual("infrastructure-failure", ready_failure["status"], ready_failure)
+        self.assertEqual([], ready_failure["changed_surfaces"])
         self.assertEqual("retry-same-input", ready_failure["retry"])
 
         accept_reference = SQLiteWorkStore.accept_artifact_reference
@@ -900,16 +898,15 @@ class DispatchTest(unittest.TestCase):
 
         def fail_prompt_acceptance(
             selected_store: SQLiteWorkStore,
-            work_root: Path,
             published: ArtifactRef,
             accepted_at: datetime,
-            ownership: artifact_identity.Ownership | None,
+            ownership: artifact_identity.ItemArtifactOwner | None,
         ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
             nonlocal acceptance_calls
             acceptance_calls += 1
             if acceptance_calls == 2:
                 raise database_failure
-            return accept_reference(selected_store, work_root, published, accepted_at, ownership)
+            return accept_reference(selected_store, published, accepted_at, ownership)
 
         with patch.object(
             SQLiteWorkStore,
@@ -925,13 +922,10 @@ class DispatchTest(unittest.TestCase):
             any(isinstance(fact, dict) and fact.get("field") == "published_review_selector" for fact in prompt_observed)
         )
         self.assertTrue(
-            any(
-                isinstance(fact, dict) and fact.get("field") == "published_artifact_selector"
-                for fact in prompt_observed
-            )
+            any(isinstance(fact, dict) and fact.get("field") == "artifact_selector" for fact in prompt_observed)
         )
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             prompt_failure["changed_surfaces"],
         )
         self.assertEqual("retry-same-input", prompt_failure["retry"])
@@ -943,7 +937,7 @@ class DispatchTest(unittest.TestCase):
         expect_dispatch_success(
             prepare_dispatch(
                 store,
-                ArtifactRepository(roots),
+                SQLiteArtifactRepository(roots),
                 project,
                 action(),
                 CHECKPOINT_ID,
@@ -956,8 +950,8 @@ class DispatchTest(unittest.TestCase):
 
         with patch.object(SQLiteWorkStore, "accept_artifact_reference", side_effect=database_failure):
             collision_failure = self.native_dispatch(project, roots, choice(action(), "new-collision"))
-        self.assertEqual("failed-after-publication", collision_failure["status"])
-        self.assertEqual(["immutable-artifact"], collision_failure["changed_surfaces"])
+        self.assertEqual("infrastructure-failure", collision_failure["status"], collision_failure)
+        self.assertEqual([], collision_failure["changed_surfaces"])
         self.assertEqual("retry-same-input", collision_failure["retry"])
 
         with (
@@ -986,7 +980,7 @@ class DispatchTest(unittest.TestCase):
         competing: bool,
     ) -> None:
         bind = SQLiteWorkStore.record_dispatch_review_binding
-        brief_ref_id = store.validated_snapshot().lifecycle.attempts[0].brief_artifact_ref_id
+        brief_ref_id = inspect_state(store).lifecycle.attempts[0].brief_artifact_ref_id
 
         def block_commit(
             writer: SQLiteWorkStore,
@@ -1002,7 +996,7 @@ class DispatchTest(unittest.TestCase):
             failure = self.native_dispatch(project, roots, choice)
         self.assertEqual("STORAGE_BUSY", failure["code"])
         self.assertEqual("retry-same-input", failure["retry"])
-        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
+        self.assertEqual(["accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
         self.assertIsNone(store.read_brief_review_binding(brief_ref_id))
         observations = failure["observed"]
         assert isinstance(observations, list)
@@ -1013,12 +1007,12 @@ class DispatchTest(unittest.TestCase):
         )
         self.assertIsInstance(review_selector, str)
         assert isinstance(review_selector, str)
-        self.assertEqual(ready_review(brief), (roots.work_root / review_selector).read_bytes())
+        self.assertEqual(ready_review(brief), read_artifact_bytes(roots.work_root, review_selector))
 
         if competing:
             artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "different-review", 1, ".json", b"{}\n")
             published = write_revision(roots, artifact)
-            accepted = expect_success(store.accept_artifact_reference(roots.work_root, published, SQLITE_NOW, None))
+            accepted = expect_success(store.accept_artifact_reference(published, SQLITE_NOW, None))
             different = work_models.BriefReviewBinding(
                 brief_ref_id,
                 AttemptId(brief.attempt_id),
@@ -1052,7 +1046,7 @@ class DispatchTest(unittest.TestCase):
         review_bytes = ready_review(value)
         prompt_text = "not the canonical worker prompt\n"
         selected = action()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         failure = self.native_dispatch(
             project,
@@ -1069,10 +1063,10 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("failed-after-publication", failure["status"])
         self.assertEqual("do-not-retry", failure["retry"])
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             failure["changed_surfaces"],
         )
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
         self.assertTrue(any("brief-review" in reference.key for reference in after.artifact_references))
@@ -1096,6 +1090,7 @@ class DispatchTest(unittest.TestCase):
             requires_brief_review: bool,
             current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
             diff_shape_summary: diff_shape.DiffShapeSummary | None,
+            native_correction_snapshot: Path | None,
             consolidation_decision: work_models.ReturnConsolidationDecision | None,
             early: work_models.ObservedEarlyContinuation | None,
             review_source: dispatch_brief._ReviewBindingSource,
@@ -1114,13 +1109,13 @@ class DispatchTest(unittest.TestCase):
                 requires_brief_review,
                 current_amendments,
                 diff_shape_summary,
+                native_correction_snapshot,
                 consolidation_decision,
                 early,
                 review_source,
             )
             expect_success(
                 store.accept_artifact_reference(
-                    roots.work_root,
                     write_revision(
                         roots,
                         NewArtifact(
@@ -1161,14 +1156,12 @@ class DispatchTest(unittest.TestCase):
         accept_reference = store.accept_artifact_reference
 
         def accept_after_unrelated_revision(
-            work_root: Path,
             published: ArtifactRef,
             accepted_at: datetime,
-            ownership: artifact_identity.Ownership | None,
+            ownership: artifact_identity.ItemArtifactOwner | None,
         ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
             expect_success(
                 accept_reference(
-                    work_root,
                     write_revision(
                         roots,
                         NewArtifact(
@@ -1183,7 +1176,7 @@ class DispatchTest(unittest.TestCase):
                     None,
                 )
             )
-            return accept_reference(work_root, published, accepted_at, ownership)
+            return accept_reference(published, accepted_at, ownership)
 
         with patch.object(store, "accept_artifact_reference", side_effect=accept_after_unrelated_revision):
             result = prepare_dispatch(
@@ -1197,7 +1190,7 @@ class DispatchTest(unittest.TestCase):
                 choice=supplied_review(ready_review(value), ReviewId("prepublication-race")),
             )
 
-        self.assertEqual(15, store.validated_snapshot().lifecycle.project.revision)
+        self.assertEqual(15, inspect_state(store).lifecycle.project.revision)
         self.assertIsInstance(result, str)
 
     def test_sqlite_dispatch_rejects_stale_action_and_native_verifies_prompt(self) -> None:
@@ -1235,7 +1228,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("ready", ready["status"])
         reference = ready["prompt_reference"]
         assert isinstance(reference, dict)
-        prompt = (roots.work_root / str(reference["selector"])).read_text()
+        prompt = read_artifact_bytes(roots.work_root, str(reference["selector"])).decode("utf-8")
         map_path = roots.work_root / "views" / "map.html"
         published_map = map_path.read_bytes()
         self.assertIsNone(work_views.rebuild(roots, store, SQLITE_NOW).warning)
@@ -1261,63 +1254,54 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(reference["selector"], verified_reference["selector"])
         self.assertEqual(reference["sha256"], verified_reference["sha256"])
         self.assertEqual(reference["size_bytes"], verified_reference["size_bytes"])
-        self.assertFalse(verified_reference["artifact_created"])
         self.assertFalse(verified_reference["ledger_changed"])
         self.assertEqual([], verified["changed_surfaces"])
 
-    def test_native_agent_verifies_exact_accepted_prompt_identity_and_bytes(self) -> None:
-        project, roots, _store, value, action, environment = self.initialized()
-        ready = self.native_dispatch(
-            project,
-            roots,
-            self.dispatch_choice(
-                action(),
-                environment,
-                ready_review(value),
-                "verified-prompt",
-                None,
-            ),
-        )
-        self.assertEqual("ready", ready["status"])
+    def test_worker_launch_and_exact_readback_recover_disposable_input(self) -> None:
+        project, roots, store, value, action, environment = self.initialized()
+        roots.artifacts_root.rename(roots.work_root / "legacy-artifacts")
+
+        def dispatch() -> JsonObject:
+            return self.native_dispatch(
+                project,
+                roots,
+                self.dispatch_choice(action(), environment, ready_review(value), "verified-prompt", None),
+            )
+
+        ready = dispatch()
+        self.assertEqual("ready", ready["status"], ready)
         reference = ready["prompt_reference"]
         assert isinstance(reference, dict)
-        verification: JsonObject = {
-            "project_root": str(project),
-            "work_root": str(roots.work_root),
-            "artifact_ref_id": reference["accepted_artifact_reference_id"],
-            "selector": reference["selector"],
-            "sha256": reference["sha256"],
-            "size_bytes": reference["size_bytes"],
-        }
-        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
-        verified = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification)
-        self.assertEqual("pinboard-verified-artifact-reference/v1", verified["schema"])
-        self.assertEqual(reference["accepted_artifact_reference_id"], verified["artifact_ref_id"])
-        self.assertTrue(verified["verified"])
-        substitutions: JsonObject = {
-            "artifact_ref_id": int(str(reference["accepted_artifact_reference_id"])) + 1000,
-            "selector": str(reference["selector"]) + ".copy",
-            "sha256": "0" * 64,
-            "size_bytes": int(str(reference["size_bytes"])) + 1,
-        }
-        for field, replacement in substitutions.items():
-            with self.subTest(field=field):
-                rejected = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification | {field: replacement})
-                self.assertEqual("ARTIFACT_REFERENCE_MISMATCH", rejected["code"])
-                self.assertEqual("rejected", rejected["status"])
-                self.assertFalse(rejected["state_changed"])
-                self.assertEqual("correct-input", rejected["retry"])
-        prompt_path = roots.work_root / str(reference["selector"])
-        prompt_path.write_bytes(b"altered" + prompt_path.read_bytes())
-        rejected = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification)
-        self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"])
-        self.assertEqual("do-not-retry", rejected["retry"])
-        self.assertFalse(rejected["state_changed"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        path = roots.work_root / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"
+        native = ready["native_launch"]
+        assert isinstance(native, dict) and isinstance(native["arguments"], dict)
+        recipe = str(native["arguments"]["message"])
+        self.assertIn(str(path), recipe)
+        self.assertIn(str(reference["sha256"]), recipe)
+        self.assertIn(str(reference["size_bytes"]), recipe)
+        self.assertNotIn("pinboard_artifact_verify", recipe)
+        expected = read_artifact_bytes(roots.work_root, str(reference["selector"]))
+        self.assertEqual(expected, path.read_bytes())
+        before = inspect_state(store)
+        path.write_text("changed projection")
+        arguments = artifact_read_arguments(
+            {"project_root": str(project), "work_root": str(roots.work_root)}, reference
+        )
+        page = call_native_tool(mcp_server.EVIDENCE_READ_TOOL, arguments)
+        self.assertEqual("ok", page["status"], page)
+        self.assertTrue(expected.decode().startswith(str(page["text"])))
+        self.assertEqual("changed projection", path.read_text())
+        self.assertEqual("unchanged", dispatch()["effect"])
+        self.assertEqual(expected, path.read_bytes())
+        path.unlink()
+        self.assertEqual("unchanged", dispatch()["effect"])
+        self.assertEqual(expected, path.read_bytes())
+        self.assertEqual(before, inspect_state(store))
+        self.assertFalse(roots.artifacts_root.exists())
 
     def test_worker_prompt_carries_current_amendments_and_requires_a_fresh_read(self) -> None:
         _project, roots, store, value, _action, environment = self.initialized()
-        reference = store.validated_snapshot().artifact_references[0]
+        reference = inspect_state(store).artifact_references[0]
         amendment = stored_state.StoredAttemptAmendment(
             HistoryId(41),
             AttemptId(value.attempt_id),
@@ -1370,16 +1354,15 @@ class DispatchTest(unittest.TestCase):
 
         def refuse_prompt(
             writer: SQLiteWorkStore,
-            work_root: Path,
             published: ArtifactRef,
             accepted_at: datetime,
-            ownership: artifact_identity.Ownership | None,
+            ownership: artifact_identity.ItemArtifactOwner | None,
         ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
             nonlocal acceptances
             acceptances += 1
             if acceptances == 2:
                 return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "The attempt changed.", None)
-            return accept_reference(writer, work_root, published, accepted_at, ownership)
+            return accept_reference(writer, published, accepted_at, ownership)
 
         with patch.object(SQLiteWorkStore, "accept_artifact_reference", autospec=True, side_effect=refuse_prompt):
             failed = self.native_dispatch(
@@ -1396,41 +1379,15 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("do not replay", str(failed["message"]))
         self.assertNotIn("fresh receipt", str(failed["message"]))
 
-    def test_reused_prompt_failure_preserves_prior_review_publication_effects(self) -> None:
+    def test_prompt_rejection_preserves_prior_review_publication_effects(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
-        reference = store.validated_snapshot().artifact_references[0]
-        rendered = expect_dispatch_success(
-            _render_ordinary(
-                value,
-                canonical_work_brief_bytes(value),
-                roots.work_root,
-                roots.work_root / reference.selector,
-                CHECKPOINT_ID,
-                environment,
-                ready_review(value),
-                None,
-                (),
-            )
-        )
-        prompt_bytes = rendered.encode()
-        write_revision(
-            roots,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                f"{value.attempt_id}-worker-prompt-{sha256(prompt_bytes).hexdigest()}",
-                1,
-                ".txt",
-                prompt_bytes,
-            ),
-        )
         accept_reference = store.accept_artifact_reference
         acceptance_calls = 0
 
         def reject_reused_prompt(
-            work_root: Path,
             published: ArtifactRef,
             accepted_at: datetime,
-            ownership: artifact_identity.Ownership | None,
+            ownership: artifact_identity.ItemArtifactOwner | None,
         ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
             nonlocal acceptance_calls
             acceptance_calls += 1
@@ -1440,12 +1397,12 @@ class DispatchTest(unittest.TestCase):
                     "Prompt reference changed before acceptance.",
                     None,
                 )
-            return accept_reference(work_root, published, accepted_at, ownership)
+            return accept_reference(published, accepted_at, ownership)
 
         with patch.object(store, "accept_artifact_reference", side_effect=reject_reused_prompt):
             failed = prepare_dispatch(
                 store,
-                ArtifactRepository(roots),
+                SQLiteArtifactRepository(roots),
                 project,
                 action(),
                 CHECKPOINT_ID,
@@ -1458,7 +1415,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIsInstance(failure.details, PublishedFailureDetails)
         assert isinstance(failure.details, PublishedFailureDetails)
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             [surface.value for surface in failure.details.changed_surfaces],
         )
 
@@ -1468,31 +1425,6 @@ class DispatchTest(unittest.TestCase):
         project, roots, store, value, action, environment = self.initialized()
 
         review_bytes = ready_review(value)
-        reference = store.validated_snapshot().artifact_references[0]
-        rendered = expect_dispatch_success(
-            _render_ordinary(
-                value,
-                canonical_work_brief_bytes(value),
-                roots.work_root,
-                roots.work_root / reference.selector,
-                CHECKPOINT_ID,
-                environment,
-                ready_review(value),
-                None,
-                (),
-            )
-        )
-        prompt_bytes = rendered.encode()
-        write_revision(
-            roots,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                f"{value.attempt_id}-worker-prompt-{sha256(prompt_bytes).hexdigest()}",
-                1,
-                ".txt",
-                prompt_bytes,
-            ),
-        )
 
         def choice(
             selected: decision_models.DispatchAction,
@@ -1517,16 +1449,15 @@ class DispatchTest(unittest.TestCase):
 
         def fail_reused_prompt_acceptance(
             selected_store: SQLiteWorkStore,
-            work_root: Path,
             published: ArtifactRef,
             accepted_at: datetime,
-            ownership: artifact_identity.Ownership | None,
+            ownership: artifact_identity.ItemArtifactOwner | None,
         ) -> DecisionResult[ArtifactReferenceAcceptance, DecisionFailureCode]:
             nonlocal acceptance_calls
             acceptance_calls += 1
             if acceptance_calls == 2:
                 raise database_failure
-            return accept_reference(selected_store, work_root, published, accepted_at, ownership)
+            return accept_reference(selected_store, published, accepted_at, ownership)
 
         with (
             patch.object(
@@ -1546,71 +1477,39 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("failed-after-publication", with_prior_effect["status"])
         self.assertEqual("retry-same-input", with_prior_effect["retry"])
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             with_prior_effect["changed_surfaces"],
         )
 
         with patch.object(SQLiteWorkStore, "accept_artifact_reference", side_effect=database_failure):
-            before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            before_no_effect = inspect_state(SQLiteWorkStore(roots.database_path))
             unchanged = self.native_dispatch(project, roots, choice(action(), publish_review=False))
         self.assertEqual("infrastructure-failure", unchanged["status"])
         self.assertEqual("ARTIFACT_ACCEPTANCE_FAILED", unchanged["code"])
         self.assertEqual("retry-same-input", unchanged["retry"])
         self.assertEqual([], unchanged["changed_surfaces"])
-        self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
-
-        project, roots, store, value, action, environment = self.initialized()
-
-        review_bytes = ready_review(value)
-        publish = ArtifactRepository.publish
-
-        def fail_worker_prompt(
-            repository: ArtifactRepository, artifact: NewArtifact
-        ) -> ArtifactPublication | ArtifactWriteFailure:
-            if "-worker-prompt-" in artifact.key:
-                raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "prompt publication failed")
-            return publish(repository, artifact)
-
-        before = store.validated_snapshot()
-        with patch.object(ArtifactRepository, "publish", autospec=True, side_effect=fail_worker_prompt):
-            with_prior_effect = self.native_dispatch(
-                project, roots, choice(action(), publish_review=True, review_id="prompt-artifact-error-review")
-            )
-        self.assertEqual("failed-after-publication", with_prior_effect["status"])
-        self.assertEqual("DISPATCH_PROMPT_PUBLICATION_FAILED", with_prior_effect["code"])
-        self.assertEqual("do-not-retry", with_prior_effect["retry"])
-        self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
-            with_prior_effect["changed_surfaces"],
-        )
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
-        self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
-        self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
-
-        with patch.object(ArtifactRepository, "publish", autospec=True, side_effect=fail_worker_prompt):
-            before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
-            with self.assertRaises(UnexpectedToolError) as raised:
-                self.native_dispatch(project, roots, choice(action(), publish_review=False))
-        self.assertIsInstance(raised.exception.__cause__, ArtifactError)
-        self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before_no_effect, inspect_state(SQLiteWorkStore(roots.database_path)))
 
         project, roots, store, value, action, environment = self.initialized()
 
         review_bytes = ready_review(value)
 
-        read_artifact = ArtifactRepository.read
+        read_artifact = SQLiteArtifactRepository.read
+        read_selected = SQLiteEvidenceSnapshot.read
 
         def fail_accepted_review_read(
-            repository: ArtifactRepository,
+            repository: SQLiteArtifactRepository | SQLiteEvidenceSnapshot,
             reference: stored_state.ArtifactReference | BriefArtifactRef,
         ) -> bytes:
             if "-brief-review-" in reference.key:
-                raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "review read failed")
+                raise StorageError(StorageErrorCode.IO_ERROR, "review read failed")
+            if isinstance(repository, SQLiteEvidenceSnapshot):
+                return read_selected(repository, reference)
             return read_artifact(repository, reference)
 
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         before_files = {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()}
-        with patch.object(ArtifactRepository, "read", autospec=True, side_effect=fail_accepted_review_read):
+        with patch.object(SQLiteArtifactRepository, "read", autospec=True, side_effect=fail_accepted_review_read):
             with_prior_effect = self.native_dispatch(
                 project, roots, choice(action(), publish_review=True, review_id="review-read-failure")
             )
@@ -1618,22 +1517,22 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("DISPATCH_REVIEW_READ_FAILED", with_prior_effect["code"])
         self.assertEqual("do-not-retry", with_prior_effect["retry"])
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             with_prior_effect["changed_surfaces"],
         )
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
         after_files = {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()}
-        self.assertEqual(len(before_files) + 1, len(after_files))
+        self.assertEqual(before_files, after_files)
 
-        with patch.object(ArtifactRepository, "read", autospec=True, side_effect=fail_accepted_review_read):
-            before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        with patch.object(SQLiteEvidenceSnapshot, "read", autospec=True, side_effect=fail_accepted_review_read):
+            before_no_effect = inspect_state(SQLiteWorkStore(roots.database_path))
             with self.assertRaises(UnexpectedToolError) as raised:
                 self.native_dispatch(project, roots, choice(action(), publish_review=False))
-        self.assertIsInstance(raised.exception.__cause__, ArtifactError)
-        self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
-        self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertIsInstance(raised.exception.__cause__, StorageError)
+        self.assertEqual(before_no_effect, inspect_state(SQLiteWorkStore(roots.database_path)))
+        self.assertEqual(after, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertEqual(
             after_files,
             {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()},
@@ -1645,7 +1544,7 @@ class DispatchTest(unittest.TestCase):
 
         authority_failure = StorageError(StorageErrorCode.BUSY, "authority recheck failed", retryable=True)
 
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         before_files = {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()}
         with patch("pinboard.adapters.dispatch_operations.recheck_dispatch_authority", side_effect=authority_failure):
             with_prior_effect = self.native_dispatch(
@@ -1655,10 +1554,10 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("DISPATCH_AUTHORITY_RECHECK_FAILED", with_prior_effect["code"])
         self.assertEqual("do-not-retry", with_prior_effect["retry"])
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             with_prior_effect["changed_surfaces"],
         )
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
         self.assertEqual(before.lifecycle.project.revision + 2, after.lifecycle.project.revision)
         self.assertEqual(len(before.artifact_references) + 2, len(after.artifact_references))
         observed = with_prior_effect["observed"]
@@ -1670,15 +1569,15 @@ class DispatchTest(unittest.TestCase):
             selector = next(reference.selector for reference in after.artifact_references if kind in reference.key)
             self.assertIn({"field": field, "value": selector}, observed)
         after_files = {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()}
-        self.assertEqual(len(before_files) + 2, len(after_files))
+        self.assertEqual(before_files, after_files)
 
         with patch("pinboard.adapters.dispatch_operations.recheck_dispatch_authority", side_effect=authority_failure):
-            before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
+            before_no_effect = inspect_state(SQLiteWorkStore(roots.database_path))
             with self.assertRaises(UnexpectedToolError) as raised:
                 self.native_dispatch(project, roots, choice(action(), publish_review=False))
         self.assertIsInstance(raised.exception.__cause__, StorageError)
-        self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
-        self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before_no_effect, inspect_state(SQLiteWorkStore(roots.database_path)))
+        self.assertEqual(after, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertEqual(
             after_files,
             {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()},
@@ -1686,22 +1585,25 @@ class DispatchTest(unittest.TestCase):
 
     def test_native_dispatch_preserves_traceback_for_immutable_prompt_conflict_after_review(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
-        before = store.validated_snapshot()
-        publish = ArtifactRepository.publish
+        before = inspect_state(store)
+        publish = SQLiteArtifactRepository.prepare
         conflicting_selector: str | None = None
 
-        def collide_with_worker_prompt(
-            repository: ArtifactRepository, artifact: NewArtifact
-        ) -> ArtifactPublication | ArtifactWriteFailure:
+        def collide_with_worker_prompt(repository: SQLiteArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             nonlocal conflicting_selector
             if "-worker-prompt-" in artifact.key:
                 conflict = publish(repository, dataclass_replace(artifact, content=b"conflicting prompt"))
-                assert isinstance(conflict, ArtifactPublication)
-                conflicting_selector = conflict.reference.selector
+                accepted = store.accept_artifact_reference(
+                    conflict,
+                    SQLITE_NOW,
+                    artifact_identity.source_artifact_owner(WorkItemId(value.item_id), AttemptId(value.attempt_id)),
+                )
+                assert not isinstance(accepted, DecisionFailure), accepted
+                conflicting_selector = conflict.selector
             return publish(repository, artifact)
 
         with (
-            patch.object(ArtifactRepository, "publish", autospec=True, side_effect=collide_with_worker_prompt),
+            patch.object(SQLiteArtifactRepository, "prepare", autospec=True, side_effect=collide_with_worker_prompt),
             self.assertRaises(UnexpectedToolError) as raised,
         ):
             self.native_dispatch(
@@ -1710,16 +1612,16 @@ class DispatchTest(unittest.TestCase):
                 self.dispatch_choice(action(), environment, ready_review(value), "invariant-review", None),
             )
         cause = raised.exception.__cause__
-        self.assertIsInstance(cause, ArtifactError)
-        assert isinstance(cause, ArtifactError)
-        self.assertEqual(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, cause.code)
+        self.assertIsInstance(cause, StorageError)
+        assert isinstance(cause, StorageError)
+        self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, cause.code)
         self.assertIsNotNone(cause.__traceback__)
         assert conflicting_selector is not None
-        self.assertEqual(b"conflicting prompt", (roots.work_root / conflicting_selector).read_bytes())
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
-        self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
-        self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
-        self.assertNotIn(conflicting_selector, {reference.selector for reference in after.artifact_references})
+        self.assertEqual(b"conflicting prompt", read_artifact_bytes(roots.work_root, conflicting_selector))
+        after = inspect_state(SQLiteWorkStore(roots.database_path))
+        self.assertEqual(before.lifecycle.project.revision + 2, after.lifecycle.project.revision)
+        self.assertEqual(len(before.artifact_references) + 2, len(after.artifact_references))
+        self.assertIn(conflicting_selector, {reference.selector for reference in after.artifact_references})
 
     def test_native_dispatch_revalidates_the_linked_source_checkout_against_the_shared_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1767,7 +1669,7 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual("ready", ready["status"])
             reference = ready["prompt_reference"]
             assert isinstance(reference, dict)
-            prompt = (roots.work_root / str(reference["selector"])).read_text()
+            prompt = read_artifact_bytes(roots.work_root, str(reference["selector"])).decode("utf-8")
             shared_database_exists = (roots.work_root / "state.sqlite3").is_file()
             duplicate_ledger_exists = (linked / ".pinboard").exists()
             linked_checkout = str(linked)
@@ -1838,18 +1740,13 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("ready", ready["status"], ready)
         prompt_reference = ready["prompt_reference"]
         assert isinstance(prompt_reference, dict)
-        verified = call_native_tool(
-            mcp_server.ARTIFACT_VERIFY_TOOL,
-            {
-                "project_root": str(project),
-                "work_root": str(roots.work_root),
-                "artifact_ref_id": prompt_reference["accepted_artifact_reference_id"],
-                "selector": prompt_reference["selector"],
-                "sha256": prompt_reference["sha256"],
-                "size_bytes": prompt_reference["size_bytes"],
-            },
+        readback = call_native_tool(
+            mcp_server.EVIDENCE_READ_TOOL,
+            artifact_read_arguments(
+                {"project_root": str(project), "work_root": str(roots.work_root)}, prompt_reference
+            ),
         )
-        self.assertTrue(verified["verified"], verified)
+        self.assertEqual("ok", readback["status"], readback)
         reused = self.native_dispatch(project, roots, self.dispatch_choice(action(), environment, None, "unused", None))
         self.assertEqual("ready", reused["status"], reused)
         reused_reference = reused["prompt_reference"]
@@ -1878,18 +1775,18 @@ class DispatchTest(unittest.TestCase):
                     brief_content=partial(invalid_brief_bytes, invalidity)
                 )
                 (project / "architecture.md").write_text("# Architecture\n\n## Contract\n\nLive edit.\n")
-                before = store.validated_snapshot()
+                before = inspect_state(store)
                 for review in (None, ready_review(brief)):
                     with self.subTest(reviewed=review is not None):
                         rejected = self.native_dispatch(
                             project, roots, self.dispatch_choice(action(), environment, review, "invalid-review", None)
                         )
                         self.assertEqual(expected.value, rejected["code"], rejected)
-                        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+                        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
     def test_native_dispatch_environment_rejects_invalid_shapes_before_effects(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         valid = self.dispatch_choice(action(), environment, ready_review(value), "strict-environment-review", None)
         environment_json = valid["environment"]
         assert isinstance(environment_json, dict)
@@ -1913,11 +1810,11 @@ class DispatchTest(unittest.TestCase):
                 self.assertFalse(rejected["state_changed"])
                 self.assertEqual("unchanged", rejected["effect"])
                 self.assertEqual([], rejected["changed_surfaces"])
-            self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
     def test_advertised_reviewed_dispatch_binding_mismatch_reports_exact_mismatches_and_status_source(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         status_result = call_advertised_tool(
             mcp_server.BRIEF_REVIEW_TOOL,
             {
@@ -1968,7 +1865,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("status", observed_by_field["binding_source_operation"])
         self.assertEqual(status_result["checkpoint_sha256"], observed_by_field["current_checkpoint_sha256"])
         self.assertIn("pinboard_brief_review", str(rejected["message"]))
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(roots.database_path)))
 
         dispatched = call_advertised_tool(
             mcp_server.DISPATCH_TOOL,

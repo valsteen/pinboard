@@ -287,13 +287,30 @@ def _inspection(
     """Build the nonterminal inspection result exactly as pinboard_attempt_inspect does for this continuation."""
     return execution.wire_content(
         contracts.NonterminalAttemptInspectionSuccess(
-            "pinboard-mcp-attempt-inspection-result/v2",
+            "pinboard-mcp-attempt-inspection-result/v3",
             "ok",
             wire,
             contracts.CandidateRecoveryAbsent(),
             contracts.CandidateReviewAbsent(),
             contracts.AcceptedBriefIdentity(
-                1, f"{WORK_ROOT}/brief.json", "artifacts/briefs/item-1/1.json", "c" * 64, 1, 1, 3, ACCEPTED_DIGEST
+                1,
+                f"{WORK_ROOT}/brief.json",
+                "artifacts/briefs/item-1/1.json",
+                "c" * 64,
+                1,
+                1,
+                3,
+                ACCEPTED_DIGEST,
+                contracts.EvidenceReadInvocation(
+                    contracts.EvidenceReadEnvelope(
+                        contracts.EvidenceReadArtifactStart(
+                            PROJECT_ROOT,
+                            WORK_ROOT,
+                            contracts.EvidenceReadArtifactSource(1, "artifacts/briefs/item-1/1.json", "c" * 64, 1),
+                            "host-profile",
+                        )
+                    )
+                ),
             ),
             (),
             contracts.EvidenceAbsent(f"{WORK_ROOT}/attempts/attempt-1/result.md"),

@@ -4,14 +4,16 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import lifecycle, proposals
+from pinboard.adapters.sqlite import queue as sqlite_queue
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite import store as sqlite_store
-from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.artifacts import accept_checkpoint_artifact
 from pinboard.adapters.sqlite.authority import (
     validate_attempt_authority,
@@ -22,7 +24,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity, query_models, stored_state
-from pinboard.application.artifacts import EvidenceArtifactRef
+from pinboard.application.artifacts import EvidenceArtifactRef, NewArtifact
 from pinboard.application.mutations import project_transition_mutation
 from pinboard.application.service import start_preparation
 from pinboard.domain import authority_models, decision_models, work_models
@@ -30,6 +32,11 @@ from pinboard.domain.decisions import available_actions, decide
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseId, ProposalId, TaskId, WorkItemId
 from tests.decision_support import project_decision_snapshot
+from tests.sqlite_support import (
+    inspect_generated_view_facts,
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     complete_sqlite_state,
@@ -125,10 +132,10 @@ class SQLiteEffectContractTest(unittest.TestCase):
             large_count = count()
             selected_sql = tuple(statements)
             statements.clear()
-            store.read_generated_view_facts(added_ids[:1], (), (), SQLITE_NOW)
+            inspect_generated_view_facts(store, added_ids[:1], (), (), SQLITE_NOW)
             view_small = count()
             statements.clear()
-            store.read_generated_view_facts(added_ids, (), (), SQLITE_NOW)
+            inspect_generated_view_facts(store, added_ids, (), (), SQLITE_NOW)
             view_large = count()
             statements.clear()
             store.read_parallel_preview(added_ids[:1])
@@ -213,10 +220,10 @@ class SQLiteEffectContractTest(unittest.TestCase):
             return connection
 
         with patch.object(sqlite_store, "open_database", traced_open):
-            base = base_store.read_project_export_batches()[0]
+            base = inspect_project_export_state(base_store)
             base_count = sum(value.lstrip().upper().startswith("SELECT") for value in statements)
             statements.clear()
-            selected = store.read_project_export_batches()[0]
+            selected = inspect_project_export_state(store)
             grown_count = sum(value.lstrip().upper().startswith("SELECT") for value in statements)
         self.assertEqual(len(base.proposals.proposals) + len(ids), len(selected.proposals.proposals))
         self.assertEqual(base_count, grown_count)
@@ -322,19 +329,24 @@ class SQLiteEffectContractTest(unittest.TestCase):
 
     def test_checkpoint_artifact_identity_is_exact(self) -> None:
         path, store = self._store()
-        state = store.validated_snapshot()
-        existing = next(value for value in state.artifact_references if value.kind == work_models.ArtifactKind.EVIDENCE)
+        state = inspect_state(store)
+        owner = artifact_identity.source_artifact_owner(WorkItemId("work-a"), AttemptId("work-a-1"))
+        repository = ArtifactRepository(resolve_durable_roots(path.parent.parent))
+        artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "checkpoint-identity", 1, ".json", b"{}")
+        publication = repository.prepare(artifact)
+        accepted = store.accept_artifact_reference(publication, SQLITE_NOW, owner)
+        assert not isinstance(accepted, DecisionFailure), accepted
+        existing = accepted.reference
         published = EvidenceArtifactRef(
             existing.key,
             existing.revision,
             existing.selector,
             existing.content_sha256,
             existing.size_bytes,
+            artifact.content,
         )
         connection = open_database(path, OpenMode.READ_WRITE)
         try:
-            owner = artifact_identity.AttemptMembership(AttemptId("work-a-1"), artifact_identity.AttemptRole.SOURCE)
-            accept_ownership(connection, existing.artifact_ref_id, owner)
             self.assertEqual(
                 existing.artifact_ref_id,
                 accept_checkpoint_artifact(
@@ -349,7 +361,9 @@ class SQLiteEffectContractTest(unittest.TestCase):
             with self.assertRaises(StorageError) as conflicting:
                 accept_checkpoint_artifact(
                     connection,
-                    replace(published, content_sha256="0" * 64),
+                    EvidenceArtifactRef(
+                        existing.key, existing.revision, existing.selector, sha256(b"[]").hexdigest(), 2, b"[]"
+                    ),
                     ArtifactRefId(int(existing.artifact_ref_id) + 1),
                     state.lifecycle.project.revision + 1,
                     SQLITE_NOW,
@@ -361,7 +375,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
 
     def test_commit_does_not_assemble_complete_state_before_or_after_persistence(self) -> None:
         _path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         with store.write() as transaction:
             snapshot = project_decision_snapshot(before, SQLITE_NOW)
             actions = available_actions(
@@ -395,7 +409,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
 
     def test_mutation_allocations_read_only_their_indexed_scalar_and_selected_artifact_facts(self) -> None:
         _path, store = self._store()
-        state = store.validated_snapshot()
+        state = inspect_state(store)
         existing = next(value for value in state.artifact_references if value.kind == work_models.ArtifactKind.EVIDENCE)
         published = EvidenceArtifactRef(
             existing.key,
@@ -403,6 +417,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
             existing.selector,
             existing.content_sha256,
             existing.size_bytes,
+            bytes(existing.size_bytes),
         )
 
         with store.write() as transaction:
@@ -624,7 +639,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
             return connection
 
         with patch.object(sqlite_store, "open_database", traced_open):
-            facts = store.read_generated_view_facts((WorkItemId("work-a"),), (), (), SQLITE_NOW)
+            facts = inspect_generated_view_facts(store, (WorkItemId("work-a"),), (), (), SQLITE_NOW)
 
         self.assertEqual((WorkItemId("work-c"),), facts.items[0].dependencies)
         self.assertIsNotNone(facts.items[0].overview)
@@ -727,7 +742,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
 
     def test_complete_state_rejects_missing_project_invalid_queue_and_reinitialization(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         raw = sqlite3.connect(path)
         raw.row_factory = sqlite3.Row
@@ -756,12 +771,12 @@ class SQLiteEffectContractTest(unittest.TestCase):
         with self.assertRaises(StorageError) as occupied:
             initialize_store(store, before)
         self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, occupied.exception.code)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_queue_cas_failures_preserve_the_ledger(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
-        for effect, argument in ((lifecycle.compact_queue, 1), (lifecycle.make_queue_space, 1)):
+        before = inspect_state(store)
+        for effect, argument in ((sqlite_queue.compact_queue, 1), (sqlite_queue.make_queue_space, 1)):
             connection = open_database(path, OpenMode.READ_WRITE)
             try:
                 connection.execute(
@@ -778,11 +793,11 @@ class SQLiteEffectContractTest(unittest.TestCase):
             finally:
                 connection.close()
             self.assertIsInstance(result, DecisionFailure)
-            self.assertEqual(before, store.validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
 
     def test_proposal_decode_and_stale_disposition_contracts_are_explicit(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         proposal_id = before.proposals.proposals[0].proposal_id
         for statement, parameters in (
             (
@@ -822,11 +837,11 @@ class SQLiteEffectContractTest(unittest.TestCase):
         finally:
             connection.close()
         self.assertIsInstance(stale, DecisionFailure)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_attempt_authority_validation_rejects_missing_and_mismatched_generations(self) -> None:
         _path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         without_counter = replace(
             before,
             authority=replace(before.authority, attempt_counters=()),
@@ -853,7 +868,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
 
     def test_expected_insert_key_conflicts_are_stale_but_other_constraints_are_exceptional(self) -> None:
         path, store = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         attempt = before.lifecycle.attempts[0]
         duplicate_attempt = decision_models.ActivationChange(
             WorkItemId("work-c"),
@@ -954,7 +969,7 @@ class SQLiteEffectContractTest(unittest.TestCase):
             self.assertEqual(StorageErrorCode.INVARIANT_VIOLATION, unrelated_counter_check.exception.code)
         finally:
             connection.close()
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@ from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.adapters.files.views import derive_expected_view_bytes
 from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import OpenMode
@@ -26,10 +25,14 @@ from pinboard.domain.identifiers import HostId, LeaseId, ProposalId, TaskId, Wor
 from pinboard.domain.proposal_models import CreateProposalOperation, ProposalIntake
 from tests.decision_support import discover_actions, project_decision_snapshot
 from tests.domain_support import expect_success
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     TEST_ROUTE_FACTS,
     complete_sqlite_state,
+    derive_expected_view_bytes,
     initialize_store,
     loaded_board_history,
     mutation_allocation,
@@ -40,7 +43,7 @@ from tests.support import (
 class PreparationAuthorityTest(unittest.TestCase):
     def test_ordinary_start_selects_definition_after_waiting_for_a_revision_commit(self) -> None:
         store, database_path = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         current = next(
             value for value in before.lifecycle.definition_revisions if value.item_id == WorkItemId("work-c")
         )
@@ -95,7 +98,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         thread.join(timeout=5)
         self.assertFalse(thread.is_alive())
         acquired = expect_success(results[0]).authority
-        after = SQLiteWorkStore(database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(database_path))
         revised = next(
             value for value in reversed(after.lifecycle.definition_revisions) if value.item_id == WorkItemId("work-c")
         )
@@ -105,7 +108,7 @@ class PreparationAuthorityTest(unittest.TestCase):
 
     def test_competing_ordinary_starts_commit_one_exact_claim(self) -> None:
         store, database_path = self._store()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         barrier = Barrier(2)
         results: list[DecisionFailure[DecisionFailureCode] | PreparationStart] = []
 
@@ -131,7 +134,7 @@ class PreparationAuthorityTest(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertEqual(1, sum(isinstance(value, DecisionFailure) for value in results))
         committed = next(value.authority for value in results if isinstance(value, PreparationStart))
-        after = SQLiteWorkStore(database_path).validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(database_path))
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(1, len(after.authority.preparation_leases))
         self.assertEqual(committed.lease_id, after.authority.preparation_generations[0].lease_id)
@@ -209,7 +212,7 @@ class PreparationAuthorityTest(unittest.TestCase):
             ),
         )
         store, database_path = self._store(paused)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         rejected = service.start_preparation(
             store,
@@ -226,7 +229,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         self.assertEqual(DecisionFailureCode.ACTION_NOT_AVAILABLE, rejected.code)
         self.assertIn("existing attempt", rejected.message)
         self.assertLess(rejected.message.index("rebind"), rejected.message.index("resume"))
-        self.assertEqual(before, SQLiteWorkStore(database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(database_path)))
 
     def test_active_item_with_revoked_preparation_explains_attempt_continuation_unchanged(self) -> None:
         state = complete_sqlite_state()
@@ -257,7 +260,7 @@ class PreparationAuthorityTest(unittest.TestCase):
             ),
         )
         store, database_path = self._store(revoked)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         rejected = service.start_preparation(
             store,
@@ -275,7 +278,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         self.assertIn("active attempt", rejected.message)
         self.assertIn("continuation", rejected.message)
         self.assertLess(rejected.message.index("replacement brief"), rejected.message.index("rebind-attempt"))
-        self.assertEqual(before, SQLiteWorkStore(database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(database_path)))
 
     def test_initial_acquisition_pins_ready_item_definition_and_keeps_item_ready(self) -> None:
         snapshot = project_decision_snapshot(complete_sqlite_state(), SQLITE_NOW)
@@ -567,11 +570,11 @@ class PreparationAuthorityTest(unittest.TestCase):
         store, database_path = self._store()
         expires_at = SQLITE_NOW + timedelta(seconds=1)
         receipt = decide_and_commit_preparation_authority_change(
-            store, self._acquisition(store.validated_snapshot(), expires_at=expires_at)
+            store, self._acquisition(inspect_state(store), expires_at=expires_at)
         )
         self.assertNotIsInstance(receipt, DecisionFailure)
 
-        reloaded = SQLiteWorkStore(database_path).validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(database_path))
         self.assertEqual(
             (WorkItemId("work-c"),), tuple(value.item_id for value in reloaded.authority.preparation_leases)
         )
@@ -604,7 +607,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         store, database_path = self._store()
         expires_at = SQLITE_NOW + timedelta(seconds=1)
         acquired = decide_and_commit_preparation_authority_change(
-            store, self._acquisition(store.validated_snapshot(), expires_at=expires_at)
+            store, self._acquisition(inspect_state(store), expires_at=expires_at)
         )
         self.assertNotIsInstance(acquired, DecisionFailure)
         intake = ProposalIntake(
@@ -633,7 +636,7 @@ class PreparationAuthorityTest(unittest.TestCase):
             membership_intent=initiatives.NoInitiativesIntent(),
             related_disposition=initiatives.NoRelatedDisposition(),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         rejected = create_proposal(
             store,
@@ -644,7 +647,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         )
 
         self.assertIsInstance(rejected, DecisionFailure)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         accepted = create_proposal(
             store,
             CreateProposalOperation(intake),
@@ -655,9 +658,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         self.assertNotIsInstance(accepted, DecisionFailure)
         self.assertIn(
             ProposalId("required-before-work-c"),
-            tuple(
-                value.proposal_id for value in SQLiteWorkStore(database_path).validated_snapshot().proposals.proposals
-            ),
+            tuple(value.proposal_id for value in inspect_state(SQLiteWorkStore(database_path)).proposals.proposals),
         )
 
     def test_prerequisite_proposal_rolls_back_after_partial_insert_and_target_mutation_failure(self) -> None:
@@ -688,7 +689,7 @@ class PreparationAuthorityTest(unittest.TestCase):
             membership_intent=initiatives.NoInitiativesIntent(),
             related_disposition=initiatives.NoRelatedDisposition(),
         )
-        before = store.validated_snapshot()
+        before = inspect_state(store)
 
         for table in ("proposal_evidence", "item_dependencies"):
             with self.subTest(table=table), reject_table_inserts(table), self.assertRaises(StorageError):
@@ -699,8 +700,8 @@ class PreparationAuthorityTest(unittest.TestCase):
                     actor_task_id=TaskId("discovering-task"),
                     actor_host_id=HostId("host-a"),
                 )
-            self.assertEqual(before, store.validated_snapshot())
-            self.assertEqual(before, SQLiteWorkStore(database_path).validated_snapshot())
+            self.assertEqual(before, inspect_state(store))
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(database_path)))
 
     def test_transfer_repins_current_definition_and_revocation_fences_the_holder(self) -> None:
         snapshot = project_decision_snapshot(complete_sqlite_state(), SQLITE_NOW)
@@ -794,7 +795,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         state = complete_sqlite_state()
         acquired_at = SQLITE_NOW
         store, database_path = self._store(state)
-        snapshot = project_decision_snapshot(store.validated_snapshot(), acquired_at)
+        snapshot = project_decision_snapshot(inspect_state(store), acquired_at)
         item = snapshot.work_item(WorkItemId("work-c"))
         definition = snapshot.definition(WorkItemId("work-c"))
         assert item is not None
@@ -818,7 +819,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         )
         self.assertNotIsInstance(acquired, DecisionFailure)
         command_authority = project_decision_snapshot(
-            store.validated_snapshot(), acquired_at
+            inspect_state(store), acquired_at
         ).command_preparation_authorities[0]
         operation_start = expires_at - timedelta(microseconds=1)
         connection_ready = Event()
@@ -863,7 +864,7 @@ class PreparationAuthorityTest(unittest.TestCase):
         self.assertNotIsInstance(released, DecisionFailure)
         self.assertEqual(
             authority_models.PreparationLeaseStatus.RELEASED,
-            store.validated_snapshot().authority.preparation_leases[0].state,
+            inspect_state(store).authority.preparation_leases[0].state,
         )
 
 

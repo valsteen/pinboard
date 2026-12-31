@@ -11,11 +11,10 @@ from pathlib import Path
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.adapters.sqlite import database
-from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import database as migration_database
+from pinboard.adapters.sqlite.migration.legacy_artifacts import read_legacy_reference
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import upgrade_v13_connection
 from pinboard.adapters.sqlite.migration.schema_decisions_v10 import _upgrade_v10_connection
 from pinboard.adapters.sqlite.migration.schema_dependencies_v9 import _upgrade_v9_connection
@@ -37,6 +36,15 @@ from pinboard.domain import history, work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId
 
 
+def _accept_v8_ownership(
+    connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, ownership: artifact_identity.Ownership
+) -> None:
+    connection.execute(
+        "INSERT OR IGNORE INTO artifact_ownership (artifact_ref_id, attempt_id, ownership_json) VALUES (?, ?, ?)",
+        (artifact_ref_id, ownership.attempt_id, artifact_identity.canonical_ownership(ownership)),
+    )
+
+
 def _backfill_unbound_briefs(
     connection: sqlite3.Connection, state: stored_state.StoredWorkState, data: dict[ArtifactRefId, bytes]
 ) -> None:
@@ -52,7 +60,7 @@ def _backfill_unbound_briefs(
         for source in artifact_ownership_compatibility_v8.select_v8_artifact_references(
             brief.attempt_id, state.artifact_references, frozenset((reference.artifact_ref_id,)), frozenset()
         ):
-            accept_ownership(
+            _accept_v8_ownership(
                 connection,
                 source.artifact_ref_id,
                 artifact_identity.AttemptMembership(AttemptId(brief.attempt_id), artifact_identity.AttemptRole.SOURCE),
@@ -72,7 +80,7 @@ def _backfill_attempts(
             attempt, state.artifact_references, state.transition_receipts, state.lifecycle.definition_revisions
         )
         for reference in facts.artifact_references:
-            accept_ownership(
+            _accept_v8_ownership(
                 connection,
                 reference.artifact_ref_id,
                 artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
@@ -86,7 +94,7 @@ def _backfill_attempts(
                 raise ValueError("The v8 archive names another attempt or item.")
             archives[attempt.attempt_id] = archive
             linked_archives.add(certificate.artifact_ref_id)
-            accept_ownership(
+            _accept_v8_ownership(
                 connection,
                 certificate.artifact_ref_id,
                 artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.ARCHIVE),
@@ -113,7 +121,7 @@ def _backfill_checkpoint(
         1,
     ):
         raise ValueError("The v8 checkpoint package differs from its receipt-selected identity.")
-    accept_ownership(
+    _accept_v8_ownership(
         connection,
         reference.artifact_ref_id,
         artifact_identity.CheckpointAddress(attempt_id, checkpoint_id, artifact_identity.CheckpointRole.PACKAGE, 1),
@@ -128,7 +136,7 @@ def _backfill_checkpoint(
         ):
             original = references.get((kind, f"{prefix}-{suffix}", 1))
             if original is not None:
-                accept_ownership(
+                _accept_v8_ownership(
                     connection,
                     original.artifact_ref_id,
                     artifact_identity.CheckpointAddress(attempt_id, checkpoint_id, role, original.revision),
@@ -149,7 +157,7 @@ def _backfill_checkpoint(
         original = references.get((identity.kind, identity.key, identity.revision))
         if original is None:
             raise ValueError("A v8 checkpoint artifact is unavailable.")
-        accept_ownership(
+        _accept_v8_ownership(
             connection,
             original.artifact_ref_id,
             artifact_identity.CheckpointAddress(attempt_id, checkpoint_id, role, original.revision),
@@ -173,7 +181,7 @@ def _backfill_completion(
         1,
     ):
         raise ValueError("The v8 completion package differs from its receipt-selected identity.")
-    accept_ownership(
+    _accept_v8_ownership(
         connection,
         reference.artifact_ref_id,
         artifact_identity.CompletionAddress(attempt_id, artifact_identity.CompletionRole.PACKAGE, 1),
@@ -187,7 +195,7 @@ def _backfill_completion(
         original = references.get((identity.kind, identity.key, identity.revision))
         if original is None:
             raise ValueError("A v8 completion artifact is unavailable.")
-        accept_ownership(
+        _accept_v8_ownership(
             connection,
             original.artifact_ref_id,
             artifact_identity.CompletionAddress(attempt_id, role, original.revision),
@@ -210,12 +218,17 @@ def _read_compatibility_v9_state(connection: sqlite3.Connection) -> stored_state
 
 def _verify_backfill(connection: sqlite3.Connection, data: dict[ArtifactRefId, bytes]) -> None:
     migrated = _read_compatibility_v9_state(connection)
-    verified_archives = history_archives.verify_archives(migrated, data)
+    verified_archives = history_archives.verify_archives(migrated, data, frozenset())
     if isinstance(verified_archives, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
         raise ValueError(verified_archives.message)
-    candidate_snapshots.validate_candidate_snapshot_history(migrated, data, verified_archives)
+    candidate_snapshots.validate_candidate_snapshot_history(migrated, data, verified_archives, frozenset())
     checkpoints = lifecycle_packages.validate_checkpoint_review_packages(
-        migrated.lifecycle, migrated.artifact_references, migrated.transition_receipts, data, verified_archives
+        migrated.lifecycle,
+        migrated.artifact_references,
+        migrated.transition_receipts,
+        data,
+        verified_archives,
+        frozenset(),
     )
     if isinstance(checkpoints, work_brief_models.ReviewEvidenceFailure):
         raise ValueError(checkpoints.message)
@@ -226,6 +239,7 @@ def _verify_backfill(connection: sqlite3.Connection, data: dict[ArtifactRefId, b
         data,
         checkpoints,
         verified_archives,
+        frozenset(),
     )
     if isinstance(completions, work_brief_models.ReviewEvidenceFailure):
         raise ValueError(completions.message)
@@ -236,7 +250,7 @@ def backfill_ownership(connection: sqlite3.Connection, work_root: Path) -> None:
     state = _read_compatibility_v9_state(connection)
     references = {(value.kind.value, value.key, value.revision): value for value in state.artifact_references}
     by_id = {value.artifact_ref_id: value for value in state.artifact_references}
-    data = {value.artifact_ref_id: read_reference(work_root, value) for value in state.artifact_references}
+    data = {value.artifact_ref_id: read_legacy_reference(work_root, value) for value in state.artifact_references}
     _backfill_unbound_briefs(connection, state, data)
     archives, linked_archives = _backfill_attempts(connection, state, references, data)
     linked_packages: set[ArtifactRefId] = set()
@@ -321,7 +335,7 @@ def inspect_current_schema_migration(path: Path) -> tuple[int, str, str | None]:
             else:
                 database._verify_predecessor_schema(connection, version, str(path))
             database.verify_database_integrity(connection)
-            if version in (12, 14, 15, 16, 17, 18, 19, 20, 21, database.SCHEMA_VERSION):
+            if version in (12, 14, 15, 16, 17, 18, 19, 20, 21, 22, database.SCHEMA_VERSION):
                 return version, source, None
             with closing(sqlite3.connect(":memory:", isolation_level=None)) as simulation:
                 connection.backup(simulation)

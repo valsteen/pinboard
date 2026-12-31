@@ -89,6 +89,7 @@ def validate_checkpoint_review_packages(
     transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     archives: Mapping[AttemptId, history_archives.HistoryArchive],
+    purged: frozenset[ArtifactRefId],
 ) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCheckpointPackageV3, ...]]:
     """Validate historical package provenance from one loaded state and verified bytes."""
 
@@ -109,6 +110,9 @@ def validate_checkpoint_review_packages(
                 f"Checkpoint acceptance history {int(receipt.history_id)} does not link its review package."
             )
         package_reference = references_by_id.get(receipt.artifact_ref_id)
+        if package_reference is not None and receipt.artifact_ref_id in purged:
+            linked_package_ids.add(receipt.artifact_ref_id)
+            continue
         if package_reference is None or receipt.artifact_ref_id not in artifact_bytes:
             return _package_provenance_failure(
                 f"Checkpoint acceptance history {int(receipt.history_id)} links an unavailable review package."
@@ -375,21 +379,59 @@ def _validate_completion_landing_decisions(
     return None
 
 
+type CommissionedCompletionPackage = (
+    work_brief_models.VerifiedCompletionReviewPackage
+    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
+)
+
+
+def _early_completion_binding(
+    snapshot: stored_state.ArtifactReference, binding_history: tuple[stored_state.StoredTransitionReceipt, ...]
+) -> stored_state.StoredTransitionReceipt | None:
+    binding = max(
+        (receipt for receipt in binding_history if receipt.project_revision < snapshot.accepted_revision),
+        key=lambda receipt: receipt.project_revision,
+        default=None,
+    )
+    if binding is not None and binding.input_schema == base_advances.EARLY_REBIND_RECEIPT_SCHEMA:
+        return binding
+    return None
+
+
+def _completion_reviewer_prompt(
+    package: CommissionedCompletionPackage,
+    ready: work_brief_models.CandidateReview,
+    ready_reference: stored_state.ArtifactReference,
+    by_key: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
+) -> stored_state.ArtifactReference | None:
+    subject = dispatch_models.ReviewerPromptSubject(
+        package.attempt_id,
+        package.candidate,
+        package.snapshot.sha256,
+        package.accepted_brief.content_sha256,
+        ready.result_sha256,
+    )
+    key = dispatch_models.agent_prompt_key(subject, ready.reviewer_prompt_sha256)
+    prompt = by_key.get(("evidence", key, 1))
+    if (
+        prompt is None
+        or prompt.content_sha256 != ready.reviewer_prompt_sha256
+        or prompt.accepted_revision >= ready_reference.accepted_revision
+    ):
+        return None
+    return prompt
+
+
 def _verify_early_completion_scope(
-    package: work_brief_models.VerifiedCompletionReviewPackage
-    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
+    package: CommissionedCompletionPackage,
     snapshot_reference: stored_state.ArtifactReference,
     accepted_brief: stored_state.ArtifactReference,
     prompt: stored_state.ArtifactReference,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     binding_history: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
-    binding_receipt = max(
-        (binding for binding in binding_history if binding.project_revision < snapshot_reference.accepted_revision),
-        key=lambda binding: binding.project_revision,
-        default=None,
-    )
-    if binding_receipt is None or binding_receipt.input_schema != base_advances.EARLY_REBIND_RECEIPT_SCHEMA:
+    binding_receipt = _early_completion_binding(snapshot_reference, binding_history)
+    if binding_receipt is None:
         return None
     try:
         rebind = base_advances.decode_early_rebind_receipt(binding_receipt.input_payload)
@@ -452,20 +494,8 @@ def _validate_verified_completion(
         return _package_provenance_failure(
             "Verified completion's ready review is invalid or names a different subject."
         )
-    prompt_subject = dispatch_models.ReviewerPromptSubject(
-        package.attempt_id,
-        package.candidate,
-        package.snapshot.sha256,
-        package.accepted_brief.content_sha256,
-        ready.result_sha256,
-    )
-    prompt_key = dispatch_models.agent_prompt_key(prompt_subject, ready.reviewer_prompt_sha256)
-    prompt = by_key.get(("evidence", prompt_key, 1))
-    if (
-        prompt is None
-        or prompt.content_sha256 != ready.reviewer_prompt_sha256
-        or prompt.accepted_revision >= ready_reference.accepted_revision
-    ):
+    prompt = _completion_reviewer_prompt(package, ready, ready_reference, by_key)
+    if prompt is None:
         return _package_provenance_failure("Verified completion's original reviewer commission is missing or invalid.")
     if early_failure := _verify_early_completion_scope(
         package, snapshot_reference, accepted_brief, prompt, artifact_bytes, binding_history
@@ -511,7 +541,7 @@ def _validate_verified_completion(
     return _validate_landing_difference(package, receipt, brief.owner_task_id, references, by_key, artifact_bytes)
 
 
-def _index_base_bindings(
+def index_completion_base_bindings(
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> dict[str, list[stored_state.StoredTransitionReceipt]]:
     bindings: dict[str, list[stored_state.StoredTransitionReceipt]] = {}
@@ -521,21 +551,11 @@ def _index_base_bindings(
     return bindings
 
 
-def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
-    lifecycle: stored_state.LifecycleRecords,
-    artifact_references: tuple[stored_state.ArtifactReference, ...],
-    transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
+def _completion_checkpoint_index(
     checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
     archives: Mapping[AttemptId, history_archives.HistoryArchive],
-) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
-    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
-    decision_history = landing_decisions.index_historical_decisions(
-        transition_receipts, lifecycle.amendments, lifecycle.brief_derivations, artifact_references
-    )
-    references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
-    attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
-    definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+) -> dict[str, list[tuple[int, str, str, str, int]]]:
     checkpoints_by_attempt: dict[str, list[tuple[int, str, str, str, int]]] = {}
     for checkpoint in checkpoint_packages:
         checkpoints_by_attempt.setdefault(checkpoint.attempt_id, []).append(
@@ -563,13 +583,33 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 )
     for checkpoints in checkpoints_by_attempt.values():
         checkpoints.sort()
+    return checkpoints_by_attempt
+
+
+def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
+    lifecycle: stored_state.LifecycleRecords,
+    artifact_references: tuple[stored_state.ArtifactReference, ...],
+    transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+    checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
+    archives: Mapping[AttemptId, history_archives.HistoryArchive],
+    purged: frozenset[ArtifactRefId],
+) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
+    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
+    decision_history = landing_decisions.index_historical_decisions(
+        transition_receipts, lifecycle.amendments, lifecycle.brief_derivations, artifact_references
+    )
+    references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
+    attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
+    definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}
+    checkpoints_by_attempt = _completion_checkpoint_index(checkpoint_packages, archives, artifact_bytes)
     # Checkpoint provenance is already verified, including archive-covered packages.
     linked_package_ids: set[ArtifactRefId] = {
         receipt.artifact_ref_id
         for receipt in transition_receipts
         if receipt.outcome_schema == "checkpoint-acceptance/v2" and receipt.artifact_ref_id is not None
     }
-    bindings = _index_base_bindings(transition_receipts)
+    bindings = index_completion_base_bindings(transition_receipts)
     completed: list[project_export.ProjectExportCompletionReviewPackage] = []
     for receipt in transition_receipts:
         if receipt.outcome_schema != "completion-acceptance/v2":
@@ -585,6 +625,9 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 f"Completion history {int(receipt.history_id)} does not link its review package."
             )
         reference = references_by_id.get(receipt.artifact_ref_id)
+        if reference is not None and receipt.artifact_ref_id in purged:
+            linked_package_ids.add(receipt.artifact_ref_id)
+            continue
         if reference is None or receipt.artifact_ref_id not in artifact_bytes:
             return _package_provenance_failure(
                 f"Completion history {int(receipt.history_id)} links an unavailable review package."

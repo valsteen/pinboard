@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pinboard.adapters import early_continuations
 from pinboard.application import dispatch_models, ports, stored_state, work_brief_models, work_briefs
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.artifacts import BriefArtifactRef
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId
@@ -19,7 +20,7 @@ class CurrentCandidateReview:
 
 
 def _commissioned_prompt_reference(
-    store: ports.WorkStore, subject: dispatch_models.ReviewerPromptSubject, reviewer_prompt_sha256: str
+    store: ports.EvidenceSelectionFacts, subject: dispatch_models.ReviewerPromptSubject, reviewer_prompt_sha256: str
 ) -> stored_state.ArtifactReference | None:
     reference = store.read_artifact_reference(
         work_models.ArtifactKind.EVIDENCE, dispatch_models.agent_prompt_key(subject, reviewer_prompt_sha256), 1
@@ -96,7 +97,7 @@ def ready_record_subject(
 def verify_ready_record(
     subject: ReadyRecordSubject,
     reference: stored_state.ArtifactReference | None,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    artifacts: ArtifactReader,
 ) -> CurrentCandidateReview | None:
     """Decide whether the keyed reference is a valid ready record for the subject; reading its bytes may raise."""
 
@@ -118,7 +119,7 @@ def verify_ready_record(
 
 
 def read_ready_record(
-    store: ports.WorkStore, artifacts: dispatch_models.DispatchArtifactPort, subject: ReadyRecordSubject
+    store: ports.EvidenceSelectionFacts, artifacts: ArtifactReader, subject: ReadyRecordSubject
 ) -> CurrentCandidateReview | None:
     ready = verify_ready_record(
         subject, store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, subject.key, 1), artifacts

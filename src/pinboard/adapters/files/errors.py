@@ -2,15 +2,19 @@
 
 from pathlib import Path
 
+from pinboard.diagnostic_codes import ARTIFACT_PURGED_MEANING
 from pinboard.domain.errors import DescribedCode
 
 
 class ArtifactErrorCode(DescribedCode):
+    ARTIFACT_PURGED = (
+        "ARTIFACT_PURGED",
+        ARTIFACT_PURGED_MEANING,
+    )
     STORAGE_INVARIANT_VIOLATION = (
         "STORAGE_INVARIANT_VIOLATION",
         "Stored facts violate a ledger invariant; ordinary transition processing cannot continue.",
     )
-    STORAGE_IO_ERROR = ("STORAGE_IO_ERROR", "The ledger read or write encountered a filesystem I/O failure.")
 
 
 class ArtifactError(RuntimeError):

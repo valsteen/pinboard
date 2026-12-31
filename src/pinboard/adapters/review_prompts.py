@@ -1,13 +1,21 @@
 """Render candidate review sections for diff shape and base reconciliation."""
 
-from typing import assert_never
+from pathlib import Path
+from typing import TYPE_CHECKING, assert_never
 
-from pinboard.application import base_advances
+import msgspec
+
+from pinboard.adapters.native_inputs import NativeInputUnavailable, project_native_prerequisites
+from pinboard.application import action_models, base_advances, work_brief_models
 from pinboard.application.diff_shape import (
     DiffShapeElevated,
     DiffShapeSummary,
     format_diff_shape_summary,
 )
+from pinboard.domain.errors import DecisionFailure
+
+if TYPE_CHECKING:
+    from pinboard.adapters.review_operations import LandingReviewContext, ObservedLandingDifference
 
 CANDIDATE_REVIEW_RETURN = (
     "Return a complete verdict for this exact candidate, acceptance-criterion evidence, required verification, "
@@ -94,4 +102,72 @@ def base_advance_prompt(context: base_advances.ReviewBaseContext | None) -> str:
         "tests that exercise the reason. Missing capability and a circular catch-all reason leave the obligation "
         "unresolved. Surface any positive product principles that cannot both hold, and proceed with obvious "
         "structural matches within the accepted contract. Apply accepted non_scope to both sides of the comparison."
+    )
+
+
+def build_landing_difference_prompt(
+    source_checkout: Path,
+    work_root: Path,
+    context: LandingReviewContext,
+    observation: ObservedLandingDifference,
+    candidate_review_ref_id: int,
+) -> str | NativeInputUnavailable:
+    evidence = context.evidence
+    projected = project_native_prerequisites(
+        work_root,
+        (
+            (evidence.ready.review.accepted_brief.selector, context.brief_bytes),
+            (evidence.ready.reference.selector, context.ready_bytes),
+            (evidence.candidate.reference.selector, evidence.candidate.content),
+        ),
+    )
+    if isinstance(projected, DecisionFailure):
+        return projected
+    brief_path, review_path, snapshot_path = projected
+    return _landing_difference_prompt(
+        observation.subject,
+        source_checkout,
+        brief_path,
+        review_path,
+        snapshot_path,
+        observation.target_revision,
+        observation.target_depths,
+        candidate_review_ref_id,
+    )
+
+
+def _landing_difference_prompt(
+    subject: work_brief_models.LandingDifferenceSubject,
+    source_checkout: Path,
+    brief_path: Path,
+    review_path: Path,
+    snapshot_path: Path,
+    target_revision: str,
+    target_depths: action_models.LandingTargetDepthsPayload,
+    candidate_review_ref_id: int,
+) -> str:
+    return (
+        f"Independently review the changes introduced by the landing for attempt {subject.attempt_id}.\n\n"
+        f"Read the accepted brief at {brief_path} "
+        f"and the ready review at {review_path}. "
+        f"Use the accepted snapshot at {snapshot_path} "
+        "and the original commission bound by the ready review to recover the original scope. "
+        "Verify each accepted reference and its bytes. The subject below includes the applicable "
+        "recorded decisions and approvals. Apply those exact facts to the landing review.\n\n"
+        f"Inspect the Git range {subject.pre_landing_revision} to {subject.landed_revision} in "
+        f"{source_checkout}, and verify it represents what landed on {subject.target} at "
+        f"{target_revision}, at first-parent depths {target_depths.pre_landing} "
+        f"and {target_depths.landed}. "
+        "Credit the original review for identical content and exclude contributions that were already "
+        "on the target before the landing. Where changes overlap, classify which ones are new and assess "
+        "the complete difference against the accepted scope and decisions. Return unresolved or unreviewed "
+        "content to the caller without recording a ready review.\n\n"
+        "For a favorable finding, call pinboard_review_job kind record-landing-difference with the same "
+        f"roots, attempt_id {subject.attempt_id}, candidate_review_ref_id {candidate_review_ref_id}, "
+        "target, commit anchors and target_depths, and review.schema pinboard-landing-difference-review/v1. "
+        "Supply your own task identity, the exact subject below, and a commission with kind pinboard "
+        "and prompt.artifact_ref_id and prompt.sha256 from the verified launch prompt. "
+        "Set verified_target_baseline and covered_complete_difference to true only if verified. "
+        "Record the actual independent coverage as review.coverage.\n\n"
+        f"{msgspec.json.encode(subject, order='sorted').decode()}\n"
     )

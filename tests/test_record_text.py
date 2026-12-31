@@ -8,22 +8,21 @@ from pathlib import Path
 import msgspec
 from msgspec.structs import replace as replace_struct
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
     checkpoint_packages,
-    history_archives,
     work_brief_models,
-    work_brief_views,
     work_briefs,
 )
-from pinboard.application.project_export import ProjectExportV12
+from pinboard.application.project_export import ArtifactAvailability, ProjectExportV13
 from pinboard.domain import history
-from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
 
@@ -113,7 +112,12 @@ class RecordTextJourneyTest(RecordTextSupport):
         bullet = view.partition("- Pause reason: ")[2].partition("\n- Dependency eligibility:")[0]
         self.assertTrue(all(line == "" or line.startswith("  ") for line in bullet.split("\n")[1:]))
 
-    def test_multiline_records_travel_from_input_through_reload_to_every_projection(self) -> None:  # noqa: PLR0915 - one ordered lifecycle journey
+    def test_multiline_records_travel_from_input_through_reload_to_every_projection(self) -> None:
+        for evidence in (ACCEPT_EVIDENCE, *CR_AND_CRLF_REASONS):
+            with self.subTest(evidence=evidence):
+                self.exercise_multiline_journey(evidence)
+
+    def exercise_multiline_journey(self, acceptance_evidence: str) -> None:  # noqa: PLR0915 - one ordered lifecycle journey
         fixture = self.checkpoint_fixture()
         checkpoint_id = fixture.brief.checkpoint.checkpoint_id
 
@@ -138,20 +142,21 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.transition(
             fixture,
             "accept-checkpoint:work-a-1",
-            {"checkpoint": checkpoint_id, "candidate": accepted, "evidence": ACCEPT_EVIDENCE},
+            {"checkpoint": checkpoint_id, "candidate": accepted, "evidence": acceptance_evidence},
         )
         package_reference = next(
             value
-            for value in fixture.store.validated_snapshot().artifact_references
+            for value in inspect_state(fixture.store).artifact_references
             if value.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.PACKAGE)
         )
         package = msgspec.json.decode(
-            (fixture.work / package_reference.selector).read_bytes(), type=work_brief_models.CheckpointReviewPackageV3
+            read_artifact_bytes(fixture.work, package_reference.selector),
+            type=work_brief_models.CheckpointReviewPackageV3,
         )
-        self.assertEqual(ACCEPT_EVIDENCE, package.acceptance_evidence)
-        self.assertEqual(ACCEPT_EVIDENCE, self.condition_text(fixture))
+        self.assertEqual(acceptance_evidence, package.acceptance_evidence)
+        self.assertEqual(acceptance_evidence, self.condition_text(fixture))
         milestone = self.json_object(self.json_array(self.standing(fixture)["milestones"])[0])
-        self.assertEqual((checkpoint_id, ACCEPT_EVIDENCE), (milestone["checkpoint_id"], milestone["evidence"]))
+        self.assertEqual((checkpoint_id, acceptance_evidence), (milestone["checkpoint_id"], milestone["evidence"]))
 
         self.close_prerequisite(fixture)
         next_brief = replace_struct(
@@ -228,7 +233,7 @@ class RecordTextJourneyTest(RecordTextSupport):
                 "brief_artifact_ref_id": self.publish_brief(fixture, rebound_brief),
             },
         )
-        rebind_receipt = fixture.store.validated_snapshot().transition_receipts[-1]
+        rebind_receipt = inspect_state(fixture.store).transition_receipts[-1]
         self.assertEqual("rebind-attempt", rebind_receipt.action_kind.value)
         self.assertEqual(
             PAUSE_REASON,
@@ -238,7 +243,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual(("rebound", PAUSE_REASON), (self.condition(fixture)["kind"], self.condition_text(fixture)))
         self.assert_item_view_pause_reason(fixture)
 
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         evidence = {
             str(receipt.action_kind.value): msgspec.json.decode(
                 bytes(receipt.outcome_payload),
@@ -252,7 +257,7 @@ class RecordTextJourneyTest(RecordTextSupport):
             {
                 "return-for-correction": RETURN_REASON,
                 "accept-review-and-continue": CONTINUE_EVIDENCE,
-                "accept-checkpoint": ACCEPT_EVIDENCE,
+                "accept-checkpoint": acceptance_evidence,
                 "pause": PAUSE_REASON,
             },
             evidence,
@@ -269,8 +274,8 @@ class RecordTextJourneyTest(RecordTextSupport):
         self.assertEqual(view_before, self.item_view(fixture))
         code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, errors)
-        portable = msgspec.json.decode(exported, type=ProjectExportV12)
-        self.assertEqual([ACCEPT_EVIDENCE], [value.acceptance_evidence for value in portable.checkpoint_packages])
+        portable = msgspec.json.decode(exported, type=ProjectExportV13)
+        self.assertEqual([acceptance_evidence], [value.acceptance_evidence for value in portable.checkpoint_packages])
         self.assertIn(
             ("work-a", revision, REVISE_REASON),
             [(value.item_id, value.revision, value.reason) for value in portable.definition_revisions],
@@ -289,7 +294,7 @@ class RecordTextJourneyTest(RecordTextSupport):
         receipt = next(
             value for value in reloaded.transition_receipts if value.outcome_schema == "checkpoint-acceptance/v2"
         )
-        self.transition(
+        closure = self.transition(
             fixture,
             "complete:work-a-1",
             {
@@ -310,38 +315,34 @@ class RecordTextJourneyTest(RecordTextSupport):
                 ],
             },
         )
-        final = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        attempt = next(value for value in final.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
-        facts = history_archives.select_archive_facts(
-            attempt, final.artifact_references, final.transition_receipts, final.lifecycle.definition_revisions
+        path = fixture.work / "views" / "attempts" / "work-a-1.md"
+        prefix = (
+            f"- [{receipt.history_id}](../history/{receipt.history_id}.md) "
+            f"Checkpoint `{checkpoint_id}`, candidate `{accepted}`. "
         )
-        artifacts = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
-        archive = history_archives.derive_archive(
-            facts, {value.artifact_ref_id: artifacts.read(value) for value in facts.artifact_references}, ()
+        rendered = path.read_bytes()
+        bullet = (
+            rendered.decode().partition("## Acceptance receipts\n\n")[2].partition(f"\n- [{closure['history_id']}]")[0]
         )
-        assert isinstance(archive, history_archives.HistoryArchive)
-        self.assertEqual([ACCEPT_EVIDENCE], [value.acceptance_evidence for value in archive.checkpoints])
-        rendered = work_brief_views.render_archive(archive).decode()
-        bullet = rendered.partition("## Original accepted checkpoints\n\n")[2].partition("\n\n## Original completion")[
-            0
-        ]
-        self.assertTrue(bullet.startswith("- History "))
-        self.assertTrue(bullet.endswith(history.nest_record_text(ACCEPT_EVIDENCE, "  ")))
-        self.assertTrue(all(line == "" or line.startswith(("- History ", "  ")) for line in bullet.split("\n")))
-        for evidence in CR_AND_CRLF_REASONS:
-            with self.subTest(evidence=evidence):
-                rendered = work_brief_views.render_archive(
-                    replace_struct(
-                        archive,
-                        checkpoints=tuple(
-                            replace_struct(value, acceptance_evidence=evidence) for value in archive.checkpoints
-                        ),
-                    )
-                ).decode()
-                bullet = rendered.partition("## Original accepted checkpoints\n\n")[2].partition(
-                    "\n\n## Original completion"
-                )[0]
-                self.assert_nested_inside_container(bullet, bullet.partition(". Waiting")[0] + ". ", evidence)
+        self.assert_nested_inside_container(bullet, prefix, acceptance_evidence)
+        self.assert_valid(fixture)
+        self.rebuild_views(fixture)
+        self.assertEqual(rendered, path.read_bytes())
+        code, exported, errors = self.run_cli(*fixture.common, "export", "--json")
+        self.assertEqual(0, code, errors)
+        terminal = msgspec.json.decode(exported, type=ProjectExportV13)
+        self.assertEqual(((), ()), (terminal.checkpoint_packages, terminal.completion_packages))
+        checkpoint_receipt = next(row for row in terminal.transitions if row.history_id == receipt.history_id)
+        self.assertEqual(receipt.artifact_ref_id, checkpoint_receipt.artifact_ref_id)
+        self.assertEqual(
+            msgspec.json.decode(receipt.outcome_payload, type=history.CheckpointAcceptanceOutcome),
+            msgspec.json.decode(checkpoint_receipt.outcome, type=history.CheckpointAcceptanceOutcome),
+        )
+        reference = next(row for row in terminal.artifact_references if row.artifact_ref_id == receipt.artifact_ref_id)
+        self.assertEqual(
+            (package_reference.selector, package_reference.content_sha256, ArtifactAvailability.PURGED),
+            (reference.selector, reference.content_sha256, reference.availability),
+        )
 
     def outcome_type(
         self, schema: str
@@ -373,7 +374,7 @@ class RecordTextProjectionTest(RecordTextSupport):
                 self.assertEqual("ready", job["status"], job)
                 self.assertEqual(reason, self.json_object(job["review_round"])["reason"])
                 selector = str(self.json_object(job["prompt_reference"])["selector"])
-                prompt = (fixture.work / selector).read_bytes().decode()
+                prompt = read_artifact_bytes(fixture.work, selector).decode()
                 self.assertIn(f"reason (JSON string): {msgspec.json.encode(reason).decode()}. ", prompt)
                 self.assertNotIn("\r", prompt)
                 prompt_lines = set(MARKDOWN_LINE_BREAK.split(prompt))
@@ -437,7 +438,7 @@ class RecordTextProjectionTest(RecordTextSupport):
         package = self.package(fixture)
         receipt = next(
             value
-            for value in fixture.store.validated_snapshot().transition_receipts
+            for value in inspect_state(fixture.store).transition_receipts
             if value.outcome_schema == "checkpoint-acceptance/v2"
         )
         for evidence, accepted in ((package.acceptance_evidence, True), (package.acceptance_evidence + "\n", False)):

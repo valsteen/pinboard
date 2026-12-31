@@ -11,6 +11,10 @@ from pinboard.adapters.sqlite.migration import database as migration_database
 from pinboard.adapters.sqlite.migration import schema_procedure
 from tests import test_initiatives, test_storage_migration
 from tests.checkpoint_support import CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_project_export_state,
+    inspect_state,
+)
 
 
 class InitiativeMigrationTest(CheckpointPackageSupport):
@@ -99,9 +103,9 @@ class InitiativeMigrationTest(CheckpointPackageSupport):
             "assess",
             {"expected_revision": 2, "evaluation_context": 1, "judgment": "met", "supporting_links": []},
         )
-        self.assertEqual(1, len(fixture.store.validated_snapshot().initiatives))
+        self.assertEqual(1, len(inspect_state(fixture.store).initiatives))
         self.assertEqual(
-            fixture.store.validated_snapshot().initiatives, fixture.store.read_project_export_batches()[0].initiatives
+            inspect_state(fixture.store).initiatives, inspect_project_export_state(fixture.store).initiatives
         )
         after_write = path.read_bytes()
         refused = schema_procedure.preview_schema(path, plan.plan_id)

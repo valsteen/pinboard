@@ -37,6 +37,9 @@ def read_verified_input(path: Path, expected_sha256: str) -> bytes | SelectedInp
     return content
 
 
+STATE_DATABASE_FILENAME = "state.sqlite3"
+
+
 @dataclass(frozen=True, slots=True)
 class DurableRoots:
     anchor: Path
@@ -52,7 +55,7 @@ class DurableRoots:
 
     @property
     def database_path(self) -> Path:
-        return self.work_root / "state.sqlite3"
+        return self.work_root / STATE_DATABASE_FILENAME
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +217,7 @@ def _sync_directory(path: Path) -> None:
 
 def ensure_directory_chain(roots: DurableRoots) -> None:
     current_directory = _verified_directory(roots.anchor, label="Durable-root anchor")
-    for component in (*roots.work_components, "artifacts"):
+    for component in roots.work_components:
         _validate_component(component)
         child = current_directory / component
         _verify_directory_links(child, label="Durable-root component")
@@ -255,6 +258,26 @@ def ensure_child_directory(parent: Path, component: str) -> Path:
         raise FileIOError(FileIOErrorCode.DIRECTORY_INVALID, f"Durable directory is not a directory: {child}")
     _sync_directory(verified_parent)
     return child.resolve()
+
+
+def contained_directory(root: Path, path: Path) -> Path:
+    """Resolve a generated directory under the canonical work root, including absent directories."""
+
+    canonical_root = _verified_directory(root, label="Work root")
+    _verify_directory_links(path, label="Generated directory")
+    try:
+        resolved = path.resolve()
+    except OSError as error:
+        raise FileIOError(
+            FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not resolve generated directory: {path}"
+        ) from error
+    if not resolved.is_relative_to(canonical_root) or resolved == canonical_root:
+        raise FileIOError(
+            FileIOErrorCode.DIRECTORY_VERIFY_FAILED,
+            f"Generated directory {path} resolves to {resolved}, outside the generated directories under "
+            f"{canonical_root}. Fix or remove the link, then retry.",
+        )
+    return resolved
 
 
 def _write_and_sync(path: Path, content: bytes) -> None:

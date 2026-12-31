@@ -7,12 +7,9 @@ selected board records with the files and keyed references they name.
 Does not validate the whole ledger, repair candidates, change lifecycle/authority,
 or launch a native reviewer; interfaces own verification presentation.
 
-Its declared exceptions sit at the artifact and SQLite effect boundaries: an artifact or SQLite invariant violation
-during reviewer prompt publication is corrupt storage and propagates, and any other publication error returns as
-`ReviewPromptPublicationFailure` for the review job to propagate unchanged.
+Prompt acceptance reports SQLite write failures and propagates invariant violations.
 """
 
-from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,9 +26,8 @@ from pinboard.adapters import (
     review_diff_shape,
     review_prompts,
 )
-from pinboard.adapters.files.artifacts import ArtifactRepository, read_reference
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
-from pinboard.adapters.files.file_io import DurableRoots
+from pinboard.adapters.artifact_repository import ArtifactRepository
+from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.root import (
     LandingRangeUnavailable,
     MergeDeltaSummary,
@@ -39,6 +35,9 @@ from pinboard.adapters.files.root import (
     observe_checkout_candidate_match,
     observe_merge_delta,
     read_landing_range,
+)
+from pinboard.adapters.native_inputs import (
+    project_native_prerequisites,
 )
 from pinboard.adapters.ready_reviews import (
     AttemptEvidenceDigests as AttemptEvidenceDigests,
@@ -81,9 +80,8 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
+    ArtifactReader,
     PublicationSurface,
-    PublishedArtifactRejected,
     accepted_publication_surfaces,
     publish_accepted_artifact,
 )
@@ -102,7 +100,7 @@ from pinboard.domain.errors import (
     FailureMismatch,
     RetryDisposition,
 )
-from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId, HistoryId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId, HistoryId, WorkItemId
 
 
 class NoPriorCheckpointPackage(msgspec.Struct, tag="absent", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -272,6 +270,7 @@ class PreparedReviewJob:
     candidate_evidence: candidate_snapshots.CandidateSnapshotEvidence
     brief: work_brief_models.AcceptedBrief
     brief_reference: BriefArtifactRef
+    accepted_brief_path: Path
     result_path: Path
     result_sha256: str
     prior_checkpoint_package: PriorCheckpointPackageSelection
@@ -304,8 +303,8 @@ class VerifiedCommissionedReadyReview:
 
 
 def verify_commissioned_ready_review_by_id(
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     *,
     attempt_id: AttemptId,
     review_ref_id: ArtifactRefId,
@@ -393,11 +392,6 @@ class CompletionReviewEvidence:
     ready: CurrentCandidateReview
     continued_acceptance: HistoryId | None
     early_continuation: work_models.ObservedEarlyContinuation | None
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewPromptPublicationFailure:
-    cause: ArtifactError | ports.WorkStoreError
 
 
 def _review_job_failure(message: str) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
@@ -503,7 +497,7 @@ class ReadyReviewClaim:
 
 def _candidate_review_record(
     work_root: Path,
-    store: ports.WorkStore,
+    store: ports.EvidenceSelectionSnapshot,
     claim: ReadyReviewClaim,
 ) -> DecisionResult[
     tuple[work_brief_models.CandidateReview, str, work_brief_models.CheckpointDisposition],
@@ -529,7 +523,7 @@ def _candidate_review_record(
         or facts.candidate_snapshot is None
     ):
         return unavailable
-    brief = work_briefs.decode_canonical_accepted_brief(read_reference(work_root, attempt.brief_reference))
+    brief = work_briefs.decode_canonical_accepted_brief(store.read(attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _review_job_failure(brief.message)
     if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
@@ -537,7 +531,7 @@ def _candidate_review_record(
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return failure
     candidate = candidate_evidence.read_candidate_evidence_from_context(
-        work_root, facts.candidate_snapshot, candidate_revision
+        store.read, facts.candidate_snapshot, candidate_revision
     )
     if isinstance(candidate, DecisionFailure):
         return candidate
@@ -564,9 +558,7 @@ def _candidate_review_record(
     )
     prompt = _commissioned_prompt_reference(store, subject, claim.reviewer_prompt_sha256)
     early = facts.early_continuation
-    if prompt is None or (
-        early is not None and not early_continuations.commission_covers(read_reference(work_root, prompt), early)
-    ):
+    if prompt is None or (early is not None and not early_continuations.commission_covers(store.read(prompt), early)):
         return _reviewer_prompt_not_commissioned(
             attempt_id, candidate_revision, result_sha256, claim.reviewer_prompt_sha256
         )
@@ -610,48 +602,48 @@ def record_ready_candidate_review(
     artifacts: dispatch_models.DispatchArtifactPort,
     claim: ReadyReviewClaim,
 ) -> DecisionResult[
-    RecordedCandidateReview | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
+    RecordedCandidateReview | ArtifactAcceptanceFailure,
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.REVIEWER_PROMPT_NOT_COMMISSIONED,
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
     ],
 ]:
-    prepared = _candidate_review_record(work_root, store, claim)
+    with store.evidence_snapshot() as snapshot:
+        prepared = _candidate_review_record(work_root, snapshot, claim)
     if isinstance(prepared, DecisionFailure):
         return prepared
-    revalidated = _candidate_review_record(work_root, store, claim)
-    if isinstance(revalidated, DecisionFailure):
-        return revalidated
-    if revalidated != prepared:
-        return _review_job_failure("Ready review identity changed during recording.")
-    review, base_revision, checkpoint_disposition = prepared
-    key = work_briefs.candidate_review_key(
-        review.attempt_id,
-        review.candidate,
-        review.candidate_snapshot.content_sha256,
-        review.accepted_brief.content_sha256,
-        review.result_sha256,
-        review.review_sha256,
-    )
-    canonical = work_briefs.canonical_candidate_review_bytes(review)
-    existing = store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
-    if existing is not None:
-        if artifacts.read(existing) == canonical:
-            return RecordedCandidateReview(
-                existing, review, base_revision, checkpoint_disposition, (), AggregateViewScope.BOARD_ONLY
-            )
-        return _review_job_failure("A different candidate review is already accepted for the current evidence.")
+    with store.evidence_snapshot() as snapshot:
+        revalidated = _candidate_review_record(work_root, snapshot, claim)
+        if isinstance(revalidated, DecisionFailure):
+            return revalidated
+        if revalidated != prepared:
+            return _review_job_failure("Ready review identity changed during recording.")
+        review, base_revision, checkpoint_disposition = revalidated
+        key = work_briefs.candidate_review_key(
+            review.attempt_id,
+            review.candidate,
+            review.candidate_snapshot.content_sha256,
+            review.accepted_brief.content_sha256,
+            review.result_sha256,
+            review.review_sha256,
+        )
+        canonical = work_briefs.canonical_candidate_review_bytes(review)
+        existing = snapshot.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, key, 1)
+        if existing is not None:
+            if snapshot.read(existing) == canonical:
+                return RecordedCandidateReview(
+                    existing, review, base_revision, checkpoint_disposition, (), AggregateViewScope.BOARD_ONLY
+                )
+            return _review_job_failure("A different candidate review is already accepted for the current evidence.")
     publication = publish_accepted_artifact(
         store,
         artifacts,
         NewArtifact(work_models.ArtifactKind.EVIDENCE, key, 1, ".json", canonical),
         datetime.now(UTC),
-        artifact_identity.AttemptMembership(AttemptId(review.attempt_id), artifact_identity.AttemptRole.SOURCE),
+        artifact_identity.source_artifact_owner(WorkItemId(review.item_id), AttemptId(review.attempt_id)),
     )
-    if isinstance(
-        publication, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    if isinstance(publication, (DecisionFailure, ArtifactAcceptanceFailure)):
         return publication
     return RecordedCandidateReview(
         publication.reference,
@@ -663,130 +655,12 @@ def record_ready_candidate_review(
     )
 
 
-def read_current_brief(
-    attempt: work_briefs.AttemptBriefIdentity,
-    reference: stored_state.ArtifactReference,
-    artifacts: ArtifactRepository,
-) -> work_brief_models.AcceptedBrief | work_brief_models.WorkBriefFailure:
-    """Read, decode and identity-check one open attempt's current brief; an unreadable artifact is a failure."""
-
-    try:
-        return work_briefs.decode_attempt_brief(attempt, reference, artifacts)
-    except ArtifactError as error:
-        return work_brief_models.WorkBriefFailure(
-            work_brief_models.WorkBriefErrorCode.BRIEF_INVALID,
-            f"Live attempt '{attempt.attempt_id}' accepted brief could not be read: {error}",
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class AttemptStatusArtifactReader:
-    """Read item status's current brief and the ready record of the current candidate, brief and evidence."""
-
-    durable: DurableRoots
-    store: ports.WorkStore
-
-    def read_attempt_brief(
-        self, attempt: query_models.ItemStatusAttemptFacts
-    ) -> work_brief_models.AcceptedBrief | work_brief_models.WorkBriefFailure:
-        return read_current_brief(attempt, attempt.brief_reference, ArtifactRepository(self.durable))
-
-    def read_ready_candidate_review(
-        self, attempt: query_models.ItemStatusAttemptFacts, brief: work_brief_models.AcceptedBrief
-    ) -> query_models.ReadyCandidateReview | None:
-        if (
-            attempt.state not in {work_models.AttemptState.REVIEW, work_models.AttemptState.PAUSED}
-            or attempt.candidate_revision is None
-        ):
-            return None
-        artifacts = ArtifactRepository(self.durable)
-        try:
-            snapshot = self.store.read_candidate_snapshot_context(attempt.attempt_id)
-            subject = ready_record_subject(
-                brief,
-                attempt.candidate_revision,
-                None if snapshot is None else snapshot.reference,
-                attempt.brief_reference,
-                read_attempt_evidence_digests(self.durable.work_root, attempt.attempt_id),
-            )
-            current = None if subject is None else read_ready_record(self.store, artifacts, subject)
-        except ArtifactError:
-            return None
-        if current is None:
-            return None
-        early = current.early_continuation
-        return query_models.ReadyCandidateReview(
-            attempt.candidate_revision, current.reference, None if early is None else early.landing.followup_preimage
-        )
-
-
-def _board_ready_record(
-    subject: ReadyRecordSubject | None,
-    references: Mapping[str, stored_state.ArtifactReference],
-    artifacts: ArtifactRepository,
-) -> query_models.ReadyRecordAcceptance | None:
-    if subject is None:
-        return None
-    try:
-        current = verify_ready_record(subject, references.get(subject.key), artifacts)
-    except ArtifactError:
-        return None
-    return None if current is None else query_models.ReadyRecordAcceptance(current.reference.created_at)
-
-
-def read_board_history(
-    durable: DurableRoots,
-    references: ports.CandidateReviewReferenceReader,
-    records: query_models.BoardRecords,
-) -> query_models.BoardHistoryFacts:
-    """Decode the selected board records with the files and keyed references they name, in the board read order.
-
-    After the SQLite record read, and outside any transaction, this reads and verifies each open attempt's current
-    brief bytes and each review-state attempt's result.md and review.md digests. It then performs one keyed
-    candidate-review reference read per review-state attempt whose key those digests form, and verifies the record
-    bytes. A brief that cannot be read, decoded or matched is that card's typed failure; an absent, invalid or
-    unreadable ready record or evidence file leaves the attempt submitted for review.
-    """
-
-    artifacts = ArtifactRepository(durable)
-    briefs = {
-        attempt.attempt_id: read_current_brief(attempt, attempt.brief_reference, artifacts)
-        for attempt in records.attempts
-    }
-    subjects: dict[AttemptId, ReadyRecordSubject] = {}
-    for attempt in records.attempts:
-        brief = briefs[attempt.attempt_id]
-        if attempt.state != work_models.AttemptState.REVIEW or isinstance(brief, work_brief_models.WorkBriefFailure):
-            continue
-        subject = ready_record_subject(
-            brief,
-            attempt.candidate_revision,
-            attempt.candidate_snapshot,
-            attempt.brief_reference,
-            read_attempt_evidence_digests(durable.work_root, attempt.attempt_id),
-        )
-        if subject is not None:
-            subjects[attempt.attempt_id] = subject
-    keyed = references.read_candidate_review_references(tuple(subject.key for subject in subjects.values()))
-    return query_models.BoardHistoryFacts(
-        tuple(
-            query_models.BoardAttemptFacts(
-                attempt,
-                briefs[attempt.attempt_id],
-                _board_ready_record(subjects.get(attempt.attempt_id), keyed, artifacts),
-            )
-            for attempt in records.attempts
-        ),
-        records.definition_histories,
-    )
-
-
 def _read_current_ready_review(
     attempt: query_models.NonterminalAttemptContextFacts,
     snapshot: query_models.CandidateSnapshotContextFacts,
     facts: query_models.ReviewJobContextFacts,
     evidence: AttemptEvidenceDigests,
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
 ) -> stored_state.ArtifactReference | None:
     """Read the ready record that binds the protected candidate, current brief, result.md and review.md."""
 
@@ -812,9 +686,18 @@ def observe_commissioned_ready_review(
 ) -> DecisionResult[VerifiedCommissionedReadyReview, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     """Observe the commissioned ready review that covers a review-state attempt exactly as it is protected now."""
 
-    evidence = read_attempt_evidence_digests(artifacts.work_root, attempt_id)
+    with store.evidence_snapshot() as selected:
+        return selected_commissioned_ready_review(artifacts.work_root, selected, attempt_id)
+
+
+def selected_commissioned_ready_review(
+    work_root: Path,
+    selected: ports.EvidenceSelectionSnapshot,
+    attempt_id: AttemptId,
+) -> DecisionResult[VerifiedCommissionedReadyReview, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    evidence = read_attempt_evidence_digests(work_root, attempt_id)
     facts = queries.select_review_job_context(
-        store, attempt_id, None, None, evidence.result_sha256, evidence.review_sha256
+        selected, attempt_id, None, None, evidence.result_sha256, evidence.review_sha256
     )
     if isinstance(facts, DecisionFailure):
         return facts
@@ -825,7 +708,7 @@ def observe_commissioned_ready_review(
         if not isinstance(attempt, query_models.NonterminalAttemptContextFacts)
         or attempt.state != work_models.AttemptState.REVIEW
         or snapshot is None
-        else _read_current_ready_review(attempt, snapshot, facts, evidence, artifacts)
+        else _read_current_ready_review(attempt, snapshot, facts, evidence, selected)
     )
     if reference is None:
         return _review_job_failure(
@@ -833,7 +716,7 @@ def observe_commissioned_ready_review(
             "brief, snapshot, result.md and review.md."
         )
     return verify_commissioned_ready_review_by_id(
-        store, artifacts, attempt_id=attempt_id, review_ref_id=reference.artifact_ref_id
+        selected, selected, attempt_id=attempt_id, review_ref_id=reference.artifact_ref_id
     )
 
 
@@ -852,27 +735,28 @@ def observe_amendment_review(
     """
 
     evidence = read_attempt_evidence_digests(artifacts.work_root, attempt_id)
-    facts = queries.select_review_job_context(
-        store, attempt_id, None, None, evidence.result_sha256, evidence.review_sha256
-    )
-    if isinstance(facts, DecisionFailure):
-        return facts
-    attempt = facts.attempt
-    if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-        return _review_job_failure("Only an active attempt or an attempt in review can record an amendment.")
-    carried = amendments.carried_review_base(attempt.amendments.current, attempt.amendments.later_review_kinds)
-    snapshot = facts.candidate_snapshot
-    if attempt.state != work_models.AttemptState.REVIEW or attempt.candidate_revision is None or snapshot is None:
-        return None, carried
-    ready_review = _read_current_ready_review(attempt, snapshot, facts, evidence, artifacts)
-    return (
-        work_models.ClearedSubmission(
-            CandidateId(attempt.candidate_revision),
-            snapshot.reference.artifact_ref_id,
-            None if ready_review is None else ready_review.artifact_ref_id,
-        ),
-        carried,
-    )
+    with store.evidence_snapshot() as selected:
+        facts = queries.select_review_job_context(
+            selected, attempt_id, None, None, evidence.result_sha256, evidence.review_sha256
+        )
+        if isinstance(facts, DecisionFailure):
+            return facts
+        attempt = facts.attempt
+        if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+            return _review_job_failure("Only an active attempt or an attempt in review can record an amendment.")
+        carried = amendments.carried_review_base(attempt.amendments.current, attempt.amendments.later_review_kinds)
+        snapshot = facts.candidate_snapshot
+        if attempt.state != work_models.AttemptState.REVIEW or attempt.candidate_revision is None or snapshot is None:
+            return None, carried
+        ready_review = _read_current_ready_review(attempt, snapshot, facts, evidence, selected)
+        return (
+            work_models.ClearedSubmission(
+                CandidateId(attempt.candidate_revision),
+                snapshot.reference.artifact_ref_id,
+                None if ready_review is None else ready_review.artifact_ref_id,
+            ),
+            carried,
+        )
 
 
 def candidate_review_required(
@@ -910,8 +794,8 @@ def candidate_review_required(
 
 
 def commissioned_completion_review(
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     *,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.AcceptedBrief,
@@ -956,8 +840,8 @@ def commissioned_completion_review(
 
 
 def verify_review_prompt(
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     current: CurrentCandidateReview,
 ) -> DecisionResult[CurrentCandidateReview, Literal[DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED]]:
@@ -986,8 +870,8 @@ def verify_review_prompt(
 
 
 def applicable_continued_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     continued: query_models.ContinuedCompletionSubmission | None,
 ) -> VerifiedCommissionedReadyReview | None:
@@ -1028,8 +912,9 @@ def continued_candidate_matches(submission: query_models.ContinuedCompletionSubm
 
 
 def select_completion_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.AcceptedBrief,
     continued: query_models.ContinuedCompletionSubmission | None,
@@ -1080,7 +965,7 @@ def select_completion_review(
             ready.review.reviewer_task_id,
             (),
         )
-    if continued is None and read_attempt_evidence_digests(artifacts.work_root, attempt.attempt_id) != (
+    if continued is None and read_attempt_evidence_digests(work_root, attempt.attempt_id) != (
         AttemptEvidenceDigests(result_sha256, review_sha256)
     ):
         return candidate_review_required(
@@ -1091,7 +976,7 @@ def select_completion_review(
             ready.review.reviewer_task_id,
             (),
         )
-    evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.work_root, snapshot, candidate)
+    evidence = candidate_evidence.read_candidate_evidence_from_context(artifacts.read, snapshot, candidate)
     if isinstance(evidence, DecisionFailure):
         return evidence
     early = ready.early_continuation
@@ -1169,13 +1054,13 @@ def landing_review_prompt_subject(
 
 
 def validate_landing_review_commission(
-    store: ports.WorkStore, artifacts: ArtifactRepository, review: work_brief_models.LandingDifferenceReview
+    selected: ports.EvidenceSelectionSnapshot, review: work_brief_models.LandingDifferenceReview
 ) -> bool:
     match review.commission:
         case work_brief_models.ExternalLandingReviewCommission(commissioning_task_id=task_id):
             return task_id != review.reviewer_task_id
         case work_brief_models.PinboardLandingReviewCommission(prompt=prompt):
-            accepted = store.read_artifact_reference_by_id(ArtifactRefId(prompt.artifact_ref_id))
+            accepted = selected.read_artifact_reference_by_id(ArtifactRefId(prompt.artifact_ref_id))
             if accepted is None or (
                 accepted.kind,
                 accepted.key,
@@ -1186,24 +1071,23 @@ def validate_landing_review_commission(
                 prompt.sha256,
             ):
                 return False
-            artifacts.read(accepted)
+            selected.read(accepted)
             return True
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def read_landing_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    selected: ports.EvidenceSelectionSnapshot,
     reference_id: ArtifactRefId,
     subject: work_brief_models.LandingDifferenceSubject,
     owner_task_id: str,
     actor_task_id: str,
 ) -> work_brief_models.AcceptedCompletionEvidence | None:
-    reference = store.read_artifact_reference_by_id(reference_id)
+    reference = selected.read_artifact_reference_by_id(reference_id)
     if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
         return None
-    raw = artifacts.read(reference)
+    raw = selected.read(reference)
     try:
         review = msgspec.json.decode(raw, type=work_brief_models.LandingDifferenceReview)
     except msgspec.DecodeError, ValueError:
@@ -1213,7 +1097,7 @@ def read_landing_review(
         or reference.key != work_briefs.landing_review_key(review)
         or review.subject != subject
         or review.reviewer_task_id in (owner_task_id, actor_task_id)
-        or not validate_landing_review_commission(store, artifacts, review)
+        or not validate_landing_review_commission(selected, review)
     ):
         return None
     return work_brief_models.AcceptedCompletionEvidence(int(reference.artifact_ref_id), reference.content_sha256)
@@ -1223,12 +1107,14 @@ def read_landing_review(
 class LandingReviewContext:
     evidence: CompletionReviewEvidence
     brief: work_brief_models.AcceptedBrief
+    brief_bytes: bytes
+    ready_bytes: bytes
     decisions: landing_decisions.LandingDecisionBasis
 
 
 def review_for_landing(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    snapshot: ports.EvidenceSelectionSnapshot,
+    work_root: Path,
     attempt_id: AttemptId,
     ready_review_id: ArtifactRefId,
 ) -> DecisionResult[
@@ -1239,27 +1125,30 @@ def review_for_landing(
         DecisionFailureCode.TRANSITION_INPUT_INVALID,
     ],
 ]:
-    context = store.read_completion_context(attempt_id)
+    context = snapshot.read_completion_context(attempt_id)
     if context is None or not isinstance(context.attempt, query_models.NonterminalAttemptContextFacts):
         return _review_job_failure(f"Attempt '{attempt_id}' has no current completion context.")
     attempt = context.attempt
-    brief = work_briefs.decode_canonical_accepted_brief(artifacts.read(attempt.brief_reference))
+    brief_bytes = snapshot.read(attempt.brief_reference)
+    brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
     if (
         isinstance(brief, work_brief_models.WorkBriefFailure)
         or queries.validate_attempt_brief_identity(attempt, brief) is not None
     ):
         return _review_job_failure(f"Attempt '{attempt_id}' has no readable, current accepted brief.")
-    reference = store.read_artifact_reference_by_id(ready_review_id)
+    reference = snapshot.read_artifact_reference_by_id(ready_review_id)
     if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
         return _review_job_failure(f"Reference {ready_review_id} is not accepted evidence for '{attempt_id}'.")
-    ready = work_briefs.decode_canonical_candidate_review(artifacts.read(reference))
+    ready_bytes = snapshot.read(reference)
+    ready = work_briefs.decode_canonical_candidate_review(ready_bytes)
     if isinstance(ready, work_brief_models.WorkBriefFailure):
         return _review_job_failure(
             f"Reference {ready_review_id} is not a commissioned candidate review for '{attempt_id}'."
         )
     evidence = select_completion_review(
-        store,
-        artifacts,
+        work_root,
+        snapshot,
+        snapshot,
         attempt,
         brief,
         context.continued_submission,
@@ -1274,10 +1163,10 @@ def review_for_landing(
         return _review_job_failure(
             f"Reference {ready_review_id} does not match the selected review for '{attempt_id}'."
         )
-    decisions = store.read_landing_decisions(attempt)
+    decisions = snapshot.read_landing_decisions(attempt)
     if decisions is None:
         return _review_job_failure(f"Attempt '{attempt_id}' changed while selecting decisions for landing review.")
-    return LandingReviewContext(evidence, brief, decisions)
+    return LandingReviewContext(evidence, brief, brief_bytes, ready_bytes, decisions)
 
 
 def _candidate_reconstruction(
@@ -1299,6 +1188,7 @@ def _candidate_reconstruction(
 
 def _select_prior_checkpoint_package(
     work_root: Path,
+    artifacts: ArtifactReader,
     facts: query_models.ReviewJobContextFacts,
     attempt_id: AttemptId,
     attempt: query_models.NonterminalAttemptContextFacts,
@@ -1322,7 +1212,7 @@ def _select_prior_checkpoint_package(
         return _review_job_failure("Selected checkpoint history does not exist.")
     if package_reference is None:
         return _review_job_failure("Selected checkpoint history does not link an accepted package artifact.")
-    package_bytes = read_reference(work_root, package_reference)
+    package_bytes = artifacts.read(package_reference)
     package = checkpoint_packages.validate_selected_checkpoint_review_package(
         receipt,
         package_reference,
@@ -1336,7 +1226,7 @@ def _select_prior_checkpoint_package(
     if candidate_reference is None:
         return _review_job_failure("Current checkpoint package candidate evidence is incomplete.")
     try:
-        candidate_bytes = read_reference(work_root, candidate_reference)
+        candidate_bytes = artifacts.read(candidate_reference)
     except ArtifactError as error:
         return _review_job_failure(str(error))
     if not checkpoint_packages.canonical_checkpoint_candidate_reference(package, candidate_reference):
@@ -1344,8 +1234,12 @@ def _select_prior_checkpoint_package(
     identity = package.candidate_snapshot
     if not checkpoint_packages.portable_candidate_identity_matches(identity, candidate_reference):
         return _review_job_failure("Selected checkpoint candidate evidence does not match its portable identity.")
-    package_path = work_root / package_reference.selector
-    candidate_path = work_root / candidate_reference.selector
+    projected = project_native_prerequisites(
+        work_root, ((package_reference.selector, package_bytes), (candidate_reference.selector, candidate_bytes))
+    )
+    if isinstance(projected, DecisionFailure):
+        return projected
+    package_path, candidate_path = projected
     prior_package = PriorCheckpointPackage(
         int(receipt.history_id),
         int(package_reference.artifact_ref_id),
@@ -1455,8 +1349,8 @@ _DELTA_CHECK_WIDENING = "Widen checks for affected shared behavior or a demonstr
 
 def _select_delta_round(
     work_root: Path,
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[tuple[ReviewRound, str], Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     current = attempt.amendments.current
@@ -1468,7 +1362,9 @@ def _select_delta_round(
     if snapshot is None or review_reference is None:
         return _review_job_failure("The captured earlier review or its candidate snapshot is no longer accepted.")
     try:
-        review = work_briefs.decode_canonical_candidate_review(artifacts.read(review_reference))
+        review_bytes = artifacts.read(review_reference)
+        snapshot_bytes = artifacts.read(snapshot)
+        review = work_briefs.decode_canonical_candidate_review(review_bytes)
     except ArtifactError as error:
         return _review_job_failure(f"The captured earlier ready review cannot be read: {error}")
     if (
@@ -1482,8 +1378,12 @@ def _select_delta_round(
             "The captured earlier review is not a ready review of the captured candidate under the current brief."
         )
     since = amendments.delta_amendments(current, base)
-    snapshot_path = work_root / snapshot.selector
-    review_path = work_root / review_reference.selector
+    projected = project_native_prerequisites(
+        work_root, ((snapshot.selector, snapshot_bytes), (review_reference.selector, review_bytes))
+    )
+    if isinstance(projected, DecisionFailure):
+        return projected
+    snapshot_path, review_path = projected
     round_view = AmendmentDeltaReviewRound(
         str(base.candidate),
         int(snapshot.artifact_ref_id),
@@ -1652,8 +1552,8 @@ def _merge_delta_unavailable(
 def _select_merge_delta_round(
     source_checkout: Path,
     work_root: Path,
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     current_brief: work_brief_models.AcceptedBrief,
     current_candidate: str,
@@ -1709,9 +1609,16 @@ def _select_merge_delta_round(
     )
     if isinstance(delta, MergeDeltaUnavailable):
         return _merge_delta_unavailable(attempt.attempt_id, prior_candidate_review_ref_id, delta.message)
-    prior_review_path = str(work_root / verified.review_reference.selector)
-    prior_brief_path = str(work_root / verified.brief_reference.selector)
-    prior_snapshot_path = str(work_root / verified.snapshot_reference.selector)
+    projected = project_native_prerequisites(
+        work_root,
+        tuple(
+            (reference.selector, artifacts.read(reference))
+            for reference in (verified.review_reference, verified.brief_reference, verified.snapshot_reference)
+        ),
+    )
+    if isinstance(projected, DecisionFailure):
+        return projected
+    prior_review_path, prior_brief_path, prior_snapshot_path = map(str, projected)
     round_view = MergeDeltaReviewRound(
         prior_candidate=verified.review.candidate,
         prior_base_revision=delta.old_base,
@@ -1789,8 +1696,8 @@ def _selected_history_ids(selection: ReviewRoundSelection) -> tuple[HistoryId | 
 def _select_review_round(
     source_checkout: Path,
     work_root: Path,
-    store: ports.WorkStore,
-    artifacts: dispatch_models.DispatchArtifactPort,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     facts: query_models.ReviewJobContextFacts,
     attempt: query_models.NonterminalAttemptContextFacts,
     current_brief: work_brief_models.AcceptedBrief,
@@ -1865,33 +1772,77 @@ def _select_correction_round(
     return round_view, prompt
 
 
-class ReviewJobSnapshotReader(ports.ReviewJobContextReader, review_design_notes.ReviewDesignNoteReader, Protocol):
+class ReviewJobSnapshotReader(ports.EvidenceSelectionSnapshot, review_design_notes.ReviewDesignNoteReader, Protocol):
     """Read both parts of the review subject inside a single selected SQLite snapshot."""
 
 
 def _verified_returned_candidate(
-    work_root: Path,
+    artifacts: ArtifactReader,
     facts: query_models.ReviewJobContextFacts,
     round_view: ReviewRound,
 ) -> candidate_snapshots.CandidateSnapshotEvidence | None:
     if not isinstance(round_view, CorrectionReviewRound) or facts.returned_candidate_snapshot is None:
         return None
     evidence = candidate_evidence.read_candidate_evidence_from_context(
-        work_root, facts.returned_candidate_snapshot, round_view.candidate_revision
+        artifacts.read, facts.returned_candidate_snapshot, round_view.candidate_revision
     )
     return None if isinstance(evidence, DecisionFailure) else evidence
 
 
-def _returned_snapshot_prompt(evidence: candidate_snapshots.CandidateSnapshotEvidence | None) -> str:
-    if evidence is None:
-        return ""
+def _returned_snapshot_prompt(evidence: candidate_snapshots.CandidateSnapshotEvidence, path: Path) -> str:
     reference = evidence.reference
     return (
-        f"Verified return snapshot: {reference.selector}, accepted artifact reference {reference.artifact_ref_id}, "
+        f"Verified return snapshot: {path} (selector {reference.selector}, accepted artifact reference {reference.artifact_ref_id}), "
         f"SHA-256 {reference.content_sha256} ({reference.size_bytes} bytes), recorded preimage "
         f"{evidence.snapshot.preimage_revision}. Use its exact patch for the receipt candidate comparison. "
+        "Verify the native copy before reading it. If the copy is absent or changed, recover the exact snapshot with "
+        "pinboard_return_context using the selected correction history and then starting_candidate_read. "
         "The correction delta is advisory.\n\n"
     )
+
+
+def _project_review_inputs(
+    work_root: Path,
+    brief: BriefArtifactRef,
+    brief_bytes: bytes,
+    candidate: candidate_snapshots.CandidateSnapshotEvidence,
+    returned: candidate_snapshots.CandidateSnapshotEvidence | None,
+) -> DecisionResult[tuple[Path, Path, str], Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    inputs = ((brief.selector, brief_bytes), (candidate.reference.selector, candidate.content))
+    if returned is not None:
+        inputs += ((returned.reference.selector, returned.content),)
+    paths = project_native_prerequisites(work_root, inputs)
+    if isinstance(paths, DecisionFailure):
+        return paths
+    brief_path, candidate_path, *returned_paths = paths
+    return (
+        brief_path,
+        candidate_path,
+        "" if returned is None else _returned_snapshot_prompt(returned, returned_paths[0]),
+    )
+
+
+def _read_review_job_artifacts(
+    selected: ReviewJobSnapshotReader, facts: query_models.ReviewJobContextFacts
+) -> ArtifactReader:
+    snapshots = (
+        facts.candidate_snapshot,
+        facts.returned_candidate_snapshot,
+        *(facts.prior_submission_snapshots or ()),
+    )
+    references = (
+        *(snapshot.reference for snapshot in snapshots if snapshot is not None),
+        *(
+            value
+            for value in (
+                facts.candidate_review_reference,
+                facts.checkpoint_package_reference,
+                facts.checkpoint_candidate_reference,
+            )
+            if value is not None
+        ),
+    )
+    return selected.read_artifacts(tuple(dict.fromkeys(references)))
 
 
 def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound review publication
@@ -1904,11 +1855,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     candidate_revision: str,
     selection: ReviewRoundSelection,
 ) -> DecisionResult[
-    PreparedReviewJob
-    | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
-    | PublishedArtifactRejected
-    | ReviewPromptPublicationFailure,
+    PreparedReviewJob | ArtifactAcceptanceFailure,
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.ITEM_STATUS_INCONSISTENT,
@@ -1942,9 +1889,10 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
                 f"Item '{attempt.work_item_id}' has no recorded route facts. Read its complete current definition and explicitly classify size_class, architecture_impact, external_effects and declares_checkpoints through revise-item before review; then follow ordinary stale-brief rebind. Historical evidence remains readable."
             )
         reference = attempt.brief_reference
-        brief_bytes = read_reference(work_root, reference)
-        brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
-        if isinstance(brief, work_brief_models.WorkBriefFailure):
+        brief_bytes = snapshot.read(reference)
+        if isinstance(
+            brief := work_briefs.decode_canonical_accepted_brief(brief_bytes), work_brief_models.WorkBriefFailure
+        ):
             return _review_job_failure(str(brief))
         if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
             return _review_job_failure(work_briefs.READ_ONLY_BRIEF_RECOVERY)
@@ -1957,66 +1905,74 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         ):
             return unavailable
         design_note = review_design_notes.read_review_design_note(snapshot, brief, attempt.brief_artifact_ref_id)
-    candidate = candidate_evidence.read_candidate_evidence_from_context(
-        work_root, facts.candidate_snapshot, candidate_revision
-    )
-    if isinstance(candidate, DecisionFailure):
-        return candidate
-    early = facts.early_continuation
-    if (
-        early is not None
-        and (
-            failure := early_continuations.verify_review_scope(
-                source_checkout, early, candidate.snapshot.preimage_revision
+        evidence = _read_review_job_artifacts(snapshot, facts)
+        candidate = candidate_evidence.read_candidate_evidence_from_context(
+            evidence.read, facts.candidate_snapshot, candidate_revision
+        )
+        if isinstance(candidate, DecisionFailure):
+            return candidate
+        early = facts.early_continuation
+        if (
+            early is not None
+            and (
+                failure := early_continuations.verify_review_scope(
+                    source_checkout, early, candidate.snapshot.preimage_revision
+                )
             )
+            is not None
+        ):
+            return failure
+        ready_review = (
+            not isinstance(review_evidence, DecisionFailure)
+            and verify_ready_record(
+                ReadyRecordSubject(
+                    brief, candidate_revision, facts.candidate_snapshot.reference, reference, digest, review_evidence[1]
+                ),
+                facts.candidate_review_reference,
+                evidence,
+            )
+            is not None
         )
-        is not None
-    ):
-        return failure
-    ready_review = (
-        not isinstance(review_evidence, DecisionFailure)
-        and verify_ready_record(
-            ReadyRecordSubject(
-                brief, candidate_revision, facts.candidate_snapshot.reference, reference, digest, review_evidence[1]
+        continuation = queries.project_nonterminal_attempt_continuation(attempt, brief, None, None, ready_review, False)
+        if isinstance(continuation, DecisionFailure):
+            return continuation
+        operation = continuation.next_operation
+        if isinstance(operation, query_models.ReviewActionContinuation) and isinstance(
+            operation.action, decision_models.AcceptCheckpointAction
+        ):
+            return _review_job_failure(
+                f"Candidate {candidate_revision} already has a ready record. If checkpoint acceptance reported a "
+                "missing commission, preserve that record and report the mismatch to the owner. "
+                f"With a verified commission, follow the current checkpoint guidance. {operation.condition}"
+            )
+        if isinstance(operation, query_models.ReconcileRepositoryContinuation):
+            return _review_job_failure(
+                f"Candidate {operation.candidate_revision} is already favorably reviewed and needs repository "
+                f"reconciliation, not another review. {operation.condition}"
+            )
+        if (
+            not isinstance(operation, query_models.ReviewContinuation)
+            or operation.candidate_revision != candidate_revision
+        ):
+            return unavailable
+        if isinstance(
+            selected_round := _select_review_round(
+                source_checkout, work_root, snapshot, snapshot, facts, attempt, brief, candidate, selection
             ),
-            facts.candidate_review_reference,
-            artifacts,
-        )
-        is not None
-    )
-    continuation = queries.project_nonterminal_attempt_continuation(attempt, brief, None, None, ready_review, False)
-    if isinstance(continuation, DecisionFailure):
-        return continuation
-    operation = continuation.next_operation
-    if isinstance(operation, query_models.ReviewActionContinuation) and isinstance(
-        operation.action, decision_models.AcceptCheckpointAction
-    ):
-        return _review_job_failure(
-            f"Candidate {candidate_revision} already has a ready record. If checkpoint acceptance reported a "
-            "missing commission, preserve that record and report the mismatch to the owner. "
-            f"With a verified commission, follow the current checkpoint guidance. {operation.condition}"
-        )
-    if isinstance(operation, query_models.ReconcileRepositoryContinuation):
-        return _review_job_failure(
-            f"Candidate {operation.candidate_revision} is already favorably reviewed and needs repository "
-            f"reconciliation, not another review. {operation.condition}"
-        )
-    if not isinstance(operation, query_models.ReviewContinuation) or operation.candidate_revision != candidate_revision:
-        return unavailable
-    selected_package = _select_prior_checkpoint_package(work_root, facts, attempt_id, attempt, selection)
-    if isinstance(selected_package, DecisionFailure):
-        return selected_package
-    prior_package, package_prompt = selected_package
+            DecisionFailure,
+        ):
+            return selected_round
+        review_round, correction_prompt = selected_round
     if isinstance(
-        selected_round := _select_review_round(
-            source_checkout, work_root, store, artifacts, facts, attempt, brief, candidate, selection
+        selected_package := _select_prior_checkpoint_package(
+            work_root, evidence, facts, attempt_id, attempt, selection
         ),
         DecisionFailure,
     ):
-        return selected_round
-    review_round, correction_prompt = selected_round
+        return selected_package
+    prior_package, package_prompt = selected_package
     base_context = _review_base_context(review_round, candidate.base_context, facts.base_context)
-    returned = _verified_returned_candidate(work_root, facts, review_round)
+    returned = _verified_returned_candidate(evidence, facts, review_round)
     preimage = candidate_snapshots.live_comparison_preimage(candidate.snapshot)
     checkout_branch, checkout_head, checkout_matches_candidate = observe_checkout_candidate_match(
         source_checkout,
@@ -2027,7 +1983,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         excluded_untracked_paths=candidate_snapshots.excluded_untracked_paths(candidate.snapshot),
     )
     analysis = review_diff_shape.analyze_review_candidate(
-        source_checkout, work_root, candidate.snapshot, facts, returned
+        source_checkout, evidence.read, candidate.snapshot, facts, returned
     )
     verification_packet = ReviewVerificationPacket(
         reference.content_sha256,
@@ -2044,18 +2000,28 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         checkout_head,
         checkout_matches_candidate,
     )
+    if isinstance(
+        native_inputs := _project_review_inputs(work_root, reference, brief_bytes, candidate, returned), DecisionFailure
+    ):
+        return native_inputs
+    accepted_brief_path, candidate_path, returned_prompt = native_inputs
     prompt = (
         f"{early_continuations.review_instructions(early)}"
         "Independently review this exact Pinboard candidate in a fresh context. The accepted immutable snapshot, "
         "not a mutable checkout, is authoritative.\n"
-        f"Candidate snapshot: {candidate.reference.selector}\n"
+        f"Candidate snapshot: {candidate_path}\n"
+        f"Snapshot selector: {candidate.reference.selector}\n"
+        f"Snapshot accepted artifact reference: {candidate.reference.artifact_ref_id}\n"
         f"Snapshot SHA-256: {candidate.reference.content_sha256}\n"
         f"Snapshot size: {candidate.reference.size_bytes}\n"
+        "Verify the native snapshot copy against this digest and size before reading its complete patch. "
+        "If the copy is unavailable, use pinboard_evidence_read artifact-start with this exact identity, "
+        "or ask the coordinator to repeat the producing review-job selection.\n"
         f"Recorded branch: {candidate.snapshot.branch}\n"
         f"Recorded preimage: {candidate.snapshot.preimage_revision}"
         f"{' (legacy label; immutable comparison unavailable)' if preimage is None else ''}\n"
         f"Attempt: {attempt.attempt_id}\nCandidate: {candidate_revision}\n"
-        f"Canonical accepted brief: {work_root / reference.selector}\nBrief SHA-256: {reference.content_sha256}\n"
+        f"Canonical accepted brief: {accepted_brief_path}\nBrief SHA-256: {reference.content_sha256}\n"
         f"{review_design_notes.render_review_design_note(design_note)}"
         "The complete accepted brief follows as direct review scope; its path and digest remain provenance and "
         "read-back evidence, not another instruction source.\n"
@@ -2084,38 +2050,31 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         "needed. Report fresh checks, reused evidence and unknowns distinctly.\n\n"
         f"{_amendments_prompt(attempt.amendments.current)}\n\n{package_prompt}\n\n"
         f"{correction_prompt}\n\n"
-        f"{_returned_snapshot_prompt(returned)}"
+        f"{returned_prompt}"
         f"{_seam_sweep_prompt(review_round)}"
         f"{review_prompts.CANDIDATE_REVIEW_RETURN}"
     )
-    try:
-        publication = dispatch_models.publish_agent_prompt(
-            store,
-            artifacts,
-            subject=dispatch_models.ReviewerPromptSubject(
-                str(attempt_id),
-                candidate_revision,
-                candidate.reference.content_sha256,
-                reference.content_sha256,
-                digest,
-            ),
-            prompt=prompt,
-            accepted_at=datetime.now(UTC),
-        )
-    except (ArtifactError, ports.WorkStoreError) as error:
-        if (isinstance(error, ArtifactError) and error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION) or (
-            isinstance(error, ports.WorkStoreError) and error.invariant_violation
-        ):
-            raise
-        return ReviewPromptPublicationFailure(error)
-    if isinstance(
-        publication, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    publication = dispatch_models.publish_agent_prompt(
+        store,
+        artifacts,
+        subject=dispatch_models.ReviewerPromptSubject(
+            str(attempt_id),
+            candidate_revision,
+            candidate.reference.content_sha256,
+            reference.content_sha256,
+            digest,
+        ),
+        item_id=attempt.work_item_id,
+        prompt=prompt,
+        accepted_at=datetime.now(UTC),
+    )
+    if isinstance(publication, (DecisionFailure, ArtifactAcceptanceFailure)):
         return publication
     return PreparedReviewJob(
         candidate,
         brief,
         reference,
+        accepted_brief_path,
         result_path,
         digest,
         prior_package,

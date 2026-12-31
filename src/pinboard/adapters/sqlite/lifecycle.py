@@ -27,6 +27,7 @@ from pinboard.adapters.sqlite.database import (
 from pinboard.adapters.sqlite.dependencies import DependencyRow, DependencyTargetRow, read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import AttemptIdRow
+from pinboard.adapters.sqlite.queue import compact_queue
 from pinboard.application import queries, query_models, released_receipt_compatibility, stored_state, unblockers
 from pinboard.application.ports import StaleWriteCode
 from pinboard.domain import decision_models, history, work_models
@@ -106,11 +107,6 @@ class _SelectedPreviewAttemptRow(msgspec.Struct, frozen=True, forbid_unknown_fie
     item_id: WorkItemId
     attempt_id: AttemptId
     state: work_models.AttemptState
-
-
-class _QueuePositionRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    item_id: WorkItemId
-    queue_position: int
 
 
 class TransitionHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -1226,56 +1222,6 @@ def read_lifecycle(
         brief_derivations=read_all_brief_derivations(connection),
         brief_review_bindings=read_all_brief_review_bindings(connection),
     )
-
-
-def compact_queue(
-    connection: sqlite3.Connection,
-    removed_position: int,
-) -> DecisionFailure[StaleWriteCode] | None:
-    rows = connection.execute(
-        "SELECT item_id, queue_position FROM work_items WHERE queue_position > ? ORDER BY queue_position",
-        (removed_position,),
-    ).fetchall()
-    for row in rows:
-        selected = decode_row(row, _QueuePositionRow)
-        item_id = selected.item_id
-        position = selected.queue_position
-        if (
-            failure := require_one_changed_row(
-                connection.execute(
-                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position = ?",
-                    (position - 1, item_id, position),
-                ),
-                "The live queue changed before terminal persistence.",
-            )
-        ) is not None:
-            return failure
-    return None
-
-
-def make_queue_space(
-    connection: sqlite3.Connection,
-    position: int,
-) -> DecisionFailure[StaleWriteCode] | None:
-    rows = connection.execute(
-        "SELECT item_id, queue_position FROM work_items WHERE queue_position >= ? ORDER BY queue_position DESC",
-        (position,),
-    ).fetchall()
-    for row in rows:
-        selected = decode_row(row, _QueuePositionRow)
-        item_id = selected.item_id
-        current = selected.queue_position
-        if (
-            failure := require_one_changed_row(
-                connection.execute(
-                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position = ?",
-                    (current + 1, item_id, current),
-                ),
-                "The live queue changed before proposal persistence.",
-            )
-        ) is not None:
-            return failure
-    return None
 
 
 _HELD_STATES = frozenset({stored_state.StoredWorkItemState.PAUSED, stored_state.StoredWorkItemState.BLOCKED})

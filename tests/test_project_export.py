@@ -26,7 +26,7 @@ from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.application.project_export import (
     ContentEncoding,
     ProjectExportState,
-    ProjectExportV12,
+    ProjectExportV13,
     merge_project_export_batches,
 )
 from pinboard.cli.cli_output import RejectedOperationView
@@ -35,16 +35,21 @@ from pinboard.domain import history, work_models
 from pinboard.domain.history import work_item_definition_digest
 from pinboard.domain.identifiers import ArtifactRefId, ProposalId, TaskId, WorkItemId
 from pinboard.mcp import mutation_operations, server
-from tests.artifact_support import write_revision
+from tests.artifact_support import replace_artifact_payload, write_revision
 from tests.decision_support import project_decision_snapshot
 from tests.domain_support import expect_success
 from tests.native_support import call_native_tool
+from tests.sqlite_support import (
+    inspect_generated_view_facts,
+    inspect_project_export_state,
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store, test_definition
 
 
 def commit_artifact_after_project_read(
     store: SQLiteWorkStore,
-    work: Path,
+    _work: Path,
     published: ArtifactRef,
     project_read: threading.Event,
     writer_finished: threading.Event,
@@ -53,7 +58,7 @@ def commit_artifact_after_project_read(
     try:
         if not project_read.wait(5):
             raise AssertionError("The snapshot did not reach its first component read.")
-        expect_success(store.accept_artifact_reference(work, published, SQLITE_NOW, None))
+        expect_success(store.accept_artifact_reference(published, SQLITE_NOW, None))
     except (AssertionError, StorageError) as error:
         writer_errors.append(error)
     finally:
@@ -330,8 +335,8 @@ class ProjectExportTest(unittest.TestCase):
         (views / "sentinel.md").write_text("unchanged\n", encoding="utf-8")
         return project, roots.work_root, store, references
 
-    def decode_project_export(self, payload: str) -> ProjectExportV12:
-        return msgspec.json.decode(payload, type=ProjectExportV12, strict=True)
+    def decode_project_export(self, payload: str) -> ProjectExportV13:
+        return msgspec.json.decode(payload, type=ProjectExportV13, strict=True)
 
     def assert_project_export_read_scope(self, statements: list[str]) -> None:
         reads = "\n".join(
@@ -359,7 +364,7 @@ class ProjectExportTest(unittest.TestCase):
             return connection
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             patch("pinboard.adapters.sqlite.state.read_authority", side_effect=AssertionError("authority read")),
             patch("pinboard.adapters.sqlite.state.read_proposals", side_effect=AssertionError("all proposals read")),
             patch("pinboard.adapters.sqlite.store.open_database", side_effect=traced_open_database),
@@ -370,7 +375,7 @@ class ProjectExportTest(unittest.TestCase):
     def test_installed_project_export_exports_one_strict_complete_read_only_snapshot(self) -> None:  # noqa: PLR0915 - one complete installed project export journey
         project, work, store, references = self.initialized_project()
         common = ("--project-root", str(project), "--work-root", str(work), "export", "--json")
-        state_before = store.validated_snapshot()
+        state_before = inspect_state(store)
         database_before = (work / "state.sqlite3").read_bytes()
         files_before = {
             str(path.relative_to(work)): path.read_bytes()
@@ -381,12 +386,12 @@ class ProjectExportTest(unittest.TestCase):
         result, stdout, stderr, statements = self.run_project_export_with_trace(common)
         self.assertEqual(0, result, stderr)
         project_export = self.decode_project_export(stdout)
-        self.assertEqual("pinboard-project-export/v12", project_export.schema)
+        self.assertEqual("pinboard-project-export/v13", project_export.schema)
         self.assertEqual((), project_export.completion_packages)
         self.assertEqual((), project_export.checkpoint_packages)
-        self.assertEqual("sqlite-v22", project_export.authority)
+        self.assertEqual("sqlite-v23", project_export.authority)
         self.assertEqual(state_before.lifecycle.project.revision, project_export.revision)
-        with patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")):
+        with patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")):
             self.assertEqual(stdout, self.run_cli(*common)[1])
 
         self.assertEqual(
@@ -476,13 +481,13 @@ class ProjectExportTest(unittest.TestCase):
                 if path.is_file() and path.name != "state.sqlite3"
             },
         )
-        self.assertEqual(state_before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(state_before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
         decoded = msgspec.json.decode(stdout)
         assert isinstance(decoded, dict)
         decoded["unexpected"] = True
         with self.assertRaises(msgspec.DecodeError):
-            msgspec.json.decode(msgspec.json.encode(decoded), type=ProjectExportV12, strict=True)
+            msgspec.json.decode(msgspec.json.encode(decoded), type=ProjectExportV13, strict=True)
 
     def test_installed_proposal_preserves_accepted_replacement_time_through_reload_and_project_export(self) -> None:
         project, work, _store, _references = self.initialized_project()
@@ -552,7 +557,7 @@ class ProjectExportTest(unittest.TestCase):
             TaskId("discoverer"),
             creation_time,
         )
-        reloaded = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         reloaded_relation = next(
             value
             for value in project_decision_snapshot(reloaded, commit_time).planned_replacements
@@ -592,9 +597,9 @@ class ProjectExportTest(unittest.TestCase):
             connection.close()
 
         with self.assertRaises(StorageError):
-            store.read_generated_view_facts((WorkItemId("work-c"),), (), (), SQLITE_NOW)
+            inspect_generated_view_facts(store, (WorkItemId("work-c"),), (), (), SQLITE_NOW)
         with self.assertRaises(StorageError):
-            store.read_project_export_batches()
+            inspect_project_export_state(store)
 
     def test_complete_validation_and_project_export_reject_a_disposition_on_a_withdrawn_relation(self) -> None:
         _project, work, store, _references = self.initialized_project()
@@ -606,13 +611,13 @@ class ProjectExportTest(unittest.TestCase):
             connection.close()
 
         with self.assertRaises(StorageError):
-            store.validated_snapshot()
+            inspect_state(store)
         with self.assertRaises(StorageError):
-            store.read_project_export_batches()
+            inspect_project_export_state(store)
 
     def test_installed_project_export_keeps_one_revision_during_a_concurrent_commit(self) -> None:
         project, work, store, _references = self.initialized_project()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         published = write_revision(
             resolve_durable_roots(project),
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent-export", 1, ".txt", b"new evidence"),
@@ -652,7 +657,7 @@ class ProjectExportTest(unittest.TestCase):
         self.assertEqual(0, result, stderr)
 
         project_export = self.decode_project_export(stdout)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual(
             published.selector,
@@ -666,7 +671,7 @@ class ProjectExportTest(unittest.TestCase):
 
     def test_project_export_application_boundary_accepts_multiple_batches(self) -> None:
         _project, _work, store, _references = self.initialized_project()
-        state = store.read_project_export_batches()[0]
+        state = inspect_project_export_state(store)
         first = ProjectExportState(
             replace(
                 state.lifecycle,
@@ -705,13 +710,11 @@ class ProjectExportTest(unittest.TestCase):
             with self.subTest(failure=failure):
                 project, work, store, references = self.initialized_project()
                 common = ("--project-root", str(project), "--work-root", str(work), "export", "--json")
-                before = store.validated_snapshot()
+                before = inspect_state(store)
+                replace_artifact_payload(
+                    work, references[-1].selector, None if failure == "missing" else b"different bytes"
+                )
                 database_before = (work / "state.sqlite3").read_bytes()
-                artifact = work / references[-1].selector
-                if failure == "missing":
-                    artifact.unlink()
-                else:
-                    artifact.write_bytes(b"different bytes")
 
                 result, stdout, stderr = self.run_cli(*common)
 
@@ -721,7 +724,7 @@ class ProjectExportTest(unittest.TestCase):
                 self.assertEqual("STORAGE_INVARIANT_VIOLATION", rejection.code)
                 self.assertFalse(rejection.state_changed)
                 self.assertEqual(database_before, (work / "state.sqlite3").read_bytes())
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
 
     def test_unsupported_artifact_media_type_is_rejected_without_output(self) -> None:
         project, work, store, references = self.initialized_project()
@@ -734,7 +737,7 @@ class ProjectExportTest(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         database_before = (work / "state.sqlite3").read_bytes()
         arguments = ("--project-root", str(project), "--work-root", str(work), "export", "--json")
 
@@ -746,7 +749,7 @@ class ProjectExportTest(unittest.TestCase):
         self.assertEqual("STORAGE_INVARIANT_VIOLATION", rejection.code)
         self.assertIn("Unsupported artifact media suffix: .bin", rejection.message)
         self.assertFalse(rejection.state_changed)
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
         diagnostics = io.StringIO()
         read_end, write_end = os.pipe()
@@ -763,7 +766,7 @@ class ProjectExportTest(unittest.TestCase):
             "STORAGE_INVARIANT_VIOLATION: Unsupported artifact media suffix: .bin\n", diagnostics.getvalue()
         )
         self.assertEqual(database_before, (work / "state.sqlite3").read_bytes())
-        self.assertEqual(before, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
 
 if __name__ == "__main__":

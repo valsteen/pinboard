@@ -4,6 +4,8 @@ A SQLite error while closing the transaction is a SQLite effect-boundary excepti
 storage error with its database path.
 """
 
+from __future__ import annotations
+
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,14 +14,14 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Literal, Self, assert_never
 
-from pinboard.adapters.files.artifacts import read_reference
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
+from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import cancellation
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
+from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -75,6 +77,7 @@ from pinboard.adapters.sqlite.proposals import (
     insert_planned_replacement,
     set_proposal_disposition,
 )
+from pinboard.adapters.sqlite.queue import QueueEffect, QueueWrite, persist_order
 from pinboard.adapters.sqlite.rebind import persist_rebind, reopen_reviewed_item
 from pinboard.application import (
     artifact_identity,
@@ -113,7 +116,6 @@ from pinboard.domain import initiatives as initiative_models
 from pinboard.domain.definition_decisions import DefinitionRevisionDecision
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, WorkItemId
-from pinboard.domain.ordering import OrderChange
 from pinboard.domain.proposal_models import ProposalCreationDecision
 
 
@@ -518,7 +520,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
     mutation: TransitionMutation,
     *,
     refreshed_brief_id: ArtifactRefId | None,
-) -> DecisionFailure[CommitFailureCode] | None:
+) -> DecisionResult[QueueEffect, CommitFailureCode]:
     change = mutation.decision.change
     revision = mutation.receipt.project_revision
     now = mutation.decision.receipt.decided_at
@@ -553,6 +555,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.ActivationChange(work_item_id=item, item_before=before):
             if (
                 failure := set_item_state(
@@ -581,6 +584,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.AttemptStateChange(
             work_item_id=item,
             item_before=item_before,
@@ -608,6 +612,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.BlockAttemptChange(
             work_item_id=item,
             item_before=item_before,
@@ -638,6 +643,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.BlockWorkItemChange(work_item_id=item, item_before=item_before, unblocker=unblocker):
             if (
                 failure := set_item_state(
@@ -651,6 +657,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.RebindAttemptChange(work_item_id=item, attempt=attempt):
             failure = (
                 reopen_reviewed_item(connection, facts.work_item(item), revision, now)
@@ -659,9 +666,13 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
             )
             if failure is not None:
                 return failure
-            return persist_rebind(
-                connection, facts.attempt(attempt), change, mutation.receipt.history_id, revision, now
-            )
+            if (
+                failure := persist_rebind(
+                    connection, facts.attempt(attempt), change, mutation.receipt.history_id, revision, now
+                )
+            ) is not None:
+                return failure
+            return QueueEffect.UNCHANGED
         case decision_models.RefreshBaseChange(authority_change=authority, carried_brief_review=carried_binding):
             assert refreshed_brief_id is not None
             prior_attempt = facts.attempt(change.attempt)
@@ -698,6 +709,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.ResumeAttemptChange(
             work_item_id=item,
             item_before=item_before,
@@ -733,6 +745,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 return failure
             if revised_brief is not None:
                 insert_supersessions(connection, mutation.receipt.history_id, revised_brief.supersessions)
+            return QueueEffect.UNCHANGED
         case decision_models.ReviewSubmissionChange(
             work_item_id=item,
             attempt=attempt,
@@ -764,6 +777,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case (
             decision_models.ReviewAcceptanceChange(work_item_id=item, attempt=attempt, authority_change=authority)
             | decision_models.ReviewReturnChange(work_item_id=item, attempt=attempt, authority_change=authority)
@@ -793,6 +807,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 return failure
             if (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.AmendmentChange(
             work_item_id=item, attempt=attempt, attempt_before=attempt_before, authority_change=authority
         ):
@@ -808,6 +823,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
             )
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.CompletionChange(
             work_item_id=item,
             item_before=item_before,
@@ -842,11 +858,15 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 return failure
             if authority is not None and (failure := fence_attempt_authority(connection, authority, now)) is not None:
                 return failure
+            return QueueEffect.ITEMS_CLOSED
         case decision_models.WorkItemClosureChange():
-            return _persist_closure(connection, facts, change, revision, now)
+            if (failure := _persist_closure(connection, facts, change, revision, now)) is not None:
+                return failure
+            return QueueEffect.ITEMS_CLOSED
         case DefinitionRevisionDecision():
             if (failure := _persist_definition_revision(connection, facts, change, revision)) is not None:
                 return failure
+            return QueueEffect.UNCHANGED
         case decision_models.MergedProposalChange(
             proposal=proposal, target_item=target, disposed_at=disposed_at, item_before=item_before
         ):
@@ -872,6 +892,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.ITEMS_CLOSED
         case decision_models.RejectedProposalChange(
             proposal=proposal, reason=reason, disposed_at=disposed_at, item_before=item_before
         ):
@@ -897,10 +918,12 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 )
             ) is not None:
                 return failure
+            return QueueEffect.ITEMS_CLOSED
         case decision_models.PlannedReplacementChange(relation=relation):
             if (failure := advance_item_revision(relation.affected_item)) is not None:
                 return failure
             insert_planned_replacement(connection, relation, revision)
+            return QueueEffect.UNCHANGED
         case decision_models.ReplacementDispositionChange(disposition=disposition):
             if (failure := advance_item_revision(disposition.affected_item)) is not None:
                 return failure
@@ -921,60 +944,37 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                     revision,
                 ),
             )
+            return QueueEffect.UNCHANGED
         case _ as unreachable:
             assert_never(unreachable)
-    return None
 
 
 def _persist_checkpoint_acceptance(
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: CheckpointAcceptanceMutation,
 ) -> DecisionFailure[StaleWriteCode] | None:
+    connection = transaction.connection
     change = mutation.decision.change
     artifacts = mutation.checkpoint_artifacts
     revision = mutation.receipt.project_revision
     now = mutation.decision.receipt.decided_at
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.candidate,
-        artifacts.candidate_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.CANDIDATE, artifacts.candidate.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.result,
-        artifacts.result_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.RESULT, artifacts.result.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.review,
-        artifacts.review_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.REVIEW, artifacts.review.revision
-        ),
-    )
-    accept_checkpoint_artifact(
-        connection,
-        artifacts.package,
-        artifacts.package_id,
-        revision,
-        now,
-        artifact_identity.CheckpointAddress(
-            change.attempt, change.checkpoint, artifact_identity.CheckpointRole.PACKAGE, artifacts.package.revision
-        ),
-    )
+    for artifact, artifact_id, role in (
+        (artifacts.candidate, artifacts.candidate_id, artifact_identity.CheckpointRole.CANDIDATE),
+        (artifacts.result, artifacts.result_id, artifact_identity.CheckpointRole.RESULT),
+        (artifacts.review, artifacts.review_id, artifact_identity.CheckpointRole.REVIEW),
+        (artifacts.package, artifacts.package_id, artifact_identity.CheckpointRole.PACKAGE),
+    ):
+        transaction.accept_lifecycle_artifact(
+            artifact,
+            artifact_id,
+            revision,
+            now,
+            artifact_identity.ItemArtifactOwner(
+                change.work_item_id,
+                artifact_identity.CheckpointAddress(change.attempt, change.checkpoint, role, artifact.revision),
+            ),
+        )
     if (
         failure := set_item_state(
             connection,
@@ -1005,10 +1005,11 @@ def _persist_checkpoint_acceptance(
 
 
 def _persist_completion_acceptance(
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: CompletionAcceptanceMutation,
 ) -> DecisionFailure[StaleWriteCode] | None:
+    connection = transaction.connection
     change = mutation.decision.change
     artifacts = mutation.completion_artifacts
     revision = mutation.receipt.project_revision
@@ -1025,13 +1026,14 @@ def _persist_completion_acceptance(
         *reports,
         (artifacts.package, artifacts.package_id, artifact_identity.CompletionRole.PACKAGE),
     ):
-        accept_checkpoint_artifact(
-            connection,
+        transaction.accept_lifecycle_artifact(
             artifact,
             artifact_id,
             revision,
             now,
-            artifact_identity.CompletionAddress(change.attempt, role, artifact.revision),
+            artifact_identity.ItemArtifactOwner(
+                change.work_item_id, artifact_identity.CompletionAddress(change.attempt, role, artifact.revision)
+            ),
         )
     if (
         failure := set_item_state(
@@ -1070,39 +1072,20 @@ def _persist_completion_acceptance(
     return None
 
 
-def _persist_order(connection: sqlite3.Connection, change: OrderChange) -> DecisionFailure[StaleWriteCode] | None:
-    moved = change.changed_positions
-    # Move changed entries above the live range before assigning unique final positions.
-    for position, item in moved:
-        if (
-            failure := require_one_changed_row(
-                connection.execute(
-                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position IS NOT NULL",
-                    (len(change.before) + position, item),
-                ),
-                "A reordered live item disappeared.",
-            )
-        ) is not None:
-            return failure
-    for position, item in moved:
-        if (
-            failure := require_one_changed_row(
-                connection.execute(
-                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position = ?",
-                    (position, item, len(change.before) + position),
-                ),
-                "A reordered live item changed before final positioning.",
-            )
-        ) is not None:
-            return failure
-    return None
+def _persist_proposal_creation(
+    connection: sqlite3.Connection, mutation: ProposalCreationMutation
+) -> DecisionResult[QueueEffect, StaleWriteCode]:
+    if (failure := create_proposal(connection, mutation)) is not None:
+        return failure
+    return QueueEffect.QUEUE_ONLY
 
 
 def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation persistence
-    connection: sqlite3.Connection,
+    transaction: SQLiteWorkTransaction,
     facts: _PersistenceFacts,
     mutation: StoredStateMutation,
-) -> DecisionFailure[CommitFailureCode] | None:
+) -> DecisionResult[QueueEffect, CommitFailureCode]:
+    connection = transaction.connection
     match mutation:
         case ConsolidationMutation(change=change):
             match change.campaign:
@@ -1162,102 +1145,59 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
                     )
                 ) is not None:
                     return failure
-            return None
+            return QueueEffect.ITEMS_CLOSED if closures else QueueEffect.QUEUE_ONLY
         case CancellationMutation():
-            return cancellation.persist(
-                connection,
-                facts.work_item(mutation.preview.item_id),
-                None if mutation.preview.attempt is None else facts.attempt(mutation.preview.attempt.attempt_id),
-                mutation,
-            )
+            if (
+                failure := cancellation.persist(
+                    connection,
+                    facts.work_item(mutation.preview.item_id),
+                    None if mutation.preview.attempt is None else facts.attempt(mutation.preview.attempt.attempt_id),
+                    mutation,
+                )
+            ) is not None:
+                return failure
+            return QueueEffect.ITEMS_CLOSED
         case OrderMutation(change=change):
-            return _persist_order(connection, change)
+            return persist_order(connection, change)
         case TransitionMutation():
             return _persist_transition(connection, facts, mutation, refreshed_brief_id=None)
-        case ReviewSubmissionMutation():
-            accept_checkpoint_artifact(
-                connection,
-                mutation.candidate_snapshot,
-                mutation.candidate_snapshot_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(
-                    AttemptId(str(mutation.decision.action.capability.subject)), artifact_identity.AttemptRole.SOURCE
-                ),
-            )
-            return _persist_transition(
-                connection,
-                facts,
-                TransitionMutation(mutation.decision, mutation.receipt),
-                refreshed_brief_id=None,
-            )
-        case RefreshBaseMutation():
+        case ReviewSubmissionMutation() | RefreshBaseMutation():
             attempt_id = AttemptId(str(mutation.decision.action.capability.subject))
-            accept_checkpoint_artifact(
-                connection,
-                mutation.refreshed_brief,
-                mutation.refreshed_brief_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
-            )
-            accept_checkpoint_artifact(
-                connection,
-                mutation.candidate_snapshot,
-                mutation.candidate_snapshot_id,
-                mutation.receipt.project_revision,
-                mutation.decision.receipt.decided_at,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+            owner = artifact_identity.source_artifact_owner(facts.attempt(attempt_id).item_id, attempt_id)
+            revision = mutation.receipt.project_revision
+            now = mutation.decision.receipt.decided_at
+            refreshed_brief_id = None
+            if isinstance(mutation, RefreshBaseMutation):
+                refreshed_brief_id = transaction.accept_lifecycle_artifact(
+                    mutation.refreshed_brief, mutation.refreshed_brief_id, revision, now, owner
+                )
+            transaction.accept_lifecycle_artifact(
+                mutation.candidate_snapshot, mutation.candidate_snapshot_id, revision, now, owner
             )
             return _persist_transition(
                 connection,
                 facts,
                 TransitionMutation(mutation.decision, mutation.receipt),
-                refreshed_brief_id=mutation.refreshed_brief_id,
+                refreshed_brief_id=refreshed_brief_id,
             )
         case CheckpointAcceptanceMutation():
-            return _persist_checkpoint_acceptance(connection, facts, mutation)
+            if (failure := _persist_checkpoint_acceptance(transaction, facts, mutation)) is not None:
+                return failure
+            return QueueEffect.UNCHANGED
         case CompletionAcceptanceMutation():
-            return _persist_completion_acceptance(connection, facts, mutation)
+            if (failure := _persist_completion_acceptance(transaction, facts, mutation)) is not None:
+                return failure
+            return QueueEffect.ITEMS_CLOSED
         case ProposalCreationMutation():
-            return create_proposal(connection, mutation)
+            return _persist_proposal_creation(connection, mutation)
         case AttemptAuthorityMutation(decision=decision):
-            return write_attempt_authority(connection, decision)
+            if (failure := write_attempt_authority(connection, decision)) is not None:
+                return failure
+            return QueueEffect.UNCHANGED
         case PreparationAuthorityMutation(decision=decision):
-            return write_preparation_authority(connection, decision)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
-def _changes_live_queue(mutation: StoredStateMutation) -> bool:
-    match mutation:
-        case (
-            ProposalCreationMutation()
-            | CancellationMutation()
-            | ConsolidationMutation()
-            | CompletionAcceptanceMutation()
-        ):
-            return True
-        case OrderMutation(change=change):
-            return bool(change.changed_positions)
-        case TransitionMutation(decision=decision):
-            return isinstance(
-                decision.change,
-                (
-                    decision_models.CompletionChange,
-                    decision_models.WorkItemClosureChange,
-                    decision_models.MergedProposalChange,
-                    decision_models.RejectedProposalChange,
-                ),
-            )
-        case (
-            AttemptAuthorityMutation()
-            | PreparationAuthorityMutation()
-            | CheckpointAcceptanceMutation()
-            | ReviewSubmissionMutation()
-            | RefreshBaseMutation()
-        ):
-            return False
+            if (failure := write_preparation_authority(connection, decision)) is not None:
+                return failure
+            return QueueEffect.UNCHANGED
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1289,13 +1229,9 @@ def _mutation_released_holds(mutation: StoredStateMutation) -> tuple[decision_mo
 def _persist[Code: DecisionFailureCode](
     connection: sqlite3.Connection,
     mutation: StoredStateMutation,
-    persist_change: Callable[[_PersistenceFacts], DecisionFailure[Code] | None],
-) -> DecisionFailure[Code | StaleWriteCode] | None:
-    """Persist one targeted accepted mutation without rebuilding unrelated relations.
-
-    ``persist_change`` writes the mutation's own rows, so its declared failure range, joined with the stale
-    project-revision refusal, is the range of the whole persistence step.
-    """
+    persist_change: Callable[[_PersistenceFacts], DecisionResult[QueueEffect, Code]],
+) -> DecisionResult[QueueWrite, Code | StaleWriteCode]:
+    """Persist the accepted rows and reject a stale project revision before writing."""
 
     receipt = stored_transition_receipt(mutation)
     allocation = connection.execute(
@@ -1319,8 +1255,10 @@ def _persist[Code: DecisionFailureCode](
         )
     facts = _read_persistence_facts(connection, mutation)
     connection.execute("PRAGMA defer_foreign_keys = ON")
-    if (failure := persist_change(facts)) is not None:
-        return failure
+    effect = persist_change(facts)
+    if isinstance(effect, DecisionFailure):
+        return effect
+    queue_write = effect.write_plan()
     if (
         failure := require_one_changed_row(
             connection.execute(
@@ -1331,7 +1269,7 @@ def _persist[Code: DecisionFailureCode](
                 """,
                 (
                     receipt.project_revision,
-                    int(_changes_live_queue(mutation)),
+                    queue_write.queue_revision_increment,
                     receipt.committed_at.isoformat(),
                     current_revision,
                 ),
@@ -1341,14 +1279,18 @@ def _persist[Code: DecisionFailureCode](
     ) is not None:
         return failure
     sqlite_state.append_history(connection, (receipt,))
-    return persist_released_holds(
-        connection,
-        facts.items,
-        _mutation_released_holds(mutation),
-        receipt.history_id,
-        receipt.project_revision,
-        receipt.committed_at,
-    )
+    if (
+        failure := persist_released_holds(
+            connection,
+            facts.items,
+            _mutation_released_holds(mutation),
+            receipt.history_id,
+            receipt.project_revision,
+            receipt.committed_at,
+        )
+    ) is not None:
+        return failure
+    return queue_write
 
 
 class SQLiteWorkTransaction:
@@ -1358,7 +1300,7 @@ class SQLiteWorkTransaction:
         return initiative_storage.read_membership_intent_facts(self.connection, related)
 
     def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts:
-        return consolidation_storage.read_facts(self.connection, self._path.parent, plan, now)
+        return consolidation_storage.read_facts(self.connection, plan, now)
 
     def read_obligation_origins(
         self, origins: tuple[work_models.ObligationOrigin, ...]
@@ -1464,7 +1406,7 @@ class SQLiteWorkTransaction:
         return read_brief_definitions(self._active_connection(), item_ids)
 
     def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts:
-        return read_selected_decision_facts(self.connection, self._path.parent, scope, now)
+        return read_selected_decision_facts(self.connection, scope, now)
 
     def read_mutation_allocation(self) -> MutationAllocation:
         allocation = self.connection.execute(
@@ -1555,18 +1497,33 @@ class SQLiteWorkTransaction:
         return 0 if row is None else decode_row(row, GenerationRow).generation_high_water
 
     def commit(self, mutation: StoredStateMutation) -> DecisionResult[CommittedEffect, CommitFailureCode]:
-        return self._commit(mutation, lambda facts: _persist_state_change(self.connection, facts, mutation))
+        return self._commit(mutation, lambda facts: _persist_state_change(self, facts, mutation))
+
+    def accept_lifecycle_artifact(
+        self,
+        artifact: ArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
+        artifact_id: ArtifactRefId,
+        revision: int,
+        now: datetime,
+        owner: artifact_identity.ItemArtifactOwner,
+    ) -> ArtifactRefId:
+        return accept_checkpoint_artifact(self.connection, artifact, artifact_id, revision, now, owner)
+
+    def accept_artifact_reference(
+        self, published: ArtifactRef, accepted_at: datetime, ownership: artifact_identity.ItemArtifactOwner | None
+    ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
+        return write_artifact_reference(self.connection, published, accepted_at, ownership)
 
     def commit_proposal(self, mutation: ProposalCreationMutation) -> DecisionResult[CommittedEffect, StaleWriteCode]:
-        return self._commit(mutation, lambda _facts: create_proposal(self.connection, mutation))
+        return self._commit(mutation, lambda _facts: _persist_proposal_creation(self.connection, mutation))
 
     def commit_order(self, mutation: OrderMutation) -> DecisionResult[CommittedEffect, StaleWriteCode]:
-        return self._commit(mutation, lambda _facts: _persist_order(self.connection, mutation.change))
+        return self._commit(mutation, lambda _facts: persist_order(self.connection, mutation.change))
 
     def _commit[Code: DecisionFailureCode](
         self,
         mutation: StoredStateMutation,
-        persist_change: Callable[[_PersistenceFacts], DecisionFailure[Code] | None],
+        persist_change: Callable[[_PersistenceFacts], DecisionResult[QueueEffect, Code]],
     ) -> DecisionResult[CommittedEffect, Code | StaleWriteCode]:
         item_ids, own_attempt_ids = _committed_effect_ids(self.connection, mutation)
         continuation_attempt_id = own_attempt_ids[0] if own_attempt_ids else None
@@ -1578,8 +1535,14 @@ class SQLiteWorkTransaction:
             ).fetchone()
             if row is not None:
                 continuation_attempt_id = decode_row(row, AttemptIdRow).attempt_id
-        if (failure := _persist(self.connection, mutation, persist_change)) is not None:
-            return self._select(failure)
+        queue_write = _persist(self.connection, mutation, persist_change)
+        if isinstance(queue_write, DecisionFailure):
+            return self._select(queue_write)
+        purged = queue_write.purge_after_writes(self.connection)
+        if purged.item_ids:
+            item_ids = tuple(dict.fromkeys((*item_ids, *purged.item_ids)))
+        if purged.attempt_ids:
+            attempt_ids = tuple(dict.fromkeys((*attempt_ids, *purged.attempt_ids)))
         if (
             continuation_attempt_id is None
             and isinstance(mutation, TransitionMutation)
@@ -1604,20 +1567,21 @@ class SQLiteWorkTransaction:
                 scope = hotspot_map.aggregate_scope_for_action(mutation.receipt.action_kind)
             case _ as unreachable:
                 assert_never(unreachable)
-        return self._select(CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope))
+        return self._select(
+            CommittedEffect(mutation.receipt, item_ids, attempt_ids, continuation_attempt_id, scope, purged.digests)
+        )
 
 
 def accept_artifact_reference(
     database_path: Path,
-    work_root: Path,
     published: ArtifactRef,
     accepted_at: datetime,
-    ownership: artifact_identity.Ownership | None,
+    ownership: artifact_identity.ItemArtifactOwner | None,
 ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
     """Accept and exactly reload one immutable artifact inside one write transaction."""
     with SQLiteWorkTransaction(database_path) as transaction:
         try:
-            data = read_reference(work_root, published)
+            data = published.content
             if published.kind == work_models.ArtifactKind.BRIEF:
                 brief = work_briefs.decode_canonical_accepted_brief(data)
                 if isinstance(brief, work_brief_models.WorkBrief) and brief.exclusions:
@@ -1629,22 +1593,15 @@ def accept_artifact_reference(
                         return transaction._select(
                             stale_write(f"Brief sources changed before acceptance. {failure.message}")
                         )
-            result = write_artifact_reference(transaction.connection, published, accepted_at, ownership)
-        except ArtifactError as error:
-            match error.code:
-                case ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION:
-                    code = StorageErrorCode.INVARIANT_VIOLATION
-                case ArtifactErrorCode.STORAGE_IO_ERROR:
-                    code = StorageErrorCode.IO_ERROR
-                case _ as unreachable:
-                    assert_never(unreachable)
-            raise StorageError(code, str(error), retryable=False) from error
-        if isinstance(result, DecisionFailure):
+            result = transaction.accept_artifact_reference(published, accepted_at, ownership)
+            if isinstance(result, DecisionFailure):
+                return transaction._select(result)
+            reloaded = read_artifact_reference_by_id(transaction.connection, result.reference.artifact_ref_id)
+            if reloaded != result.reference or read_blob(transaction.connection, result.reference) != data:
+                raise StorageError(
+                    StorageErrorCode.INVARIANT_VIOLATION,
+                    "The accepted artifact reference did not reload exactly.",
+                )
             return transaction._select(result)
-        reloaded = read_artifact_reference_by_id(transaction.connection, result.reference.artifact_ref_id)
-        if reloaded != result.reference:
-            raise StorageError(
-                StorageErrorCode.INVARIANT_VIOLATION,
-                "The accepted artifact reference did not reload exactly.",
-            )
-        return transaction._select(result)
+        except ArtifactError as error:
+            raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, str(error), retryable=False) from error

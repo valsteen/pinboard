@@ -2,7 +2,9 @@
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import assert_never
+from typing import Literal, assert_never
+
+import msgspec
 
 from pinboard.application import (
     history_archives,
@@ -20,7 +22,7 @@ from pinboard.application.work_briefs import (
     decode_attempt_brief,
 )
 from pinboard.domain import history, work_models
-from pinboard.domain.identifiers import AttemptId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
 
 def _authorization_text(
@@ -431,4 +433,76 @@ def render_archive(archive: history_archives.HistoryArchive) -> bytes:
     )
     for brief in archive.briefs:
         lines.extend(["", f"## Original brief reference {brief.artifact_ref_id}", "", brief.markdown])
+    return ("\n".join(lines) + "\n").encode()
+
+
+type AttemptArchiveView = history_archives.HistoryArchive | Literal["purged", "absent"]
+
+
+def describe_attempt_state(attempt: stored_state.StoredAttempt, item_state: stored_state.StoredWorkItemState) -> str:
+    if item_state == stored_state.StoredWorkItemState.SUPERSEDED:
+        return "superseded (item superseded)"
+    if item_state == stored_state.StoredWorkItemState.DROPPED:
+        return "cancelled (item dropped)"
+    return attempt.state.value
+
+
+def render_attempt_history(
+    attempt: stored_state.StoredAttempt,
+    item_state: stored_state.StoredWorkItemState,
+    archive: AttemptArchiveView,
+    purged: frozenset[ArtifactRefId],
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> bytes | None:
+    """Select the historical override for rebuild and validation of the same attempt view."""
+    match archive:
+        case history_archives.HistoryArchive():
+            return render_archive(archive)
+        case "purged":
+            return render_closed_attempt_history(attempt, item_state, receipts)
+        case "absent":
+            if attempt.brief_artifact_ref_id in purged:
+                return render_closed_attempt_history(attempt, item_state, receipts)
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def render_closed_attempt_history(
+    attempt: stored_state.StoredAttempt,
+    item_state: stored_state.StoredWorkItemState,
+    receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+) -> bytes:
+    """Render the stored history of an attempt whose content was intentionally purged."""
+    lines = [
+        f"# Closed attempt {attempt.attempt_id}",
+        "",
+        f"Item: {attempt.item_id}",
+        f"State: {describe_attempt_state(attempt, item_state)}",
+        f"Branch: {attempt.branch}",
+        f"Base revision: {attempt.base_revision}",
+        f"Candidate revision: {attempt.candidate_revision or 'none'}",
+        f"Accepted definition revision: {attempt.accepted_scope_revision}",
+        "",
+        "Closed-only artifact payloads were intentionally purged.",
+        "",
+        "## Acceptance receipts",
+        "",
+    ]
+    for receipt in receipts:
+        if not history_archives.receipt_belongs_to_attempt(receipt, str(attempt.attempt_id)):
+            continue
+        if receipt.outcome_schema == "checkpoint-acceptance/v2":
+            outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CheckpointAcceptanceOutcome)
+            lines.append(
+                f"- [{receipt.history_id}](../history/{receipt.history_id}.md) "
+                f"Checkpoint `{outcome.checkpoint}`, candidate `{outcome.candidate}`. "
+                f"{history.nest_record_text(outcome.evidence, '  ')}"
+            )
+        elif receipt.outcome_schema == "completion-acceptance/v2":
+            outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CompletionAcceptanceOutcome)
+            lines.append(
+                f"- [{receipt.history_id}](../history/{receipt.history_id}.md) "
+                f"Completed with candidate `{outcome.candidate}`. {history.nest_record_text(outcome.evidence, '  ')}"
+            )
     return ("\n".join(lines) + "\n").encode()

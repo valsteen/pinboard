@@ -18,7 +18,7 @@ from msgspec.structs import replace as replace_struct
 
 from pinboard import claude_stop, codex_hook, hook_reminders, stop_hook
 from pinboard.adapters.files.root import read_working_tree_candidate
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import query_models
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import TaskId, WorkItemId
@@ -261,10 +261,12 @@ class SharedStopHookTest(CheckpointPackageSupport):
             "base_revision": brief.base_revision,
             "brief_artifact_ref_id": self.json_object(published["reference"])["artifact_ref_id"],
         }
-        read_item_status = SQLiteWorkStore.read_item_status
+        read_item_status = SQLiteEvidenceSnapshot.read_item_status
         rebound = False
 
-        def rebind_after_item_read(store: SQLiteWorkStore, item_id: WorkItemId) -> query_models.ItemStatusFacts | None:
+        def rebind_after_item_read(
+            store: SQLiteEvidenceSnapshot, item_id: WorkItemId
+        ) -> query_models.ItemStatusFacts | None:
             nonlocal rebound
             facts = read_item_status(store, item_id)
             if not rebound and item_id == brief.item_id:
@@ -305,7 +307,9 @@ class SharedStopHookTest(CheckpointPackageSupport):
             clock.now.return_value = SQLITE_NOW
             self.assertIn("work-a-1 on main", run_hook(worker=False)[1])
             assert_no_attempt_cue(run_hook(worker=True))
-            with patch.object(SQLiteWorkStore, "read_item_status", autospec=True, side_effect=rebind_after_item_read):
+            with patch.object(
+                SQLiteEvidenceSnapshot, "read_item_status", autospec=True, side_effect=rebind_after_item_read
+            ):
                 assert_no_attempt_cue(run_hook(worker=True))
             self.assertTrue(rebound)
             if route == "bound-publication":

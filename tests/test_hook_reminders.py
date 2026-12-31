@@ -19,7 +19,11 @@ from pinboard import hook_reminders
 from pinboard.application import work_brief_models
 from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -572,7 +576,7 @@ class PostToolUseHookTest(CheckpointPackageSupport):
             clock.now.return_value = datetime.fromisoformat(str(lease["acquired_at"]))
             for readable in (True, False):
                 if not readable:
-                    (fixture.work / attempt.brief_reference.selector).unlink()
+                    replace_artifact_payload(fixture.work, attempt.brief_reference.selector, None)
                 for host in ("codex", "claude"):
                     with self.subTest(host=host, readable=readable):
                         code, stdout, stderr = _run_post_tool_use(payload, [f"pinboard-{host}-post-tool-use"])
@@ -600,12 +604,12 @@ class PostToolUseHookTest(CheckpointPackageSupport):
     def test_unreadable_brief_of_a_ready_reviewed_attempt_exits_zero_silently(self) -> None:
         fixture, _head = self._ready_commit_fixture()
         _update_origin_main(fixture.project, fixture.brief.base_revision)
-        snapshot = fixture.store.validated_snapshot()
+        snapshot = inspect_state(fixture.store)
         attempt = next(value for value in snapshot.lifecycle.attempts if value.attempt_id == "work-a-1")
         brief = next(
             value for value in snapshot.artifact_references if value.artifact_ref_id == attempt.brief_artifact_ref_id
         )
-        (fixture.work / brief.selector).write_text("damaged\n", encoding="utf-8")
+        replace_artifact_payload(fixture.work, brief.selector, (b"damaged\n"))
 
         code, stdout, stderr = _run_post_tool_use(
             _post_tool_use_payload(fixture.project, "gh pr ready 42", session_id=fixture.brief.owner_task_id)

@@ -212,6 +212,7 @@ def execute(  # noqa: C901, PLR0912, PLR0915 - exact inline/file leaves retain a
             result.affected_attempt_ids,
             (HistoryId(result.state.evidence[-1].history_id),),
             result.aggregate_scope,
+            result.purged_artifact_digests,
         ),
         datetime.now(UTC),
     )

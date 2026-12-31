@@ -1,9 +1,8 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pinboard.application import (
     artifact_identity,
@@ -17,7 +16,14 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
-from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
+from pinboard.application.artifacts import (
+    ArtifactPayloadFailure,
+    ArtifactRef,
+    BriefArtifactRef,
+    EvidenceArtifactRef,
+    ResultArtifactRef,
+    VerifiedArtifactContents,
+)
 from pinboard.application.errors import WorkStoreError as WorkStoreError
 from pinboard.application.mutation_models import (
     CheckpointMutationAllocation,
@@ -32,6 +38,9 @@ from pinboard.domain import consolidation, decision_models, initiatives, work_mo
 from pinboard.domain.errors import DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, LeaseId, WorkItemId
 from pinboard.domain.ledger import LedgerSnapshot
+
+if TYPE_CHECKING:
+    from pinboard.application.artifact_publication import ArtifactReader
 
 # A compare-and-set write whose recorded state changed after the transaction read it.
 type StaleWriteCode = Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]
@@ -87,8 +96,6 @@ class WorkTransaction(Protocol):
 
     def read_cancellation_preview(self, item_id: WorkItemId) -> cancellation_models.CancellationPreview | None: ...
 
-    def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts: ...
-
     def read_mutation_allocation(self) -> MutationAllocation: ...
 
     def read_checkpoint_mutation_allocation(
@@ -108,6 +115,8 @@ class WorkTransaction(Protocol):
     ) -> query_models.PreparationAuthorityStatus | None: ...
 
     def read_attempt_generation(self, attempt_id: AttemptId) -> int: ...
+
+    def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts: ...
 
     def read_preparation_generation(self, work_item_id: WorkItemId) -> int: ...
 
@@ -142,10 +151,20 @@ class CandidateReviewReferenceReader(Protocol):
     ) -> Mapping[str, stored_state.ArtifactReference]: ...
 
 
-class BoardStore(BoardRecordReader, CandidateReviewReferenceReader, Protocol):
-    """Read the shared aggregate snapshot and the keyed ready-review references."""
+class BoardEvidenceReader(CandidateReviewReferenceReader, Protocol):
+    """Read board-selected references and payloads on the board's open read snapshot."""
 
-    def read_aggregate_view_records(self, now: datetime) -> query_models.AggregateViewRecords: ...
+    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> ArtifactReader: ...
+
+
+class BoardStore(BoardRecordReader, Protocol):
+    """Read the aggregate board facts and their selected evidence from one SQLite snapshot."""
+
+    def board_projection(
+        self, scope: hotspot_map.AggregateViewScope, now: datetime
+    ) -> AbstractContextManager[
+        tuple[query_models.LiveBoardRecords | query_models.AggregateViewRecords, BoardEvidenceReader]
+    ]: ...
 
 
 class BoardReader(Protocol):
@@ -157,41 +176,29 @@ class BoardReader(Protocol):
 
 
 class GeneratedViewReader(BoardStore, Protocol):
-    def read_generated_view_facts(
+    def read_available_sibling_digests(self, digests: frozenset[str]) -> frozenset[str]: ...
+
+    def read_generated_view_snapshot(
         self,
         work_item_ids: tuple[WorkItemId, ...],
         attempt_ids: tuple[AttemptId, ...],
         history_ids: tuple[HistoryId, ...],
         now: datetime,
-    ) -> query_models.GeneratedViewFacts: ...
+    ) -> query_models.GeneratedViewSnapshot: ...
 
 
-class WorkStore(GeneratedViewReader, Protocol):
-    def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts: ...
+class CurrentItemDefinitionReader(Protocol):
+    def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts: ...
 
-    def read_obligation_origins(
-        self, origins: tuple[work_models.ObligationOrigin, ...]
-    ) -> frozenset[work_models.ObligationOrigin]: ...
 
-    def read_obligation_coverage(
-        self, source_item: WorkItemId, replacement_item: WorkItemId | None
-    ) -> obligation_coverage.CoverageFacts: ...
+class EvidenceSelectionFacts(CurrentItemDefinitionReader, Protocol):
+    """Keyed metadata for artifact consumers, whether composed or already on a snapshot."""
 
-    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
+    def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts: ...
 
-    def read_cancellation_preview(self, item_id: WorkItemId) -> cancellation_models.CancellationPreview | None: ...
-
-    def validated_snapshot(self) -> stored_state.StoredWorkState: ...
-
-    def write(self) -> AbstractContextManager[WorkTransaction]: ...
-
-    def accept_artifact_reference(
-        self,
-        work_root: Path,
-        published: ArtifactRef,
-        accepted_at: datetime,
-        ownership: artifact_identity.Ownership | None,
-    ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]: ...
+    def read_attempt_inspection_context(
+        self, attempt_id: AttemptId
+    ) -> query_models.AttemptContextFacts | query_models.DamagedTransitionReceipt | None: ...
 
     def read_artifact_reference(
         self, kind: work_models.ArtifactKind, key: str, revision: int
@@ -282,33 +289,72 @@ class WorkStore(GeneratedViewReader, Protocol):
         self, attempt_id: AttemptId
     ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]: ...
 
-    def record_dispatch_review_binding(
-        self, binding: work_models.BriefReviewBinding, action: decision_models.DispatchAction
-    ) -> DecisionResult[bool, StaleWriteCode]: ...
-
-    def read_decision_facts(self, scope: query_models.DecisionScope, now: datetime) -> query_models.DecisionFacts: ...
-
     def read_attempt_authority_status(self, attempt_id: AttemptId) -> query_models.AttemptAuthorityStatus | None: ...
-
-    def read_preparation_authority_status(
-        self, work_item_id: WorkItemId
-    ) -> query_models.PreparationAuthorityStatus | None: ...
-
-    def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts: ...
 
     def read_brief_definitions(
         self, item_ids: tuple[WorkItemId, ...]
     ) -> Mapping[WorkItemId, stored_state.ItemDefinitionRevision]: ...
-
-    def read_item_definition_history(
-        self, work_item_id: WorkItemId, *, limit: int, before_revision: int | None
-    ) -> query_models.ItemDefinitionHistoryFacts: ...
 
     def read_item_status(self, work_item_id: WorkItemId) -> query_models.ItemStatusFacts | None: ...
 
     def read_integration_facts(self, work_item_id: WorkItemId) -> query_models.IntegrationFacts | None: ...
 
     def read_branch_owners(self, branch: str) -> query_models.BranchOwnersFacts: ...
+
+
+class EvidenceSelectionSnapshot(EvidenceSelectionFacts, Protocol):
+    """Exact selected SQLite facts and artifact bytes with a shared read lifetime."""
+
+    def read(
+        self, reference: stored_state.ArtifactReference | stored_state.EvidenceArtifactReference | BriefArtifactRef
+    ) -> bytes: ...
+
+    def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> ArtifactReader: ...
+
+    def read_proposal_continuation_attempts(self) -> tuple[query_models.ProposalContinuationAttempt, ...]: ...
+
+
+class WorkStore(GeneratedViewReader, EvidenceSelectionFacts, Protocol):
+    def evidence_snapshot(self) -> AbstractContextManager[EvidenceSelectionSnapshot]: ...
+
+    def read_consolidation_facts(self, plan: consolidation.Plan, now: datetime) -> consolidation_models.Facts: ...
+
+    def read_obligation_origins(
+        self, origins: tuple[work_models.ObligationOrigin, ...]
+    ) -> frozenset[work_models.ObligationOrigin]: ...
+
+    def read_obligation_coverage(
+        self, source_item: WorkItemId, replacement_item: WorkItemId | None
+    ) -> obligation_coverage.CoverageFacts: ...
+
+    def read_roadmap(self, now: datetime) -> roadmap.Projection: ...
+
+    def read_cancellation_preview(self, item_id: WorkItemId) -> cancellation_models.CancellationPreview | None: ...
+
+    def read_validation_snapshot(
+        self,
+    ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]: ...
+
+    def write(self) -> AbstractContextManager[WorkTransaction]: ...
+
+    def accept_artifact_reference(
+        self,
+        published: ArtifactRef,
+        accepted_at: datetime,
+        ownership: artifact_identity.ItemArtifactOwner | None,
+    ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]: ...
+
+    def record_dispatch_review_binding(
+        self, binding: work_models.BriefReviewBinding, action: decision_models.DispatchAction
+    ) -> DecisionResult[bool, StaleWriteCode]: ...
+
+    def read_preparation_authority_status(
+        self, work_item_id: WorkItemId
+    ) -> query_models.PreparationAuthorityStatus | None: ...
+
+    def read_item_definition_history(
+        self, work_item_id: WorkItemId, *, limit: int, before_revision: int | None
+    ) -> query_models.ItemDefinitionHistoryFacts: ...
 
     def read_parallel_preview(
         self, work_item_ids: tuple[WorkItemId, ...]
@@ -330,18 +376,18 @@ class WorkStore(GeneratedViewReader, Protocol):
 
 
 class ProjectExportReader(Protocol):
-    def read_project_export_batches(self) -> Iterable[ProjectExportState]: ...
+    def read_project_export_snapshot(self) -> tuple[ProjectExportState, VerifiedArtifactContents]: ...
 
 
 class ValidatedStateReader(Protocol):
     """Explicit capability for full integrity validation and state assembly."""
 
-    def validated_snapshot(self) -> stored_state.StoredWorkState: ...
+    def read_validation_snapshot(
+        self,
+    ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]: ...
 
 
-class ItemDefinitionReader(Protocol):
-    def read_item_definition(self, work_item_id: WorkItemId) -> query_models.ItemDefinitionFacts: ...
-
+class ItemDefinitionReader(CurrentItemDefinitionReader, Protocol):
     def read_item_definition_history(
         self, work_item_id: WorkItemId, *, limit: int, before_revision: int | None
     ) -> query_models.ItemDefinitionHistoryFacts: ...
@@ -401,6 +447,10 @@ class ParallelPreviewReader(Protocol):
 
 
 class GeneratedViewSetReader(BoardStore, Protocol):
+    def read_available_sibling_digests(self, digests: frozenset[str]) -> frozenset[str]: ...
+
     """Project-wide generated-view facts without unrelated stored state."""
 
-    def read_all_generated_view_facts(self, now: datetime) -> query_models.GeneratedViewFacts: ...
+    def read_all_generated_view_snapshot(self, now: datetime) -> query_models.GeneratedViewSnapshot: ...
+
+    def read_available_artifact_digests(self) -> frozenset[str]: ...

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -24,12 +25,30 @@ class ArtifactRef:
     selector: str
     content_sha256: str
     size_bytes: int
+    content: bytes
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactPublication:
-    reference: ArtifactRef
-    created: bool
+class PreparedArtifactIdentity:
+    """Content identity available before acceptance assigns a reference ID."""
+
+    selector: str
+    content_sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedArtifactContents:
+    """Verified available contents and explicitly purged identities from one snapshot."""
+
+    available: Mapping[ArtifactRefId, bytes]
+    purged: frozenset[ArtifactRefId]
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactPayloadFailure:
+    code: str
+    message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +68,7 @@ class ResultArtifactRef:
     selector: str
     content_sha256: str
     size_bytes: int
+    content: bytes
     kind: Literal[work_models.ArtifactKind.RESULT] = field(init=False, default=work_models.ArtifactKind.RESULT)
 
 
@@ -59,6 +79,7 @@ class EvidenceArtifactRef:
     selector: str
     content_sha256: str
     size_bytes: int
+    content: bytes
     kind: Literal[work_models.ArtifactKind.EVIDENCE] = field(init=False, default=work_models.ArtifactKind.EVIDENCE)
 
 

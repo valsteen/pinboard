@@ -1,14 +1,9 @@
-"""Artifact-sensitive lifecycle execution shared by command boundaries.
-
-Its declared exceptions sit at the artifact and SQLite effect boundaries: an artifact or SQLite invariant violation
-is corrupt storage and propagates, and an infrastructure error before any new publication changed nothing and
-propagates; after a publication the error becomes a typed failure that names it.
-"""
+"""Prepare verified lifecycle evidence and commit it with the associated SQLite transition."""
 
 import hashlib
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -17,9 +12,9 @@ from typing import Literal, assert_never
 import msgspec
 
 from pinboard.adapters import base_sync, candidate_evidence, early_continuations, review_operations
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.brief_sources import select_base_brief_source
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
+from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.root import (
     CurrentHeadCandidate,
     DifferentHeadCandidate,
@@ -44,9 +39,8 @@ from pinboard.application import (
     stored_state,
     work_brief_models,
 )
-from pinboard.application.artifact_publication import ArtifactWriteFailure
+from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.artifacts import (
-    ArtifactPublication,
     ArtifactRef,
     BriefArtifactRef,
     CheckpointArtifacts,
@@ -82,7 +76,6 @@ from pinboard.application.work_briefs import (
 )
 from pinboard.domain import decision_models, history, rebind_decisions, work_models
 from pinboard.domain.errors import (
-    ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
     DecisionResult,
@@ -98,11 +91,8 @@ type ArtifactTransitionFailureCode = TransitionFailureCode | Literal[DecisionFai
 
 
 @dataclass(frozen=True, slots=True)
-class PublishedTransitionFailure:
-    code: str
-    message: str
-    details: FailureDetails
-    storage_error: StorageError | None
+class ArtifactTransitionWriteFailure:
+    cause: StorageError
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,13 +110,12 @@ class LandingRejection:
 @dataclass(frozen=True, slots=True)
 class ArtifactTransitionSuccess:
     effect: CommittedEffect
-    published_selectors: tuple[str, ...]
     local_cleanup: LocalCleanupPlan | None
 
 
 type ArtifactTransitionResult = (
     DecisionResult[ArtifactTransitionSuccess, ArtifactTransitionFailureCode]
-    | PublishedTransitionFailure
+    | ArtifactTransitionWriteFailure
     | LandingRejection
 )
 
@@ -148,102 +137,19 @@ def _unchanged(
     )
 
 
-def _published_failure(
-    code: str,
-    message: str,
-    selectors: tuple[str, ...],
-    *,
-    storage_error: StorageError | None,
-) -> PublishedTransitionFailure:
-    retry = (
-        RetryDisposition.RETRY_SAME_INPUT
-        if storage_error is not None and storage_error.retryable
-        else RetryDisposition.DO_NOT_RETRY
-    )
-    return PublishedTransitionFailure(
-        code,
-        message,
-        FailureDetails(
-            observed=tuple(FailureFact("published_artifact_selector", value) for value in selectors),
-            mismatches=(),
-            retry=retry,
-            effect=EffectDisposition.COMMITTED if selectors else EffectDisposition.UNCHANGED,
-            changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,) if selectors else (),
-            alternatives=(),
-        ),
-        storage_error,
-    )
-
-
-def _committed_decision_failure[Code: DecisionFailureCode](
-    failure: DecisionFailure[Code],
-    selectors: tuple[str, ...],
-) -> DecisionFailure[Code]:
-    details = failure.details
-    return DecisionFailure(
-        failure.code,
-        f"{failure.message} Preserve the published artifacts and do not replay this transition. "
-        "Inspect current item, attempt, action, and artifact identities before selecting a fresh capability.",
-        FailureDetails(
-            observed=(
-                *tuple(FailureFact("published_artifact_selector", value) for value in selectors),
-                *(() if details is None else details.observed),
-            ),
-            mismatches=() if details is None else details.mismatches,
-            retry=RetryDisposition.DO_NOT_RETRY,
-            effect=EffectDisposition.COMMITTED,
-            changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
-            alternatives=(),
-        ),
-    )
-
-
-def _publication_failure(
-    error: ArtifactError,
-    created: tuple[str, ...],
-) -> PublishedTransitionFailure:
-    """Account for only new publication; rethrow infrastructure failure before effects."""
-
-    if error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION or not created:
+def _transition_write_failure(error: StorageError) -> ArtifactTransitionWriteFailure:
+    if error.invariant_violation or not (error.retryable or error.write_unconfirmed):
         raise error
-    return _published_failure(error.code.value, str(error), created, storage_error=None)
+    return ArtifactTransitionWriteFailure(error)
 
 
-def _publish_artifact(
-    artifacts: ArtifactRepository,
-    artifact: NewArtifact,
-    created: list[str],
-) -> ArtifactPublication | PublishedTransitionFailure:
-    try:
-        publication = artifacts.publish(artifact)
-    except ArtifactError as error:
-        return _publication_failure(error, tuple(created))
-    if isinstance(publication, ArtifactWriteFailure):
-        return _published_failure(
-            publication.cause.code.value,
-            str(publication.cause),
-            (*created, publication.selector),
-            storage_error=None,
-        )
-    if publication.created:
-        created.append(publication.reference.selector)
-    return publication
-
-
-def _publication_terminal_result(
-    result: DecisionResult[CommittedEffect, TransitionFailureCode] | StorageError,
-    created: tuple[str, ...],
+def _transition_terminal_result(
+    result: DecisionResult[CommittedEffect, TransitionFailureCode],
     local_cleanup: LocalCleanupPlan | None,
 ) -> ArtifactTransitionResult:
-    """Classify the terminal commit against this invocation's exact new selectors."""
-
-    if isinstance(result, StorageError):
-        if not created and not result.retryable and not result.write_unconfirmed:
-            raise result
-        return _published_failure(result.code.value, str(result), created, storage_error=result)
     if isinstance(result, DecisionFailure):
-        return _committed_decision_failure(result, created) if created else result
-    return ArtifactTransitionSuccess(result, created, local_cleanup)
+        return result
+    return ArtifactTransitionSuccess(result, local_cleanup)
 
 
 def _verify_review_exclusions(
@@ -331,8 +237,9 @@ def _observe_working_tree_review_candidate(
 
 def _observe_review_candidate(
     source_checkout: Path,
-    store: ports.WorkStore,
     context: query_models.NonterminalAttemptContextFacts,
+    comparison: work_models.GitCommitId | None,
+    early: work_models.ObservedEarlyContinuation | None,
     checkout_selection: work_models.CheckoutSelection,
     command: decision_models.SubmitReviewCommand,
     recorded_at: datetime,
@@ -347,7 +254,6 @@ def _observe_review_candidate(
     excluded = _verify_review_exclusions(source_checkout, command.value)
     if isinstance(excluded, DecisionFailure):
         return excluded
-    comparison, early = early_continuations.candidate_comparison(store, context)
     if candidate.startswith(WORKING_TREE_CANDIDATE_PREFIX):
         return _observe_working_tree_review_candidate(
             source_checkout, context, checkout_selection, comparison, command.value, branch, recorded_at
@@ -389,14 +295,16 @@ def _submit_review(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> ArtifactTransitionResult:
-    context = store.read_attempt_context(command.action.capability.subject)
-    if not isinstance(context, query_models.NonterminalAttemptContextFacts):
-        return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
-    brief = read_current_attempt_brief(artifacts, context)
-    if isinstance(brief, DecisionFailure):
-        return brief
+    with store.evidence_snapshot() as snapshot:
+        context = snapshot.read_attempt_context(command.action.capability.subject)
+        if not isinstance(context, query_models.NonterminalAttemptContextFacts):
+            return _unchanged("Review submission requires one current nonterminal attempt.", candidate=None)
+        brief = read_current_attempt_brief(snapshot, context)
+        if isinstance(brief, DecisionFailure):
+            return brief
+        comparison, early = early_continuations.candidate_comparison(snapshot, context)
     snapshot = _observe_review_candidate(
-        source_checkout, store, context, brief.checkout_selection, command, operation_time
+        source_checkout, context, comparison, early, brief.checkout_selection, command, operation_time
     )
     if isinstance(snapshot, DecisionFailure):
         return snapshot
@@ -407,15 +315,14 @@ def _submit_review(
         ".json",
         candidate_snapshots.canonical_candidate_snapshot_bytes(snapshot),
     )
-    publication = _publish_artifact(artifacts, artifact, [])
-    if isinstance(publication, PublishedTransitionFailure):
-        return publication
+    publication = artifacts.prepare(artifact)
     reference = EvidenceArtifactRef(
-        publication.reference.key,
-        publication.reference.revision,
-        publication.reference.selector,
-        publication.reference.content_sha256,
-        publication.reference.size_bytes,
+        publication.key,
+        publication.revision,
+        publication.selector,
+        publication.content_sha256,
+        publication.size_bytes,
+        publication.content,
     )
     try:
         result = service.decide_and_commit_review_submission(
@@ -428,25 +335,24 @@ def _submit_review(
             read_authorization_time=read_authorization_time,
         )
     except StorageError as error:
-        if error.invariant_violation:
-            raise
-        return _publication_terminal_result(error, (reference.selector,) if publication.created else (), None)
-    return _publication_terminal_result(result, (reference.selector,) if publication.created else (), None)
+        return _transition_write_failure(error)
+    return _transition_terminal_result(result, None)
 
 
-def _evidence_reference(reference: stored_state.ArtifactReference | ArtifactRef) -> EvidenceArtifactRef:
+def _evidence_reference(reference: ArtifactRef) -> EvidenceArtifactRef:
     return EvidenceArtifactRef(
         reference.key,
         reference.revision,
         reference.selector,
         reference.content_sha256,
         reference.size_bytes,
+        reference.content,
     )
 
 
 def _portable(
     role: Literal["accepted-brief", "candidate", "result", "implementation-review", "brief-review"],
-    reference: BriefArtifactRef | ResultArtifactRef | EvidenceArtifactRef,
+    reference: BriefArtifactRef | ResultArtifactRef | EvidenceArtifactRef | stored_state.ArtifactReference,
 ) -> work_brief_models.PortableArtifactIdentity:
     return msgspec.convert(
         {
@@ -472,7 +378,7 @@ class _CheckpointContext:
 
 
 def read_current_attempt_brief(
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[work_brief_models.CurrentBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read verified accepted bytes and compare the brief with current attempt facts."""
@@ -488,7 +394,7 @@ def read_current_attempt_brief(
 
 
 def _read_checkpoint_brief(
-    artifacts: ArtifactRepository,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
 ) -> DecisionResult[work_brief_models.WorkBrief, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     """Read the current brief of a checkpoint acceptance, which a small brief never has."""
@@ -523,8 +429,8 @@ def _small_work_review_basis(
 
 
 def _verify_bound_cross_boundary_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.StandardWorkBrief,
     *,
@@ -561,8 +467,8 @@ def _verify_bound_cross_boundary_review(
 
 
 def _checkpoint_context(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     command: decision_models.AcceptCheckpointCommand,
 ) -> DecisionResult[_CheckpointContext, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     context = store.read_attempt_context(command.action.capability.subject)
@@ -601,7 +507,7 @@ def _checkpoint_context(
                 if isinstance(stored_review, DecisionFailure):
                     return stored_review
                 review_basis = work_brief_models.CrossBoundaryReviewBasis(
-                    _portable("brief-review", _evidence_reference(stored_review)),
+                    _portable("brief-review", stored_review),
                     hashlib.sha256(canonical_checkpoint_bytes(brief.checkpoint)).hexdigest(),
                     hashlib.sha256(
                         canonical_reviewed_authority_set_bytes(brief.checkpoint.reviewed_authorities)
@@ -617,23 +523,21 @@ def _checkpoint_context(
     )
 
 
-def _publish_checkpoint(
+def _prepare_checkpoint(
     work_root: Path,
-    store: ports.WorkStore,
+    store: ports.EvidenceSelectionSnapshot,
     artifacts: ArtifactRepository,
     command: decision_models.AcceptCheckpointCommand,
     context: _CheckpointContext,
 ) -> (
-    tuple[CheckpointArtifacts, tuple[str, ...]]
+    CheckpointArtifacts
     | DecisionFailure[
         Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID, DecisionFailureCode.CANDIDATE_REVIEW_REQUIRED]
     ]
-    | PublishedTransitionFailure
 ):
     attempt_id = str(command.action.capability.subject)
     checkpoint_id = str(command.value.checkpoint)
-    selected = candidate_evidence.read_candidate_evidence(
-        work_root,
+    selected = candidate_evidence.read_selected_candidate_evidence(
         store,
         command.action.capability.subject,
         str(command.value.candidate),
@@ -657,9 +561,9 @@ def _publish_checkpoint(
         review_digest,
     )
     try:
-        ready = review_operations.read_ready_record(store, artifacts, subject)
+        ready = review_operations.read_ready_record(store, store, subject)
         if ready is not None:
-            verified = review_operations.verify_review_prompt(store, artifacts, context.attempt, ready)
+            verified = review_operations.verify_review_prompt(store, store, context.attempt, ready)
             if isinstance(verified, DecisionFailure):
                 return verified
     except ArtifactError as error:
@@ -713,75 +617,54 @@ def _publish_checkpoint(
             review_bytes,
         ),
     )
-    created: list[str] = []
-    try:
-        candidate_publication = _publish_artifact(artifacts, publications[0], created)
-        if isinstance(candidate_publication, PublishedTransitionFailure):
-            return candidate_publication
-        result_publication = _publish_artifact(artifacts, publications[1], created)
-        if isinstance(result_publication, PublishedTransitionFailure):
-            return result_publication
-        review_publication = _publish_artifact(artifacts, publications[2], created)
-        if isinstance(review_publication, PublishedTransitionFailure):
-            return review_publication
-        candidate = _evidence_reference(candidate_publication.reference)
-        result = ResultArtifactRef(
-            result_publication.reference.key,
-            result_publication.reference.revision,
-            result_publication.reference.selector,
-            result_publication.reference.content_sha256,
-            result_publication.reference.size_bytes,
-        )
-        implementation_review = _evidence_reference(review_publication.reference)
-        checkpoint = context.brief.checkpoint
-        checkpoint_sha256 = hashlib.sha256(canonical_checkpoint_bytes(checkpoint)).hexdigest()
-        package = msgspec.convert(
-            {
-                "schema": "pinboard-checkpoint-review-package/v3",
-                "attempt_id": context.brief.attempt_id,
-                "item_id": context.brief.item_id,
-                "candidate": str(command.value.candidate),
-                "acceptance_evidence": command.value.evidence,
-                "accepted_scope": msgspec.to_builtins(context.brief.accepted_scope),
-                "checkpoint": {"id": checkpoint.checkpoint_id, "sha256": checkpoint_sha256},
-                "candidate_snapshot": msgspec.to_builtins(_portable("candidate", candidate)),
-                "accepted_brief": msgspec.to_builtins(_portable("accepted-brief", context.attempt.brief_reference)),
-                "result": msgspec.to_builtins(_portable("result", result)),
-                "implementation_review": msgspec.to_builtins(_portable("implementation-review", implementation_review)),
-                "verdict": "ready",
-                "review_basis": msgspec.to_builtins(context.review_basis),
-            },
-            type=work_brief_models.CheckpointReviewPackageV3,
-            strict=True,
-        )
-        package_publication = _publish_artifact(
-            artifacts,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                artifact_identity.artifact_key(
-                    artifact_identity.CheckpointAddress(
-                        AttemptId(attempt_id), CheckpointId(checkpoint_id), artifact_identity.CheckpointRole.PACKAGE, 1
-                    )
-                ),
-                1,
-                ".json",
-                canonical_checkpoint_review_package_bytes(package),
-            ),
-            created,
-        )
-        if isinstance(package_publication, PublishedTransitionFailure):
-            return package_publication
-    except ArtifactError as error:
-        return _publication_failure(error, tuple(created))
-    return (
-        CheckpointArtifacts(
-            candidate,
-            result,
-            implementation_review,
-            _evidence_reference(package_publication.reference),
-        ),
-        tuple(created),
+    candidate_publication = artifacts.prepare(publications[0])
+    result_publication = artifacts.prepare(publications[1])
+    review_publication = artifacts.prepare(publications[2])
+    candidate = _evidence_reference(candidate_publication)
+    result = ResultArtifactRef(
+        result_publication.key,
+        result_publication.revision,
+        result_publication.selector,
+        result_publication.content_sha256,
+        result_publication.size_bytes,
+        result_publication.content,
     )
+    implementation_review = _evidence_reference(review_publication)
+    checkpoint = context.brief.checkpoint
+    checkpoint_sha256 = hashlib.sha256(canonical_checkpoint_bytes(checkpoint)).hexdigest()
+    package = msgspec.convert(
+        {
+            "schema": "pinboard-checkpoint-review-package/v3",
+            "attempt_id": context.brief.attempt_id,
+            "item_id": context.brief.item_id,
+            "candidate": str(command.value.candidate),
+            "acceptance_evidence": command.value.evidence,
+            "accepted_scope": msgspec.to_builtins(context.brief.accepted_scope),
+            "checkpoint": {"id": checkpoint.checkpoint_id, "sha256": checkpoint_sha256},
+            "candidate_snapshot": msgspec.to_builtins(_portable("candidate", candidate)),
+            "accepted_brief": msgspec.to_builtins(_portable("accepted-brief", context.attempt.brief_reference)),
+            "result": msgspec.to_builtins(_portable("result", result)),
+            "implementation_review": msgspec.to_builtins(_portable("implementation-review", implementation_review)),
+            "verdict": "ready",
+            "review_basis": msgspec.to_builtins(context.review_basis),
+        },
+        type=work_brief_models.CheckpointReviewPackageV3,
+        strict=True,
+    )
+    package_publication = artifacts.prepare(
+        NewArtifact(
+            work_models.ArtifactKind.EVIDENCE,
+            artifact_identity.artifact_key(
+                artifact_identity.CheckpointAddress(
+                    AttemptId(attempt_id), CheckpointId(checkpoint_id), artifact_identity.CheckpointRole.PACKAGE, 1
+                )
+            ),
+            1,
+            ".json",
+            canonical_checkpoint_review_package_bytes(package),
+        ),
+    )
+    return CheckpointArtifacts(candidate, result, implementation_review, _evidence_reference(package_publication))
 
 
 def _accept_checkpoint(
@@ -793,33 +676,31 @@ def _accept_checkpoint(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> ArtifactTransitionResult:
-    context = _checkpoint_context(store, artifacts, command)
-    if isinstance(context, DecisionFailure):
-        return context
-    if (
-        failure := service.preflight_checkpoint_candidate(store, command, operation_time, context.identity)
-    ) is not None:
-        return failure
-    published = _publish_checkpoint(work_root, store, artifacts, command, context)
-    if isinstance(published, (DecisionFailure, PublishedTransitionFailure)):
+    with store.evidence_snapshot() as snapshot:
+        context = _checkpoint_context(snapshot, snapshot, command)
+        if isinstance(context, DecisionFailure):
+            return context
+        if (
+            failure := service.preflight_checkpoint_candidate(store, command, operation_time, context.identity)
+        ) is not None:
+            return failure
+        published = _prepare_checkpoint(work_root, snapshot, artifacts, command, context)
+    if isinstance(published, DecisionFailure):
         return published
-    checkpoint_artifacts, created = published
     try:
         result = service.decide_and_commit_checkpoint_acceptance(
             store,
             command,
             operation_time,
-            checkpoint_artifacts,
+            published,
             read_authorization_time=read_authorization_time,
             actor_task_id=selected.actor_task_id,
             actor_host_id=selected.actor_host_id,
             transition_brief_identity=context.identity,
         )
     except StorageError as error:
-        if error.invariant_violation:
-            raise
-        return _publication_terminal_result(error, created, None)
-    return _publication_terminal_result(result, created, None)
+        return _transition_write_failure(error)
+    return _transition_terminal_result(result, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -925,8 +806,8 @@ def _check_completion_accounting(
 
 
 def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure validation boundary
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    work_root: Path,
+    store: ports.EvidenceSelectionSnapshot,
     command: decision_models.CoveredCompleteCommand,
 ) -> DecisionResult[
     _CompletionContext,
@@ -936,7 +817,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
     if selected is None or not isinstance(selected.attempt, query_models.NonterminalAttemptContextFacts):
         return _unchanged("Covered completion requires one current nonterminal attempt.", candidate=None)
     attempt = selected.attempt
-    brief = read_current_attempt_brief(artifacts, attempt)
+    brief = read_current_attempt_brief(store, attempt)
     if isinstance(brief, DecisionFailure):
         return brief
     if (failure := _check_completion_accounting(command, attempt.brief_reference, brief)) is not None:
@@ -959,7 +840,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
         package = checkpoint_packages.validate_selected_checkpoint_review_package(
             facts.receipt,
             reference,
-            artifacts.read(reference),
+            store.read(reference),
             attempt_id=str(attempt.attempt_id),
             item_id=str(attempt.work_item_id),
         )
@@ -980,14 +861,14 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
             if accepted is None:
                 return _unchanged("A covered checkpoint artifact identity is no longer accepted.", candidate=None)
             references.append(accepted)
-            artifact_bytes[accepted.artifact_ref_id] = artifacts.read(accepted)
+            artifact_bytes[accepted.artifact_ref_id] = store.read(accepted)
         package_brief_ref = references[0]
         package_binding = bindings_by_brief.get(package_brief_ref.artifact_ref_id)
         if package_binding is not None and package_binding.reviewed_brief_artifact_ref_id not in artifact_bytes:
             reviewed_brief_ref = store.read_artifact_reference_by_id(package_binding.reviewed_brief_artifact_ref_id)
             if reviewed_brief_ref is not None:
                 references.append(reviewed_brief_ref)
-                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = artifacts.read(reviewed_brief_ref)
+                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = store.read(reviewed_brief_ref)
         if (
             failure := checkpoint_packages.validate_checkpoint_package_closure(
                 package,
@@ -1016,8 +897,9 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
             )
         )
     review = review_operations.select_completion_review(
+        work_root,
         store,
-        artifacts,
+        store,
         attempt,
         brief,
         selected.continued_submission,
@@ -1043,16 +925,12 @@ def _accepted_completion_brief(reference: BriefArtifactRef) -> work_brief_models
     )
 
 
-def _publish_completion(
+def _prepare_completion(
     work_root: Path,
     artifacts: ArtifactRepository,
     command: decision_models.CoveredCompleteCommand,
     context: _CompletionContext,
-) -> (
-    tuple[CompletionArtifacts, tuple[str, ...]]
-    | DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]
-    | PublishedTransitionFailure
-):
+) -> CompletionArtifacts | DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     attempt_id = str(command.action.capability.subject)
     attempt_root = work_root / "attempts" / attempt_id
     try:
@@ -1064,100 +942,76 @@ def _publish_completion(
         return _unchanged("Current result.md does not match result_sha256.", candidate=None)
     if hashlib.sha256(review_bytes).hexdigest() != command.value.review_sha256:
         return _unchanged("Current review.md does not match review_sha256.", candidate=None)
-    created: list[str] = []
-    try:
-        result_publication = _publish_artifact(
-            artifacts,
-            NewArtifact(
-                work_models.ArtifactKind.RESULT,
-                artifact_identity.artifact_key(
-                    artifact_identity.CompletionAddress(
-                        AttemptId(attempt_id), artifact_identity.CompletionRole.RESULT, 1
-                    )
-                ),
-                1,
-                ".md",
-                result_bytes,
+    result_publication = artifacts.prepare(
+        NewArtifact(
+            work_models.ArtifactKind.RESULT,
+            artifact_identity.artifact_key(
+                artifact_identity.CompletionAddress(AttemptId(attempt_id), artifact_identity.CompletionRole.RESULT, 1)
             ),
-            created,
-        )
-        if isinstance(result_publication, PublishedTransitionFailure):
-            return result_publication
-        review_publication = _publish_artifact(
-            artifacts,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                artifact_identity.artifact_key(
-                    artifact_identity.CompletionAddress(
-                        AttemptId(attempt_id), artifact_identity.CompletionRole.REVIEW, 1
-                    )
-                ),
-                1,
-                ".md",
-                review_bytes,
-            ),
-            created,
-        )
-        if isinstance(review_publication, PublishedTransitionFailure):
-            return review_publication
-        result = ResultArtifactRef(
-            result_publication.reference.key,
-            result_publication.reference.revision,
-            result_publication.reference.selector,
-            result_publication.reference.content_sha256,
-            result_publication.reference.size_bytes,
-        )
-        review = _evidence_reference(review_publication.reference)
-        package = work_brief_models.CompletionReviewPackage(
-            "pinboard-completion-review-package/v2",
-            context.brief.attempt_id,
-            context.brief.item_id,
-            str(command.value.candidate),
-            command.value.evidence,
-            str(command.value.reviewer_task_id),
-            context.brief.accepted_scope,
-            _accepted_completion_brief(context.attempt.brief_reference),
-            work_brief_models.TerminalResultCompletionIdentity(
-                "result",
-                result.key,
-                result.revision,
-                result.selector,
-                result.content_sha256,
-                result.size_bytes,
-            ),
-            work_brief_models.FinalReviewCompletionIdentity(
-                "evidence",
-                review.key,
-                review.revision,
-                review.selector,
-                review.content_sha256,
-                review.size_bytes,
-            ),
-            context.checkpoint_coverage,
-        )
-        package_publication = _publish_artifact(
-            artifacts,
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                artifact_identity.artifact_key(
-                    artifact_identity.CompletionAddress(
-                        AttemptId(attempt_id), artifact_identity.CompletionRole.PACKAGE, 1
-                    )
-                ),
-                1,
-                ".json",
-                canonical_completion_review_package_bytes(package),
-            ),
-            created,
-        )
-        if isinstance(package_publication, PublishedTransitionFailure):
-            return package_publication
-    except ArtifactError as error:
-        return _publication_failure(error, tuple(created))
-    return (
-        CompletionArtifacts(result, review, _evidence_reference(package_publication.reference)),
-        tuple(created),
+            1,
+            ".md",
+            result_bytes,
+        ),
     )
+    review_publication = artifacts.prepare(
+        NewArtifact(
+            work_models.ArtifactKind.EVIDENCE,
+            artifact_identity.artifact_key(
+                artifact_identity.CompletionAddress(AttemptId(attempt_id), artifact_identity.CompletionRole.REVIEW, 1)
+            ),
+            1,
+            ".md",
+            review_bytes,
+        ),
+    )
+    result = ResultArtifactRef(
+        result_publication.key,
+        result_publication.revision,
+        result_publication.selector,
+        result_publication.content_sha256,
+        result_publication.size_bytes,
+        result_publication.content,
+    )
+    review = _evidence_reference(review_publication)
+    package = work_brief_models.CompletionReviewPackage(
+        "pinboard-completion-review-package/v2",
+        context.brief.attempt_id,
+        context.brief.item_id,
+        str(command.value.candidate),
+        command.value.evidence,
+        str(command.value.reviewer_task_id),
+        context.brief.accepted_scope,
+        _accepted_completion_brief(context.attempt.brief_reference),
+        work_brief_models.TerminalResultCompletionIdentity(
+            "result",
+            result.key,
+            result.revision,
+            result.selector,
+            result.content_sha256,
+            result.size_bytes,
+        ),
+        work_brief_models.FinalReviewCompletionIdentity(
+            "evidence",
+            review.key,
+            review.revision,
+            review.selector,
+            review.content_sha256,
+            review.size_bytes,
+        ),
+        context.checkpoint_coverage,
+    )
+    package_publication = artifacts.prepare(
+        NewArtifact(
+            work_models.ArtifactKind.EVIDENCE,
+            artifact_identity.artifact_key(
+                artifact_identity.CompletionAddress(AttemptId(attempt_id), artifact_identity.CompletionRole.PACKAGE, 1)
+            ),
+            1,
+            ".json",
+            canonical_completion_review_package_bytes(package),
+        ),
+    )
+    return CompletionArtifacts(result, review, _evidence_reference(package_publication))
 
 
 def _landing_rejected(
@@ -1197,13 +1051,12 @@ def _landing_rejected(
 
 def _verify_landing_completion(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    selected: ports.EvidenceSelectionSnapshot,
     context: _CompletionContext,
     landed: work_models.LandedCompletionInput,
     actor_task_id: str,
 ) -> work_brief_models.CompletionLandingEvidence | LandingRejection:
-    decisions = store.read_landing_decisions(context.attempt)
+    decisions = selected.read_landing_decisions(context.attempt)
     if decisions is None:
         return _landing_rejected(
             f"Attempt '{context.attempt.attempt_id}' changed while selecting decisions for landing completion.",
@@ -1233,8 +1086,7 @@ def _verify_landing_completion(
     difference_review = None
     if landed.difference_review_ref_id is not None:
         difference_review = review_operations.read_landing_review(
-            store,
-            artifacts,
+            selected,
             landed.difference_review_ref_id,
             observation.subject,
             context.brief.owner_task_id,
@@ -1267,16 +1119,12 @@ def _verify_landing_completion(
     )
 
 
-def _publish_verified_completion(
+def _prepare_verified_completion(
     artifacts: ArtifactRepository,
     command: decision_models.CoveredCompleteCommand,
     context: _CompletionContext,
     landing: work_brief_models.CompletionLandingEvidence | None,
-) -> (
-    tuple[VerifiedCompletionArtifact, tuple[str, ...]]
-    | DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]
-    | PublishedTransitionFailure
-):
+) -> VerifiedCompletionArtifact | DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
     snapshot = context.review.candidate
     snapshot_id = snapshot.receipt.artifact_ref_id
     if snapshot_id is None:
@@ -1305,21 +1153,9 @@ def _publish_verified_completion(
     address = artifact_identity.CompletionAddress(
         command.action.capability.subject, artifact_identity.CompletionRole.PACKAGE, 1
     )
-    # Content-specific bytes from a losing compare-and-set cannot collide with the next corrected request.
     key = f"{artifact_identity.artifact_key(address)}-{hashlib.sha256(data).hexdigest()}"
-    created: list[str] = []
-    try:
-        publication = _publish_artifact(
-            artifacts, NewArtifact(work_models.ArtifactKind.EVIDENCE, key, 1, ".json", data), created
-        )
-    except ArtifactError as error:
-        return _publication_failure(error, tuple(created))
-    if isinstance(publication, PublishedTransitionFailure):
-        return publication
-    return (
-        VerifiedCompletionArtifact(_evidence_reference(publication.reference), snapshot.receipt.committed_at),
-        tuple(created),
-    )
+    publication = artifacts.prepare(NewArtifact(work_models.ArtifactKind.EVIDENCE, key, 1, ".json", data))
+    return VerifiedCompletionArtifact(_evidence_reference(publication), snapshot.receipt.committed_at)
 
 
 def _complete(
@@ -1336,7 +1172,8 @@ def _complete(
         return _unchanged("Covered completion requires project task and host attribution.", candidate=None)
     if command.value.reviewer_task_id == selected.actor_task_id:
         return _unchanged("The completion reviewer must differ from the invoking task.", candidate=None)
-    context = _completion_context(store, artifacts, command)
+    with store.evidence_snapshot() as snapshot:
+        context = _completion_context(work_root, snapshot, command)
     if isinstance(context, DecisionFailure):
         return context
     if (
@@ -1358,38 +1195,36 @@ def _complete(
             candidate=None,
         )
     if command.value.landed is not None:
-        landing = _verify_landing_completion(
-            source_checkout, store, artifacts, context, command.value.landed, str(selected.actor_task_id)
-        )
+        with store.evidence_snapshot() as snapshot:
+            landing = _verify_landing_completion(
+                source_checkout, snapshot, context, command.value.landed, str(selected.actor_task_id)
+            )
         if isinstance(landing, LandingRejection):
             return landing
         local_cleanup = LocalCleanupPlan(
             context.review.candidate.snapshot.branch, command.value.landed.retain_local_resources
         )
     published = (
-        _publish_verified_completion(artifacts, command, context, landing)
+        _prepare_verified_completion(artifacts, command, context, landing)
         if command.value.accounting is not None or landing is not None
-        else _publish_completion(work_root, artifacts, command, context)
+        else _prepare_completion(work_root, artifacts, command, context)
     )
-    if isinstance(published, (DecisionFailure, PublishedTransitionFailure)):
+    if isinstance(published, DecisionFailure):
         return published
-    completion_artifacts, created = published
     try:
         result = service.decide_and_commit_covered_completion(
             store,
             command,
             operation_time,
-            completion_artifacts,
+            published,
             read_authorization_time=read_authorization_time,
             actor_task_id=selected.actor_task_id,
             actor_host_id=selected.actor_host_id,
             transition_brief_identity=context.identity,
         )
     except StorageError as error:
-        if error.invariant_violation:
-            raise
-        return _publication_terminal_result(error, created, None)
-    return _publication_terminal_result(result, created, local_cleanup)
+        return _transition_write_failure(error)
+    return _transition_terminal_result(result, local_cleanup)
 
 
 def _validate_refresh_base_checkout(
@@ -1433,8 +1268,8 @@ def _validate_refresh_base_checkout(
 
 def _validate_refresh_base_cross_boundary(
     source_checkout: Path,
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
     new_base_revision: str,
@@ -1506,8 +1341,8 @@ def _validate_refresh_base_cross_boundary(
 
 
 def _verify_refresh_prior_review(
-    store: ports.WorkStore,
-    artifacts: ArtifactRepository,
+    store: ports.EvidenceSelectionFacts,
+    artifacts: ArtifactReader,
     context: query_models.NonterminalAttemptContextFacts,
     prior_candidate_review_ref_id: ArtifactRefId,
     candidate: str,
@@ -1569,41 +1404,42 @@ def _refresh_base(
     attempt_id = command.action.capability.subject
     value = command.value
     candidate = str(value.candidate)
-    context = store.read_attempt_context(attempt_id)
-    if (
-        not isinstance(context, query_models.NonterminalAttemptContextFacts)
-        or context.state != work_models.AttemptState.REVIEW
-        or context.candidate_revision is None
-    ):
-        return _unchanged(
-            "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
-        )
-    brief = read_current_attempt_brief(artifacts, context)
-    if isinstance(brief, DecisionFailure):
-        return brief
-    previous_base_commit = _verify_refresh_prior_review(
-        store, artifacts, context, value.prior_candidate_review_ref_id, candidate
-    )
-    if isinstance(previous_base_commit, DecisionFailure):
-        return previous_base_commit
-    checked = _validate_refresh_base_checkout(
-        source_checkout, context, previous_base_commit, value.new_base_revision, candidate
-    )
-    if isinstance(checked, DecisionFailure):
-        return checked
-    branch, observed_commit = checked
-    if (failure := validate_current_brief_definition(store, brief)) is not None:
-        return _unchanged(failure.message, candidate=candidate)
-    if (
-        isinstance(brief, work_brief_models.WorkBrief)
-        and (
-            cb_failure := _validate_refresh_base_cross_boundary(
-                source_checkout, store, artifacts, context, brief, value.new_base_revision, candidate
+    with store.evidence_snapshot() as evidence:
+        context = evidence.read_attempt_context(attempt_id)
+        if (
+            not isinstance(context, query_models.NonterminalAttemptContextFacts)
+            or context.state != work_models.AttemptState.REVIEW
+            or context.candidate_revision is None
+        ):
+            return _unchanged(
+                "Base refresh requires an attempt in review with an exact protected candidate.", candidate=candidate
             )
+        brief = read_current_attempt_brief(evidence, context)
+        if isinstance(brief, DecisionFailure):
+            return brief
+        previous_base_commit = _verify_refresh_prior_review(
+            evidence, evidence, context, value.prior_candidate_review_ref_id, candidate
         )
-        is not None
-    ):
-        return cb_failure
+        if isinstance(previous_base_commit, DecisionFailure):
+            return previous_base_commit
+        checked = _validate_refresh_base_checkout(
+            source_checkout, context, previous_base_commit, value.new_base_revision, candidate
+        )
+        if isinstance(checked, DecisionFailure):
+            return checked
+        branch, observed_commit = checked
+        if (failure := validate_current_brief_definition(evidence, brief)) is not None:
+            return _unchanged(failure.message, candidate=candidate)
+        if (
+            isinstance(brief, work_brief_models.WorkBrief)
+            and (
+                cb_failure := _validate_refresh_base_cross_boundary(
+                    source_checkout, evidence, evidence, context, brief, value.new_base_revision, candidate
+                )
+            )
+            is not None
+        ):
+            return cb_failure
     refreshed_brief = msgspec.structs.replace(
         brief, artifact_revision=brief.artifact_revision + 1, base_revision=value.new_base_revision
     )
@@ -1631,9 +1467,7 @@ def _refresh_base(
         operation_time.isoformat(),
         observed_commit.diff,
     )
-    created: list[str] = []
-    brief_publication = _publish_artifact(
-        artifacts,
+    brief_publication = artifacts.prepare(
         NewArtifact(
             work_models.ArtifactKind.BRIEF,
             refreshed_brief.attempt_id,
@@ -1641,12 +1475,8 @@ def _refresh_base(
             ".json",
             refreshed_brief_bytes,
         ),
-        created,
     )
-    if isinstance(brief_publication, PublishedTransitionFailure):
-        return brief_publication
-    snapshot_publication = _publish_artifact(
-        artifacts,
+    snapshot_publication = artifacts.prepare(
         NewArtifact(
             work_models.ArtifactKind.EVIDENCE,
             candidate_snapshots.candidate_snapshot_key(snapshot),
@@ -1654,31 +1484,14 @@ def _refresh_base(
             ".json",
             candidate_snapshots.canonical_candidate_snapshot_bytes(snapshot),
         ),
-        created,
     )
-    if isinstance(snapshot_publication, PublishedTransitionFailure):
-        return snapshot_publication
-    brief_ref = ArtifactRef(
-        work_models.ArtifactKind.BRIEF,
-        brief_publication.reference.key,
-        brief_publication.reference.revision,
-        brief_publication.reference.selector,
-        brief_publication.reference.content_sha256,
-        brief_publication.reference.size_bytes,
-    )
-    snapshot_ref = EvidenceArtifactRef(
-        snapshot_publication.reference.key,
-        snapshot_publication.reference.revision,
-        snapshot_publication.reference.selector,
-        snapshot_publication.reference.content_sha256,
-        snapshot_publication.reference.size_bytes,
-    )
+    snapshot_ref = _evidence_reference(snapshot_publication)
     try:
         result = service.decide_and_commit_refresh_base(
             store,
             command,
             operation_time,
-            brief_ref,
+            brief_publication,
             snapshot_ref,
             snapshot.schema,
             previous_base_commit=previous_base_commit,
@@ -1688,10 +1501,8 @@ def _refresh_base(
             read_authorization_time=read_authorization_time,
         )
     except StorageError as error:
-        if error.invariant_violation:
-            raise
-        return _publication_terminal_result(error, tuple(created), None)
-    return _publication_terminal_result(result, tuple(created), None)
+        return _transition_write_failure(error)
+    return _transition_terminal_result(result, None)
 
 
 def execute_artifact_transition(
@@ -1711,41 +1522,9 @@ def execute_artifact_transition(
         )
 
     first = execute()
-    if not isinstance(first, PublishedTransitionFailure) or first.details.retry != RetryDisposition.RETRY_SAME_INPUT:
-        return first
-    selectors = tuple(fact.value for fact in first.details.observed if isinstance(fact.value, str))
-    try:
-        second = execute()
-    except (StorageError, ArtifactError) as error:
-        if not selectors or (
-            error.invariant_violation
-            if isinstance(error, StorageError)
-            else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
-        ):
-            raise
-        # A read or verification failure during re-entry cannot grant another write retry.
-        return _published_failure(error.code.value, str(error), selectors, storage_error=None)
-    match second:
-        case ArtifactTransitionSuccess(published_selectors=created):
-            return replace(second, published_selectors=tuple(dict.fromkeys((*selectors, *created))))
-        case PublishedTransitionFailure(details=details):
-            if not selectors:
-                return second
-            return replace(
-                second,
-                details=replace(
-                    details,
-                    observed=tuple(dict.fromkeys((*first.details.observed, *details.observed))),
-                    effect=EffectDisposition.COMMITTED,
-                    changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
-                ),
-            )
-        case DecisionFailure():
-            return _committed_decision_failure(second, selectors) if selectors else second
-        case LandingRejection(failure=failure):
-            return _committed_decision_failure(failure, selectors) if selectors else second
-        case _ as unreachable:
-            assert_never(unreachable)
+    if isinstance(first, ArtifactTransitionWriteFailure) and first.cause.retryable:
+        return execute()
+    return first
 
 
 def _execute_artifact_transition(

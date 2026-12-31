@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timedelta, tzinfo
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
@@ -18,11 +18,11 @@ import msgspec
 
 from pinboard.adapters import dispatch_operations
 from pinboard.adapters.files import brief_sources, root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.brief_sources import observe_checkout_brief_source
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError, RootErrorCode
-from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.adapters.sqlite.store import SQLiteWorkStore
+from pinboard.adapters.files.errors import RootError, RootErrorCode
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity
+from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.store import SQLiteEvidenceSnapshot, SQLiteWorkStore
 from pinboard.application import (
     action_models,
     artifact_identity,
@@ -35,7 +35,7 @@ from pinboard.application import (
 from pinboard.application import (
     dispatch as application_dispatch,
 )
-from pinboard.application.artifact_publication import ArtifactAcceptanceFailure, ArtifactWriteFailure
+from pinboard.application.artifact_publication import ArtifactAcceptanceFailure
 from pinboard.application.brief_source_models import (
     AuthoritySelector,
     BriefSourceFailure,
@@ -45,19 +45,24 @@ from pinboard.application.brief_source_models import (
 )
 from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.dispatch_models import DispatchArtifactPort
-from pinboard.application.ports import WorkStore
+from pinboard.application.ports import EvidenceSelectionSnapshot, WorkStore
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailureCode, DecisionResult
-from pinboard.domain.identifiers import AttemptId, CheckpointId, HistoryId, ReviewId
+from pinboard.domain.identifiers import AttemptId, CheckpointId, HistoryId, ReviewId, WorkItemId
 from pinboard.mcp import contracts, server
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import job_operations as mcp_jobs
 from pinboard.mcp.contracts import JsonValue
 from tests import test_dispatch
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
 from tests.native_support import advertised_reply, call_advertised_tool, validate_advertised_result
-from tests.sqlite_support import block_sqlite_commit
+from tests.sqlite_support import (
+    block_sqlite_commit,
+    inspect_state,
+    trace_evidence_read,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
 from tests.work_brief_support import (
     correction_dispatch_review,
@@ -82,10 +87,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         fixture = self.correction_fixture(review_condition="missing")
         _, choice = self.submit_and_return(fixture, "binding-contention", committed=True)
         binding_failure = self.dispatch_binding_busy(fixture, choice)
-        self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"], binding_failure["changed_surfaces"]
-        )
-        attempt = fixture.store.validated_snapshot().lifecycle.attempts[0]
+        self.assertEqual(["accepted-artifact-reference", "ledger"], binding_failure["changed_surfaces"])
+        attempt = inspect_state(fixture.store).lifecycle.attempts[0]
         self.assertIsNone(fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id))
         accept = SQLiteWorkStore.accept_artifact_reference
 
@@ -103,10 +106,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             prompt_failure = self.dispatch_native(fixture, choice)
         self.assertEqual("STORAGE_BUSY", prompt_failure["code"])
         self.assertEqual("retry-same-input", prompt_failure["retry"])
-        self.assertEqual(["immutable-artifact", "ledger"], prompt_failure["changed_surfaces"])
+        self.assertEqual(["ledger"], prompt_failure["changed_surfaces"])
         facts = tuple(self.json_object(fact) for fact in self.json_array(prompt_failure["observed"]))
         self.assertEqual(
-            {"binding_review_selector", "published_artifact_selector", "inspection_tool", "inspection_input"},
+            {"binding_review_selector", "artifact_selector", "inspection_tool", "inspection_input"},
             {fact["field"] for fact in facts},
         )
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
@@ -121,16 +124,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
     def test_late_correction_reads_report_committed_effects_under_sqlite_contention(self) -> None:
         self.fixed_native_time()
-        for read in ("_validate_correction_history", "_read_correction_start"):
-            for invocation in (2, 3):
-                with self.subTest(read=read, invocation=invocation):
-                    fixture = self.correction_fixture(review_condition="missing")
-                    _, choice = self.submit_and_return(fixture, "late-read", committed=True)
-                    self.check_late_correction_read(fixture, choice, read, invocation)
+        for invocation in (1, 2):
+            with self.subTest(invocation=invocation):
+                fixture = self.correction_fixture(review_condition="missing")
+                _, choice = self.submit_and_return(fixture, "late-read", committed=True)
+                self.check_late_correction_read(fixture, choice, invocation)
 
-    def check_late_correction_read(
-        self, fixture: CheckpointFixture, choice: JsonObject, read: str, invocation: int
-    ) -> None:
+    def check_late_correction_read(self, fixture: CheckpointFixture, choice: JsonObject, invocation: int) -> None:
         database = fixture.work / "state.sqlite3"
         calls = 0
 
@@ -150,28 +150,24 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
             return blocked
 
-        operation = (
-            block_read(dispatch_operations._validate_correction_history)
-            if read == "_validate_correction_history"
-            else block_read(dispatch_operations._read_correction_start)
-        )
-        with patch.object(dispatch_operations, read, side_effect=operation):
+        operation = block_read(dispatch_operations._recheck_published_correction)
+        with patch.object(dispatch_operations, "_recheck_published_correction", side_effect=operation):
             failure = self.dispatch_native(fixture, choice)
         self.assertEqual(invocation, calls)
         self.assertEqual("DISPATCH_REVIEW_READ_FAILED", failure["code"], failure)
         self.assertEqual(("committed", "do-not-retry"), (failure["effect"], failure["retry"]))
-        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
+        self.assertEqual(["accepted-artifact-reference", "ledger"], failure["changed_surfaces"])
         observed = {
             fact["field"]: fact["value"]
             for entry in self.json_array(failure["observed"])
             for fact in (self.json_object(entry),)
         }
         published = {"published_review_selector", "published_ready_review_selector", "binding_review_selector"}
-        if invocation == 3:
+        if invocation == 2:
             published.add("published_prompt_selector")
         self.assertEqual(published | {"inspection_tool", "inspection_input"}, observed.keys())
         fresh = SQLiteWorkStore(database)
-        snapshot = fresh.validated_snapshot()
+        snapshot = inspect_state(fresh)
         binding = fresh.read_brief_review_binding(snapshot.lifecycle.attempts[0].brief_artifact_ref_id)
         assert binding is not None
         reference = fresh.read_artifact_reference_by_id(binding.review_artifact_ref_id)
@@ -188,7 +184,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
     def assert_divergent_dispatch_refused(self, fixture: CheckpointFixture, choice: JsonObject) -> None:
         database = fixture.work / "state.sqlite3"
         fresh = SQLiteWorkStore(database)
-        state = fresh.validated_snapshot()
+        state = inspect_state(fresh)
         attempt = state.lifecycle.attempts[0]
         binding = fresh.read_brief_review_binding(attempt.brief_artifact_ref_id)
         assert binding is not None
@@ -247,7 +243,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 brief = msgspec.structs.replace(
                     fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1, owner_task_id=owner
                 )
-                before = SQLiteWorkStore(database).validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(database))
                 files_before = sorted((fixture.work / "artifacts").rglob("*"))
 
                 published = fixture.call_advertised_tool(
@@ -256,7 +252,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
                 self.assertEqual("rejected", published["status"], published)
                 self.assertIn("owner_task_id", str(published["message"]))
-                after = SQLiteWorkStore(database).validated_snapshot()
+                after = inspect_state(SQLiteWorkStore(database))
                 self.assertEqual(before.artifact_references, after.artifact_references)
                 self.assertEqual(before.lifecycle.project.revision, after.lifecycle.project.revision)
                 self.assertEqual(files_before, sorted((fixture.work / "artifacts").rglob("*")))
@@ -274,7 +270,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 context = fixture.store.read_returned_candidate_context(AttemptId("work-a-1"), HistoryId(history_id))
                 assert context is not None and context.returned_candidate_snapshot is not None
                 reference = context.returned_candidate_snapshot.reference
-                original = (fixture.work / reference.selector).read_bytes()
+                original = read_artifact_bytes(fixture.work, reference.selector)
                 snapshot = candidate_snapshots.decode_candidate_snapshot(original)
                 subprocess.run(["git", "config", "core.abbrev", "no"], cwd=fixture.project, check=True)
                 result = fixture.call_advertised_tool(
@@ -282,12 +278,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
                 )
                 self.assertEqual("ready", result["status"], result)
-                self.assertEqual(original, (fixture.work / reference.selector).read_bytes())
+                self.assertEqual(original, read_artifact_bytes(fixture.work, reference.selector))
                 self.assertEqual(reference.content_sha256, hashlib.sha256(original).hexdigest())
                 self.assertEqual(reference.size_bytes, len(original))
                 reloaded = dispatch_operations.read_returned_evidence(
                     SQLiteWorkStore(fixture.work / "state.sqlite3"),
-                    ArtifactRepository(resolve_durable_roots(fixture.project)),
                     AttemptId("work-a-1"),
                     HistoryId(history_id),
                 )
@@ -482,7 +477,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 if reuse:
                     choice = self.reuse_choice(fixture, choice)
                 fixture = self.pause_and_resume(fixture, rounds)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 context = fixture.call_native_tool(
                     server.CORRECTION_CONTEXT_TOOL,
                     {
@@ -495,10 +490,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertEqual("ready", context["status"], context)
                 self.assertEqual(history_id, context["correction_history_id"])
                 self.assertEqual("Repair the test-only candidate.", context["correction_reason"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 stale = self.dispatch_native(fixture, choice)
                 self.assertEqual("STALE_ACTION", stale["code"], stale)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 action = self.project_action(fixture, "dispatch:work-a-1")
                 choice["receipt"] = {
                     "action_id": action["action_id"],
@@ -539,7 +534,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("ready", dispatched["status"], dispatched)
                 prompt_reference = self.json_object(dispatched["prompt_reference"])
-                prompt = (fixture.work / str(prompt_reference["selector"])).read_text(encoding="utf-8")
+                prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode("utf-8")
                 self.assertIn(
                     f"- Canonical return reason (JSON string): {msgspec.json.encode(reason).decode()}\n", prompt
                 )
@@ -566,7 +561,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", continued["status"], continued)
         fixture = dataclasses.replace(fixture, store=SQLiteWorkStore(fixture.work / "state.sqlite3"))
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         context = fixture.call_native_tool(
             server.CORRECTION_CONTEXT_TOOL,
             {
@@ -581,7 +576,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         choice["receipt"] = {"action_id": action["action_id"], "subject_revision": action["subject_revision"]}
         dispatched = self.dispatch_native(fixture, choice)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", dispatched["code"], dispatched)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_reuse_correction_requires_fresh_independent_candidate_assessment(self) -> None:
         fixture = self.correction_fixture()
@@ -598,7 +593,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertTrue(context["reuse_eligible"])
         self.assertEqual([], context["reuse_blockers"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         changes: tuple[tuple[str, work_brief_models.WorkBriefJsonValue, str], ...] = (
             ("reviewer_task_id", fixture.brief.owner_task_id, "DISPATCH_BRIEF_REVIEW_NOT_INDEPENDENT"),
             ("accepted_brief_sha256", "f" * 64, "DISPATCH_BRIEF_REVIEW_STALE"),
@@ -608,26 +603,26 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             invalid = deepcopy(choice)
             self.json_object(invalid["brief_review"])[field] = value
             self.assertEqual(code, self.dispatch_native(fixture, invalid)["code"])
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         invalid = deepcopy(choice)
         self.json_object(self.json_object(invalid["brief_review"])["starting_candidate"])["content_sha256"] = "f" * 64
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", self.dispatch_native(fixture, invalid)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         malformed = deepcopy(choice)
         self.json_object(malformed["brief_review"])["unknown"] = True
         self.assertEqual("DISPATCH_INVALID", self.dispatch_native(fixture, malformed)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         ready = fixture.call_native_tool(
             server.DISPATCH_TOOL,
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
         )
         self.assertEqual("ready", ready["status"])
-        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        fresh = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         persisted = [
-            (fixture.work / reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, reference.selector)
             for reference in fresh.artifact_references
             if reference.kind == work_models.ArtifactKind.EVIDENCE
-            and b"pinboard-correction-source-review/v2" in (fixture.work / reference.selector).read_bytes()
+            and b"pinboard-correction-source-review/v2" in read_artifact_bytes(fixture.work, reference.selector)
         ]
         self.assertEqual(1, len(persisted))
         decoded = msgspec.json.decode(persisted[0], type=work_brief_models.ReusedCoverageCorrectionReview)
@@ -722,13 +717,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         fixture.brief,
                         msgspec.convert(context["effective_brief"], type=work_brief_models.WorkBrief, strict=True),
                     )
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 reuse = self.dispatch_native(fixture, self.reuse_choice(fixture, full))
                 self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", reuse["code"], reuse)
                 self.assertIn(
                     {"field": "removed_authority_selectors", "value": selector}, self.json_array(reuse["observed"])
                 )
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 for choice in (full, self.current_candidate_choice(fixture, history_id, full)):
                     ready = self.dispatch_native(fixture, choice)
                     self.assertEqual("ready", ready["status"], ready)
@@ -742,13 +737,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     self.change_architecture(fixture, text)
                     if staged:
                         subprocess.run(["git", "add", "--all"], cwd=fixture.project, check=True)
-                    before = fixture.store.validated_snapshot()
+                    before = inspect_state(fixture.store)
                     exact, _ = self.correction_contexts(fixture, history_id)
                     self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", exact["code"], exact)
                     for choice in (full, self.reuse_choice(fixture, full)):
                         refused = self.dispatch_native(fixture, choice)
                         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", refused["code"], refused)
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
                     ready = self.dispatch_native(fixture, self.current_candidate_choice(fixture, history_id, full))
                     self.assertEqual("ready", ready["status"], ready)
 
@@ -771,7 +766,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         ["git", "update-index", "--skip-worktree", "architecture.md"], cwd=fixture.project, check=True
                     )
                     self.change_architecture(fixture, text)
-                    before = fixture.store.validated_snapshot()
+                    before = inspect_state(fixture.store)
                     for refused in (
                         *self.correction_contexts(fixture, history_id),
                         *(
@@ -782,7 +777,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                         self.assertEqual("DISPATCH_AUTHORITY_UNREADABLE", refused["code"], refused)
                         self.assertEqual("unchanged", refused["effect"])
                         self.assertIn("outside the tracked candidate removals", str(refused["message"]))
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
 
     def test_removal_recheck_reports_a_selection_restored_in_tracked_content(self) -> None:
         fixture = self.removal_fixture("architecture.md#Contract")
@@ -967,10 +962,10 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual(
             fixture.brief, msgspec.convert(context["effective_brief"], type=work_brief_models.WorkBrief, strict=True)
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         # The full correction binds the same accepted pins, so a review of the candidate's refreshed digests is stale.
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", self.dispatch_native(fixture, full)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         # Drift past the returned candidate is not the returned candidate's own edit and keeps refreshed digests.
         committed = source.read_bytes()
         source.write_bytes(committed + b"Edited after the return.\n")
@@ -990,7 +985,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         ready = self.dispatch_native(fixture, self.reuse_choice(fixture, full))
         self.assertEqual("ready", ready["status"], ready)
         prompt_reference = self.json_object(ready["prompt_reference"])
-        self.assertIn(accepted_bytes, (fixture.work / str(prompt_reference["selector"])).read_bytes())
+        self.assertIn(accepted_bytes, read_artifact_bytes(fixture.work, str(prompt_reference["selector"])))
 
     def test_reuse_correction_reports_changed_source_and_missing_review(self) -> None:
         review_conditions: tuple[Literal["ready", "missing", "malformed", "stale", "wrong-owner"], ...] = (
@@ -1016,7 +1011,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 history_id, full = self.submit_and_return(fixture, review_condition, committed=True)
                 choice = self.reuse_choice(fixture, full)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 context = fixture.call_native_tool(
                     server.CORRECTION_CONTEXT_TOOL,
                     {
@@ -1031,14 +1026,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertEqual(1, len(self.json_array(context["reuse_blockers"])))
                 rejected = self.dispatch_native(fixture, choice)
                 self.assertEqual(("rejected", expected_codes[review_condition]), (rejected["status"], rejected["code"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_exact_correction_rejects_source_deleted_after_return(self) -> None:
         fixture = self.correction_fixture()
         history_id, full = self.submit_and_return(fixture, "missing-source", committed=True)
         (fixture.project / "architecture.md").unlink()
         choice = self.reuse_choice(fixture, full)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         context = fixture.call_native_tool(
             server.CORRECTION_CONTEXT_TOOL,
             {
@@ -1051,7 +1046,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", context["code"])
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", self.dispatch_native(fixture, full)["code"])
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", self.dispatch_native(fixture, choice)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_current_candidate_rejects_missing_authority_outside_tracked_removals(self) -> None:
         fixture = self.correction_fixture()
@@ -1118,7 +1113,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             enc_hook=test_dispatch.dispatch_environment_enc_hook,
         )
         assert isinstance(choice, dict)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for changed, code in (
             ({"accepted_brief_sha256": "f" * 64}, "DISPATCH_BRIEF_REVIEW_STALE"),
             ({"reviewer_task_id": fixture.brief.owner_task_id}, "DISPATCH_BRIEF_REVIEW_NOT_INDEPENDENT"),
@@ -1128,7 +1123,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             rejected = self.dispatch_native(fixture, invalid)
             self.assertEqual(code, rejected["code"], rejected)
             self.assertEqual("unchanged", rejected["effect"])
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         wrong_shape = self.dispatch_native(fixture, choice | {"kind": "correction"})
         self.assertEqual("DISPATCH_INVALID", wrong_shape["code"])
         wrong_snapshot = deepcopy(choice)
@@ -1138,7 +1133,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", self.dispatch_native(fixture, wrong_snapshot)["code"])
         stale_return = self.dispatch_native(fixture, choice | {"correction_history_id": history_id + 999})
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", stale_return["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         (fixture.project / "tracked.txt").write_text("drift\n", encoding="utf-8")
         drifted = self.dispatch_native(fixture, choice)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", drifted["code"])
@@ -1328,13 +1323,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             original_review = self.record_commissioned_review(fixture, original, "original-reviewer")
             original_review_reference = self.json_object(original_review["candidate_review"])
             original_review_path = fixture.work / str(original_review_reference["selector"])
-            original_review_evidence = (original_review_path, original_review_path.read_bytes())
+            original_review_evidence = (
+                original_review_path,
+                read_artifact_bytes(fixture.work, str(original_review_reference["selector"])),
+            )
             original_verdict = self.json_object(json.loads(original_review_evidence[1]))
         else:
             (attempt_root / "review.md").unlink()
         original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert original_context is not None
-        original_snapshot = (fixture.work / original_context.reference.selector).read_bytes()
+        original_snapshot = read_artifact_bytes(fixture.work, original_context.reference.selector)
         returned = self._return_pf(fixture, "Reassess the candidate on its new accepted base.", "cross-base")
         history_id = returned["history_id"]
         assert isinstance(history_id, int)
@@ -1348,7 +1346,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             artifact_revision=fixture.brief.artifact_revision + 1,
             base_revision=new_base,
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         wrong_scope = msgspec.to_builtins(replacement)
         assert isinstance(wrong_scope, dict)
         self.json_object(wrong_scope["accepted_scope"])["revision"] = 2
@@ -1361,7 +1359,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", rejected["status"], rejected)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         published = fixture.call_native_tool(
             server.BRIEF_PUBLISH_TOOL,
             {
@@ -1372,7 +1370,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", published["status"], published)
         brief_reference = self.json_object(published["reference"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = self.transition_result(
             fixture,
             self.project_action(fixture, "rebind-attempt:work-a-1"),
@@ -1383,7 +1381,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("rejected", rejected["status"], rejected)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         rebound = self.transition_result(
             fixture,
             self.project_action(fixture, "rebind-attempt:work-a-1"),
@@ -1414,10 +1412,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("ready", historical["status"], historical)
         recovered = self.json_object(historical["context"])
         self.assertEqual(original, self.json_object(recovered["starting_snapshot_metadata"])["candidate"])
-        verified = fixture.call_advertised_tool(
-            server.ARTIFACT_VERIFY_TOOL, self.json_object(recovered["starting_candidate_verification"])
+        read = self.json_object(recovered["starting_candidate_read"])
+        page = fixture.call_advertised_tool(str(read["tool"]), self.json_object(read["arguments"]))
+        self.assertEqual("ok", page["status"], page)
+        self.assertEqual(
+            original_context.reference.artifact_ref_id, self.json_object(page["source"])["artifact_ref_id"]
         )
-        self.assertEqual(original_context.reference.artifact_ref_id, verified["artifact_ref_id"])
         self.assertEqual(history_id, self.json_object(recovered["return_receipt"])["history_id"])
         self.assertEqual(
             original_context.reference.content_sha256,
@@ -1435,12 +1435,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         choice["current_candidate"] = rebased
         del choice["environment"]
         del choice["prompt"]
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         artifacts = {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
         for field, value in (("current_candidate", original), ("current_candidate", "f" * 40)):
             rejected = self.dispatch_native(fixture, choice | {field: value})
             self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"], rejected)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
             self.assertEqual(
                 artifacts,
                 {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()},
@@ -1454,7 +1454,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         rejected = self.dispatch_native(fixture, correction)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         current_correction = deepcopy(correction)
         current_correction["kind"] = "candidate-correction"
         current_correction["brief_review"] = {
@@ -1471,7 +1471,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": current_correction},
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", rejected["code"], rejected)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         if candidate_form == "working-tree":
             refused = self.dispatch_native(fixture, choice)
             self.assertEqual(
@@ -1483,25 +1483,26 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 [{"field": "preimage_revision", "expected": new_base, "observed": rebased_head}],
                 refused["mismatches"],
             )
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
             self.assertEqual(
                 artifacts,
                 {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()},
             )
             rebased = self.commit_all(fixture.project, "commit the rebased working tree")
             choice["current_candidate"] = rebased
-        ready = fixture.call_native_tool(
-            server.DISPATCH_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "dispatch": choice,
-            },
-        )
+        observed: list[tuple[str, sqlite3.Connection]] = []
+        reader = SQLiteEvidenceSnapshot
+        with (
+            patch.object(reader, "read", trace_evidence_read(reader.read, "payload", observed)),
+            patch.object(
+                reader, "read_decision_facts", trace_evidence_read(reader.read_decision_facts, "decision", observed)
+            ),
+        ):
+            ready = self.dispatch_native(fixture, choice)
         if candidate_form == "ambiguous":
             self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ready["code"], ready)
             self.assertIn("not unique", str(ready))
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
             self.assertEqual("unchanged", ready["effect"])
             return
         if candidate_form == "masked-drift":
@@ -1516,12 +1517,18 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 ],
                 ready["mismatches"],
             )
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
             return
         self.assertEqual("replacement-ready", ready["status"], ready)
+        self.assertEqual(
+            2,
+            sum(before == ("payload", after[1]) and after[0] == "decision" for before, after in pairwise(observed)),
+        )
         self.assertEqual(rebased, ready["candidate_revision"])
-        proof_path = fixture.work / str(self.json_object(ready["proof_reference"])["selector"])
-        proof = msgspec.json.decode(proof_path.read_bytes(), type=dispatch_operations.ReplacementReadinessProof)
+        proof = msgspec.json.decode(
+            read_artifact_bytes(fixture.work, str(self.json_object(ready["proof_reference"])["selector"])),
+            type=dispatch_operations.ReplacementReadinessProof,
+        )
         self.assertEqual(rebased, proof.current_candidate)
         self.assertEqual(
             original_context.reference.content_sha256, proof.source_review.starting_candidate.content_sha256
@@ -1539,7 +1546,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         snapshot = candidate_snapshots.verify_candidate_snapshot_context(
             current,
             rebased,
-            (fixture.work / current.reference.selector).read_bytes(),
+            read_artifact_bytes(fixture.work, current.reference.selector),
         ).snapshot
         self.assertEqual(new_base, snapshot.accepted_base_revision)
         (attempt_root / "result.md").write_bytes(b"Complete rebased result on the new accepted base.\n")
@@ -1549,11 +1556,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             "correction_history_id": history_id,
         }
         if not prior_review:
-            before = fresh.validated_snapshot()
+            before = inspect_state(fresh)
             refused = self.review_result(fixture, correction_round)
             self.assertEqual("rejected", refused["status"], refused)
             self.assertIn("review.md", str(refused["message"]))
-            self.assertEqual(before, fresh.validated_snapshot())
+            self.assertEqual(before, inspect_state(fresh))
         (attempt_root / "review.md").write_bytes(
             b"New candidate satisfies the replacement; historical finding revalidated.\n"
         )
@@ -1564,7 +1571,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("ready", job["status"], job)
         prompt = self.json_object(job["prompt_reference"])["sha256"]
         assert isinstance(prompt, str)
-        before = fresh.validated_snapshot()
+        before = inspect_state(fresh)
         current_request = self.ready_review_request(fixture, rebased, "new-reviewer", prompt)
         old_bindings: dict[str, JsonValue] = {
             "candidate_revision": original,
@@ -1600,7 +1607,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", stale["status"], stale)
                 self.assertFalse(stale["state_changed"], stale)
-                self.assertEqual(before, fresh.validated_snapshot())
+                self.assertEqual(before, inspect_state(fresh))
         recorded = fixture.call_native_tool(
             server.REVIEW_JOB_TOOL,
             {
@@ -1610,10 +1617,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("recorded", recorded["status"], recorded)
-        self.assertEqual(original_snapshot, (fixture.work / original_context.reference.selector).read_bytes())
+        self.assertEqual(original_snapshot, read_artifact_bytes(fixture.work, original_context.reference.selector))
         if original_review_evidence is not None:
             original_review_path, original_review_bytes = original_review_evidence
-            self.assertEqual(original_review_bytes, original_review_path.read_bytes())
+            self.assertEqual(
+                original_review_bytes,
+                read_artifact_bytes(fixture.work, str(original_review_path.relative_to(fixture.work))),
+            )
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         self.run_json_cli(*fixture.common, "export")
 
@@ -1654,7 +1664,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             (("brief_review", "starting_candidate", "size_bytes"), 1),
             (("brief_review", "correction_input", "reason"), "Another return's reason."),
         )
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         files = {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()}
         for keys, value in mutations:
             with self.subTest(invalid=keys):
@@ -1666,7 +1676,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 rejected = self.dispatch_native(fixture, changed)
                 self.assertEqual("rejected", rejected["status"], rejected)
                 self.assertFalse(rejected["state_changed"], rejected)
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
                 self.assertEqual(
                     files,
                     {path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()},
@@ -1691,19 +1701,18 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         def second_publication_fails(
             store: WorkStore,
             artifacts: DispatchArtifactPort,
+            item_id: WorkItemId,
             attempt_id: AttemptId,
             key: str,
             content: bytes,
             review_id: ReviewId,
             accepted_at: datetime,
         ) -> (
-            application_dispatch.DispatchResult[application_dispatch.AcceptedDispatchReview]
-            | ArtifactAcceptanceFailure
-            | ArtifactWriteFailure
+            application_dispatch.DispatchResult[application_dispatch.AcceptedDispatchReview] | ArtifactAcceptanceFailure
         ):
             if not key.startswith("replacement-readiness-") and failure == "infrastructure":
-                raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "plain readiness publication failed")
-            result = publish(store, artifacts, attempt_id, key, content, review_id, accepted_at)
+                raise StorageError(StorageErrorCode.IO_ERROR, "readiness write failed")
+            result = publish(store, artifacts, item_id, attempt_id, key, content, review_id, accepted_at)
             if key.startswith("replacement-readiness-"):
                 if failure == "candidate":
                     changed_path.write_bytes(b"Controlled change after proof publication.\n")
@@ -1719,7 +1728,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         patch.stopall()
         self.assertEqual("failed-after-publication", failed["status"], failed)
         self.assertEqual("do-not-retry", failed["retry"])
-        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
+        self.assertEqual(["accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
         if failure != "infrastructure":
             self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", failed["code"], failed)
             cause = {"candidate": "checkout_state", "base-read": "controlled base read failure"}[failure]
@@ -1737,17 +1746,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         def pause_after_plain_publication(
             store: WorkStore,
             artifacts: DispatchArtifactPort,
+            item_id: WorkItemId,
             attempt_id: AttemptId,
             key: str,
             content: bytes,
             review_id: ReviewId,
             accepted_at: datetime,
         ) -> (
-            application_dispatch.DispatchResult[application_dispatch.AcceptedDispatchReview]
-            | ArtifactAcceptanceFailure
-            | ArtifactWriteFailure
+            application_dispatch.DispatchResult[application_dispatch.AcceptedDispatchReview] | ArtifactAcceptanceFailure
         ):
-            result = publish(store, artifacts, attempt_id, key, content, review_id, accepted_at)
+            result = publish(store, artifacts, item_id, attempt_id, key, content, review_id, accepted_at)
             if not key.startswith("replacement-readiness-"):
                 paused = self.transition_result(
                     fixture,
@@ -1763,7 +1771,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             failed = self.dispatch_native(fixture, choice)
         self.assertEqual("failed-after-publication", failed["status"], failed)
         self.assertEqual("do-not-retry", failed["retry"])
-        self.assertEqual(["immutable-artifact", "accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
+        self.assertEqual(["accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
         self.pause_and_resume(fixture, 0)
         self.assertEqual(
             "committed", self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), {})["status"]
@@ -1868,14 +1876,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             "action_id": {"kind": "dispatch", "subject": "work-a-1"},
             "subject_revision": action["subject_revision"],
         }
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         stale = fixture.call_native_tool(
             server.DISPATCH_TOOL,
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": old_choice},
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", stale["code"], stale)
         self.assertFalse(stale["state_changed"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
         replacement_choice: JsonObject | None = None
         if publish_ready:
@@ -1897,7 +1905,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 ["reviewed_authorities.architecture.base", "reviewed_authorities.new-authority.base"],
                 [self.json_object(fact)["field"] for fact in self.json_array(refused["observed"])[:2]],
             )
-            self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+            self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
             replacement = msgspec.structs.replace(
                 replacement,
                 artifact_revision=replacement.artifact_revision + 1,
@@ -1934,7 +1942,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             assert accepted is not None
             self.assertEqual(proof["sha256"], accepted.content_sha256)
             persisted_review = msgspec.convert(
-                self.json_object(json.loads((fixture.work / accepted.selector).read_bytes()))["source_review"],
+                self.json_object(json.loads(read_artifact_bytes(fixture.work, accepted.selector)))["source_review"],
                 type=work_brief_models.CorrectionSourceReview,
                 strict=True,
             )
@@ -1978,7 +1986,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         context = reloaded.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert context is not None
         protected = candidate_snapshots.decode_candidate_snapshot(
-            (fixture.work / context.reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, context.reference.selector)
         )
         self.assertEqual(candidate, protected.candidate)
         current = reloaded.read_attempt_context(AttemptId("work-a-1"))
@@ -2076,14 +2084,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         assert package_reference is not None and ready_reference is not None
         package = work_briefs.decode_canonical_checkpoint_review_package(
-            (fixture.work / package_reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, package_reference.selector)
         )
         assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
         assert isinstance(package.review_basis, work_brief_models.CrossBoundaryReviewBasis)
         self.assertEqual(corrected, package.candidate)
         self.assertEqual(ready_reference.selector, package.review_basis.brief_review.selector)
-        self.assertEqual(result_bytes, (fixture.work / package.result.selector).read_bytes())
-        self.assertEqual(review_bytes, (fixture.work / package.implementation_review.selector).read_bytes())
+        self.assertEqual(result_bytes, read_artifact_bytes(fixture.work, package.result.selector))
+        self.assertEqual(review_bytes, read_artifact_bytes(fixture.work, package.implementation_review.selector))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
     def test_old_same_patch_snapshot_cannot_authorize_a_newer_returned_start(self) -> None:
@@ -2109,7 +2117,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         test_file.write_text("assert 'same-test'\n", encoding="utf-8")
         self.assertEqual(first_candidate, root.read_working_tree_candidate(fixture.project))
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         artifacts = {
             path.relative_to(fixture.work): path.read_bytes()
             for path in (fixture.work / "artifacts").rglob("*")
@@ -2118,7 +2126,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         outcome = self.dispatch_native(fixture, old_snapshot)
         self.assertNotEqual("ready", outcome["status"], outcome)
         self.assertFalse(outcome["state_changed"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual(
             artifacts,
             {
@@ -2133,19 +2141,19 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         initial_key = f"work-a-1-brief-review-{work_briefs.ready_review_key_sha256(fixture.brief)}"
         initial_reference = fixture.store.read_artifact_reference(work_models.ArtifactKind.EVIDENCE, initial_key, 1)
         assert initial_reference is not None
-        initial_bytes = (fixture.work / initial_reference.selector).read_bytes()
+        initial_bytes = read_artifact_bytes(fixture.work, initial_reference.selector)
         first_history, first = self.submit_and_return(fixture, "first-test", committed=False)
         first_dispatch = self.dispatch_native(fixture, first)
         self.assertEqual("ready", first_dispatch["status"])
         first_reference = self.json_object(first_dispatch["prompt_reference"])
-        first_prompt = (fixture.work / str(first_reference["selector"])).read_text()
+        first_prompt = read_artifact_bytes(fixture.work, str(first_reference["selector"])).decode("utf-8")
         self.assertIn(f"Selected return history ID: {first_history}", first_prompt)
         self.assertIn('Canonical return reason (JSON string): "Repair the test-only candidate."', first_prompt)
         self.assertIn(
             f"Read current review evidence before editing: {fixture.work / 'attempts' / 'work-a-1' / 'review.md'}",
             first_prompt,
         )
-        first_state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        first_state = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         first_reviews = {value.key for value in first_state.artifact_references if "-brief-review-" in value.key}
         replay = mcp_jobs._dispatch_job(
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": first},
@@ -2167,13 +2175,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             "ready", mcp_execution.wire_content(ready.record)["status"], mcp_execution.wire_content(ready.record)
         )
         second_reference = self.json_object(mcp_execution.wire_content(ready.record)["prompt_reference"])
-        second_prompt = (fixture.work / str(second_reference["selector"])).read_text()
+        second_prompt = read_artifact_bytes(fixture.work, str(second_reference["selector"])).decode("utf-8")
         self.assertIn(f"Selected return history ID: {second_history}", second_prompt)
         self.assertNotIn(f"Selected return history ID: {first_history}", second_prompt)
-        second_state = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        second_state = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         second_reviews = {value.key for value in second_state.artifact_references if "-brief-review-" in value.key}
         self.assertEqual(1, len(second_reviews - first_reviews))
-        self.assertEqual(initial_bytes, (fixture.work / initial_reference.selector).read_bytes())
+        self.assertEqual(initial_bytes, read_artifact_bytes(fixture.work, initial_reference.selector))
         collision = deepcopy(second)
         self.json_object(collision["brief_review"])["assessment"] = (
             "Different evidence about the actually identical complete subject."
@@ -2212,24 +2220,28 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         stale_history = choice | {"correction_history_id": first_history}
         for invalid in (changed_reason, changed_identity, wrong_candidate, stale_history):
             with self.subTest(invalid=invalid):
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 outcome = self.dispatch_native(fixture, invalid)
                 self.assertNotEqual("ready", outcome["status"], outcome)
                 self.assertFalse(outcome["state_changed"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         self.commit_all(fixture.project, "different preimage")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = mcp_jobs._dispatch_job(
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
             mcp_execution.CancellationToken(),
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", mcp_execution.wire_content(rejected.record)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
-    def test_large_correction_evidence_fits_complete_sdk_replies_and_dispatches(self) -> None:
+    def test_large_correction_evidence_fits_complete_sdk_replies_and_dispatches(self) -> None:  # noqa: PLR0915 - native input journey
         fixture = self.correction_fixture(test_baseline="assert True\n" * 600_000)
         history_id, choice = self.submit_and_return(fixture, "large-return", committed=False)
         expected_diff = root.read_working_tree_candidate(fixture.project).diff
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+        views = fixture.work / "views" / "artifact-inputs"
+        existing_projections = tuple(views.glob("*"))
+        before_reads = inspect_state(fixture.store)
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
         common = roots | {"attempt_id": "work-a-1"}
         routes: tuple[tuple[str, JsonObject], ...] = (
@@ -2248,7 +2260,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             with self.subTest(tool=tool, arguments=arguments):
                 self.assertFalse(reply.is_error)
                 serialized = reply.model_dump_json(by_alias=True, exclude_none=True).encode()
-                self.assertLess(len(serialized), 16 * 1024 * 1024)
+                self.assertLess(len(serialized), 16 << 20)
         for index, reply in enumerate(replies):
             content = reply.structured_content
             assert isinstance(content, dict)
@@ -2259,16 +2271,17 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             self.assertEqual(1, len(reply.content))
             selected = content if index == 0 else self.json_object(content["context"])
             evidence = self.json_object(selected["review_context"]) if index == 2 else selected
-            self.assertFalse("starting_snapshot" in evidence, "Bulk snapshot must stay in its accepted file.")
+            self.assertNotIn("starting_snapshot", evidence)
             metadata = self.json_object(evidence["starting_snapshot_metadata"])
             self.assertNotIn("diff_base64", metadata)
             identity = self.json_object(evidence["starting_candidate"])
             reference = self.json_object(evidence["starting_candidate_reference"])
-            verification = self.json_object(evidence["starting_candidate_verification"])
-            verified = call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)
-            self.assertTrue(verified["verified"])
-            self.assertEqual(reference["artifact_ref_id"], verified["artifact_ref_id"])
-            snapshot_bytes = (fixture.work / str(reference["selector"])).read_bytes()
+            verification = self.json_object(evidence["starting_candidate_read"])
+            page = call_advertised_tool(str(verification["tool"]), self.json_object(verification["arguments"]))
+            self.assertEqual("ok", page["status"], page)
+            self.assertEqual(reference["artifact_ref_id"], self.json_object(page["source"])["artifact_ref_id"])
+            self.assertIsNotNone(page["continuation"])
+            snapshot_bytes = read_artifact_bytes(fixture.work, str(reference["selector"]))
             self.assertGreaterEqual(len(snapshot_bytes), 9_256_373)
             self.assertEqual(len(snapshot_bytes), reference["size_bytes"])
             self.assertEqual(hashlib.sha256(snapshot_bytes).hexdigest(), reference["sha256"])
@@ -2278,6 +2291,8 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             self.assertEqual(snapshot.candidate, metadata["candidate"])
             self.assertEqual(len(expected_diff), metadata["diff_size_bytes"])
             self.assertEqual(hashlib.sha256(expected_diff).hexdigest(), metadata["diff_sha256"])
+        self.assertEqual(existing_projections, tuple(views.glob("*")))
+        self.assertEqual(before_reads, inspect_state(fixture.store))
         context = replies[0].structured_content
         assert isinstance(context, dict)
         review = self.json_object(choice["brief_review"])
@@ -2289,6 +2304,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": choice})
         self.assertEqual("ready", dispatched["status"], dispatched)
+        selected_reference = self.json_object(context["starting_candidate_reference"])
+        snapshot_path = views / f"{selected_reference['sha256']}.json"
+        self.assertEqual(expected_diff, candidate_snapshots.decode_candidate_snapshot(snapshot_path.read_bytes()).diff)
+        prompt_reference = self.json_object(dispatched["prompt_reference"])
+        prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"])).decode()
+        self.assertIn(str(snapshot_path), prompt)
+        self.assertIn(str(selected_reference["sha256"]), prompt)
+        self.assertFalse((fixture.work / "artifacts").exists())
 
     def test_compact_sdk_schemas_preserve_reuse_and_reject_inline_predecessors(self) -> None:
         fixture = self.correction_fixture()
@@ -2354,7 +2377,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             "# Architecture\n\n## Contract\n\nTyped JSON stays canonical after correction.\n", encoding="utf-8"
         )
         history_id, choice = self.submit_and_return(fixture, "changed-source", committed=True)
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         artifact_files = {
             path.relative_to(fixture.work): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (fixture.work / "artifacts").rglob("*")
@@ -2371,14 +2394,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("ready", context["status"], context)
         identity = self.json_object(context["starting_candidate"])
-        snapshot_bytes = (fixture.work / str(identity["selector"])).read_bytes()
+        snapshot_bytes = read_artifact_bytes(fixture.work, str(identity["selector"]))
         self.assertEqual(identity["content_sha256"], hashlib.sha256(snapshot_bytes).hexdigest())
         accepted_snapshot = candidate_snapshots.decode_candidate_snapshot(snapshot_bytes)
         snapshot = self.json_object(context["starting_snapshot_metadata"])
         self.assertEqual(accepted_snapshot.candidate, snapshot["candidate"])
         self.assertEqual(hashlib.sha256(accepted_snapshot.diff).hexdigest(), snapshot["diff_sha256"])
         self.assertEqual(len(accepted_snapshot.diff), snapshot["diff_size_bytes"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual(
             artifact_files,
             {
@@ -2404,14 +2427,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         set_correction_contract_review(self.json_object(stale["brief_review"]), ready_review(fixture.brief))
         rejected = self.dispatch_native(fixture, stale)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         wrong_snapshot = deepcopy(choice)
         self.json_object(self.json_object(wrong_snapshot["brief_review"])["starting_candidate"])["content_sha256"] = (
             "f" * 64
         )
         rejected = self.dispatch_native(fixture, wrong_snapshot)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual("ready", self.dispatch_native(fixture, choice)["status"])
 
     def test_dirty_commit_and_late_checkout_change_preserve_truthful_effects(self) -> None:
@@ -2420,17 +2443,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         test_file = fixture.project / "tests" / "test_only.py"
         exact = test_file.read_bytes()
         test_file.write_bytes(b"assert 'dirty'\n")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         rejected = self.dispatch_native(fixture, choice)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", rejected["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         test_file.write_bytes(exact)
         observe = dispatch_operations._read_correction_start
         calls = 0
 
         def change_before_recheck(
-            store: WorkStore,
-            artifacts: DispatchArtifactPort,
+            store: EvidenceSelectionSnapshot,
             source_checkout_root: Path,
             brief: work_brief_models.WorkBrief,
             dispatch: dispatch_operations.CorrectionDispatch,
@@ -2439,7 +2461,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             calls += 1
             if calls == 2:
                 test_file.write_bytes(b"assert 'changed during publication'\n")
-            return observe(store, artifacts, source_checkout_root, brief, dispatch)
+            return observe(store, source_checkout_root, brief, dispatch)
 
         with patch.object(dispatch_operations, "_read_correction_start", side_effect=change_before_recheck):
             outcome = mcp_jobs._dispatch_job(
@@ -2449,7 +2471,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", mcp_execution.wire_content(outcome.record)["code"])
         self.assertEqual("failed-after-publication", mcp_execution.wire_content(outcome.record)["status"])
         self.assertEqual("do-not-retry", mcp_execution.wire_content(outcome.record)["retry"])
-        after = fixture.store.validated_snapshot()
+        after = inspect_state(fixture.store)
         self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
         self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
         self.assertGreater(len(after.artifact_references), len(before.artifact_references))
@@ -2472,7 +2494,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             {"contract_review": contract | {"reviewer_task_id": "different-reviewer"}},
         )
         roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for change in changes:
             review = fresh | change
             for file_input in (False, True):
@@ -2490,7 +2512,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     rejected = fixture.call_advertised_tool(server.DISPATCH_TOOL, roots | {"dispatch": selected})
                     self.assertEqual("DISPATCH_INVALID", rejected["code"])
                     self.assertFalse(rejected["state_changed"])
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
 
     def current_candidate_choice(self, fixture: CheckpointFixture, history_id: int, choice: JsonObject) -> JsonObject:
         context = fixture.call_advertised_tool(
@@ -2529,13 +2551,13 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 scratch.write_text("untracked content is not candidate identity\n")
                 if tracked_drift:
                     (fixture.project / "tests" / "test_only.py").write_text("assert 'reviewed drift'\n")
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 ordinary = fixture.call_advertised_tool(
                     server.DISPATCH_TOOL,
                     {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
                 )
                 self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", ordinary["code"], ordinary)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
                 current = self.current_candidate_choice(fixture, history_id, choice)
                 binding = self.json_object(self.json_object(current["brief_review"])["current_candidate"])
                 self.assertEqual(["scratch.txt"], binding["omitted_untracked_paths"])
@@ -2546,18 +2568,20 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("ready", ready["status"], ready)
                 prompt_reference = self.json_object(ready["prompt_reference"])
-                prompt = (fixture.work / str(prompt_reference["selector"])).read_bytes()
+                prompt = read_artifact_bytes(fixture.work, str(prompt_reference["selector"]))
                 self.assertEqual(prompt_reference["sha256"], hashlib.sha256(prompt).hexdigest())
                 self.assertIn(msgspec.json.encode(binding, order="sorted"), prompt)
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
                 accepted = [
                     ref
-                    for ref in fresh.validated_snapshot().artifact_references
-                    if b"pinboard-current-correction-source-review/v1" in (fixture.work / ref.selector).read_bytes()
+                    for ref in inspect_state(fresh).artifact_references
+                    if b"pinboard-current-correction-source-review/v1"
+                    in read_artifact_bytes(fixture.work, ref.selector)
                 ]
                 self.assertEqual(1, len(accepted))
                 evidence = msgspec.json.decode(
-                    (fixture.work / accepted[0].selector).read_bytes(), type=work_brief_models.CurrentCorrectionReview
+                    read_artifact_bytes(fixture.work, accepted[0].selector),
+                    type=work_brief_models.CurrentCorrectionReview,
                 )
                 self.assertEqual(binding, msgspec.json.decode(msgspec.json.encode(evidence.current_candidate)))
 
@@ -2596,11 +2620,11 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         file_prompt = self.json_object(from_file["prompt_reference"])
         self.assertEqual(inline_prompt["sha256"], file_prompt["sha256"])
 
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         artifacts = [
-            (fixture.work / ref.selector).read_bytes()
+            read_artifact_bytes(fixture.work, ref.selector)
             for ref in before.artifact_references
-            if b"pinboard-current-correction-source-review/v1" in (fixture.work / ref.selector).read_bytes()
+            if b"pinboard-current-correction-source-review/v1" in read_artifact_bytes(fixture.work, ref.selector)
         ]
         self.assertEqual(1, len(artifacts))
         persisted = artifacts[0]
@@ -2621,7 +2645,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             self.assertFalse(result["state_changed"])
             self.assertEqual("unchanged", result["effect"])
             self.assertEqual([], result["changed_surfaces"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_advertised_correction_reviews_a_removed_authority(self) -> None:  # noqa: PLR0915 - one correction and re-review journey
         for committed in (False, True):
@@ -2664,12 +2688,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     set_correction_contract_review(review, ready_review(effective))
                     review["starting_candidate"] = context["starting_candidate"]
                     review["correction_input"] = {"reason": context["correction_reason"]}
-                    before = fixture.store.validated_snapshot()
+                    before = inspect_state(fixture.store)
                     reuse = fixture.call_advertised_tool(
                         server.DISPATCH_TOOL, {**roots, "dispatch": self.reuse_choice(fixture, choice)}
                     )
                     self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", reuse["code"], reuse)
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
                 else:
                     source.unlink()
                     choice = self.current_candidate_choice(fixture, history_id, choice)
@@ -2699,7 +2723,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 resubmission = fresh.read_candidate_snapshot_context(AttemptId("work-a-1"))
                 assert resubmission is not None
                 snapshot = candidate_snapshots.decode_candidate_snapshot(
-                    (fixture.work / resubmission.reference.selector).read_bytes()
+                    read_artifact_bytes(fixture.work, resubmission.reference.selector)
                 )
                 self.assertEqual(corrected, snapshot.candidate)
                 self.assertFalse(source.exists())
@@ -2739,17 +2763,17 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             self.json_object(self.json_object(wrong_identity["brief_review"])["source_review"])["starting_candidate"]
         )["content_sha256"] = "f" * 64
         for invalid in (wrong, wrong_reason, wrong_identity):
-            before = fixture.store.validated_snapshot()
+            before = inspect_state(fixture.store)
             result = self.dispatch_native(fixture, invalid)
             self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", result["code"], result)
             self.assertFalse(result["state_changed"])
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         scratch = fixture.project / "scratch.txt"
         scratch.write_text("new omitted name\n")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = self.dispatch_native(fixture, current)
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", result["code"], result)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         scratch.unlink()
         source = fixture.project / "architecture.md"
         previous = source.read_bytes()
@@ -2782,8 +2806,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         calls = 0
 
         def change_after_review(
-            store: WorkStore,
-            artifacts: DispatchArtifactPort,
+            store: EvidenceSelectionSnapshot,
             source_checkout_root: Path,
             brief: work_brief_models.WorkBrief,
             choice: dispatch_operations.CorrectionPreparation,
@@ -2792,14 +2815,14 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             calls += 1
             if calls == publication_stage:
                 (fixture.project / "late-scratch.txt").write_text("late omitted name\n")
-            return observed(store, artifacts, source_checkout_root, brief, choice)
+            return observed(store, source_checkout_root, brief, choice)
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch.object(dispatch_operations, "_read_correction_start", side_effect=change_after_review):
             result = self.dispatch_native(fixture, current)
         self.assertEqual("failed-after-publication", result["status"], result)
         self.assertEqual("do-not-retry", result["retry"])
-        after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
         self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
         self.assertGreater(len(after.artifact_references), len(before.artifact_references))
@@ -2815,7 +2838,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         }
         returned = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, arguments)
         selected = self.json_object(returned["context"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         absent_selection: JsonObject = {"kind": "historical", "return_history_id": 999999}
         invalid_requests: tuple[JsonObject, ...] = (
             arguments | {"attempt_id": "work-b-1"},
@@ -2824,10 +2847,9 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         for invalid in invalid_requests:
             result = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, invalid)
             self.assertEqual("rejected", result["status"], result)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         reference = self.json_object(selected["starting_candidate"])
-        path = fixture.work / str(reference["selector"])
-        original = path.read_bytes()
+        original = read_artifact_bytes(fixture.work, str(reference["selector"]))
         common = arguments.copy()
         del common["selection"]
         current_arguments = common.copy()
@@ -2840,9 +2862,9 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         for damage in ("missing", "corrupt"):
             with self.subTest(damage=damage):
                 if damage == "missing":
-                    path.unlink()
+                    replace_artifact_payload(fixture.work, str(reference["selector"]), None)
                 else:
-                    path.write_bytes(b"damaged selected snapshot\n")
+                    replace_artifact_payload(fixture.work, str(reference["selector"]), b"damaged selected snapshot\n")
                 try:
                     for tool, request in routes:
                         with self.subTest(tool=tool, request=request):
@@ -2851,13 +2873,15 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                             self.assertFalse(result["state_changed"])
                             self.assertEqual("unchanged", result["effect"])
                             self.assertEqual([], result["changed_surfaces"])
-                    verification = self.json_object(selected["starting_candidate_verification"])
-                    rejected = fixture.call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)
-                    self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"], rejected)
+                    verification = self.json_object(selected["starting_candidate_read"])
+                    rejected = fixture.call_advertised_tool(
+                        str(verification["tool"]), self.json_object(verification["arguments"])
+                    )
+                    self.assertEqual("EVIDENCE_READ_INVALID", rejected["code"], rejected)
                     self.assertFalse(rejected["state_changed"])
                 finally:
-                    path.write_bytes(original)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                    replace_artifact_payload(fixture.work, str(reference["selector"]), original)
+                self.assertEqual(before, inspect_state(fixture.store))
 
         for change in ({"status": "drifted"}, {"schema": "pinboard-return-context/v99"}, {"unknown": True}):
             with self.assertRaises(msgspec.ValidationError):
@@ -2934,7 +2958,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         reference = self.json_object(selected["starting_candidate"])
         self.assertEqual(
             reference["content_sha256"],
-            hashlib.sha256((fixture.work / str(reference["selector"])).read_bytes()).hexdigest(),
+            hashlib.sha256(read_artifact_bytes(fixture.work, str(reference["selector"]))).hexdigest(),
         )
         add_unrelated_damaged_receipts(history_id)
         before_database = database.read_bytes()
@@ -2942,11 +2966,12 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             path: path.read_bytes() for path in (fixture.work / "artifacts").rglob("*") if path.is_file()
         }
         with (
-            patch.object(
-                SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("full validation is unrelated")
+            patch(
+                "pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("full validation is unrelated")
             ),
-            patch.object(
-                SQLiteWorkStore, "read_project_export_batches", side_effect=AssertionError("export is unrelated")
+            patch(
+                "pinboard.adapters.sqlite.state.read_project_export_state",
+                side_effect=AssertionError("export is unrelated"),
             ),
         ):
             grown = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, arguments)
@@ -2958,7 +2983,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
 
     def test_final_source_read_failure_distinguishes_new_publication_from_unchanged_reuse(self) -> None:
-        read = ArtifactRepository.read
+        read = SQLiteEvidenceSnapshot.read
         for reuse in (False, True):
             with self.subTest(reuse=reuse):
                 fixture = self.correction_fixture()
@@ -2968,18 +2993,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     self.assertEqual("ready", self.dispatch_native(fixture, current)["status"])
                 brief_reads = 0
 
-                def fail_selected_brief(
-                    repository: ArtifactRepository, reference: stored_state.ArtifactReference
-                ) -> bytes:
+                def fail_selected_brief(snapshot: SQLiteEvidenceSnapshot, reference: ArtifactIdentity) -> bytes:
                     nonlocal brief_reads
                     if reference.kind == work_models.ArtifactKind.BRIEF:
                         brief_reads += 1
                         if brief_reads == 2:
-                            raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "Selected brief cannot be reread.")
-                    return read(repository, reference)
+                            raise StorageError(StorageErrorCode.IO_ERROR, "Selected brief cannot be reread.")
+                    return read(snapshot, reference)
 
-                before = fixture.store.validated_snapshot()
-                with patch.object(ArtifactRepository, "read", new=fail_selected_brief):
+                before = inspect_state(fixture.store)
+                with patch.object(SQLiteEvidenceSnapshot, "read", new=fail_selected_brief):
                     result = fixture.call_advertised_tool(
                         server.DISPATCH_TOOL,
                         {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": current},
@@ -2988,7 +3011,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertEqual("rejected" if reuse else "failed-after-publication", result["status"])
                 self.assertEqual("unchanged" if reuse else "committed", result["effect"])
                 self.assertEqual("correct-input" if reuse else "do-not-retry", result["retry"])
-                after = fixture.store.validated_snapshot()
+                after = inspect_state(fixture.store)
                 self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
                 self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
                 if reuse:
@@ -3022,15 +3045,16 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                             fixture, action, {"candidate": root.read_working_tree_candidate(fixture.project).identity}
                         )
                         self.assertEqual("committed", submitted["status"], submitted)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 historical = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, arguments)
                 self.assertEqual(original, historical)
                 if state == "review":
                     protected = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
                     assert protected is not None
-                    path = fixture.work / protected.reference.selector
-                    protected_bytes = path.read_bytes()
-                    path.write_bytes(b"unrelated newer protected snapshot damage\n")
+                    protected_bytes = read_artifact_bytes(fixture.work, protected.reference.selector)
+                    replace_artifact_payload(
+                        fixture.work, protected.reference.selector, b"unrelated newer protected snapshot damage\n"
+                    )
                     with patch.object(
                         SQLiteWorkStore,
                         "read_review_job_context",
@@ -3038,23 +3062,24 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     ):
                         selected = fixture.call_advertised_tool(server.RETURN_CONTEXT_TOOL, arguments)
                     self.assertEqual(original, selected)
-                    verification = self.json_object(
-                        self.json_object(selected["context"])["starting_candidate_verification"]
+                    verification = self.json_object(self.json_object(selected["context"])["starting_candidate_read"])
+                    recovered = fixture.call_advertised_tool(
+                        str(verification["tool"]), self.json_object(verification["arguments"])
                     )
-                    self.assertTrue(fixture.call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)["verified"])
-                    path.write_bytes(protected_bytes)
+                    self.assertEqual("ok", recovered["status"], recovered)
+                    replace_artifact_payload(fixture.work, protected.reference.selector, protected_bytes)
                 selection: JsonObject = {"kind": "current-candidate", "return_history_id": history_id}
                 forbidden = fixture.call_advertised_tool(
                     server.RETURN_CONTEXT_TOOL, arguments | {"selection": selection}
                 )
                 self.assertEqual("DISPATCH_ATTEMPT_NOT_ACTIVE", forbidden["code"], forbidden)
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
     def test_current_candidate_read_rejects_noncanonical_omitted_names_before_result_or_publication(self) -> None:
         fixture = self.correction_fixture()
         history_id, _choice = self.submit_and_return(fixture, "returned", committed=True)
         (fixture.project / "scratch*.txt").write_text("omitted bytes\n")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         result = fixture.call_advertised_tool(
             server.RETURN_CONTEXT_TOOL,
             {
@@ -3066,7 +3091,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("DISPATCH_CHECKOUT_MISMATCH", result["code"], result)
         self.assertFalse(result["state_changed"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_advertised_correction_binding_mismatch_diagnostics(self) -> None:
         self.fixed_native_time()
@@ -3112,7 +3137,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         stale_reuse = deepcopy(reuse_choice)
         self.json_object(stale_reuse["brief_review"])["accepted_brief_sha256"] = "f" * 64
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         for label, invalid, field_name, expected_val in (
             ("correction", stale_full, "checkpoint_sha256", expected_checkpoint_sha),
             ("candidate-correction", stale_candidate, "checkpoint_sha256", expected_checkpoint_sha),
@@ -3141,7 +3166,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertEqual("candidate-correction", observed_by_field["next_dispatch_kind"])
                 self.assertIn("pinboard_correction_context", str(rejected["message"]))
                 self.assertIn("pinboard_return_context", str(rejected["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
         dispatched_reuse = fixture.call_advertised_tool(
             server.DISPATCH_TOOL,
@@ -3225,7 +3250,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         }
         stale_local = deepcopy(local_choice)
         self.json_object(stale_local["brief_review"])["accepted_brief_sha256"] = "f" * 64
-        local_before = local_fixture.store.validated_snapshot()
+        local_before = inspect_state(local_fixture.store)
         local_rejected = local_fixture.call_advertised_tool(
             server.DISPATCH_TOOL,
             {
@@ -3246,7 +3271,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual("pinboard_return_context", local_observed_map["alternate_binding_source_tool"])
         self.assertEqual("local-correction", local_observed_map["next_dispatch_kind"])
         self.assertIn("dispatch.kind 'local-correction'", str(local_rejected["message"]))
-        self.assertEqual(local_before, local_fixture.store.validated_snapshot())
+        self.assertEqual(local_before, inspect_state(local_fixture.store))
         local_ready = local_fixture.call_advertised_tool(
             server.DISPATCH_TOOL,
             {
@@ -3372,7 +3397,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
             with self.subTest(direction=label):
                 fixture = self.correction_fixture()
                 history_id, choice = self.submit_and_return(fixture, label, committed=True, reason=canonical_reason)
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 mismatched = deepcopy(choice)
                 self.json_object(self.json_object(mismatched["brief_review"])["correction_input"])["reason"] = (
                     supplied_reason
@@ -3399,7 +3424,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertIn("escape sequences versus actual line breaks", str(rejected["message"]))
                 self.assertIn("selection.kind 'historical'", str(rejected["message"]))
                 self.assertIn("pinboard_return_context", str(rejected["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
                 unrelated = deepcopy(choice)
                 self.json_object(self.json_object(unrelated["brief_review"])["correction_input"])["reason"] = (
@@ -3426,7 +3451,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 self.assertNotIn("correction_reason_difference", unrelated_fields)
                 self.assertNotIn("canonical_reason_source_tool", unrelated_fields)
                 self.assertNotIn("escape sequences versus actual line breaks", str(unrelated_rejected["message"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
                 context = fixture.call_advertised_tool(
                     server.CORRECTION_CONTEXT_TOOL,
@@ -3452,7 +3477,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         original_context = fixture.store.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert original_context is not None
         original_candidate = candidate_snapshots.decode_candidate_snapshot(
-            (fixture.work / original_context.reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, original_context.reference.selector)
         ).candidate
         reason = "Finish the remaining local edit on the rebased base."
         history_id = self.return_for_correction(fixture, reason, "rebound-local")
@@ -3641,7 +3666,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         dispatched = fixture.call_advertised_tool(server.DISPATCH_TOOL, {**roots, "dispatch": ordinary_choice})
         self.assertEqual("ready", dispatched["status"], dispatched)
         prompt_ref = self.json_object(dispatched["prompt_reference"])
-        prompt_bytes = (fixture.work / str(prompt_ref["selector"])).read_bytes()
+        prompt_bytes = read_artifact_bytes(fixture.work, str(prompt_ref["selector"]))
         self.assertIn(work_briefs.canonical_work_brief_bytes(replacement), prompt_bytes)
 
         # The dispatched worker performs the outstanding edit, updates result.md, submits, and releases.
@@ -3688,7 +3713,7 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("ready", review_job["status"], review_job)
         reviewer_prompt_ref = self.json_object(review_job["prompt_reference"])
-        reviewer_prompt = (fixture.work / str(reviewer_prompt_ref["selector"])).read_text(encoding="utf-8")
+        reviewer_prompt = read_artifact_bytes(fixture.work, str(reviewer_prompt_ref["selector"])).decode("utf-8")
         self.assertIn(f"Correction receipt: history {history_id}", reviewer_prompt)
         self.assertIn(new_base, reviewer_prompt)
 

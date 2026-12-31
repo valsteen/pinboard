@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 
 import msgspec
@@ -21,7 +22,7 @@ from pinboard.adapters.sqlite import persistence
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
-from pinboard.application import query_models, stored_state, work_brief_models, work_briefs
+from pinboard.application import artifact_identity, query_models, stored_state, work_brief_models, work_briefs
 from pinboard.application.artifacts import NewArtifact, WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect, StoredStateMutation
 from pinboard.application.ports import WorkStore
@@ -30,9 +31,12 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, Decisio
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, call_advertised_tool, native_tools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_item_integration import git
 from tests.test_merge_delta_and_refresh_base import _advance_target_and_merge
@@ -74,7 +78,11 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 content,
             ),
         )
-        accepted = fixture.store.accept_artifact_reference(fixture.work, published, SQLITE_NOW, ownership=None)
+        accepted = fixture.store.accept_artifact_reference(
+            published,
+            SQLITE_NOW,
+            artifact_identity.source_artifact_owner(WorkItemId(brief.item_id), AttemptId(brief.attempt_id)),
+        )
         if isinstance(accepted, DecisionFailure):
             self.fail(str(accepted))
         return int(accepted.reference.artifact_ref_id)
@@ -132,7 +140,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                     role="preparer",
                     lease=self.json_object(prepared),
                 )
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 result = fixture.call_native_tool(
                     mcp_server.TRANSITION_TOOL,
                     {
@@ -152,7 +160,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("TRANSITION_INPUT_INVALID", result["code"], result)
                 self.assertFalse(result["state_changed"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
 
             for route in ("rebind", "resume"):
                 with self.subTest(route=route, invalidity=invalidity):
@@ -204,16 +212,16 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                             if isinstance(value, dict) and self.json_object(value["action_id"])["kind"] == "resume"
                         )
                         payload = {"brief_artifact_ref_id": reference_id}
-                    before = fixture.store.validated_snapshot()
+                    before = inspect_state(fixture.store)
                     result = self.transition_result(fixture, action, payload)
                     self.assertEqual("TRANSITION_INPUT_INVALID", result["code"], result)
                     self.assertFalse(result["state_changed"])
-                    self.assertEqual(before, fixture.store.validated_snapshot())
+                    self.assertEqual(before, inspect_state(fixture.store))
 
     def test_retained_human_close_rejects_active_and_review_then_commits_exact_actor_with_warning(self) -> None:
         for fixture in (self.checkpoint_fixture(), self.active_fixture()):
-            with self.subTest(state=fixture.store.validated_snapshot().lifecycle.work_items[0].state):
-                before = fixture.store.validated_snapshot()
+            with self.subTest(state=inspect_state(fixture.store).lifecycle.work_items[0].state):
+                before = inspect_state(fixture.store)
                 arguments = (
                     *fixture.common,
                     "close",
@@ -234,9 +242,9 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 self.assertEqual("ACTION_NOT_AVAILABLE", failure["code"])
                 self.assertFalse(failure["state_changed"])
                 self.assertEqual([], failure["changed_surfaces"])
-                self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         fixture = self.active_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch(
             "pinboard.adapters.files.views.atomic_replace",
             side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "controlled human-close view failure"),
@@ -257,7 +265,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             )
         self.assertEqual(0, closed, f"{stdout}\\n{stderr}")
         result = self.json_object(msgspec.json.decode(stdout))
-        committed = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        committed = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.project.revision + 1, committed.lifecycle.project.revision)
         self.assertEqual(str(committed.lifecycle.project.revision), result["revision"])
         self.assertIn("SQLite transition succeeded", stderr)
@@ -272,7 +280,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual(("done", "Human decision."), (outcome["outcome"], outcome["evidence"]))
         repaired, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, repaired, f"{stdout}\\n{stderr}")
-        self.assertEqual(committed, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(committed, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_paused_attempt_close_returns_review_recovery_without_an_escape_action(self) -> None:
         fixture = self.active_fixture()
@@ -348,7 +356,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual(0, closed, f"{stdout}\n{stderr}")
         before = next(
-            value for value in fixture.store.validated_snapshot().lifecycle.work_items if str(value.item_id) == "work-a"
+            value for value in inspect_state(fixture.store).lifecycle.work_items if str(value.item_id) == "work-a"
         )
         reason = "Needs the maintainer to choose rejecting or replacing invalid input."
 
@@ -381,7 +389,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", rebound["status"], rebound)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         latest = reloaded.transition_receipts[-1]
         self.assertEqual(decision_models.ActionKind.REBIND_ATTEMPT, latest.action_kind)
         self.assertEqual(reason, msgspec.json.decode(bytes(latest.outcome_payload))["evidence"])
@@ -392,7 +400,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assert_pause_reason(fixture, None)
         after = next(
             value
-            for value in SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot().lifecycle.work_items
+            for value in inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).lifecycle.work_items
             if str(value.item_id) == "work-a"
         )
         self.assertEqual((before.next_action, before.notes), (after.next_action, after.notes))
@@ -414,10 +422,11 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         first = inspect()
         self.assertEqual("ok", first["status"], first)
         old = self.json_object(first["accepted_brief"])
-        path = fixture.work / str(old["selector"])
-        evidence = path.read_bytes()
+        evidence = read_artifact_bytes(fixture.work, str(old["selector"]))
         self.assertEqual(evidence, self._predecessor_brief_bytes(fixture.brief, schema))
-        before = fixture.store.validated_snapshot()
+        path = fixture.project / "predecessor-brief.json"
+        path.write_bytes(evidence)
+        before = inspect_state(fixture.store)
         for tool, arguments in (
             (mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.json.decode(evidence)}),
             (mcp_server.BRIEF_PUBLISH_FILE_TOOL, roots | {"brief_path": str(path), "brief_sha256": old["sha256"]}),
@@ -430,7 +439,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual("rejected", withheld["status"], withheld)
         self.assertEqual("ACTION_NOT_AVAILABLE", withheld["code"], withheld)
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertIn("return-for-correction", str(self.json_object(first["continuation"])["next_operation"]))
         status = fixture.call_advertised_tool(
             mcp_server.BRIEF_REVIEW_TOOL,
@@ -465,8 +474,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", rebound["status"], rebound)
         self.assertEqual(reference["artifact_ref_id"], self.json_object(inspect()["accepted_brief"])["artifact_ref_id"])
-        self.assertEqual(evidence, path.read_bytes())
-        SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        self.assertEqual(evidence, read_artifact_bytes(fixture.work, str(old["selector"])))
+        inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
 
     def test_predecessor_pause_resolves_into_protected_review(self) -> None:
         for brief_version, pause_version, explicit_reference, stale in (
@@ -537,8 +546,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         }
         initial = fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_arguments)
         original = self.json_object(initial["accepted_brief"])
-        original_path = fixture.work / str(original["selector"])
-        original_bytes = original_path.read_bytes()
+        original_selector = str(original["selector"])
+        original_bytes = read_artifact_bytes(fixture.work, original_selector)
         self.assertEqual(self._predecessor_brief_bytes(fixture.brief, brief_version), original_bytes)
         returned = self.transition_result(
             fixture,
@@ -595,8 +604,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             self.assertEqual(resumed["history_id"], readback.decision_batch.resolution.resume_history_id)
         else:
             self.assertIsNone(readback.decision_batch)
-        reopened.validated_snapshot()
-        self.assertEqual(original_bytes, original_path.read_bytes())
+        inspect_state(reopened)
+        self.assertEqual(original_bytes, read_artifact_bytes(fixture.work, original_selector))
 
     def _assert_predecessor_hold_guidance(
         self, fixture: CheckpointFixture, hold: str, inspect_arguments: JsonObject
@@ -626,18 +635,18 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
     def _assert_predecessor_resume_refusals(
         self, fixture: CheckpointFixture, answers: JsonObject, old_reference: JsonValue, wrong_base: int
     ) -> None:
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         resume = self.project_action(fixture, "resume:work-a")
         old_payload = answers | {"brief_artifact_ref_id": None} if answers else answers
         for invalid in (old_payload, answers | {"brief_artifact_ref_id": old_reference}):
             refused = self.transition_result(fixture, resume, invalid)
             self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
             self.assertIn("are read-only", str(refused["message"]))
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         refused = self.transition_result(fixture, resume, answers | {"brief_artifact_ref_id": wrong_base})
         self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
         self.assertIn("base_revision", str(refused["mismatches"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def _hold_unprotected_predecessor(self, fixture: CheckpointFixture, hold: str) -> JsonObject:
         attempt = fixture.brief.attempt_id
@@ -691,8 +700,8 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             )
 
         original = self.json_object(inspect()["accepted_brief"])
-        original_path = fixture.work / str(original["selector"])
-        original_bytes = original_path.read_bytes()
+        original_selector = str(original["selector"])
+        original_bytes = read_artifact_bytes(fixture.work, original_selector)
         replacement = self._publish_replacement_brief(fixture, 2)
         payload = pause_payload()
         payload["schema"] = f"pinboard-pause-decisions/{pause_version}"
@@ -711,7 +720,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 {"kind": "answer", "decision_id": "queue-placement", "human_decision": "Back."},
             ],
         }
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         held_candidate = next(value for value in before.lifecycle.attempts if value.attempt_id == attempt)
         resume_action = self.project_action(fixture, "resume:work-a")
         for invalid in (
@@ -720,7 +729,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         ):
             refused = self.transition_result(fixture, resume_action, invalid)
             self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
         if stale:
             self._revise_item(fixture, objective="Approved intent changed while the predecessor review waited.")
         resumed = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), answers)
@@ -729,7 +738,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         restored = reopened.read_attempt_context(attempt)
         assert isinstance(restored, query_models.NonterminalAttemptContextFacts) and restored.decision_batch is not None
         self.assertIsNotNone(restored.decision_batch.resolution)
-        after = reopened.validated_snapshot()
+        after = inspect_state(reopened)
         self._assert_preserved_submission(after, held_candidate)
         pause_receipt = next(
             receipt for receipt in before.transition_receipts if receipt.history_id == paused["history_id"]
@@ -740,12 +749,19 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         git(target_checkout, "merge", "--ff-only", fixture.candidate_revision)
         self.assertEqual(fixture.candidate_revision, git(target_checkout, "rev-parse", "HEAD"))
         current = inspect()
-        self.assertEqual(original, current["accepted_brief"])
+        self._assert_restored_brief_projection(original, self.json_object(current["accepted_brief"]), original_bytes)
         operation = self.json_object(self.json_object(current["continuation"])["next_operation"])
         expected = "rebind-attempt" if stale else "return-for-correction"
         self.assertEqual(expected, self.json_object(operation["action"])["action_kind"])
         self._assert_restored_review_upgrade(fixture, stale, replacement)
-        self.assertEqual(original_bytes, original_path.read_bytes())
+        self.assertEqual(original_bytes, read_artifact_bytes(fixture.work, original_selector))
+
+    def _assert_restored_brief_projection(self, original: JsonObject, restored: JsonObject, content: bytes) -> None:
+        self.assertEqual(original, restored | {"path": original["path"]})
+        self.assertIsNone(original["path"])
+        projection = restored["path"]
+        assert isinstance(projection, str)
+        self.assertEqual(content, Path(projection).read_bytes())
 
     def _assert_preserved_submission(
         self, after: stored_state.StoredWorkState, held: stored_state.StoredAttempt
@@ -770,11 +786,11 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         if stale:
             replacement = self._publish_replacement_brief(fixture, 3)
         else:
-            before = fixture.store.validated_snapshot()
+            before = inspect_state(fixture.store)
             review = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
             self.assertEqual("rejected", review["status"], review)
             self.assertIn("are read-only", str(review["message"]))
-            self.assertEqual(before, fixture.store.validated_snapshot())
+            self.assertEqual(before, inspect_state(fixture.store))
             returned = self.transition_result(
                 fixture,
                 self.project_action(fixture, f"return-for-correction:{attempt}"),
@@ -822,7 +838,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", rebound["status"], rebound)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         latest = reloaded.transition_receipts[-1]
         self.assertEqual(decision_models.ActionKind.REBIND_ATTEMPT, latest.action_kind)
         self.assertIsNone(msgspec.json.decode(bytes(latest.outcome_payload)).get("evidence"))
@@ -831,9 +847,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
     def test_active_checkpoint_presents_remaining_work_without_a_pause_reason(self) -> None:
         fixture = self.accepted_package_fixture()
         attempt = next(
-            value
-            for value in fixture.store.validated_snapshot().lifecycle.attempts
-            if str(value.attempt_id) == "work-a-1"
+            value for value in inspect_state(fixture.store).lifecycle.attempts if str(value.attempt_id) == "work-a-1"
         )
         self.assertEqual(work_models.AttemptState.ACTIVE, attempt.state)
         self.assert_pause_reason(fixture, None)
@@ -841,7 +855,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
     def test_retained_human_close_rejects_selected_subject_change_under_shared_lock(self) -> None:
         fixture = self.active_fixture()
         competing = self.project_action(fixture, "block-item:work-c")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         commit = lifecycle_operations.service.decide_and_commit_transition
         interleaved = False
 
@@ -906,7 +920,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual(current["subject_revision"], recovery["subject_revision"])
         self.assertEqual("project", recovery["role"])
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.project.revision + 1, reloaded.lifecycle.project.revision)
         item = next(value for value in reloaded.lifecycle.work_items if str(value.item_id) == "work-c")
         self.assertEqual("blocked", item.state.value)
@@ -968,7 +982,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual("committed", revised["status"])
         revision = next(
             value
-            for value in reversed(fixture.store.validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(fixture.store).lifecycle.definition_revisions)
             if str(value.item_id) == "work-a"
         )
         checkpoint = fixture.brief.checkpoint
@@ -996,11 +1010,11 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", published["status"])
         reference = self.json_object(published["reference"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         resume = self.project_action(fixture, "resume:work-a")
         result = self.transition_result(fixture, resume, {"brief_artifact_ref_id": reference["artifact_ref_id"]})
         self.assertEqual("committed", result["status"])
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         attempt = next(value for value in reloaded.lifecycle.attempts if str(value.attempt_id) == "work-a-1")
         self.assertEqual(
             (work_models.AttemptState.ACTIVE, reference["artifact_ref_id"], revision.revision, revision.digest),
@@ -1018,7 +1032,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         for target in ("work-c", "work-b"):
             with self.subTest(target=target):
                 fixture = self.active_fixture()
-                before = fixture.store.validated_snapshot()
+                before = inspect_state(fixture.store)
                 for expected_revision in (1, 2):
                     proposal_id = f"replacement-{expected_revision}"
                     result = fixture.call_native_tool(
@@ -1073,7 +1087,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                         },
                     )
                     self.assertEqual("committed", result["status"], result)
-                    reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                    reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                     relations = tuple(
                         value
                         for value in reloaded.replacements.planned_replacements
@@ -1198,7 +1212,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
 
     def test_blocked_attempt_preserves_accepted_dependencies_and_resumes_after_human_closure(self) -> None:
         fixture = self.active_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         action = self.project_action(fixture, "block:work-a-1")
         unnamed_payloads: tuple[JsonObject, ...] = (
             {"reason": "Wait for the accepted prerequisite.", "depends_on": ["work-c"]},
@@ -1209,7 +1223,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             with self.subTest(unnamed=unnamed):
                 refused = self.transition_result(fixture, action, unnamed)
                 self.assertEqual(("rejected", "TRANSITION_INPUT_INVALID"), (refused["status"], refused["code"]))
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         result = self.transition_result(fixture, action, {"unblocker": {"kind": "items", "items": ["work-c"]}})
         self.assertEqual("committed", result["status"])
         hold = self.json_object(self.json_object(result["item_status"])["hold"])
@@ -1218,7 +1232,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertFalse(hold["resume_needed"])
         self.assertIn("Work started, but nobody is working on it now", str(hold["sentence"]))
         self.assertIn("It waits for work-c to finish.", str(hold["sentence"]))
-        blocked = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        blocked = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         attempt = next(value for value in blocked.lifecycle.attempts if str(value.attempt_id) == "work-a-1")
         self.assertEqual(work_models.AttemptState.BLOCKED, attempt.state)
         self.assertEqual(before.lifecycle.dependencies, blocked.lifecycle.dependencies)
@@ -1260,7 +1274,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertIn("can continue once someone resumes it", item_view)
         resume = self.project_action(fixture, "resume:work-a")
         self.assertEqual("committed", self.transition_result(fixture, resume, {})["status"])
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         attempt = next(value for value in reloaded.lifecycle.attempts if str(value.attempt_id) == "work-a-1")
         prior_attempt = next(value for value in before.lifecycle.attempts if str(value.attempt_id) == "work-a-1")
         self.assertEqual(work_models.AttemptState.ACTIVE, attempt.state)
@@ -1368,7 +1382,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         fixture = self.held_work_a()
         current = next(
             value
-            for value in reversed(fixture.store.validated_snapshot().lifecycle.definition_revisions)
+            for value in reversed(inspect_state(fixture.store).lifecycle.definition_revisions)
             if value.item_id == WorkItemId("work-a")
         )
         definition_bytes = stored_state.stored_definition_bytes(current.definition)
@@ -1432,7 +1446,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", lease["status"])
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         selectors = (
             "items/work-a.md",
             "attempts/work-a-1.md",
@@ -1460,7 +1474,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             },
         )
         self.assertEqual("committed", renewed["status"])
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.project.revision + 1, reloaded.lifecycle.project.revision)
         self.assertEqual(
             files,
@@ -1505,7 +1519,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         )
         action = self.project_action(fixture, "pause:work-a-1")
         competing = self.project_action(fixture, "block-item:work-c")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         commit = lifecycle_operations.service.decide_and_commit_transition
         interleaved = False
 
@@ -1552,7 +1566,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 fixture, action, {"reason": "Pause at a stable checkpoint.", "unblocker": HOLD_UNBLOCKER}
             )
         self.assertEqual("committed", result["status"])
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         own_receipt = next(
             value
             for value in reversed(reloaded.transition_receipts)
@@ -1567,7 +1581,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
     def test_post_commit_view_failure_reports_warning_and_repairs_without_replay(self) -> None:
         fixture = self.active_fixture()
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         with patch(
             "pinboard.adapters.files.views.atomic_replace",
             side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "controlled view failure"),
@@ -1578,16 +1592,16 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual("committed-with-warning", result["status"])
         warning = self.json_object(result["warning"])
         self.assertIn("pinboard views rebuild", str(warning["recovery"]))
-        committed = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        committed = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.project.revision + 1, committed.lifecycle.project.revision)
         repaired, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
         self.assertEqual(0, repaired, f"{stdout}\n{stderr}")
-        self.assertEqual(committed, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(committed, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_unexpected_projection_exception_preserves_committed_transition_for_fresh_read(self) -> None:
         fixture = self.active_fixture()
         action = self.project_action(fixture, "pause:work-a-1")
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         error = RuntimeError("controlled unexpected projection exception")
         with (
             patch.object(mcp_common, "_refresh_affected_views", side_effect=error),
@@ -1597,7 +1611,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 fixture, action, {"reason": "Pause before exceptional reply loss.", "unblocker": HOLD_UNBLOCKER}
             )
         self.assertIs(error, failure.exception.__cause__)
-        reloaded = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        reloaded = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.project.revision + 1, reloaded.lifecycle.project.revision)
         attempt = next(value for value in reloaded.lifecycle.attempts if str(value.attempt_id) == "work-a-1")
         self.assertEqual(work_models.AttemptState.PAUSED, attempt.state)
@@ -1614,7 +1628,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         self.assertEqual("committed", result["status"])
         refreshed.assert_called_once()
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("Complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("Complete snapshot used")),
             patch.object(sqlite_state, "read_state", side_effect=AssertionError("Complete state assembly used")),
         ):
             inspected = fixture.call_native_tool(

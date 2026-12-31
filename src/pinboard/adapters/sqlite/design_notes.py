@@ -2,14 +2,15 @@
 
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pinboard.adapters.files.artifacts import ArtifactRepository, OccupiedArtifactRevision, read_reference
+from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import artifacts, database, lifecycle
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError, read_blob
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
@@ -19,9 +20,9 @@ from pinboard.adapters.sqlite.errors import (
     StorageErrorCode,
 )
 from pinboard.adapters.sqlite.models import OpenMode, ProjectRevisionRow
+from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction
 from pinboard.application import design_note_publication, design_notes, stored_state
-from pinboard.application.artifact_publication import ArtifactWriteFailure
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import ArtifactRef
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, WorkItemId
 
@@ -63,8 +64,14 @@ class MissingItem:
 
 
 @dataclass(frozen=True, slots=True)
+class MissingNote:
+    current_pin: design_notes.DefinitionPin | None
+
+
+@dataclass(frozen=True, slots=True)
 class NoteSelection:
-    note: SelectedNote | None
+    note: SelectedNote
+    content: bytes | ArtifactPurgedError
     current_pin: design_notes.DefinitionPin | None
 
 
@@ -72,7 +79,6 @@ class NoteSelection:
 class Publication:
     note: design_notes.DesignNoteMetadata
     committed_revision: int
-    artifact_created: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,8 +89,7 @@ class PublicationRefused:
 
 
 @dataclass(frozen=True, slots=True)
-class UnacceptedArtifact:
-    selector: str
+class PublicationBusy:
     message: str
 
 
@@ -92,10 +97,9 @@ class UnacceptedArtifact:
 class PublicationUnconfirmed:
     selector: str
     message: str
-    artifact_created: bool
 
 
-type PublicationResult = Publication | PublicationRefused | UnacceptedArtifact | PublicationUnconfirmed
+type PublicationResult = Publication | PublicationRefused | PublicationBusy | PublicationUnconfirmed
 
 
 class InvalidDesignNoteLink(StorageError):
@@ -131,17 +135,6 @@ def _decode_link(row: sqlite3.Row) -> design_notes.DesignNoteLink:
         link.definition_digest,
         link.observed_base_revision,
     )
-
-
-def _publish_available_revision(
-    repository: ArtifactRepository, planned: NewArtifact
-) -> ArtifactPublication | ArtifactWriteFailure:
-    """Skip occupied immutable revisions while the item writer holds the ledger transaction."""
-    while True:
-        try:
-            return repository.publish(planned)
-        except OccupiedArtifactRevision:
-            planned = replace(planned, revision=planned.revision + 1)
 
 
 def read_all(connection: sqlite3.Connection) -> tuple[design_notes.DesignNoteLink, ...]:
@@ -269,16 +262,7 @@ def select_for_review(
 class SQLiteDesignNotes:
     path: Path
 
-    def select_for_review(
-        self, item_id: WorkItemId, revision: int | None, brief_ref_id: ArtifactRefId
-    ) -> SelectedReviewNote | None:
-        with (
-            closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
-            database.read_operation(connection),
-        ):
-            return select_for_review(connection, item_id, revision, brief_ref_id)
-
-    def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingItem:
+    def read(self, item_id: WorkItemId, revision: int | None) -> NoteSelection | MissingNote | MissingItem:
         with (
             closing(database.open_database(self.path, OpenMode.READ_ONLY)) as connection,
             database.read_operation(connection),
@@ -287,7 +271,15 @@ class SQLiteDesignNotes:
                 return MissingItem(item_id)
             selected = _select(connection, item_id, revision)
             definition = lifecycle.read_item_definition(connection, item_id)
-            return NoteSelection(selected, _definition_pin(definition.definition))
+            pin = _definition_pin(definition.definition)
+            if selected is None:
+                return MissingNote(pin)
+            content: bytes | ArtifactPurgedError
+            try:
+                content = read_blob(connection, selected.reference)
+            except ArtifactPurgedError as error:
+                content = error
+            return NoteSelection(selected, content, pin)
 
     def history(
         self, item_id: WorkItemId, limit: int, before_revision: int | None
@@ -308,20 +300,12 @@ class SQLiteDesignNotes:
                 design_notes.metadata(value.link, value.reference) for value in _bind_selected(connection, tuple(rows))
             )
 
-    def publish(
-        self, artifact_repository: ArtifactRepository, item_id: WorkItemId, note: design_notes.DesignNote, now: datetime
-    ) -> PublicationResult:
-        """Hold the item pin and next note revision through filesystem publish and ledger commit.
-
-        Immutable bytes can become visible before SQLite accepts the link. Report that specific
-        partial effect, including on commit failure, so an operator can diagnose it.
-        """
-        published: ArtifactPublication | None = None
+    def publish(self, item_id: WorkItemId, note: design_notes.DesignNote, now: datetime) -> PublicationResult:
+        """Hold the item definition pin and accept the note bytes and link together."""
+        published: ArtifactRef | None = None
         try:
-            with (
-                closing(database.open_database(self.path, OpenMode.READ_WRITE)) as connection,
-                database.write_transaction(connection),
-            ):
+            with SQLiteWorkTransaction(self.path) as transaction:
+                connection = transaction.connection
                 definition = lifecycle.read_item_definition(connection, item_id)
                 if definition.item_subject_revision is None:
                     return PublicationRefused("item-not-found", f"Item '{item_id}' is absent.", None)
@@ -339,17 +323,11 @@ class SQLiteDesignNotes:
                         planned.current_pin,
                     )
                 pin = note.definition_pin
-                write = _publish_available_revision(artifact_repository, planned)
-                if isinstance(write, ArtifactWriteFailure):
-                    return UnacceptedArtifact(write.selector, str(write.cause))
-                published = write
-                revision = published.reference.revision
-                data = read_reference(artifact_repository.work_root, published.reference)
-                accepted = artifacts.accept_artifact_reference(connection, published.reference, now, None)
+                published = prepare_reference(planned)
+                revision = published.revision
+                accepted = transaction.accept_artifact_reference(published, now, None)
                 if isinstance(accepted, DecisionFailure):
                     connection.rollback()
-                    if published.created:
-                        return UnacceptedArtifact(published.reference.selector, accepted.message)
                     return PublicationRefused("publication-failed", accepted.message, None)
                 if not accepted.ledger_changed:
                     raise StorageError(
@@ -374,18 +352,16 @@ class SQLiteDesignNotes:
                     ),
                 )
                 observed = _select(connection, item_id, revision)
-                if observed != SelectedNote(link, reference) or data != planned.content:
+                if observed != SelectedNote(link, reference) or read_blob(connection, reference) != planned.content:
                     raise StorageError(
                         StorageErrorCode.INVARIANT_VIOLATION, "The accepted design note did not reload exactly."
                     )
-                return Publication(
-                    design_notes.metadata(link, reference), reference.accepted_revision, published.created
-                )
+                return Publication(design_notes.metadata(link, reference), reference.accepted_revision)
         except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
             raise
         except (StorageError, ArtifactError, ValueError) as error:
             if published is not None and isinstance(error, SQLiteWriteUnconfirmed):
-                return PublicationUnconfirmed(published.reference.selector, str(error), published.created)
-            if published is not None and published.created:
-                return UnacceptedArtifact(published.reference.selector, str(error))
+                return PublicationUnconfirmed(published.selector, str(error))
+            if isinstance(error, StorageError) and error.code == StorageErrorCode.BUSY and error.retryable:
+                return PublicationBusy(str(error))
             return PublicationRefused("publication-failed", str(error), None)

@@ -29,7 +29,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state, work_brief_models
-from pinboard.application.artifacts import NewArtifact
+from pinboard.application.artifacts import ArtifactPayloadFailure, NewArtifact, VerifiedArtifactContents
 from pinboard.application.work_briefs import (
     canonical_work_brief_bytes,
 )
@@ -39,6 +39,9 @@ from pinboard.domain import authority_models, work_models
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
 from tests.artifact_support import write_revision
 from tests.domain_support import expect_success
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import (
     SQLITE_NOW,
     JsonObject,
@@ -187,6 +190,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual("pinboard-work-state-initialized/v1", created["schema"])
         self.assertEqual(str(work), created["work_root"])
         self.assertFalse(created["resumed"])
+        self.assertTrue((work / "state.sqlite3").is_file())
+        self.assertTrue((work / "views" / "board.md").is_file())
+        self.assertFalse((work / "artifacts").exists())
         self.assertEqual(
             ["investigate-and-plan", "repository-readiness", "slop-cleanup", "maintaining-agent-guidance"],
             created["optional_next_skills"],
@@ -199,7 +205,7 @@ class CliTest(unittest.TestCase):
         store: SQLiteWorkStore,
         permission_work_root: str,
     ) -> None:
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         original_open_database = sqlite_store.open_database
 
         def open_query_only_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
@@ -258,7 +264,7 @@ class CliTest(unittest.TestCase):
                 if (observation := self.json_object(value))
             },
         )
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_readonly_mutation_at_default_root_reports_relative_permission_and_unchanged_ledger(self) -> None:
         project, work, store = self.initialized_state(complete_sqlite_state())
@@ -479,7 +485,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("WORK_STATE_INITIALIZED", stdout)
         self.assertEqual(1, clock.now.call_count)
         self.assertEqual(
-            initialized_at, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot().lifecycle.project.updated_at
+            initialized_at, inspect_state(SQLiteWorkStore(work / "state.sqlite3")).lifecycle.project.updated_at
         )
 
     def test_installed_initialization_observes_preparation_expiry_boundary(self) -> None:
@@ -515,15 +521,17 @@ class CliTest(unittest.TestCase):
         common = ("--project-root", str(project), "--work-root", str(work))
         initialized, _stdout, stderr = self.run_cli(*common, "init")
         self.assertEqual(0, initialized, stderr)
-        original_snapshot = SQLiteWorkStore.validated_snapshot
+        original_snapshot = SQLiteWorkStore.read_validation_snapshot
         calls = 0
 
-        def counted(store: SQLiteWorkStore) -> stored_state.StoredWorkState:
+        def counted(
+            store: SQLiteWorkStore,
+        ) -> tuple[stored_state.StoredWorkState, VerifiedArtifactContents | ArtifactPayloadFailure]:
             nonlocal calls
             calls += 1
             return original_snapshot(store)
 
-        with patch.object(SQLiteWorkStore, "validated_snapshot", counted):
+        with patch.object(SQLiteWorkStore, "read_validation_snapshot", counted):
             result, stdout, stderr = self.run_cli(*common, "validate")
 
         self.assertEqual(0, result, stderr)
@@ -534,7 +542,7 @@ class CliTest(unittest.TestCase):
         project, work, store = self.initialized_state()
         with store.write() as transaction:
             self.assertEqual("wal", transaction.connection.execute("PRAGMA journal_mode").fetchone()[0])
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         published = write_revision(
             resolve_durable_roots(project),
             NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent-validate", 1, ".txt", b"new evidence"),
@@ -547,7 +555,7 @@ class CliTest(unittest.TestCase):
         def accept_after_snapshot() -> None:
             if not snapshot_started.wait(5):
                 raise AssertionError("Validation never started reading its snapshot.")
-            expect_success(store.accept_artifact_reference(work, published, SQLITE_NOW, None))
+            expect_success(store.accept_artifact_reference(published, SQLITE_NOW, None))
 
         def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
             snapshot = original_read_state(connection)
@@ -572,7 +580,7 @@ class CliTest(unittest.TestCase):
                 )
         self.assertEqual(0, code, (stdout, stderr))
         self.assertEqual([before], snapshots)
-        after = store.validated_snapshot()
+        after = inspect_state(store)
         self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
         self.assertEqual((published.selector,), tuple(reference.selector for reference in after.artifact_references))
 
@@ -616,7 +624,7 @@ class CliTest(unittest.TestCase):
         work.parent.mkdir(exist_ok=True)
         common = ("--project-root", str(project), "--work-root", str(work))
 
-        with patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")):
+        with patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")):
             initialized, _stdout, stderr = self.run_cli(*common, "init")
         self.assertEqual(0, initialized, stderr)
 
@@ -629,7 +637,7 @@ class CliTest(unittest.TestCase):
             return connection
 
         with (
-            patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("complete snapshot used")),
+            patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete snapshot used")),
             patch("pinboard.adapters.sqlite.store.open_database", side_effect=traced_open_database),
         ):
             rebuilt, _stdout, stderr = self.run_cli(*common, "views", "rebuild")
@@ -656,7 +664,7 @@ class CliTest(unittest.TestCase):
 
     def test_status_uses_selected_project_facts_without_complete_state(self) -> None:
         project, work, _store = self.initialized_state(complete_sqlite_state())
-        with patch.object(SQLiteWorkStore, "validated_snapshot", side_effect=AssertionError("Complete snapshot used")):
+        with patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("Complete snapshot used")):
             result = self.run_json_cli("--project-root", str(project), "--work-root", str(work), "status")
         self.assertEqual("12", result["revision"])
         self.assertEqual({"active": 1, "ready": 3, "superseded": 1}, result["counts"])
@@ -669,7 +677,7 @@ class CliTest(unittest.TestCase):
         self.run_git(repository, "add", "tracked.txt")
         self.run_git(repository, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
         self.run_git(repository, "worktree", "add", "-b", "diagnostic", str(linked))
-        SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         before = {str(path.relative_to(work)): path.read_bytes() for path in work.rglob("*") if path.is_file()}
 
         result, stdout, stderr = self.run_cli(

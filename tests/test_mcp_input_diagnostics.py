@@ -255,11 +255,11 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                     shape = msgspec.json.decode(example, type=envelope)
                     self.assertIs(type(shape.request), leaf.cls)
 
-    def test_all_37_tools_matrix_missing_unknown_wrapper_and_outer_types(self) -> None:
+    def test_all_registered_tools_matrix_missing_unknown_wrapper_and_outer_types(self) -> None:
         all_tools = set(input_diagnostics._REQUEST_CONTRACTS.keys()) | {tool_names.TRANSITION_TOOL}
         listed_tools = {tool.name for tool in asyncio.run(shared_native_tools().server.list_tools())}
         self.assertEqual(listed_tools, all_tools)
-        self.assertEqual(37, len(all_tools))
+        self.assertNotIn("pinboard_artifact_verify", all_tools)
         for tool in sorted(all_tools):
             with self.subTest(tool=tool, case="empty-missing"):
                 _assert_clean_rejection(self, tool, {}, require_shape=True)
@@ -506,11 +506,10 @@ class McpInputDiagnosticsTest(unittest.TestCase):
         self.assertGreater(len(str(query_long["message"])), 500)
         self.assertFalse(str(query_long["message"]).endswith("…"))
 
-        # Every one of the 37 registered tools formats project_root regex failures in plain English.
+        # Exercise root-path diagnostics for every registered tool.
         all_tools = set(input_diagnostics._REQUEST_CONTRACTS.keys()) | {tool_names.TRANSITION_TOOL}
-        self.assertEqual(37, len(all_tools))
         for tool in sorted(all_tools):
-            with self.subTest(tool=tool, case="all-37-regex-project-root"):
+            with self.subTest(tool=tool, case="regex-project-root"):
                 example = _example_dict(tool)
                 if tool in _ENVELOPE_TOOLS:
                     inner = example["request"]
@@ -965,19 +964,6 @@ class McpInputDiagnosticsTest(unittest.TestCase):
                 "Cannot inspect attempt: ",
                 "one path component without slashes",
                 "Use reconciliation:null",
-            ),
-            (
-                tool_names.ARTIFACT_VERIFY_TOOL,
-                paths
-                | {
-                    "artifact_ref_id": 1,
-                    "selector": "artifacts/example/1.txt",
-                    "sha256": "not-a-digest",
-                    "size_bytes": 1,
-                },
-                "Cannot verify artifact request: ",
-                "64 lowercase hexadecimal characters",
-                "Compare supplied project_root",
             ),
             (
                 tool_names.BRIEF_LOOKUP_TOOL,

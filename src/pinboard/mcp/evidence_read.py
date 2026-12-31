@@ -6,12 +6,25 @@ from typing import assert_never
 
 import msgspec
 
+from pinboard.adapters.artifact_repository import (
+    AcceptedReferenceSelection,
+    PreparedPublicationSelection,
+    read_selected_reference,
+)
 from pinboard.adapters.files import evidence_read as files
-from pinboard.mcp import contracts, execution, host_profiles, input_diagnostics, read_operations, tool_names
+from pinboard.adapters.files.errors import ArtifactError, RootError
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
+from pinboard.application.artifacts import PreparedArtifactIdentity
+from pinboard.domain.identifiers import ArtifactRefId
+from pinboard.mcp import common, contracts, execution, host_profiles, input_diagnostics, tool_names
 
 
 def _rejected(
-    resource: str, message: str, budget: int | None, page_bytes: int, profile: host_profiles.HostProfile
+    resource: str,
+    message: str,
+    budget: int | None,
+    page_bytes: int,
+    profile: host_profiles.HostProfile,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     result = contracts.EvidenceReadRejected(
         "pinboard-evidence-read-result/v1",
@@ -99,47 +112,52 @@ def _read_selected(
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     start = request.start_character if isinstance(request, contracts.EvidenceReadContinue) else 0
-    expected: contracts.EvidenceReadSource | None
+    expected: contracts.EvidenceReadFileSource | None
     match request:
         case contracts.EvidenceReadFileStart():
             expected = None
             path = Path(request.path)
-        case contracts.EvidenceReadArtifactStart() | contracts.EvidenceReadContinue():
-            expected = request.source
-            match expected:
-                case contracts.EvidenceReadArtifactSource():
-                    verified = read_operations._verify_artifact(
-                        {
-                            "project_root": request.project_root,
-                            "work_root": request.work_root,
-                            "artifact_ref_id": expected.artifact_ref_id,
-                            "selector": expected.selector,
-                            "sha256": expected.sha256,
-                            "size_bytes": expected.size_bytes,
-                        },
-                        token,
-                    )
-                    if not isinstance(verified.record, contracts.ArtifactVerified):
-                        return _rejected(expected.selector, verified.record.message, budget, page_bytes, profile)
-                    path = Path(request.work_root) / expected.selector
+        case contracts.EvidenceReadArtifactStart():
+            return _read_artifact(request, request.source, budget, page_bytes, profile, start, token)
+        case contracts.EvidenceReadContinue():
+            match request.source:
+                case contracts.EvidenceReadArtifactSource() as source:
+                    return _read_artifact(request, source, budget, page_bytes, profile, start, token)
                 case contracts.EvidenceReadFileSource():
+                    expected = request.source
                     path = Path(expected.path)
                 case _ as unreachable:
                     assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
     if not path.is_absolute():
-        return _rejected(str(path), "Select an explicit absolute resolved path.", budget, page_bytes, profile)
-    # Recheck the exact presented bytes after accepted-reference verification; EOF confers no authority.
+        return _rejected(
+            str(path),
+            "Select an explicit absolute resolved path.",
+            budget,
+            page_bytes,
+            profile,
+        )
+    # Recheck the exact selected file bytes before continuing a previous file read.
     selected = files.read(path)
     if isinstance(selected, files.TextUnavailable):
         return _rejected(selected.resource, selected.message, budget, page_bytes, profile)
     if expected is not None and (selected.sha256 != expected.sha256 or selected.size_bytes != expected.size_bytes):
         return _rejected(
-            str(path), "Source bytes changed; continuation cannot combine identities.", budget, page_bytes, profile
+            str(path),
+            "Source bytes changed; continuation cannot combine identities.",
+            budget,
+            page_bytes,
+            profile,
         )
     if isinstance(request, contracts.EvidenceReadContinue) and start >= len(selected.text):
-        return _rejected(str(path), "Continuation is outside this exact source.", budget, page_bytes, profile)
+        return _rejected(
+            str(path),
+            "Continuation is outside this exact source.",
+            budget,
+            page_bytes,
+            profile,
+        )
     source = (
         expected
         if expected is not None
@@ -147,6 +165,71 @@ def _read_selected(
     )
     token.checkpoint()
     return _bounded_page(request, budget, page_bytes, profile, source, selected.text, start, token)
+
+
+def _read_artifact(
+    request: contracts.EvidenceReadArtifactStart | contracts.EvidenceReadContinue,
+    expected: contracts.EvidenceReadArtifactSource | contracts.EvidenceReadPublicationSource,
+    budget: int,
+    page_bytes: int,
+    profile: host_profiles.HostProfile,
+    start: int,
+    token: execution.CancellationToken,
+) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
+    identity = PreparedArtifactIdentity(expected.selector, expected.sha256, expected.size_bytes)
+    match expected:
+        case contracts.EvidenceReadArtifactSource(artifact_ref_id=artifact_ref_id):
+            selection = AcceptedReferenceSelection(identity, ArtifactRefId(artifact_ref_id))
+        case contracts.EvidenceReadPublicationSource():
+            selection = PreparedPublicationSelection(identity)
+        case _ as unreachable:
+            assert_never(unreachable)
+    try:
+        durable = common._resolve_durable(request.project_root, request.work_root)
+        selected = read_selected_reference(durable.database_path, selection)
+        if selected is None:
+            return _rejected(
+                expected.selector,
+                "The supplied identity does not match an accepted artifact.",
+                budget,
+                page_bytes,
+                profile,
+            )
+        text = selected.content.decode("utf-8")
+    except ArtifactPurgedError as error:
+        result = contracts.EvidenceReadPurged(
+            "pinboard-evidence-read-result/v1",
+            "rejected",
+            "ARTIFACT_PURGED",
+            expected.selector,
+            str(error),
+            "The accepted identity remains recorded. Its bytes are permanently unavailable.",
+            False,
+            "unchanged",
+            "do-not-retry",
+            (),
+        )
+        representation = host_profiles.representation(profile)
+        if host_profiles.envelope_size(msgspec.to_builtins(result), representation) > budget:
+            result = msgspec.structs.replace(result, message="Accepted bytes were purged.")
+            if host_profiles.envelope_size(msgspec.to_builtins(result), representation) > budget:
+                result = msgspec.structs.replace(result, resource="accepted artifact")
+        return execution.TypedOperationResult(result, "rejected", None)
+    except (ArtifactError, RootError, ValueError, OSError) as error:
+        return _rejected(expected.selector, str(error), budget, page_bytes, profile)
+    if isinstance(request, contracts.EvidenceReadContinue) and start >= len(text):
+        return _rejected(
+            expected.selector,
+            "Continuation is outside this exact source.",
+            budget,
+            page_bytes,
+            profile,
+        )
+    token.checkpoint()
+    source = contracts.EvidenceReadArtifactSource(
+        int(selected.artifact_ref_id), expected.selector, expected.sha256, expected.size_bytes
+    )
+    return _bounded_page(request, budget, page_bytes, profile, source, text, start, token)
 
 
 def _bounded_page(

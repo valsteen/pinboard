@@ -22,13 +22,15 @@ from pinboard.adapters import (
     early_continuations,
     lifecycle_artifacts,
     review_operations,
+    review_prompts,
 )
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io
 from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
+from pinboard.adapters.native_inputs import NativeLaunchProjectionWarning
 from pinboard.application import (
     actions,
     artifact_identity,
@@ -43,9 +45,7 @@ from pinboard.application import (
 from pinboard.application.artifact_publication import (
     RETRY_PUBLICATION,
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
@@ -60,6 +60,7 @@ from pinboard.application.candidate_identity import (
 )
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore
+from pinboard.diagnostic_codes import ProducerOnlyCode
 from pinboard.domain import decision_models, routing, work_models
 from pinboard.domain.errors import (
     ChangedSurface,
@@ -76,6 +77,7 @@ from pinboard.domain.identifiers import (
     AttemptId,
     HistoryId,
     ReviewId,
+    WorkItemId,
 )
 from pinboard.mcp import common, contracts, execution, input_diagnostics, instructions, tool_names
 from pinboard.mcp.contracts import JsonValue
@@ -92,14 +94,11 @@ type JobDecisionCode = Literal[
 ]
 type JobFailure = (
     DecisionFailure[JobDecisionCode]
-    | PublishedArtifactRejected
     | dispatch_operations.DispatchFailure
     | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
+    | NativeLaunchProjectionWarning
 )
-type ReviewJobFailure = (
-    DecisionFailure[JobDecisionCode] | PublishedArtifactRejected | ArtifactAcceptanceFailure | ArtifactWriteFailure
-)
+type ReviewJobFailure = DecisionFailure[JobDecisionCode] | ArtifactAcceptanceFailure | NativeLaunchProjectionWarning
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +119,7 @@ class _JobFailedAfterPublication:
 
 @dataclass(frozen=True, slots=True)
 class _JobInfrastructureFailure:
-    code: Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"]
+    code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
     message: str
     retry: Literal["retry-same-input", "do-not-retry"]
 
@@ -160,47 +159,50 @@ def _dispatch_job_failure(
     project_root: str, work_root: str, attempt_id: str, failure: JobFailure, refresh_warning: ViewWarning | None
 ) -> execution.TypedOperationResult[contracts.DispatchResult]:
     """Project one dispatch failure; published details mark a failure after publication, others changed nothing."""
+    if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
+        observed, mismatches = common._failure_evidence(failure.details)
+        return execution.TypedOperationResult(
+            contracts.DispatchWriteUnconfirmed(
+                "pinboard-mcp-dispatch-result/v1",
+                "write-outcome-unconfirmed",
+                attempt_id,
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                _unconfirmed_publication_message(failure, refresh_warning),
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                _job_publication_surfaces(failure.details.changed_surfaces),
+                observed,
+                mismatches,
+                common.publication_evidence_read(project_root, work_root, failure.identity),
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
     evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
-    if isinstance(failure, (ArtifactAcceptanceFailure, dispatch_operations.DispatchFailure)) and isinstance(
+    if isinstance(failure, dispatch_operations.DispatchFailure) and isinstance(
         failure.details, UnconfirmedWriteDetails
     ):
-        surfaces = _job_publication_surfaces(failure.details.changed_surfaces)
-        record: contracts.DispatchWriteUnconfirmed | contracts.DispatchBindingWriteUnconfirmed
-        match failure:
-            case ArtifactAcceptanceFailure():
-                record = contracts.DispatchWriteUnconfirmed(
-                    "pinboard-mcp-dispatch-result/v1",
-                    "write-outcome-unconfirmed",
-                    attempt_id,
-                    "ARTIFACT_ACCEPTANCE_FAILED",
-                    str(failure.cause) + evidence.suffix,
-                    None,
-                    "unconfirmed",
-                    "do-not-retry",
-                    surfaces,
-                    evidence.observed,
-                    evidence.mismatches,
-                )
-            case dispatch_operations.DispatchFailure():
-                record = contracts.DispatchBindingWriteUnconfirmed(
-                    "pinboard-mcp-dispatch-result/v1",
-                    "write-outcome-unconfirmed",
-                    attempt_id,
-                    "DISPATCH_BINDING_FAILED",
-                    failure.message + evidence.suffix,
-                    None,
-                    "unconfirmed",
-                    "do-not-retry",
-                    surfaces,
-                    evidence.observed,
-                    evidence.mismatches,
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-        return execution.TypedOperationResult(record, "write-outcome-unconfirmed", None)
+        return execution.TypedOperationResult(
+            contracts.DispatchBindingWriteUnconfirmed(
+                "pinboard-mcp-dispatch-result/v1",
+                "write-outcome-unconfirmed",
+                attempt_id,
+                "DISPATCH_BINDING_FAILED",
+                failure.message + evidence.suffix,
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                _job_publication_surfaces(failure.details.changed_surfaces),
+                evidence.observed,
+                evidence.mismatches,
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
     outcome: _JobFailureOutcome[DecisionFailureCode | dispatch_operations.DispatchErrorCode]
     match failure:
-        case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
+        case ArtifactAcceptanceFailure() | NativeLaunchProjectionWarning():
             outcome = _artifact_failure_outcome(failure, evidence.suffix)
         case DecisionFailure() | dispatch_operations.DispatchFailure():
             outcome = _decision_failure_outcome(failure.code, failure.message + evidence.suffix, failure.details)
@@ -249,43 +251,43 @@ def _review_job_failure(
     refresh_warning: ViewWarning | None,
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     """Project one review-job failure; published details mark a failure after publication, others changed nothing."""
-    evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
     if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
+        observed, mismatches = common._failure_evidence(failure.details)
         return execution.TypedOperationResult(
             contracts.ReviewJobWriteUnconfirmed(
                 "pinboard-mcp-review-job-result/v4",
                 "write-outcome-unconfirmed",
                 attempt_id,
                 "ARTIFACT_ACCEPTANCE_FAILED",
-                str(failure.cause) + evidence.suffix,
+                _unconfirmed_publication_message(failure, refresh_warning),
                 None,
                 "unconfirmed",
                 "do-not-retry",
-                ("immutable-artifact",) if failure.details.changed_surfaces else (),
-                evidence.observed,
-                evidence.mismatches,
+                (),
+                observed,
+                mismatches,
+                common.publication_evidence_read(project_root, work_root, failure.identity),
             ),
             "write-outcome-unconfirmed",
             None,
         )
+    evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
     outcome: _JobFailureOutcome[JobDecisionCode]
     match failure:
-        case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
+        case NativeLaunchProjectionWarning():
             outcome = _artifact_failure_outcome(failure, evidence.suffix)
+        case ArtifactAcceptanceFailure():
+            outcome = _JobInfrastructureFailure(
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                str(failure.cause) + evidence.suffix,
+                common.publication_retry(failure.details.retry),
+            )
         case DecisionFailure():
             outcome = _decision_failure_outcome(failure.code, failure.message + evidence.suffix, failure.details)
         case _ as unreachable:
             assert_never(unreachable)
     schema = "pinboard-mcp-review-job-result/v4"
     match outcome:
-        case _JobFailedAfterPublication(retry="retry-same-input"):
-            return execution.TypedOperationResult(
-                contracts.ReviewJobBusyAfterPublication(
-                    schema, *_published_failure_fields(evidence, outcome, _STORAGE_BUSY, "retry-same-input")
-                ),
-                "committed-failure",
-                None,
-            )
         case _JobFailedAfterPublication():
             return execution.TypedOperationResult(
                 contracts.ReviewJobFailedAfterPublication(
@@ -308,6 +310,11 @@ def _review_job_failure(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _unconfirmed_publication_message(failure: ArtifactAcceptanceFailure, refresh_warning: ViewWarning | None) -> str:
+    warning = "" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}"
+    return f"{failure.cause} {common.UNCONFIRMED_PUBLICATION_RECOVERY}{warning}"
 
 
 # The observations and mismatches that close every job failure record.
@@ -348,7 +355,7 @@ def _infrastructure_failure_fields(
 ) -> tuple[
     Literal["infrastructure-failure"],
     str,
-    Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"],
+    Literal["ARTIFACT_ACCEPTANCE_FAILED"],
     str,
     Literal[False],
     Literal["unchanged"],
@@ -424,7 +431,7 @@ def _job_failure_evidence(
     )
     warning = "" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}"
     if details is not None and details.retry == RetryDisposition.RETRY_SAME_INPUT:
-        suffix = f" {RETRY_PUBLICATION}{warning}"
+        suffix = warning if isinstance(details, FailureDetails) else f" {RETRY_PUBLICATION}{warning}"
     else:
         suffix = (
             " Inspect this attempt with inspection_tool and inspection_input in observed before choosing another action. "
@@ -448,38 +455,28 @@ def _decision_failure_outcome[Code: DecisionFailureCode | dispatch_operations.Di
 
 
 def _artifact_failure_outcome(
-    failure: PublishedArtifactRejected | ArtifactAcceptanceFailure | ArtifactWriteFailure, suffix: str
+    failure: ArtifactAcceptanceFailure | NativeLaunchProjectionWarning, suffix: str
 ) -> _JobFailedAfterPublication | _JobInfrastructureFailure:
-    match failure:
-        case ArtifactAcceptanceFailure() | ArtifactWriteFailure():
-            code: Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"] = (
-                "ARTIFACT_ACCEPTANCE_FAILED"
-                if isinstance(failure, ArtifactAcceptanceFailure)
-                else "ARTIFACT_PUBLICATION_FAILED"
-            )
-            message = str(failure.cause) + suffix
-            match failure.details:
-                case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
-                    return _JobFailedAfterPublication(code, message, surfaces, common.publication_retry(retry))
-                case UnpublishedFailureDetails(retry=retry):
-                    return _JobInfrastructureFailure(code, message, common.publication_retry(retry))
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case PublishedArtifactRejected():
-            return _JobFailedAfterPublication(
-                DecisionFailureCode.ACTION_NOT_AVAILABLE.value,
-                failure.message + suffix,
-                failure.details.changed_surfaces,
-                "do-not-retry",
-            )
+    if isinstance(failure, NativeLaunchProjectionWarning):
+        return _JobFailedAfterPublication(
+            ProducerOnlyCode.NATIVE_PROJECTION_FAILED.value,
+            failure.message + suffix,
+            failure.details.changed_surfaces,
+            "do-not-retry",
+        )
+    code = "ARTIFACT_ACCEPTANCE_FAILED"
+    message = str(failure.cause) + suffix
+    match failure.details:
+        case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
+            return _JobFailedAfterPublication(code, message, surfaces, common.publication_retry(retry))
+        case UnpublishedFailureDetails(retry=retry):
+            return _JobInfrastructureFailure(code, message, common.publication_retry(retry))
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def _job_publication_surface(surface: PublicationSurface) -> contracts.JobPublicationSurface:
     match surface:
-        case ChangedSurface.IMMUTABLE_ARTIFACT:
-            return "immutable-artifact"
         case ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE:
             return "accepted-artifact-reference"
         case ChangedSurface.LEDGER:
@@ -492,9 +489,7 @@ def _job_publication_surfaces(
     surfaces: tuple[PublicationSurface, ...],
 ) -> tuple[contracts.JobPublicationSurface, ...]:
     converted = tuple(_job_publication_surface(surface) for surface in surfaces)
-    return tuple(
-        surface for surface in ("immutable-artifact", "accepted-artifact-reference", "ledger") if surface in converted
-    )
+    return tuple(surface for surface in ("accepted-artifact-reference", "ledger") if surface in converted)
 
 
 def _record_ready_review(
@@ -536,13 +531,13 @@ def _record_ready_review(
         return _review_job_failure(
             project_root, str(durable.work_root), choice.attempt_id, replace(recorded, details=details), None
         )
-    if isinstance(recorded, (ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)):
+    if isinstance(recorded, ArtifactAcceptanceFailure):
         return _review_job_failure(project_root, str(durable.work_root), choice.attempt_id, recorded, None)
     reference = recorded.reference
     surfaces = _job_publication_surfaces(recorded.changed_surfaces)
     warning = (
         common._refresh_affected_views(
-            durable, store, AffectedViews((), (), (), recorded.aggregate_scope), datetime.now(UTC)
+            durable, store, AffectedViews((), (), (), recorded.aggregate_scope, frozenset()), datetime.now(UTC)
         ).warning
         if ChangedSurface.LEDGER in recorded.changed_surfaces
         else None
@@ -775,7 +770,7 @@ def _dispatch_publication_failure(
     durable: DurableRoots,
     store: WorkStore,
     attempt_id: str,
-    failure: dispatch_operations.DispatchFailure | ArtifactAcceptanceFailure | ArtifactWriteFailure,
+    failure: dispatch_operations.DispatchFailure | ArtifactAcceptanceFailure,
 ) -> execution.TypedOperationResult[contracts.DispatchResult]:
     refresh_warning = common._refresh_published_ledger(durable, store, failure.details, datetime.now(UTC))
     return _dispatch_job_failure(project_root, str(durable.work_root), attempt_id, failure, refresh_warning)
@@ -848,9 +843,7 @@ def _dispatch_job(
             prepared.review_id,
             prepared.correction_history_id,
         )
-        if isinstance(
-            readiness, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)
-        ):
+        if isinstance(readiness, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure)):
             return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, readiness)
         surfaces = _job_publication_surfaces(readiness.changed_surfaces)
         readiness_facts = (
@@ -886,24 +879,39 @@ def _dispatch_job(
         None if choice.prompt is None else choice.prompt.encode(),
         prepared.choice,
     )
-    if isinstance(publication, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+    if isinstance(
+        publication,
+        (DecisionFailure, dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure),
+    ):
         return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, publication)
+    return _worker_launch_result(source_checkout, durable, store, request.project_root, attempt_id, choice, publication)
+
+
+def _worker_launch_result(
+    source_checkout: Path,
+    durable: DurableRoots,
+    store: WorkStore,
+    project_root: str,
+    attempt_id: str,
+    choice: contracts.DispatchChoiceBase,
+    publication: dispatch_models.PublishedAgentPrompt,
+) -> execution.TypedOperationResult[contracts.DispatchResult]:
+    schema = "pinboard-mcp-dispatch-result/v1"
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
-    launch = (
-        "ready",
-        publication.reference,
-        mcp_launch_envelope(
-            source_checkout,
-            durable.work_root,
-            "worker",
-            attempt_id,
-            publication,
-            choice.environment,
-            choice.environment.runtime,
-            choice.environment.background,
-        ),
-        instructions.native_document("recovery-launch"),
+    native = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "worker",
+        attempt_id,
+        publication,
+        choice.environment,
+        choice.environment.runtime,
+        choice.environment.background,
     )
+    if isinstance(native, (NativeLaunchProjectionWarning, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
+        return _dispatch_job_failure(project_root, str(durable.work_root), attempt_id, native, warning)
+    launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))
     subject = (schema, attempt_id, choice.checkpoint_id)
     accepted_revision = str(publication.reference.accepted_revision)
     if not surfaces:
@@ -956,49 +964,64 @@ def _landing_review_job(
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     attempt_id = AttemptId(choice.attempt_id)
     artifacts = ArtifactRepository(durable)
-    selected = review_operations.review_for_landing(
-        store, artifacts, attempt_id, ArtifactRefId(choice.candidate_review_ref_id)
-    )
-    if isinstance(selected, DecisionFailure):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, selected.message),
-            None,
+    with store.evidence_snapshot() as snapshot:
+        selected = review_operations.review_for_landing(
+            snapshot, durable.work_root, attempt_id, ArtifactRefId(choice.candidate_review_ref_id)
         )
-    evidence = selected.evidence
-    if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief) and not isinstance(
-        choice, contracts.ObserveLandingDifferenceChoice
-    ):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, work_briefs.READ_ONLY_BRIEF_RECOVERY),
-            None,
+        if isinstance(selected, DecisionFailure):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, selected.message),
+                None,
+            )
+        evidence = selected.evidence
+        if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief) and not isinstance(
+            choice, contracts.ObserveLandingDifferenceChoice
+        ):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, work_briefs.READ_ONLY_BRIEF_RECOVERY),
+                None,
+            )
+        depths = choice.target_depths
+        observation = review_operations.observe_landing_difference(
+            source_checkout,
+            evidence,
+            target=choice.target,
+            pre_landing_revision=choice.pre_landing_revision,
+            landed_revision=choice.landed_revision,
+            target_depths=None
+            if depths is msgspec.UNSET
+            else work_models.LandingTargetDepths(depths.pre_landing, depths.landed),
+            decisions=selected.decisions,
         )
-    depths = choice.target_depths
-    observation = review_operations.observe_landing_difference(
-        source_checkout,
-        evidence,
-        target=choice.target,
-        pre_landing_revision=choice.pre_landing_revision,
-        landed_revision=choice.landed_revision,
-        target_depths=None
-        if depths is msgspec.UNSET
-        else work_models.LandingTargetDepths(depths.pre_landing, depths.landed),
-        decisions=selected.decisions,
-    )
-    if isinstance(observation, DecisionFailure):
-        return _review_job_failure(
-            str(source_checkout),
-            str(durable.work_root),
-            choice.attempt_id,
-            _landing_review_rejected(choice, observation.message),
-            None,
-        )
-    subject = observation.subject
+        if isinstance(observation, DecisionFailure):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(choice, observation.message),
+                None,
+            )
+        subject = observation.subject
+        if isinstance(choice, contracts.RecordLandingDifferenceChoice) and (
+            choice.review.subject != subject
+            or choice.review.reviewer_task_id == selected.brief.owner_task_id
+            or not review_operations.validate_landing_review_commission(snapshot, choice.review)
+        ):
+            return _review_job_failure(
+                str(source_checkout),
+                str(durable.work_root),
+                choice.attempt_id,
+                _landing_review_rejected(
+                    choice, "The landing review does not match this exact subject and independent commission."
+                ),
+                None,
+            )
     match choice:
         case contracts.ObserveLandingDifferenceChoice():
             return execution.TypedOperationResult(
@@ -1019,103 +1042,8 @@ def _landing_review_job(
             )
         case contracts.CommissionLandingDifferenceChoice():
             token.checkpoint()
-            now = datetime.now(UTC)
-            ready = evidence.ready
-            prompt = (
-                f"Independently review the changes introduced by the landing for attempt {attempt_id}.\n\n"
-                f"Read the accepted brief at {durable.work_root / ready.review.accepted_brief.selector} "
-                f"and the ready review at {durable.work_root / ready.reference.selector}. "
-                f"Use the accepted snapshot at {durable.work_root / evidence.candidate.reference.selector} "
-                "and the original commission bound by the ready review to recover the original scope. "
-                "Verify each accepted reference and its bytes. The subject below includes the applicable "
-                "recorded decisions and approvals. Apply those exact facts to the landing review.\n\n"
-                f"Inspect the Git range {choice.pre_landing_revision} to {choice.landed_revision} in "
-                f"{source_checkout}, and verify it represents what landed on {choice.target} at "
-                f"{observation.target_revision}, at first-parent depths {observation.target_depths.pre_landing} "
-                f"and {observation.target_depths.landed}. "
-                "Credit the original review for identical content and exclude contributions that were already "
-                "on the target before the landing. Where changes overlap, classify which ones are new and assess "
-                "the complete difference against the accepted scope and decisions. Return unresolved or unreviewed "
-                "content to the caller without recording a ready review.\n\n"
-                "For a favorable finding, call pinboard_review_job kind record-landing-difference with the same "
-                f"roots, attempt_id {attempt_id}, candidate_review_ref_id {choice.candidate_review_ref_id}, "
-                "target, commit anchors and target_depths, and review.schema pinboard-landing-difference-review/v1. "
-                "Supply your own task identity, the exact subject below, and a commission with kind pinboard "
-                "and prompt.artifact_ref_id and prompt.sha256 from the verified launch prompt. "
-                "Set verified_target_baseline and covered_complete_difference to true only if verified. "
-                "Record the actual independent coverage as review.coverage.\n\n"
-                f"{msgspec.json.encode(subject, order='sorted').decode()}\n"
-            )
-            publication = dispatch_models.publish_agent_prompt(
-                store,
-                artifacts,
-                subject=review_operations.landing_review_prompt_subject(subject),
-                prompt=prompt,
-                accepted_at=now,
-            )
-            if isinstance(
-                publication,
-                (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected),
-            ):
-                return _review_job_failure(
-                    str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None
-                )
-            surfaces = _job_publication_surfaces(publication.changed_surfaces)
-            launch = mcp_launch_envelope(
-                source_checkout,
-                durable.work_root,
-                "reviewer",
-                choice.attempt_id,
-                publication,
-                None,
-                choice.runtime,
-                choice.background,
-            )
-            commission = (
-                schema,
-                "landing-difference-commissioned",
-                subject,
-                observation.target_revision,
-                observation.target_depths,
-                publication.reference,
-                launch,
-            )
-            prompt_revision = str(publication.reference.accepted_revision)
-            if not surfaces:
-                return execution.TypedOperationResult(
-                    contracts.LandingDifferenceCommissionedUnchanged(
-                        *commission, False, "unchanged", "safe-to-repeat", (), None
-                    ),
-                    "unchanged",
-                    prompt_revision,
-                )
-            return execution.TypedOperationResult(
-                contracts.LandingDifferenceCommissioned(
-                    *commission,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    surfaces,
-                    _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, now),
-                ),
-                "committed",
-                prompt_revision,
-            )
+            return _commission_landing_difference(source_checkout, durable, store, choice, selected, observation)
         case contracts.RecordLandingDifferenceChoice(review=review):
-            if (
-                review.subject != subject
-                or review.reviewer_task_id == selected.brief.owner_task_id
-                or not review_operations.validate_landing_review_commission(store, artifacts, review)
-            ):
-                return _review_job_failure(
-                    str(source_checkout),
-                    str(durable.work_root),
-                    choice.attempt_id,
-                    _landing_review_rejected(
-                        choice, "The landing review does not match this exact subject and independent commission."
-                    ),
-                    None,
-                )
             token.checkpoint()
             now = datetime.now(UTC)
             accepted = publish_accepted_artifact(
@@ -1129,11 +1057,9 @@ def _landing_review_job(
                     work_briefs.landing_review_bytes(review),
                 ),
                 now,
-                artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
+                artifact_identity.source_artifact_owner(WorkItemId(selected.brief.item_id), attempt_id),
             )
-            if isinstance(
-                accepted, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-            ):
+            if isinstance(accepted, (DecisionFailure, ArtifactAcceptanceFailure)):
                 return _review_job_failure(
                     str(source_checkout), str(durable.work_root), choice.attempt_id, accepted, None
                 )
@@ -1171,6 +1097,82 @@ def _landing_review_job(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _commission_landing_difference(
+    source_checkout: Path,
+    durable: DurableRoots,
+    store: WorkStore,
+    choice: contracts.CommissionLandingDifferenceChoice,
+    selected: review_operations.LandingReviewContext,
+    observation: review_operations.ObservedLandingDifference,
+) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
+    schema = "pinboard-mcp-review-job-result/v4"
+    artifacts = ArtifactRepository(durable)
+    subject = observation.subject
+    now = datetime.now(UTC)
+    prompt = review_prompts.build_landing_difference_prompt(
+        source_checkout, durable.work_root, selected, observation, choice.candidate_review_ref_id
+    )
+    if isinstance(prompt, DecisionFailure):
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, prompt, None)
+    publication = dispatch_models.publish_agent_prompt(
+        store,
+        artifacts,
+        subject=review_operations.landing_review_prompt_subject(subject),
+        item_id=WorkItemId(selected.brief.item_id),
+        prompt=prompt,
+        accepted_at=now,
+    )
+    if isinstance(
+        publication,
+        (DecisionFailure, ArtifactAcceptanceFailure),
+    ):
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None)
+    surfaces = _job_publication_surfaces(publication.changed_surfaces)
+    launch = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "reviewer",
+        choice.attempt_id,
+        publication,
+        None,
+        choice.runtime,
+        choice.background,
+    )
+    if isinstance(launch, (NativeLaunchProjectionWarning, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, launch.details, now)
+        return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, launch, warning)
+    commission = (
+        schema,
+        "landing-difference-commissioned",
+        subject,
+        observation.target_revision,
+        observation.target_depths,
+        publication.reference,
+        launch,
+    )
+    prompt_revision = str(publication.reference.accepted_revision)
+    if not surfaces:
+        return execution.TypedOperationResult(
+            contracts.LandingDifferenceCommissionedUnchanged(
+                *commission, False, "unchanged", "safe-to-repeat", (), None
+            ),
+            "unchanged",
+            prompt_revision,
+        )
+    return execution.TypedOperationResult(
+        contracts.LandingDifferenceCommissioned(
+            *commission,
+            True,
+            "committed",
+            "do-not-retry",
+            surfaces,
+            _job_publication_warning(durable, store, surfaces, publication.aggregate_scope, now),
+        ),
+        "committed",
+        prompt_revision,
+    )
 
 
 def _review_job(
@@ -1246,42 +1248,37 @@ def _review_job(
         choice.candidate_revision,
         selection,
     )
-    if isinstance(
-        prepared, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    if isinstance(prepared, (DecisionFailure, ArtifactAcceptanceFailure)):
         refresh_warning = common._refresh_published_ledger(durable, store, prepared.details, datetime.now(UTC))
         return _review_job_failure(
             request.project_root, str(durable.work_root), choice.attempt_id, prepared, refresh_warning
         )
-    if isinstance(prepared, review_operations.ReviewPromptPublicationFailure):
-        raise prepared.cause
     publication = prepared.published_prompt
     recovery = common._candidate_recovery_view(durable, prepared.candidate_evidence)
     reference = prepared.brief_reference
     brief = prepared.brief
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
     commit_reference = str(publication.reference.accepted_revision)
-    launch = (
-        "ready",
-        publication.reference,
-        mcp_launch_envelope(
-            source_checkout,
-            durable.work_root,
-            "reviewer",
-            choice.attempt_id,
-            publication,
-            None,
-            choice.runtime,
-            choice.background,
-        ),
-        instructions.native_document("recovery-launch"),
+    native = mcp_launch_envelope(
+        source_checkout,
+        durable.work_root,
+        "reviewer",
+        choice.attempt_id,
+        publication,
+        None,
+        choice.runtime,
+        choice.background,
     )
+    if isinstance(native, (NativeLaunchProjectionWarning, DecisionFailure)):
+        warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
+        return _review_job_failure(request.project_root, str(durable.work_root), choice.attempt_id, native, warning)
+    launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))
     commission = (
         choice.attempt_id,
         choice.candidate_revision,
         recovery,
         brief.owner_task_id,
-        str(durable.work_root / reference.selector),
+        str(prepared.accepted_brief_path),
         reference.content_sha256,
         brief.accepted_scope.revision,
         brief.accepted_scope.digest,
@@ -1397,14 +1394,16 @@ def _observe_candidate(
     except (RootError, OSError, ValueError) as error:
         return _observation_rejected("CANDIDATE_GIT_UNAVAILABLE", f"Cannot resolve candidate checkout: {error}", (), ())
     store = common.compose_store(durable)
-    context = queries.select_attempt_context(store, AttemptId(request.attempt_id))
-    if isinstance(context, DecisionFailure) or not isinstance(context, query_models.NonterminalAttemptContextFacts):
-        return _observation_rejected(
-            "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
-        )
-    brief = lifecycle_artifacts.read_current_attempt_brief(ArtifactRepository(durable), context)
-    if isinstance(brief, DecisionFailure):
-        return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
+    with store.evidence_snapshot() as selected:
+        context = queries.select_attempt_context(selected, AttemptId(request.attempt_id))
+        if not isinstance(context, query_models.NonterminalAttemptContextFacts):
+            return _observation_rejected(
+                "CANDIDATE_CONTEXT_UNAVAILABLE", "Observation requires one current nonterminal attempt.", (), ()
+            )
+        brief = lifecycle_artifacts.read_current_attempt_brief(selected, context)
+        if isinstance(brief, DecisionFailure):
+            return _observation_rejected("CANDIDATE_CONTEXT_UNAVAILABLE", brief.message, (), ())
+        comparison, early = early_continuations.candidate_comparison(selected, context)
     token.checkpoint()
     try:
         branch, head = git_root.observe_checkout_identity(source_checkout)
@@ -1416,7 +1415,6 @@ def _observe_candidate(
                 (contracts.FailureMismatch("branch", context.branch, branch),),
             )
         candidate = git_root.read_working_tree_candidate_at_head(source_checkout, head)
-        comparison, early = early_continuations.candidate_comparison(store, context)
         failure = early_continuations.followup_ancestry_failure(
             source_checkout, None if early is None else early.landing.followup_preimage, candidate.preimage_revision
         )
@@ -1508,7 +1506,7 @@ def _candidate_restore(
     token.checkpoint()
     # Entered source effects finish before cancellation can discard their terminal outcome.
     restored = candidate_evidence.restore_candidate(
-        source_checkout, durable.work_root, store, AttemptId(request.attempt_id), request.candidate
+        source_checkout, store, AttemptId(request.attempt_id), request.candidate
     )
     if isinstance(restored, DecisionFailure):
         details = restored.details
@@ -1584,5 +1582,5 @@ def _job_publication_warning(
     """Refresh a job's committed ledger reference and convert its repair warning once."""
     if "ledger" not in surfaces:
         return None
-    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), (), scope), now).warning
+    warning = common._refresh_affected_views(durable, store, AffectedViews((), (), (), scope, frozenset()), now).warning
     return None if warning is None else contracts.WarningResult(warning.message, warning.repair)

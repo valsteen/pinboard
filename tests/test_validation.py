@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +26,9 @@ from pinboard.cli.errors import CliEffectFailure, InitializationAfterCommittedEf
 from pinboard.cli.work_state import initialize_work_state
 from pinboard.domain import work_models
 from tests.artifact_support import write_revision
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, complete_sqlite_state, initialize_store
 from tests.work_brief_support import work_a_brief
 
@@ -180,7 +184,7 @@ class SQLiteValidationTest(unittest.TestCase):
             size_bytes=published.size_bytes,
         )
         initialize_store(store, replace(state, artifact_references=(reference, *state.artifact_references[1:])))
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         staging = first.database_path.with_name(f".{first.database_path.name}.pinboard-stage")
         staging.hardlink_to(first.database_path)
         staging_journal = staging.with_name(f"{staging.name}-journal")
@@ -190,7 +194,7 @@ class SQLiteValidationTest(unittest.TestCase):
 
         self.assertTrue(resumed.resumed)
         self.assertEqual(first.database_path, resumed.database_path)
-        self.assertEqual(before, SQLiteWorkStore(resumed.database_path).validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(resumed.database_path)))
         self.assertTrue(resumed.database_path.exists())
         self.assertFalse(staging.exists())
         self.assertFalse(staging_journal.exists())
@@ -415,7 +419,7 @@ class SQLiteValidationTest(unittest.TestCase):
                 exclude = project / ".git" / "info" / "exclude"
                 database_before = database.read_bytes()
                 exclude_before = exclude.read_bytes()
-                before = SQLiteWorkStore(database).validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(database))
                 diagnostics = io.StringIO()
                 read_end, write_end = os.pipe()
                 os.close(read_end)
@@ -434,7 +438,7 @@ class SQLiteValidationTest(unittest.TestCase):
                     diagnostics.getvalue(),
                 )
                 self.assertEqual(database_before, database.read_bytes())
-                self.assertEqual(before, SQLiteWorkStore(database).validated_snapshot())
+                self.assertEqual(before, inspect_state(SQLiteWorkStore(database)))
                 self.assertEqual(exclude_before, exclude.read_bytes())
 
     def test_explicit_work_root_preserves_its_path_without_changing_git_excludes(self) -> None:
@@ -472,9 +476,18 @@ class SQLiteValidationTest(unittest.TestCase):
                     content_sha256=published.content_sha256,
                     size_bytes=published.size_bytes,
                 )
+                companion_data = b"unrelated accepted evidence"
+                companions = tuple(
+                    replace(other, size_bytes=len(companion_data), content_sha256=sha256(companion_data).hexdigest())
+                    for other in state.artifact_references[1:]
+                )
+                for other in companions:
+                    path = roots.work_root / other.selector
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(companion_data)
                 initialize_store(
                     SQLiteWorkStore(roots.database_path),
-                    replace(state, artifact_references=(reference, *state.artifact_references[1:])),
+                    replace(state, artifact_references=(reference, *companions)),
                 )
 
                 result, stdout, stderr = self.run_cli(

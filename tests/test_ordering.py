@@ -21,6 +21,9 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import server as mcp_server
 from tests.native_support import call_advertised_tool, call_native_tool
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import SQLITE_NOW, JsonObject, JsonValue, complete_sqlite_state, initialize_store
 
 
@@ -35,7 +38,7 @@ class OrderingTest(unittest.TestCase):
         initialize_database(self.roots, SQLITE_NOW)
         self.store = SQLiteWorkStore(self.roots.database_path)
         initialize_store(self.store, complete_sqlite_state())
-        self.before = self.store.validated_snapshot()
+        self.before = inspect_state(self.store)
         with self.store.write() as transaction:
             self.order = transaction.read_live_order()
 
@@ -77,7 +80,7 @@ class OrderingTest(unittest.TestCase):
         self.assertIn(receipt["status"], ("committed", "committed-with-warning"))
         self.assertEqual(list[JsonValue](requested), receipt["order"])
         fresh = SQLiteWorkStore(self.roots.database_path)
-        after = fresh.validated_snapshot()
+        after = inspect_state(fresh)
         original_items = {item.item_id: item for item in self.before.lifecycle.work_items}
         self.assertEqual(
             self.before,
@@ -130,7 +133,7 @@ class OrderingTest(unittest.TestCase):
         previous = self.order
         for moves, expected in cases:
             with self.subTest(moves=moves):
-                before = self.store.validated_snapshot()
+                before = inspect_state(self.store)
                 queue_revision = self.store.read_overview_page(0, 25).queue_revision
                 request: JsonObject = {"schema": "pinboard-live-order-place/v1", "moves": moves}
                 receipt = self.native_order(request)
@@ -153,7 +156,7 @@ class OrderingTest(unittest.TestCase):
                     placed,
                 )
                 fresh = SQLiteWorkStore(self.roots.database_path)
-                after = fresh.validated_snapshot()
+                after = inspect_state(fresh)
                 self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
                 self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
                 saved = after.transition_receipts[-1]
@@ -188,7 +191,7 @@ class OrderingTest(unittest.TestCase):
                 refused = self.native_order({"schema": "pinboard-live-order-place/v1", "moves": moves})
                 self.assertEqual(code, refused["code"], refused)
                 self.assertEqual("unchanged", refused["effect"])
-                self.assertEqual(self.before, self.store.validated_snapshot())
+                self.assertEqual(self.before, inspect_state(self.store))
 
     def test_invalid_requests_and_stale_competitors_leave_ledger_unchanged(self) -> None:
         invalid = (
@@ -200,12 +203,12 @@ class OrderingTest(unittest.TestCase):
         for requested in invalid:
             with self.subTest(requested=requested):
                 self.assertIsInstance(self.reorder(self.order, requested), DecisionFailure)
-                self.assertEqual(self.before, self.store.validated_snapshot())
+                self.assertEqual(self.before, inspect_state(self.store))
         # Both callers captured the same expected sequence before either writes.
         self.assertNotIsInstance(self.reorder(self.order, self.order[::-1]), DecisionFailure)
-        winner = self.store.validated_snapshot()
+        winner = inspect_state(self.store)
         self.assertIsInstance(self.reorder(self.order, self.order[1:] + self.order[:1]), DecisionFailure)
-        self.assertEqual(winner, self.store.validated_snapshot())
+        self.assertEqual(winner, inspect_state(self.store))
 
     def test_effect_failure_rolls_back_partial_position_updates(self) -> None:
         with (
@@ -216,7 +219,7 @@ class OrderingTest(unittest.TestCase):
             self.assertRaises(StorageError),
         ):
             self.reorder(self.order, self.order[::-1])
-        self.assertEqual(self.before, self.store.validated_snapshot())
+        self.assertEqual(self.before, inspect_state(self.store))
 
     def test_order_reads_no_retained_state_and_noop_changes_no_item_views(self) -> None:
         with patch("pinboard.adapters.sqlite.state.read_state", side_effect=AssertionError("complete state read")):
@@ -267,7 +270,7 @@ class OrderingTest(unittest.TestCase):
                 rejected = self.native_order(value)
                 self.assertEqual("rejected", rejected["status"])
                 self.assertFalse(rejected["state_changed"])
-                self.assertEqual(self.before, self.store.validated_snapshot())
+                self.assertEqual(self.before, inspect_state(self.store))
 
     def test_priority_preserves_replacement_and_preparation_conditions(self) -> None:
         item = WorkItemId("work-c")
@@ -307,7 +310,7 @@ class OrderingTest(unittest.TestCase):
                 overview = store.read_overview_page(0, 25)
                 assert overview.next_unstarted is not None
                 self.assertEqual(item, overview.next_unstarted.item_id)
-                self.assertEqual(state.replacements, store.validated_snapshot().replacements)
+                self.assertEqual(state.replacements, inspect_state(store).replacements)
         prepared = service.start_preparation(
             self.store,
             work_item_id=item,
@@ -318,12 +321,12 @@ class OrderingTest(unittest.TestCase):
             expires_at=SQLITE_NOW + timedelta(hours=1),
         )
         self.assertNotIsInstance(prepared, DecisionFailure)
-        before_authority = self.store.validated_snapshot().authority
+        before_authority = inspect_state(self.store).authority
         self.assertNotIsInstance(self.reorder(self.order, requested), DecisionFailure)
         overview = self.store.read_overview_page(0, 25)
         assert overview.next_unstarted is not None
         self.assertEqual(item, overview.next_unstarted.item_id)
-        self.assertEqual(before_authority, self.store.validated_snapshot().authority)
+        self.assertEqual(before_authority, inspect_state(self.store).authority)
 
     def test_empty_project_has_no_unstarted_item_and_accepts_empty_order(self) -> None:
         (self.project / "empty").mkdir()

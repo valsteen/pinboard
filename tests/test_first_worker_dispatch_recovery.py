@@ -34,6 +34,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, RetryDisposition
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import contracts, mutation_operations, server
+from tests.artifact_support import read_artifact_bytes
 from tests.native_support import NativeTools, shared_native_tools
 from tests.work_brief_support import example_work_brief, ready_review
 
@@ -681,8 +682,10 @@ class FirstWorkerDispatchRecoveryTest(unittest.TestCase):
         self.assertEqual(attempt_id, dispatched["attempt_id"])
         self.assertIn("native_launch", dispatched)
         prompt_reference = _obj(dispatched["prompt_reference"])
-        prompt_path = durable.work_root / _str(prompt_reference["selector"])
-        self.assertIn(_str(pub_corrected["sha256"]), prompt_path.read_text(encoding="utf-8"))
+        self.assertIn(
+            _str(pub_corrected["sha256"]),
+            read_artifact_bytes(durable.work_root, _str(prompt_reference["selector"])).decode("utf-8"),
+        )
 
         self._assert_existing_worker_fencing_sibling(
             native, roots, item_id, attempt_id, branch, base_revision, scope_rev, scope_digest

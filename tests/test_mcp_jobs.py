@@ -44,8 +44,12 @@ from pinboard.mcp import job_operations as mcp_jobs
 from pinboard.mcp import read_operations as mcp_reads
 from pinboard.mcp import server as mcp_server
 from tests import test_correction_source_review, test_dispatch
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import NativeTools, call_advertised_tool, shared_native_tools
+from tests.native_support import NativeTools, artifact_read_arguments, call_advertised_tool, shared_native_tools
+from tests.sqlite_support import (
+    inspect_state,
+)
 from tests.support import JsonObject
 from tests.work_brief_support import (
     CHECKPOINT_ID,
@@ -153,12 +157,12 @@ class McpJobsTest(CheckpointPackageSupport):
                 assert isinstance(result.structured_content, dict)
                 return result.structured_content
 
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         index_before = (fixture.project / ".git" / "index").read_bytes()
         os.utime(fixture.project / "tracked.txt", ns=(1_500_000_000_000_000_000, 1_500_000_000_000_000_000))
         artifacts_before = tuple(sorted((fixture.work / "artifacts").rglob("*")))
         accepted_bytes_before = tuple(
-            (reference.selector, (fixture.work / reference.selector).read_bytes())
+            (reference.selector, read_artifact_bytes(fixture.work, reference.selector))
             for reference in before.artifact_references
         )
         source_bytes_before = tuple(
@@ -170,11 +174,11 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual(["GREETING.md", "unrelated-note.md"], first["omitted_untracked_paths"])
         self.assertEqual({"kind": "submittable"}, first["submission"])
         self.assertEqual(root.read_working_tree_candidate(fixture.project).identity, first["candidate"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         self.assertEqual(index_before, (fixture.project / ".git" / "index").read_bytes())
         self.assertEqual(artifacts_before, tuple(sorted((fixture.work / "artifacts").rglob("*"))))
         for selector, contents in accepted_bytes_before:
-            self.assertEqual(contents, (fixture.work / selector).read_bytes())
+            self.assertEqual(contents, read_artifact_bytes(fixture.work, selector))
         for name, contents in source_bytes_before:
             self.assertEqual(contents, (fixture.project / name).read_bytes())
         subprocess.run(["git", "add", "--intent-to-add", "--", "GREETING.md"], cwd=fixture.project, check=True)
@@ -184,7 +188,7 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertIn(b"GREETING.md", root.read_working_tree_candidate(fixture.project).diff)
         lease = self.native_attempt_acquire(fixture, "native-observer-worker")
         selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
-        before_stale_submission = fixture.store.validated_snapshot()
+        before_stale_submission = inspect_state(fixture.store)
         artifacts_before_rejection = tuple(sorted((fixture.work / "artifacts").rglob("*")))
         (fixture.project / "GREETING.md").write_text("Changed after observation\n", encoding="utf-8")
         stale = self.transition_result(fixture, selected, {"candidate": prepared["candidate"]})
@@ -197,14 +201,14 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual("correct-input", stale["retry"])
         self.assertEqual("unchanged", stale["effect"])
         self.assertEqual([], stale["changed_surfaces"])
-        self.assertEqual(before_stale_submission, fixture.store.validated_snapshot())
+        self.assertEqual(before_stale_submission, inspect_state(fixture.store))
         truncated = str(prepared["candidate"])[:-1]
         rejected = self.transition_result(fixture, selected, {"candidate": truncated})
         self.assertEqual(
             [{"field": "candidate_revision", "expected": current, "observed": truncated}], rejected["mismatches"]
         )
         self.assertEqual([], rejected["changed_surfaces"])
-        self.assertEqual(before_stale_submission, fixture.store.validated_snapshot())
+        self.assertEqual(before_stale_submission, inspect_state(fixture.store))
         self.assertEqual(artifacts_before_rejection, tuple(sorted((fixture.work / "artifacts").rglob("*"))))
         (fixture.project / "GREETING.md").write_text("Hello\n", encoding="utf-8")
         selected = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
@@ -215,7 +219,7 @@ class McpJobsTest(CheckpointPackageSupport):
         context = fresh.read_candidate_snapshot_context(AttemptId("work-a-1"))
         assert context is not None
         snapshot = candidate_snapshots.decode_candidate_snapshot(
-            (fixture.work / context.reference.selector).read_bytes()
+            read_artifact_bytes(fixture.work, context.reference.selector)
         )
         self.assertEqual(prepared["candidate"], snapshot.candidate)
         self.assertEqual(prepared["preimage_revision"], snapshot.preimage_revision)
@@ -334,9 +338,9 @@ class McpJobsTest(CheckpointPackageSupport):
                 invocation = self.json_object(recovery["restore"])
                 arguments = self.json_object(invocation["arguments"])
                 self.assertIsNone(arguments["project_root"])
-                before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 evidence = candidate_evidence.read_candidate_evidence(
-                    fixture.work, SQLiteWorkStore(fixture.work / "state.sqlite3"), AttemptId("work-a-1"), candidate
+                    SQLiteWorkStore(fixture.work / "state.sqlite3"), AttemptId("work-a-1"), candidate
                 )
                 self.assertNotIsInstance(evidence, DecisionFailure)
                 assert not isinstance(evidence, DecisionFailure)
@@ -363,7 +367,7 @@ class McpJobsTest(CheckpointPackageSupport):
                     )
                 self.run_json_cli("--project-root", str(target), "init")
                 other_store = SQLiteWorkStore(clone / ".pinboard" / "state.sqlite3")
-                other_before = other_store.validated_snapshot()
+                other_before = inspect_state(other_store)
                 arguments["project_root"] = str(target)
 
                 async def scenario(
@@ -391,10 +395,10 @@ class McpJobsTest(CheckpointPackageSupport):
                             self.assertEqual(
                                 ["source-checkout"] if changed else [], result.structured_content["changed_surfaces"]
                             )
-                    self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+                    self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
                 asyncio.run(scenario(fixture, invocation, arguments, before, previously_inspected_candidate))
-                self.assertEqual(other_before, other_store.validated_snapshot())
+                self.assertEqual(other_before, inspect_state(other_store))
                 self.assertEqual("fresh candidate\n", (target / "tracked.txt").read_text())
                 if form == "working-tree":
                     self.assertIn(
@@ -549,7 +553,7 @@ class McpJobsTest(CheckpointPackageSupport):
         )
         reference = self.json_object(inspected["accepted_brief"])
         request = roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
         self.assertEqual("pinboard-mcp-brief-review-result/v2", status["schema"])
         self.assertEqual("no-needs-correction-evidence", status["status"])
@@ -557,8 +561,7 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertNotIn("current_definition", status)
         self.assertNotIn("design_note", status)
         accepted_ref = self.json_object(status["accepted_brief"])
-        brief_path = work / str(accepted_ref["selector"])
-        brief = self.json_object(json.loads(brief_path.read_text(encoding="utf-8")))
+        brief = self.json_object(json.loads(read_artifact_bytes(work, str(accepted_ref["selector"])).decode("utf-8")))
         checkpoint = self.json_object(brief["checkpoint"])
         self.assertEqual(brief["item_id"], status["item_id"])
         accepted_scope = self.json_object(brief["accepted_scope"])
@@ -575,7 +578,7 @@ class McpJobsTest(CheckpointPackageSupport):
         ):
             canonical = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
             self.assertEqual(sha256(canonical).hexdigest(), bindings[field])
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         self.assertEqual(
             (False, "unchanged", []), (status["state_changed"], status["effect"], status["changed_surfaces"])
         )
@@ -634,7 +637,7 @@ class McpJobsTest(CheckpointPackageSupport):
                     rejected["code"],
                     rejected,
                 )
-                self.assertEqual(before, store.validated_snapshot())
+                self.assertEqual(before, inspect_state(store))
         published = native.call_advertised_tool(
             mcp_server.BRIEF_REVIEW_TOOL, {"request": request | {"operation": "publish", "review": negative}}
         )
@@ -648,17 +651,16 @@ class McpJobsTest(CheckpointPackageSupport):
             mcp_server.DISPATCH_TOOL, roots | {"dispatch": choice | {"brief_review": ready}}
         )
         self.assertEqual("ready", dispatched["status"], dispatched)
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         for selected in (reference, self.json_object(published["reference"])):
-            path = work / str(selected["selector"])
-            accepted_bytes = path.read_bytes()
+            accepted_bytes = read_artifact_bytes(work, str(selected["selector"]))
             for damaged in (b"corrupt", None):
-                self.assertEqual(accepted_bytes, path.read_bytes())
+                self.assertEqual(accepted_bytes, read_artifact_bytes(work, str(selected["selector"])))
                 try:
                     if damaged is None:
-                        path.unlink()
+                        replace_artifact_payload(work, str(selected["selector"]), None)
                     else:
-                        path.write_bytes(damaged)
+                        replace_artifact_payload(work, str(selected["selector"]), damaged)
                     rejected = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
                     self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"], rejected)
                     self.assertEqual(
@@ -670,12 +672,12 @@ class McpJobsTest(CheckpointPackageSupport):
                             rejected["changed_surfaces"],
                         ),
                     )
-                    self.assertIn(str(path), str(rejected["message"]))
+                    self.assertIn(str(selected["selector"]), str(rejected["message"]))
                     self.assertNotIn("checkpoint_sha256", rejected)
                 finally:
-                    path.write_bytes(accepted_bytes)
-                self.assertEqual(accepted_bytes, path.read_bytes())
-                self.assertEqual(before, store.validated_snapshot())
+                    replace_artifact_payload(work, str(selected["selector"]), accepted_bytes)
+                self.assertEqual(accepted_bytes, read_artifact_bytes(work, str(selected["selector"])))
+                self.assertEqual(before, inspect_state(store))
 
     def test_brief_status_separates_trace_preflight_and_capture_from_callback_effects(self) -> None:
         project, work, _ = self.dispatch_fixture()
@@ -699,12 +701,12 @@ class McpJobsTest(CheckpointPackageSupport):
         settings = work / "contributor-traces.config"
         settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = invalid\n')
         store = SQLiteWorkStore(work / "state.sqlite3")
-        before = store.validated_snapshot()
+        before = inspect_state(store)
         with patch.object(work_briefs, "read_brief_review_status", side_effect=AssertionError("callback ran")):
             rejected = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
         self.assertEqual("TRACE_PREFLIGHT_FAILED", rejected["code"])
         self.assertFalse(rejected["target_ran"])
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
         settings.write_text('[pinboard "unsafe_persist_exact_pinboard_traces"]\nmode = on\n')
         status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
         self.assertEqual("no-needs-correction-evidence", status["status"], status)
@@ -712,7 +714,7 @@ class McpJobsTest(CheckpointPackageSupport):
             (False, "unchanged", []), (status["state_changed"], status["effect"], status["changed_surfaces"])
         )
         self.assertTrue(tuple((work / "invocation-traces").glob("*.json")))
-        self.assertEqual(before, store.validated_snapshot())
+        self.assertEqual(before, inspect_state(store))
 
     def test_dispatch_rejects_sibling_options_before_roots_or_store(self) -> None:
         project, work, choice = self.dispatch_fixture()
@@ -738,7 +740,7 @@ class McpJobsTest(CheckpointPackageSupport):
 
     def test_dispatch_publication_reloads_and_repetition_is_unchanged(self) -> None:
         project, work, choice = self.dispatch_fixture()
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         first = mcp_jobs._dispatch_job(
             {"project_root": str(project), "work_root": str(work), "dispatch": choice},
             mcp_execution.CancellationToken(),
@@ -760,7 +762,7 @@ class McpJobsTest(CheckpointPackageSupport):
         for change in changes:
             with self.subTest(change=change), self.assertRaises(msgspec.ValidationError):
                 msgspec.convert(ready_content | change, type=contracts.DispatchReady, strict=True)
-        after = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        after = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
         self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
         self.assertEqual(before.authority, after.authority)
@@ -805,10 +807,10 @@ class McpJobsTest(CheckpointPackageSupport):
         message = arguments["message"]
         assert isinstance(message, str)
         reference = self.json_object(mcp_execution.wire_content(outcome.record)["prompt_reference"])
-        published_prompt = (work / str(reference["selector"])).read_text(encoding="utf-8")
+        published_prompt = read_artifact_bytes(work, str(reference["selector"])).decode("utf-8")
         self.assertNotIn("BEGIN ACCEPTED PINBOARD TASK", message)
         self.assertNotIn(published_prompt, message)
-        self.assertIn(str(work / str(reference["selector"])), message)
+        self.assertIn(str(work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"), message)
         self.assertIn(str(reference["sha256"]), message)
         matched = re.search(
             r"call `pinboard_attempt_authority` with (.*?), then `pinboard_actions` with (.*?)\. ", message
@@ -852,10 +854,10 @@ class McpJobsTest(CheckpointPackageSupport):
                 prompt = arguments["prompt"]
                 assert isinstance(prompt, str)
                 reference = self.json_object(mcp_execution.wire_content(outcome.record)["prompt_reference"])
-                published_prompt = (work / str(reference["selector"])).read_text(encoding="utf-8")
+                published_prompt = read_artifact_bytes(work, str(reference["selector"])).decode("utf-8")
                 self.assertNotIn("BEGIN ACCEPTED PINBOARD TASK", prompt)
                 self.assertNotIn(published_prompt, prompt)
-                self.assertIn(str(work / str(reference["selector"])), prompt)
+                self.assertIn(str(work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"), prompt)
                 self.assertIn(str(reference["sha256"]), prompt)
 
     def test_antigravity_worker_launch_is_complete_fresh_context_and_cannot_request_another_checkout(self) -> None:
@@ -885,9 +887,9 @@ class McpJobsTest(CheckpointPackageSupport):
                 prompt = arguments["Prompt"]
                 assert isinstance(prompt, str)
                 reference = self.json_object(mcp_execution.wire_content(outcome.record)["prompt_reference"])
-                published_prompt = (work / str(reference["selector"])).read_text(encoding="utf-8")
+                published_prompt = read_artifact_bytes(work, str(reference["selector"])).decode("utf-8")
                 self.assertNotIn(published_prompt, prompt)
-                self.assertIn(str(work / str(reference["selector"])), prompt)
+                self.assertIn(str(work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"), prompt)
                 self.assertIn(str(reference["sha256"]), prompt)
 
     def test_antigravity_review_job_launches_fresh_self_subagent_with_shared_message(self) -> None:
@@ -941,12 +943,12 @@ class McpJobsTest(CheckpointPackageSupport):
         prompt = arguments["Prompt"]
         assert isinstance(prompt, str)
         reference = self.json_object(mcp_execution.wire_content(outcome.record)["prompt_reference"])
-        self.assertIn(str(fixture.work / str(reference["selector"])), prompt)
+        self.assertIn(str(fixture.work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"), prompt)
         self.assertIn(str(reference["sha256"]), prompt)
 
     def test_review_jobs_select_four_rounds_and_keep_mutable_review_digest_separate(self) -> None:
         fixture, package_id, correction_id = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         native = shared_native_tools()
         inspected = native.call_advertised_tool(
             "pinboard_attempt_inspect",
@@ -994,10 +996,10 @@ class McpJobsTest(CheckpointPackageSupport):
                 prompt = arguments["prompt"]
                 assert isinstance(prompt, str)
                 reference = self.json_object(outcome["prompt_reference"])
-                published_prompt = (fixture.work / str(reference["selector"])).read_text(encoding="utf-8")
+                published_prompt = read_artifact_bytes(fixture.work, str(reference["selector"])).decode("utf-8")
                 self.assertNotIn("BEGIN ACCEPTED PINBOARD TASK", prompt)
                 self.assertNotIn(published_prompt, prompt)
-                self.assertIn(str(fixture.work / str(reference["selector"])), prompt)
+                self.assertIn(str(fixture.work / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"), prompt)
                 self.assertIn(str(reference["sha256"]), prompt)
                 self.assertIn(work_briefs.canonical_work_brief_bytes(fixture.brief).decode(), published_prompt)
                 self.assertIn(
@@ -1008,48 +1010,14 @@ class McpJobsTest(CheckpointPackageSupport):
                 if "correction" in kind:
                     self.assertEqual("candidate-a", round_["candidate_revision"])
                     self.assertNotEqual(outcome["result_sha256"], round_["review_sha256"])
-                after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+                after = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
                 self.assertEqual(before.lifecycle.work_items, after.lifecycle.work_items)
                 self.assertEqual(before.lifecycle.attempts, after.lifecycle.attempts)
                 self.assertEqual(before.authority, after.authority)
 
-    def test_review_job_post_link_sync_reports_publication_phase(self) -> None:
-        fixture, _, _ = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
-        original_fsync = os.fsync
-
-        prior = set(fixture.work.rglob("1.txt"))
-
-        def fail_after_link(descriptor: int) -> None:
-            if any("-reviewer-prompt-" in path.parent.name for path in set(fixture.work.rglob("1.txt")) - prior):
-                raise OSError("injected reviewer prompt sync failure")
-            original_fsync(descriptor)
-
-        with patch("pinboard.adapters.files.file_io.os.fsync", side_effect=fail_after_link):
-            failed = mcp_jobs._review_job(
-                {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "review": {
-                        "kind": "initial",
-                        "attempt_id": "work-a-1",
-                        "candidate_revision": "b" * 40,
-                        "runtime": "codex",
-                        "background": False,
-                    },
-                },
-                mcp_execution.CancellationToken(),
-            )
-        assert isinstance(failed, mcp_execution.TypedOperationResult)
-        self.assertEqual("failed-after-publication", mcp_execution.wire_content(failed.record)["status"])
-        self.assertEqual("ARTIFACT_PUBLICATION_FAILED", mcp_execution.wire_content(failed.record)["code"])
-        self.assertEqual(["immutable-artifact"], mcp_execution.wire_content(failed.record)["changed_surfaces"])
-        self.assertEqual("do-not-retry", mcp_execution.wire_content(failed.record)["retry"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
-
     def test_review_job_pre_effect_prompt_fault_retains_traceback(self) -> None:
         fixture, _, _ = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         failure = StorageError(StorageErrorCode.IO_ERROR, "prompt write failed")
         with (
             patch("pinboard.adapters.review_operations.dispatch_models.publish_agent_prompt", side_effect=failure),
@@ -1070,11 +1038,11 @@ class McpJobsTest(CheckpointPackageSupport):
                 mcp_execution.CancellationToken(),
             )
         self.assertIs(failure, raised.exception)
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_review_job_invariant_prompt_fault_retains_traceback(self) -> None:
         fixture, _, _ = self.review_job_fixture()
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         invariant = ArtifactError(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "immutable prompt conflict")
         with (
             patch("pinboard.adapters.review_operations.dispatch_models.publish_agent_prompt", side_effect=invariant),
@@ -1095,7 +1063,7 @@ class McpJobsTest(CheckpointPackageSupport):
                 mcp_execution.CancellationToken(),
             )
         self.assertIs(invariant, raised.exception)
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_reused_review_job_acceptance_fault_is_infrastructure_failure(self) -> None:
         fixture, _, _ = self.review_job_fixture()
@@ -1112,7 +1080,7 @@ class McpJobsTest(CheckpointPackageSupport):
         )
         assert isinstance(ready, mcp_execution.TypedOperationResult)
         self.assertEqual("ready", mcp_execution.wire_content(ready.record)["status"])
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         with patch.object(
             SQLiteWorkStore,
             "accept_artifact_reference",
@@ -1128,7 +1096,7 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual("unchanged", mcp_execution.wire_content(failed.record)["effect"])
         self.assertEqual("retry-same-input", mcp_execution.wire_content(failed.record)["retry"])
         self.assertEqual([], mcp_execution.wire_content(failed.record)["changed_surfaces"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_review_sibling_fields_are_rejected_before_state_access(self) -> None:
         with patch.object(mcp_common, "compose_store") as store:
@@ -1210,7 +1178,7 @@ class McpJobsTest(CheckpointPackageSupport):
         stale_review = self.json_object(deepcopy(choice["brief_review"]))
         set_correction_contract_review(stale_review, ready_review(fixture.brief))
         stale_choice = choice | {"brief_review": stale_review}
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         cross_review = self.json_object(actual_choice["brief_review"])
         local_shape = choice | {
             "kind": "local-correction",
@@ -1278,13 +1246,13 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual(
             "DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", mcp_execution.wire_content(wrong_family.record)["code"]
         )
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         stale = mcp_jobs._dispatch_job(
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": stale_choice},
             mcp_execution.CancellationToken(),
         )
         self.assertEqual("DISPATCH_BRIEF_REVIEW_STALE", mcp_execution.wire_content(stale.record)["code"])
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
         ready = mcp_jobs._dispatch_job(
             {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
             mcp_execution.CancellationToken(),
@@ -1304,7 +1272,7 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual("committed", mcp_execution.wire_content(outcome.record)["effect"])
         self.assertEqual("do-not-retry", mcp_execution.wire_content(outcome.record)["retry"])
         self.assertEqual(
-            ["immutable-artifact", "accepted-artifact-reference", "ledger"],
+            ["accepted-artifact-reference", "ledger"],
             mcp_execution.wire_content(outcome.record)["changed_surfaces"],
         )
         observations = self.json_array(mcp_execution.wire_content(outcome.record)["observed"])
@@ -1321,7 +1289,7 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertTrue(
             any(
                 value.content_sha256 == review_sha256
-                for value in SQLiteWorkStore(work / "state.sqlite3").validated_snapshot().artifact_references
+                for value in inspect_state(SQLiteWorkStore(work / "state.sqlite3")).artifact_references
             )
         )
 
@@ -1370,7 +1338,7 @@ class McpJobsTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("do-not-retry", mcp_execution.wire_content(outcome.record)["retry"])
                 reference = self.json_object(mcp_execution.wire_content(outcome.record)["prompt_reference"])
-                recovered = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+                recovered = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
                 self.assertTrue(
                     any(
                         int(value.artifact_ref_id) == reference["accepted_artifact_reference_id"]
@@ -1396,10 +1364,10 @@ class McpJobsTest(CheckpointPackageSupport):
         brief = self.json_object(inspected["accepted_brief"])
         for reference in (snapshot, brief):
             verified = native.call_advertised_tool(
-                "pinboard_artifact_verify",
-                roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
+                "pinboard_evidence_read",
+                artifact_read_arguments(roots, reference),
             )
-            self.assertTrue(verified["verified"])
+            self.assertEqual("ok", verified["status"], verified)
         invocation = self.json_object(self.json_object(inspected["review_launch"])["initial"])
         arguments = self.json_object(invocation["arguments"])
         choice = self.json_object(arguments["review"])
@@ -1422,7 +1390,7 @@ class McpJobsTest(CheckpointPackageSupport):
             verdict="ready",
             acceptance_evidence="Fixture judgment covers the accepted criteria.",
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         invalid: tuple[tuple[str, contracts.JsonValue], ...] = (
             ("candidate_revision", "wrong-candidate"),
             ("candidate_snapshot_sha256", "0" * 64),
@@ -1439,15 +1407,15 @@ class McpJobsTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", refused["status"], refused)
                 self.assertEqual([], refused["changed_surfaces"])
-                self.assertEqual(before, fixture.store.validated_snapshot())
+                self.assertEqual(before, inspect_state(fixture.store))
         recorded = native.call_advertised_tool(str(invocation["tool"]), arguments)
         self.assertEqual(("recorded", "committed"), (recorded["status"], recorded["effect"]), recorded)
         reference = self.json_object(recorded["candidate_review"])
         verified = native.call_advertised_tool(
-            "pinboard_artifact_verify",
-            roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
+            "pinboard_evidence_read",
+            artifact_read_arguments(roots, reference),
         )
-        self.assertTrue(verified["verified"])
+        self.assertEqual("ok", verified["status"], verified)
         fresh = native.call_advertised_tool(
             "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
         )
@@ -1488,18 +1456,12 @@ class McpJobsTest(CheckpointPackageSupport):
                     reference = result.structured_content["prompt_reference"]
                     assert isinstance(reference, dict)
                     verified = await session.call_tool(
-                        "pinboard_artifact_verify",
-                        roots
-                        | {
-                            "artifact_ref_id": reference["accepted_artifact_reference_id"],
-                            "selector": reference["selector"],
-                            "sha256": reference["sha256"],
-                            "size_bytes": reference["size_bytes"],
-                        },
+                        "pinboard_evidence_read",
+                        artifact_read_arguments(roots, reference),
                     )
                     self.assertFalse(verified.is_error)
                     assert isinstance(verified.structured_content, dict)
-                    self.assertTrue(verified.structured_content["verified"])
+                    self.assertEqual("ok", verified.structured_content["status"], verified.structured_content)
 
         asyncio.run(scenario())
 
@@ -1512,9 +1474,9 @@ class McpJobsTest(CheckpointPackageSupport):
         # Drop both the successful response and all original request/assessment bytes.
         call_advertised_tool("pinboard_dispatch", roots | {"dispatch": choice})
         del choice
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         before_bytes = {
-            value.selector: (fixture.work / value.selector).read_bytes() for value in before.artifact_references
+            value.selector: read_artifact_bytes(fixture.work, value.selector) for value in before.artifact_references
         }
         artifacts_before = tuple(sorted((fixture.work / "artifacts").rglob("*")))
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
@@ -1522,7 +1484,7 @@ class McpJobsTest(CheckpointPackageSupport):
         private_export = fixture.work / "recovery-export.json"
         private_export.write_text(stdout, encoding="utf-8")
         del stdout
-        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV12)
+        exported = msgspec.json.decode(private_export.read_bytes(), type=project_export.ProjectExportV13)
         json_ids = {
             value.artifact_ref_id for value in exported.artifact_references if value.media_type == "application/json"
         }
@@ -1542,16 +1504,18 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual(reference.size_bytes, len(review_bytes))
         self.assertEqual(reference.content_sha256, sha256(review_bytes).hexdigest())
         verified = call_advertised_tool(
-            "pinboard_artifact_verify",
-            roots
-            | {
-                "artifact_ref_id": reference.artifact_ref_id,
-                "selector": reference.selector,
-                "sha256": reference.content_sha256,
-                "size_bytes": reference.size_bytes,
-            },
+            "pinboard_evidence_read",
+            artifact_read_arguments(
+                roots,
+                {
+                    "artifact_ref_id": reference.artifact_ref_id,
+                    "selector": reference.selector,
+                    "sha256": reference.content_sha256,
+                    "size_bytes": reference.size_bytes,
+                },
+            ),
         )
-        self.assertTrue(verified["verified"])
+        self.assertEqual("ok", verified["status"], verified)
         review = msgspec.json.decode(review_bytes, type=work_brief_models.CorrectionSourceReview)
         context = call_advertised_tool(
             "pinboard_correction_context",
@@ -1597,10 +1561,10 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertNotEqual(first_args["task_name"], second_args["task_name"])
         self.assertEqual(first_args["message"], second_args["message"])
         self.assertEqual("none", second_args["fork_turns"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         self.assertEqual(artifacts_before, tuple(sorted((fixture.work / "artifacts").rglob("*"))))
         for selector, value in before_bytes.items():
-            self.assertEqual(value, (fixture.work / selector).read_bytes())
+            self.assertEqual(value, read_artifact_bytes(fixture.work, selector))
         stale = deepcopy(recovered)
         self.json_object(stale["receipt"])["subject_revision"] = "0"
         refused = call_advertised_tool("pinboard_dispatch", roots | {"dispatch": stale})
@@ -1615,14 +1579,14 @@ class McpJobsTest(CheckpointPackageSupport):
             "DISPATCH_BRIEF_REVIEW_STALE",
             call_advertised_tool("pinboard_dispatch", roots | {"dispatch": recovered})["code"],
         )
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_dispatch_that_is_no_longer_legal_returns_the_same_action_recovery_unchanged(self) -> None:
         fixture = self.checkpoint_fixture()
         environment = msgspec.structs.replace(
             test_dispatch.DispatchTest().environment(fixture.project), branch=fixture.brief.branch
         )
-        before = fixture.store.validated_snapshot()
+        before = inspect_state(fixture.store)
         refused = call_advertised_tool(
             "pinboard_dispatch",
             {
@@ -1645,7 +1609,7 @@ class McpJobsTest(CheckpointPackageSupport):
             refused,
         )
         self.assertIn("Stop when the action is gone", str(refused["message"]))
-        self.assertEqual(before, fixture.store.validated_snapshot())
+        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_lost_reviewer_reply_reuses_exact_evidence_with_a_fresh_codex_name(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -1658,9 +1622,9 @@ class McpJobsTest(CheckpointPackageSupport):
             "background": False,
         }
         call_advertised_tool("pinboard_review_job", roots | {"review": choice})
-        before = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
         before_bytes = {
-            value.selector: (fixture.work / value.selector).read_bytes() for value in before.artifact_references
+            value.selector: read_artifact_bytes(fixture.work, value.selector) for value in before.artifact_references
         }
         first = call_advertised_tool("pinboard_review_job", roots | {"review": choice})
         second = call_advertised_tool("pinboard_review_job", roots | {"review": choice})
@@ -1676,19 +1640,19 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertNotEqual(first_args["task_name"], second_args["task_name"])
         self.assertEqual(first_args["message"], second_args["message"])
         self.assertEqual("none", second_args["fork_turns"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
         for selector, value in before_bytes.items():
-            self.assertEqual(value, (fixture.work / selector).read_bytes())
+            self.assertEqual(value, read_artifact_bytes(fixture.work, selector))
         stale = choice | {"candidate_revision": "f" * 40}
         rejected = call_advertised_tool("pinboard_review_job", roots | {"review": stale})
         self.assertEqual("rejected", rejected["status"])
         self.assertEqual("unchanged", rejected["effect"])
         self.assertEqual([], rejected["changed_surfaces"])
-        self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+        self.assertEqual(before, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
 
     def test_stdio_lost_dispatch_reply_recovers_accepted_prompt_without_replay(self) -> None:
         project, work, choice = self.dispatch_fixture()
-        before = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+        before = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
         roots: dict[str, contracts.JsonValue] = {"project_root": str(project), "work_root": str(work)}
 
         async def scenario() -> None:
@@ -1698,7 +1662,7 @@ class McpJobsTest(CheckpointPackageSupport):
                 # Deliberately drop the completed reply at the caller boundary.
                 # Recovery below receives no returned prompt identity or effect claim.
                 await session.call_tool("pinboard_dispatch", roots | {"dispatch": choice})
-            recovered = SQLiteWorkStore(work / "state.sqlite3").validated_snapshot()
+            recovered = inspect_state(SQLiteWorkStore(work / "state.sqlite3"))
             self.assertEqual(before.lifecycle.work_items, recovered.lifecycle.work_items)
             self.assertEqual(before.lifecycle.attempts, recovered.lifecycle.attempts)
             self.assertEqual(before.authority, recovered.authority)
@@ -1713,18 +1677,20 @@ class McpJobsTest(CheckpointPackageSupport):
             async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 verified = await session.call_tool(
-                    "pinboard_artifact_verify",
-                    roots
-                    | {
-                        "artifact_ref_id": int(reference.artifact_ref_id),
-                        "selector": reference.selector,
-                        "sha256": reference.content_sha256,
-                        "size_bytes": reference.size_bytes,
-                    },
+                    "pinboard_evidence_read",
+                    artifact_read_arguments(
+                        roots,
+                        {
+                            "artifact_ref_id": reference.artifact_ref_id,
+                            "selector": reference.selector,
+                            "sha256": reference.content_sha256,
+                            "size_bytes": reference.size_bytes,
+                        },
+                    ),
                 )
                 self.assertFalse(verified.is_error)
                 assert isinstance(verified.structured_content, dict)
-                self.assertTrue(verified.structured_content["verified"])
-            self.assertEqual(recovered, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
+                self.assertEqual("ok", verified.structured_content["status"], verified.structured_content)
+            self.assertEqual(recovered, inspect_state(SQLiteWorkStore(work / "state.sqlite3")))
 
         asyncio.run(scenario())

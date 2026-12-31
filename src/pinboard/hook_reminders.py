@@ -13,10 +13,9 @@ import msgspec
 
 from pinboard.bash_commands import LiteralWord, SubshellBoundary, is_assignment_argument, literal_commands
 from pinboard.hook_values import NativeIdentity, NativeText, calling_task
-lazy from pinboard.adapters import review_operations
+lazy from pinboard.adapters import review_operations, review_status
 lazy from pinboard.adapters.files import root as git_root
 lazy from pinboard.adapters.files import views
-lazy from pinboard.adapters.files.artifacts import ArtifactRepository
 lazy from pinboard.adapters.files.file_io import resolve_durable_roots
 lazy from pinboard.application import (
     authority_operations,
@@ -26,6 +25,7 @@ lazy from pinboard.application import (
     stored_state,
     work_brief_models,
 )
+lazy from pinboard.application.ports import EvidenceSelectionSnapshot
 lazy from pinboard.domain import authority_models
 lazy from pinboard.domain.errors import DecisionFailure
 lazy from pinboard.domain.identifiers import AttemptId, TaskId, WorkItemId
@@ -127,12 +127,16 @@ def project_item_status(
     opened: CheckoutStore, selection: OpenHookAttempt, observed_at: datetime
 ) -> query_models.ItemStatus | None:
     """Project one item's current status read-only, returning None on expected lookup or receipt failures."""
-    status = queries.project_item_status_facts(
-        selection.facts,
-        review_operations.AttemptStatusArtifactReader(opened.durable, opened.store),
-        observed_at,
-        views.board_pages(opened.durable.work_root),
-    )
+    with opened.store.evidence_snapshot() as snapshot:
+        facts = snapshot.read_item_status(selection.attempt.item_id)
+        if facts is None or facts.project_revision != selection.facts.project_revision:
+            return None
+        status = queries.project_item_status_facts(
+            facts,
+            review_status.AttemptStatusArtifactReader(opened.durable, snapshot, snapshot),
+            observed_at,
+            views.board_pages(opened.durable.work_root),
+        )
     if isinstance(status, (DecisionFailure, query_models.DamagedTransitionReceipt)):
         return None
     return status
@@ -160,8 +164,10 @@ def current_attempt_reminder(
     return reminder
 
 
-def _read_open_attempt(opened: CheckoutStore, item_id: WorkItemId, attempt_id: AttemptId) -> OpenHookAttempt | None:
-    facts = opened.store.read_item_status(item_id)
+def _read_open_attempt(
+    snapshot: EvidenceSelectionSnapshot, item_id: WorkItemId, attempt_id: AttemptId
+) -> OpenHookAttempt | None:
+    facts = snapshot.read_item_status(item_id)
     if facts is None or stored_state.live_work_state(facts.work_item.state) is None:
         return None
     attempt = next((entry for entry in facts.attempts if entry.attempt_id == attempt_id), None)
@@ -169,17 +175,20 @@ def _read_open_attempt(opened: CheckoutStore, item_id: WorkItemId, attempt_id: A
 
 
 def _caller_owns_attempt(
-    opened: CheckoutStore, attempt: query_models.ItemStatusAttemptFacts, caller: TaskId, observed_at: datetime
+    snapshot: EvidenceSelectionSnapshot,
+    attempt: query_models.ItemStatusAttemptFacts,
+    caller: TaskId,
+    observed_at: datetime,
 ) -> bool:
     """Match a current worker lease or the verified accepted brief's owner."""
-    authority = authority_operations.attempt_authority_status(opened.store, attempt.attempt_id, observed_at)
+    authority = authority_operations.attempt_authority_status(snapshot, attempt.attempt_id, observed_at)
     if (
         authority is not None
         and authority.status is authority_models.AttemptLeaseStatus.ACTIVE
         and authority.task_id == caller
     ):
         return True
-    brief = review_operations.AttemptStatusArtifactReader(opened.durable, opened.store).read_attempt_brief(attempt)
+    brief = review_status.read_current_brief(attempt, attempt.brief_reference, snapshot)
     return not isinstance(brief, work_brief_models.WorkBriefFailure) and brief.owner_task_id == caller
 
 
@@ -197,19 +206,23 @@ def eligible_branch_attempts(
         if default is None or opened.branch == default:
             return
     for binding in bindings:
-        selected = _read_open_attempt(opened, binding.work_item_id, binding.attempt_id)
-        if selected is None or selected.attempt.branch != opened.branch:
-            continue
-        if caller is None or _caller_owns_attempt(opened, selected.attempt, caller, observed_at):
+        with opened.store.evidence_snapshot() as snapshot:
+            selected = _read_open_attempt(snapshot, binding.work_item_id, binding.attempt_id)
+            if selected is None or selected.attempt.branch != opened.branch:
+                continue
+            owned = caller is None or _caller_owns_attempt(snapshot, selected.attempt, caller, observed_at)
+        if owned:
             yield selected
 
 
 def caller_open_attempts(opened: CheckoutStore, caller: TaskId, observed_at: datetime) -> Iterator[OpenHookAttempt]:
     """Find owned work across branches for the caller-specific fallback paths."""
     for record in opened.store.read_current_action_snapshot(observed_at).attempts:
-        selected = _read_open_attempt(opened, record.work_item_id, record.attempt)
-        if selected is not None and _caller_owns_attempt(opened, selected.attempt, caller, observed_at):
-            yield selected
+        with opened.store.evidence_snapshot() as snapshot:
+            selected = _read_open_attempt(snapshot, record.work_item_id, record.attempt)
+            if selected is None or not _caller_owns_attempt(snapshot, selected.attempt, caller, observed_at):
+                continue
+        yield selected
 
 
 class ReviewPhase(Enum):
@@ -281,13 +294,12 @@ def review_for_hooks(verdict: query_models.ReviewVerdict, checkpoint: ReadableHo
 
 def continued_review_covers_branch_tip(opened: CheckoutStore, attempt_id: AttemptId, branch_tip: str | None) -> bool:
     """Keep applicable coverage when the branch is gone or its observed tip is still the reviewed candidate."""
-    attempt = opened.store.read_attempt_context(attempt_id)
-    if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
-        return False
-    _, continued = opened.store.read_active_routing(attempt)
-    ready = review_operations.applicable_continued_review(
-        opened.store, ArtifactRepository(opened.durable), attempt, continued
-    )
+    with opened.store.evidence_snapshot() as snapshot:
+        attempt = snapshot.read_attempt_context(attempt_id)
+        if not isinstance(attempt, query_models.NonterminalAttemptContextFacts):
+            return False
+        _, continued = snapshot.read_active_routing(attempt)
+        ready = review_operations.applicable_continued_review(snapshot, snapshot, attempt, continued)
     return ready is not None and (branch_tip is None or branch_tip == ready.review.candidate)
 
 

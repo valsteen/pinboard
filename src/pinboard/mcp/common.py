@@ -17,7 +17,14 @@ from pinboard.application import (
     candidate_snapshots,
     stored_state,
 )
-from pinboard.application.artifact_publication import PublishedFailureDetails, UnpublishedFailureDetails
+from pinboard.application.artifact_publication import (
+    RETRY_PUBLICATION,
+    ArtifactAcceptanceFailure,
+    PublishedFailureDetails,
+    UnconfirmedWriteDetails,
+    UnpublishedFailureDetails,
+)
+from pinboard.application.artifacts import PreparedArtifactIdentity
 from pinboard.application.ports import GeneratedViewReader
 from pinboard.domain.errors import (
     ChangedSurface,
@@ -157,6 +164,70 @@ def publication_retry(
             assert_never(unreachable)
 
 
+UNCONFIRMED_PUBLICATION_RECOVERY = (
+    "Call evidence_read to check whether this exact artifact was accepted. Do not replay the uncertain write."
+)
+
+
+def publication_evidence_read(
+    project_root: str, work_root: str, identity: PreparedArtifactIdentity
+) -> contracts.EvidenceReadInvocation:
+    source = contracts.EvidenceReadPublicationSource(identity.selector, identity.content_sha256, identity.size_bytes)
+    request = contracts.EvidenceReadArtifactStart(project_root, work_root, source, "host-profile")
+    return contracts.EvidenceReadInvocation(contracts.EvidenceReadEnvelope(request))
+
+
+def brief_acceptance_failure[
+    Unchanged: contracts._InfrastructureUnchangedFailure,
+    Unconfirmed: contracts._ArtifactAcceptanceUnconfirmed,
+](
+    failure: ArtifactAcceptanceFailure,
+    schema: str,
+    unchanged_result: type[Unchanged],
+    unconfirmed_result: type[Unconfirmed],
+    recovery: str,
+) -> Unchanged | Unconfirmed:
+    """Project a brief's single SQLite acceptance transaction."""
+    if isinstance(failure.details, UnconfirmedWriteDetails):
+        return unconfirmed_result(
+            schema,
+            "write-outcome-unconfirmed",
+            "ARTIFACT_ACCEPTANCE_FAILED",
+            str(failure.cause),
+            None,
+            "unconfirmed",
+            "do-not-retry",
+            (),
+            (),
+            (),
+            failure.identity.selector,
+            recovery,
+        )
+    return brief_acceptance_unchanged(failure, schema, unchanged_result)
+
+
+def brief_acceptance_unchanged[Unchanged: contracts._InfrastructureUnchangedFailure](
+    failure: ArtifactAcceptanceFailure, schema: str, unchanged_result: type[Unchanged]
+) -> Unchanged:
+    retry = failure.details.retry
+    return unchanged_result(
+        schema,
+        "infrastructure-failure",
+        "ARTIFACT_ACCEPTANCE_FAILED",
+        str(failure.cause),
+        False,
+        "unchanged",
+        publication_retry(retry),
+        (),
+        (),
+        (),
+        failure.identity.selector,
+        RETRY_PUBLICATION
+        if retry == RetryDisposition.RETRY_SAME_INPUT
+        else "Inspect the named SQLite acceptance failure before continuing.",
+    )
+
+
 def _refresh_published_ledger(
     durable: DurableRoots,
     store: GeneratedViewReader,
@@ -167,7 +238,7 @@ def _refresh_published_ledger(
     match details:
         case PublishedFailureDetails() if ChangedSurface.LEDGER in details.changed_surfaces:
             return _refresh_affected_views(
-                durable, store, AffectedViews((), (), (), details.aggregate_scope), now
+                durable, store, AffectedViews((), (), (), details.aggregate_scope, frozenset()), now
             ).warning
         case PublishedFailureDetails() | UnpublishedFailureDetails() | FailureDetails() | None:
             # Only a publication that changed durable surfaces can have committed the ledger.

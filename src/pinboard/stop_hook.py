@@ -12,8 +12,8 @@ from typing import assert_never
 import msgspec
 
 from pinboard import hook_reminders
+from pinboard.adapters.artifact_repository import read_reference
 from pinboard.adapters.files import root as git_root
-from pinboard.adapters.files.artifacts import read_reference
 from pinboard.application import decision_batches, queries, query_models, work_brief_models, work_briefs
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, TaskId

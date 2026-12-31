@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 
 import msgspec
@@ -741,12 +742,19 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
         git(target_checkout, "merge", "--ff-only", fixture.candidate_revision)
         self.assertEqual(fixture.candidate_revision, git(target_checkout, "rev-parse", "HEAD"))
         current = inspect()
-        self.assertEqual(original, current["accepted_brief"])
+        self._assert_restored_brief_projection(original, self.json_object(current["accepted_brief"]), original_bytes)
         operation = self.json_object(self.json_object(current["continuation"])["next_operation"])
         expected = "rebind-attempt" if stale else "return-for-correction"
         self.assertEqual(expected, self.json_object(operation["action"])["action_kind"])
         self._assert_restored_review_upgrade(fixture, stale, replacement)
         self.assertEqual(original_bytes, read_artifact_bytes(fixture.work, original_selector))
+
+    def _assert_restored_brief_projection(self, original: JsonObject, restored: JsonObject, content: bytes) -> None:
+        self.assertEqual(original, restored | {"path": original["path"]})
+        self.assertIsNone(original["path"])
+        projection = restored["path"]
+        assert isinstance(projection, str)
+        self.assertEqual(content, Path(projection).read_bytes())
 
     def _assert_preserved_submission(
         self, after: stored_state.StoredWorkState, held: stored_state.StoredAttempt

@@ -525,7 +525,7 @@ class AutomaticCapture:
                 "unconfirmed" if unconfirmed else "committed" if confirmed else "unchanged"
             )
             resource_text = str(resource)
-            retry: Literal["correct-input", "retry-same-input"] = "correct-input"
+            retry: Literal["correct-input", "retry-same-input", "do-not-retry"] = "correct-input"
             schema_mismatch: contracts.SchemaMismatch | None = None
             if isinstance(error, SettingResolutionError):
                 resource_text, repair, retry = settings_recovery(
@@ -540,6 +540,7 @@ class AutomaticCapture:
             elif isinstance(error, SQLiteSchemaError):
                 schema_mismatch, repair = _schema_mismatch(error)
                 resource_text = str(error.database_path)
+                retry = "do-not-retry"
             elif isinstance(error, StorageError):
                 repair = f"Inspect Pinboard state under {resource} and resolve this read error before retrying."
             elif "Git status could not be verified" in str(error):

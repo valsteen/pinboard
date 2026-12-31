@@ -20,11 +20,9 @@ from pinboard.domain.errors import (
 )
 
 
-class SchemaMigrationView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _SchemaMigrationView(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-schema-migration/v2"]
-    status: Literal["current", "unchanged"]
     plan_id: str
-    plan: CurrentSchemaPlan | None
     database_path: str
     authority: Literal["sqlite-v23"]
     state_changed: Literal[False]
@@ -32,6 +30,14 @@ class SchemaMigrationView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
     retry: Literal["safe-to-repeat"]
     changed_surfaces: tuple[()]
     warning: None
+
+
+class CurrentSchemaPreview(_SchemaMigrationView, frozen=True, tag="current", tag_field="status"):
+    plan: CurrentSchemaPlan
+
+
+class UnchangedSchemaSelection(_SchemaMigrationView, frozen=True, tag="unchanged", tag_field="status"):
+    plan: None
 
 
 def migrate_schema(
@@ -60,7 +66,18 @@ def migrate_schema(
     plan_id = plan.selection_id()
     match command:
         case cli_commands.MigrateSchemaPreviewCommand():
-            status = "current"
+            result: CurrentSchemaPreview | UnchangedSchemaSelection = CurrentSchemaPreview(
+                "pinboard-schema-migration/v2",
+                plan_id,
+                plan.database_path,
+                SCHEMA_ID,
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+                None,
+                plan,
+            )
         case (
             cli_commands.MigrateSchemaApplyCommand(apply=selection)
             | cli_commands.MigrateSchemaReverseCommand(reverse=selection)
@@ -81,22 +98,19 @@ def migrate_schema(
                         alternatives=(),
                     ),
                 )
-            status = "unchanged"
+            result = UnchangedSchemaSelection(
+                "pinboard-schema-migration/v2",
+                plan_id,
+                plan.database_path,
+                SCHEMA_ID,
+                False,
+                "unchanged",
+                "safe-to-repeat",
+                (),
+                None,
+                None,
+            )
         case _ as unreachable:
             assert_never(unreachable)
-    write_json(
-        SchemaMigrationView(
-            "pinboard-schema-migration/v2",
-            status,
-            plan_id,
-            plan if status == "current" else None,
-            plan.database_path,
-            SCHEMA_ID,
-            False,
-            "unchanged",
-            "safe-to-repeat",
-            (),
-            None,
-        )
-    )
+    write_json(result)
     return 0

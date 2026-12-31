@@ -180,6 +180,7 @@ class NativeSchemaFailureTest(unittest.TestCase):
         (work / "contributor-traces.config").write_text('[item "one"]\nmode = off\n')
         preflight = native.call_advertised_tool("pinboard_attempt_inspect", inspect_arguments)
         self.assertEqual("TRACE_PREFLIGHT_FAILED", preflight["code"])
+        self.assertEqual("do-not-retry", preflight["retry"])
         self.assertFalse(preflight["target_ran"])
         self.assertEqual(str(path), preflight["resource"])
         self.assertEqual("committed", preflight["effect"])

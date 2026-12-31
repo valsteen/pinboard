@@ -1,6 +1,7 @@
 """Validate checkpoint and terminal packages from verified accepted facts without effects."""
 
 from collections.abc import Mapping
+from typing import assert_never
 
 import msgspec
 
@@ -205,17 +206,21 @@ def _completion_input_matches_package(
     | action_models.ReviewedCompletionReceiptPayload,
     package: work_briefs.CompletionHistoryPackage,
 ) -> bool:
+    match package:
+        case work_brief_models.CompletionReviewPackage():
+            reports_match = (
+                value.result_sha256 == package.terminal_result.content_sha256
+                and value.review_sha256 == package.final_review.content_sha256
+            )
+        case work_brief_models.VerifiedCompletionReviewPackage():
+            reports_match = True  # Its decision evidence is checked separately against the current receipt.
+        case _ as unreachable:
+            assert_never(unreachable)
     return (
         value.candidate == package.candidate
         and value.evidence == package.outcome_evidence
         and value.reviewer_task_id == package.reviewer_task_id
-        and (
-            isinstance(package, work_brief_models.VerifiedCompletionReviewPackage)
-            or (
-                value.result_sha256 == package.terminal_result.content_sha256
-                and value.review_sha256 == package.final_review.content_sha256
-            )
-        )
+        and reports_match
         and tuple(
             (
                 row.history_id,
@@ -526,6 +531,58 @@ def _completion_checkpoint_index(
     return checkpoints_by_attempt
 
 
+def _validate_completion_package_reports(
+    package: work_brief_models.CompletionReviewPackage,
+    result_reference_id: ArtifactRefId | None,
+    references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
+    artifact_bytes: Mapping[ArtifactRefId, bytes],
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    terminal_result = _completion_reference(package.terminal_result, references, artifact_bytes)
+    if isinstance(terminal_result, work_brief_models.ReviewEvidenceFailure):
+        return terminal_result
+    final_review = _completion_reference(package.final_review, references, artifact_bytes)
+    if isinstance(final_review, work_brief_models.ReviewEvidenceFailure):
+        return final_review
+    if (
+        artifact_identity.CompletionAddress(
+            AttemptId(package.attempt_id), artifact_identity.CompletionRole.RESULT, terminal_result.revision
+        )
+        not in terminal_result.owners
+        or artifact_identity.CompletionAddress(
+            AttemptId(package.attempt_id), artifact_identity.CompletionRole.REVIEW, final_review.revision
+        )
+        not in final_review.owners
+        or result_reference_id != terminal_result.artifact_ref_id
+    ):
+        return _package_provenance_failure("Completion package report identities are not canonical.")
+    return None
+
+
+def _project_completion_package(
+    package: work_briefs.CompletionHistoryPackage,
+    history_id: HistoryId,
+    package_ref_id: ArtifactRefId,
+) -> project_export.ProjectExportCompletionReviewPackage:
+    match package:
+        case work_brief_models.CompletionReviewPackage():
+            exported_package: type[project_export.ProjectExportCompletionReviewPackage] = (
+                project_export.ProjectExportCompletionReviewPackageV2
+            )
+        case work_brief_models.VerifiedCompletionReviewPackage():
+            exported_package = project_export.ProjectExportCompletionReviewPackageV4
+        case _ as unreachable:
+            assert_never(unreachable)
+    return msgspec.convert(
+        {
+            "history_id": int(history_id),
+            "package_artifact_ref_id": int(package_ref_id),
+            **msgspec.to_builtins(package),
+        },
+        type=exported_package,
+        strict=True,
+    )
+
+
 def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact terminal-package validator
     lifecycle: stored_state.LifecycleRecords,
     artifact_references: tuple[stored_state.ArtifactReference, ...],
@@ -612,43 +669,32 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
             or attempt.brief_artifact_ref_id != accepted_brief.artifact_ref_id
         ):
             return _package_provenance_failure("Completion package artifact identities are not canonical.")
-        if isinstance(package, work_brief_models.VerifiedCompletionReviewPackage):
-            if not isinstance(completion_input, action_models.ReviewedCompletionReceiptPayload):
-                return _package_provenance_failure("Verified completion needs its current decision receipt.")
-            if (
-                failure := _validate_verified_completion(
-                    package,
-                    completion_input,
-                    receipt,
-                    attempt,
-                    accepted_brief,
-                    references_by_id,
-                    references,
-                    artifact_bytes,
-                    decision_history,
-                    tuple(bindings.get(package.attempt_id, ())),
-                )
-            ) is not None:
-                return failure
-        else:
-            terminal_result = _completion_reference(package.terminal_result, references, artifact_bytes)
-            if isinstance(terminal_result, work_brief_models.ReviewEvidenceFailure):
-                return terminal_result
-            final_review = _completion_reference(package.final_review, references, artifact_bytes)
-            if isinstance(final_review, work_brief_models.ReviewEvidenceFailure):
-                return final_review
-            if (
-                artifact_identity.CompletionAddress(
-                    AttemptId(package.attempt_id), artifact_identity.CompletionRole.RESULT, terminal_result.revision
-                )
-                not in terminal_result.owners
-                or artifact_identity.CompletionAddress(
-                    AttemptId(package.attempt_id), artifact_identity.CompletionRole.REVIEW, final_review.revision
-                )
-                not in final_review.owners
-                or attempt.result_artifact_ref_id != terminal_result.artifact_ref_id
-            ):
-                return _package_provenance_failure("Completion package report identities are not canonical.")
+        match package:
+            case work_brief_models.VerifiedCompletionReviewPackage():
+                if not isinstance(completion_input, action_models.ReviewedCompletionReceiptPayload):
+                    return _package_provenance_failure("Verified completion needs its current decision receipt.")
+                if (
+                    failure := _validate_verified_completion(
+                        package,
+                        completion_input,
+                        receipt,
+                        attempt,
+                        accepted_brief,
+                        references_by_id,
+                        references,
+                        artifact_bytes,
+                        decision_history,
+                        tuple(bindings.get(package.attempt_id, ())),
+                    )
+                ) is not None:
+                    return failure
+            case work_brief_models.CompletionReviewPackage():
+                if failure := _validate_completion_package_reports(
+                    package, attempt.result_artifact_ref_id, references, artifact_bytes
+                ):
+                    return failure
+            case _ as unreachable:
+                assert_never(unreachable)
         brief = decode_canonical_accepted_brief(artifact_bytes[accepted_brief.artifact_ref_id])
         if (
             isinstance(brief, work_brief_models.WorkBriefFailure)
@@ -674,21 +720,7 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 or int(package_reference.artifact_ref_id) != checkpoint[4]
             ):
                 return _package_provenance_failure("Completion checkpoint coverage does not match its package.")
-        completed.append(
-            msgspec.convert(
-                {
-                    "history_id": int(receipt.history_id),
-                    "package_artifact_ref_id": int(receipt.artifact_ref_id),
-                    **msgspec.to_builtins(package),
-                },
-                type=(
-                    project_export.ProjectExportCompletionReviewPackageV4
-                    if isinstance(package, work_brief_models.VerifiedCompletionReviewPackage)
-                    else project_export.ProjectExportCompletionReviewPackageV2
-                ),
-                strict=True,
-            )
-        )
+        completed.append(_project_completion_package(package, receipt.history_id, receipt.artifact_ref_id))
     orphaned = tuple(
         value.key
         for value in artifact_references

@@ -57,13 +57,13 @@ class PersistedSchemaFreezeTest(TestCase):
         # Spot-check that both current and compatibility persisted tags are frozen.
         for required_tag in (
             "pinboard-correction-source-review/v1",
-            "pinboard-work-brief-review/v2",
             "pinboard-work-brief-review/v3",
-            "pinboard-completion-review-package/v3",
+            "pinboard-completion-review-package/v2",
             "pinboard-completion-review-package/v4",
             "pinboard-candidate-snapshot/v1",
-            "pinboard-project-export/v9",
-            "pinboard-schema-plan/v13",
+            "pinboard-project-export/v13",
+            "pinboard-covered-completion/v1",
+            "pinboard-reviewed-completion/v2",
         ):
             self.assertIn(required_tag, check_persisted_schemas.PERSISTED_SCHEMA_MODELS)
 

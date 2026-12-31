@@ -2,7 +2,6 @@
 
 import hashlib
 import sqlite3
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,7 +11,6 @@ from msgspec.structs import replace as struct_replace
 from pinboard.adapters import review_operations
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
@@ -36,8 +34,6 @@ from tests import test_dispatch
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
 from tests.sqlite_support import (
-    advance_v19_to_current,
-    downgrade_to_v18,
     inspect_state,
 )
 from tests.support import JsonObject, JsonValue
@@ -666,138 +662,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         final_brief_ref = next(
             r for r in state.artifact_references if r.artifact_ref_id == final_attempt.brief_artifact_ref_id
         )
-        historical_basis = hist.at_completion(
-            final_attempt, final_brief_ref, comp_receipt, traverse_refresh_base_chain=True
-        )
+        historical_basis = hist.at_completion(final_attempt, final_brief_ref, comp_receipt)
         self.assertEqual(live_decisions, historical_basis)
-        historical_v3_basis = hist.at_completion(
-            final_attempt, final_brief_ref, comp_receipt, traverse_refresh_base_chain=False
-        )
-        self.assertEqual((), historical_v3_basis.resolutions)
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
-
-    def _assert_v18_corrupt_refusal_and_round_trip(
-        self, fixture: CheckpointFixture, corr_file: Path, corr_bytes: bytes
-    ) -> Path:
-        db_path = fixture.work / "state.sqlite3"
-        downgrade_to_v18(db_path)
-        v18_bytes = db_path.read_bytes()
-
-        corr_file.write_bytes(b"corrupted-bytes\n")
-        self.assertIsInstance(schema_procedure.preview_schema(db_path), schema_procedure.SchemaProcedureFailure)
-        self.assertEqual(v18_bytes, db_path.read_bytes())
-
-        corr_file.write_bytes(corr_bytes)
-        planned = schema_procedure.preview_schema(db_path)
-        assert isinstance(planned, schema_procedure.PlannedSchema), planned
-        self.assertEqual("pinboard-schema-plan/v13", planned.plan.schema)
-        applied = schema_procedure.apply_schema(db_path, planned.plan_id)
-        assert isinstance(applied, schema_procedure.AppliedSchema), applied
-        self.assertEqual(19, applied.resulting_version)
-        self.assertEqual(v18_bytes, (fixture.work / "migration" / f"{planned.plan_id}.v18").read_bytes())
-
-        rev_plan = schema_procedure.preview_schema(db_path, planned.plan_id)
-        assert isinstance(rev_plan, schema_procedure.PlannedSchema), rev_plan
-        self.assertIsInstance(schema_procedure.apply_schema(db_path, rev_plan.plan_id), schema_procedure.AppliedSchema)
-        self.assertEqual(v18_bytes, db_path.read_bytes())
-
-        self.assertIsInstance(schema_procedure.apply_schema(db_path, planned.plan_id), schema_procedure.AppliedSchema)
-        advance_v19_to_current(db_path)
-        return db_path
-
-    def test_v18_to_v19_migration_unblocks_refreshed_correction_dispatched_attempt_and_refuses_corrupt_artifact(
-        self,
-    ) -> None:
-        """Reproduces signal-source-navigation-from-live-research-1 on sqlite-v18, migrates to v19, and accepts checkpoint."""
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
-        old_base = fixture.brief.base_revision
-        old_candidate = fixture.candidate_revision
-        _, initial_ready = _record_commissioned_ready(
-            self,
-            fixture,
-            {"kind": "initial", "candidate_revision": old_candidate},
-            reviewer_task_id="reviewer-initial",
-        )
-        prior_ref = _as_int(_as_dict(initial_ready["candidate_review"])["artifact_ref_id"])
-        new_base, new_cand = _advance_target_and_merge(
-            fixture,
-            base_revision=old_base,
-            target_file="unrelated_sig.txt",
-            target_content="unrelated\n",
-        )
-        self.assertEqual(
-            "committed",
-            _run_refresh_base(
-                fixture,
-                new_base_revision=new_base,
-                candidate=new_cand,
-                prior_candidate_review_ref_id=prior_ref,
-            )["status"],
-        )
-        _, delta_ready = _record_commissioned_ready(
-            self,
-            fixture,
-            {"kind": "merge-delta", "candidate_revision": new_cand, "prior_candidate_review_ref_id": prior_ref},
-            reviewer_task_id="reviewer-delta",
-        )
-        self.assertEqual("recorded", delta_ready["status"], delta_ready)
-
-        # Simulate v18 state where a CorrectionSourceReview existed under correction_subject for brief rev 2,
-        # without a plain WorkBriefReview at ready_review_key_sha256(brief_rev_2).
-        state = inspect_state(fixture.store)
-        attempt = state.lifecycle.attempts[0]
-        brief_ref = next(r for r in state.artifact_references if r.artifact_ref_id == attempt.brief_artifact_ref_id)
-        brief_v2 = work_briefs.decode_canonical_work_brief(read_artifact_bytes(fixture.work, brief_ref.selector))
-        assert isinstance(brief_v2, work_brief_models.WorkBrief)
-        snap_ctx = fixture.store.read_candidate_snapshot_context(attempt.attempt_id)
-        assert snap_ctx is not None
-        corr_bytes = canonical_correction_source_review_bytes(
-            _make_correction_source_review(brief_v2, snap_ctx.reference, "Fix issue.")
-        )
-        roots = resolve_durable_roots(fixture.project, fixture.work)
-        corr_pub = ArtifactRepository(roots).prepare(
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                f"{attempt.attempt_id}-brief-review-{'a' * 64}",
-                1,
-                ".json",
-                corr_bytes,
-            )
-        )
-        accepted_corr = fixture.store.accept_artifact_reference(
-            corr_pub,
-            datetime.now(UTC),
-            ownership=artifact_identity.source_artifact_owner(attempt.item_id, attempt.attempt_id),
-        )
-        assert not isinstance(accepted_corr, DecisionFailure)
-
-        db_path = self._assert_v18_corrupt_refusal_and_round_trip(
-            fixture, fixture.work / accepted_corr.reference.selector, corr_bytes
-        )
-        migrated_state = inspect_state(SQLiteWorkStore(db_path))
-        self.assertEqual(1, len(migrated_state.lifecycle.brief_derivations))
-        binding_v2 = next(
-            b
-            for b in migrated_state.lifecycle.brief_review_bindings
-            if b.brief_artifact_ref_id == attempt.brief_artifact_ref_id
-        )
-        self.assertEqual(work_models.BriefReviewBindingKind.MIGRATED_CORRECTION, binding_v2.binding_kind)
-        self.assertEqual(accepted_corr.reference.artifact_ref_id, binding_v2.review_artifact_ref_id)
-
-        self.assertIn("accept-checkpoint", _discover_project_action_kinds(fixture))
-        self.assertIn("accept-checkpoint", _attempt_legal_action_kinds(fixture))
-        accepted = _project_transition(
-            fixture,
-            "accept-checkpoint",
-            fixture.brief.attempt_id,
-            {
-                "checkpoint": fixture.brief.checkpoint.checkpoint_id,
-                "candidate": new_cand,
-                "evidence": "Unblocked migrated cross-boundary checkpoint cleanly.",
-            },
-        )
-        self.assertEqual("committed", accepted["status"], accepted)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
 
@@ -1170,122 +1036,12 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         decoded = work_briefs.decode_work_brief_review(read_artifact_bytes(fixture.work, bound_ref.selector))
         self.assertIsInstance(decoded, work_brief_models.WorkBriefReview)
 
-    def test_v18_to_v19_migration_carries_migrated_correction_across_refresh_base(self) -> None:
-        """v18 brief_v1 with only CorrectionSourceReview -> refresh-base -> brief_v2 -> migrate -> accept -> validate -> export."""
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
-        initial_state = inspect_state(fixture.store)
-        attempt_id = AttemptId(fixture.brief.attempt_id)
-        brief_v1_ref_id = initial_state.lifecycle.attempts[0].brief_artifact_ref_id
-        plain_review_ref_id = initial_state.lifecycle.brief_review_bindings[0].review_artifact_ref_id
-        snap_ctx = fixture.store.read_candidate_snapshot_context(attempt_id)
-        assert snap_ctx is not None
-
-        _, initial_ready = _record_commissioned_ready(
-            self,
-            fixture,
-            {"kind": "initial", "candidate_revision": fixture.candidate_revision},
-            reviewer_task_id="reviewer-initial",
-        )
-        prior_ref = _as_int(_as_dict(initial_ready["candidate_review"])["artifact_ref_id"])
-        new_base, new_cand = _advance_target_and_merge(
-            fixture,
-            base_revision=fixture.brief.base_revision,
-            target_file="unrelated_migrated_carry.txt",
-            target_content="unrelated\n",
-        )
-        self.assertEqual(
-            "committed",
-            _run_refresh_base(
-                fixture,
-                new_base_revision=new_base,
-                candidate=new_cand,
-                prior_candidate_review_ref_id=prior_ref,
-            )["status"],
-        )
-        _, delta_ready = _record_commissioned_ready(
-            self,
-            fixture,
-            {"kind": "merge-delta", "candidate_revision": new_cand, "prior_candidate_review_ref_id": prior_ref},
-            reviewer_task_id="reviewer-delta",
-        )
-        self.assertEqual("recorded", delta_ready["status"], delta_ready)
-
-        # Publish CorrectionSourceReview for brief_v1 only, then downgrade to v18 and remove plain WorkBriefReview.
-        corr_bytes = canonical_correction_source_review_bytes(
-            _make_correction_source_review(fixture.brief, snap_ctx.reference, "Fix issue on brief v1.")
-        )
-        roots = resolve_durable_roots(fixture.project, fixture.work)
-        corr_pub = ArtifactRepository(roots).prepare(
-            NewArtifact(
-                work_models.ArtifactKind.EVIDENCE,
-                f"{attempt_id}-brief-review-{'b' * 64}",
-                1,
-                ".json",
-                corr_bytes,
-            )
-        )
-        accepted_corr = fixture.store.accept_artifact_reference(
-            corr_pub,
-            datetime.now(UTC),
-            ownership=artifact_identity.source_artifact_owner(WorkItemId(fixture.brief.item_id), attempt_id),
-        )
-        assert not isinstance(accepted_corr, DecisionFailure)
-
-        refreshed_state = inspect_state(fixture.store)
-        brief_v2_ref_id = refreshed_state.lifecycle.attempts[0].brief_artifact_ref_id
-        self.assertNotEqual(brief_v1_ref_id, brief_v2_ref_id)
-
-        db_path = fixture.work / "state.sqlite3"
-        downgrade_to_v18(db_path)
-        with closing(sqlite3.connect(db_path)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("DELETE FROM artifact_ownership WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-            connection.execute("DELETE FROM artifact_refs WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-
-        planned = schema_procedure.preview_schema(db_path)
-        assert isinstance(planned, schema_procedure.PlannedSchema), planned
-        applied = schema_procedure.apply_schema(db_path, planned.plan_id)
-        assert isinstance(applied, schema_procedure.AppliedSchema), applied
-        self.assertEqual(19, applied.resulting_version)
-        advance_v19_to_current(db_path)
-
-        migrated_state = inspect_state(SQLiteWorkStore(db_path))
-        bindings_by_brief = {b.brief_artifact_ref_id: b for b in migrated_state.lifecycle.brief_review_bindings}
-        self.assertEqual(
-            work_models.BriefReviewBindingKind.MIGRATED_CORRECTION, bindings_by_brief[brief_v1_ref_id].binding_kind
-        )
-        self.assertEqual(brief_v1_ref_id, bindings_by_brief[brief_v1_ref_id].reviewed_brief_artifact_ref_id)
-        self.assertEqual(
-            work_models.BriefReviewBindingKind.MIGRATED_CORRECTION, bindings_by_brief[brief_v2_ref_id].binding_kind
-        )
-        self.assertEqual(brief_v1_ref_id, bindings_by_brief[brief_v2_ref_id].reviewed_brief_artifact_ref_id)
-        self.assertEqual(
-            accepted_corr.reference.artifact_ref_id, bindings_by_brief[brief_v2_ref_id].review_artifact_ref_id
-        )
-
-        self.assertIn("accept-checkpoint", _discover_project_action_kinds(fixture))
-        self.assertIn("accept-checkpoint", _attempt_legal_action_kinds(fixture))
-        accepted = _project_transition(
-            fixture,
-            "accept-checkpoint",
-            fixture.brief.attempt_id,
-            {
-                "checkpoint": fixture.brief.checkpoint.checkpoint_id,
-                "candidate": new_cand,
-                "evidence": "Accepted checkpoint with carried migrated-correction binding.",
-            },
-        )
-        self.assertEqual("committed", accepted["status"], accepted)
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
-
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
-        """Migrated MIGRATED_CORRECTION attempt runs refresh-base followed by validate and export."""
+        """An existing correction binding remains usable after a base refresh."""
         fixture = self.checkpoint_fixture(candidate_form="current-head")
         initial_state = inspect_state(fixture.store)
         attempt_id = AttemptId(fixture.brief.attempt_id)
         brief_v1_ref_id = initial_state.lifecycle.attempts[0].brief_artifact_ref_id
-        plain_review_ref_id = initial_state.lifecycle.brief_review_bindings[0].review_artifact_ref_id
         snap_ctx = fixture.store.read_candidate_snapshot_context(attempt_id)
         assert snap_ctx is not None
 
@@ -1318,18 +1074,16 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         assert not isinstance(accepted_corr, DecisionFailure)
 
         db_path = fixture.work / "state.sqlite3"
-        downgrade_to_v18(db_path)
-        with closing(sqlite3.connect(db_path)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("DELETE FROM artifact_ownership WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-            connection.execute("DELETE FROM artifact_refs WHERE artifact_ref_id = ?", (int(plain_review_ref_id),))
-
-        planned = schema_procedure.preview_schema(db_path)
-        assert isinstance(planned, schema_procedure.PlannedSchema), planned
-        applied = schema_procedure.apply_schema(db_path, planned.plan_id)
-        assert isinstance(applied, schema_procedure.AppliedSchema), applied
-
-        advance_v19_to_current(db_path)
+        seed_brief_review_binding(
+            db_path,
+            work_models.BriefReviewBinding(
+                brief_v1_ref_id,
+                attempt_id,
+                accepted_corr.reference.artifact_ref_id,
+                brief_v1_ref_id,
+                work_models.BriefReviewBindingKind.MIGRATED_CORRECTION,
+            ),
+        )
         pre_refresh_state = inspect_state(SQLiteWorkStore(db_path))
         self.assertEqual(1, len(pre_refresh_state.lifecycle.brief_review_bindings))
         self.assertEqual(

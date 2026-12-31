@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, assert_never
+from typing import Annotated, Final, Literal, Protocol, assert_never
 
 import msgspec
 
@@ -12,39 +12,12 @@ from pinboard.application.candidate_identity import working_tree_identity
 from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId
 
-if TYPE_CHECKING:
-    from pinboard.application.history_archives import HistoryArchive
-
 type NonEmptyLine = Annotated[str, msgspec.Meta(min_length=1, pattern=r"\A[^\r\n]+\z")]
 type Sha256 = Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
 SNAPSHOT_SUBMISSION_KINDS: Final = (decision_models.ActionKind.SUBMIT_REVIEW, decision_models.ActionKind.REFRESH_BASE)
 _SNAPSHOT_SCHEMAS = frozenset(
     {"pinboard-candidate-snapshot/v1", "pinboard-candidate-snapshot/v2", "pinboard-candidate-snapshot/v3"}
 )
-
-
-class HistoricalWorkingTreeCandidateSnapshotV1(
-    msgspec.Struct,
-    tag="working-tree",
-    tag_field="candidate_kind",
-    frozen=True,
-    forbid_unknown_fields=True,
-):
-    """Read-only retired patch-only working-tree snapshot; never authorizes live review, restore, or dispatch."""
-
-    schema: Literal["pinboard-candidate-snapshot/v1"]
-    attempt_id: NonEmptyLine
-    item_id: NonEmptyLine
-    candidate: Annotated[str, msgspec.Meta(pattern=r"\Aworking-tree-sha256:[0-9a-f]{64}\z")]
-    branch: NonEmptyLine
-    preimage_revision: NonEmptyLine
-    accepted_base_revision: NonEmptyLine
-    recorded_at: NonEmptyLine
-    diff: bytes
-
-    def __post_init__(self) -> None:
-        if self.candidate != f"working-tree-sha256:{hashlib.sha256(self.diff).hexdigest()}":
-            raise ValueError("historical working-tree candidate identity must match its binary diff digest")
 
 
 class WorkingTreeCandidateSnapshot(
@@ -204,20 +177,6 @@ def live_comparison_preimage(snapshot: CandidateSnapshot) -> str | None:
             assert_never(unreachable)
 
 
-def decode_historical_working_tree_candidate_snapshot(value: bytes) -> HistoricalWorkingTreeCandidateSnapshotV1:
-    """Decode a dormant v1 working-tree snapshot read-only; never authorizes live review, restore, or dispatch."""
-    decoded = msgspec.json.decode(value, type=HistoricalWorkingTreeCandidateSnapshotV1, strict=True)
-    if msgspec.json.encode(decoded, order="sorted") != value:
-        raise ValueError("historical working-tree candidate snapshot is not canonical")
-    return decoded
-
-
-def read_retired_candidate_snapshot(value: bytes) -> HistoricalWorkingTreeCandidateSnapshotV1 | None:
-    if b'"candidate_kind":"working-tree"' in value and b'"schema":"pinboard-candidate-snapshot/v1"' in value:
-        return decode_historical_working_tree_candidate_snapshot(value)
-    return None
-
-
 def decode_candidate_snapshot(value: bytes) -> CandidateSnapshot:
     try:
         decoded = msgspec.json.decode(
@@ -318,6 +277,12 @@ def verify_candidate_snapshot_context(
         or hashlib.sha256(artifact_bytes).hexdigest() != reference.content_sha256
     ):
         raise ValueError("The candidate snapshot bytes differ from the accepted artifact reference.")
+    if snapshot_schema == "pinboard-candidate-snapshot/v1" and receipt_input.candidate.startswith(
+        "working-tree-sha256:"
+    ):
+        raise ValueError(
+            f"Available patch-only candidate snapshot '{reference.selector}' is unsupported. Preserve its bytes."
+        )
     snapshot = decode_candidate_snapshot(artifact_bytes)
     if snapshot_schema != snapshot.schema:
         raise ValueError("The candidate snapshot receipt schema does not match its accepted bytes.")
@@ -360,10 +325,9 @@ def verify_candidate_snapshot_context(
 def validate_candidate_snapshot_history(
     state: CandidateSnapshotState,
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    archived: Mapping[AttemptId, HistoryArchive],
     purged: frozenset[ArtifactRefId],
 ) -> tuple[CandidateSnapshotEvidence, ...]:
-    """Verify current snapshots and independent terminal archive closure for retired bytes."""
+    """Verify available snapshots and preserve the linkage of purged history."""
 
     attempts = {value.attempt_id: value for value in state.lifecycle.attempts}
     references = {value.artifact_ref_id: value for value in state.artifact_references}
@@ -386,27 +350,6 @@ def validate_candidate_snapshot_history(
             continue
         if attempt is None or reference is None or encoded is None:
             raise ValueError("Candidate snapshot history is missing its attempt, reference, or verified bytes.")
-        try:
-            historical_snapshot = read_retired_candidate_snapshot(encoded)
-        except (msgspec.DecodeError, ValueError) as error:
-            raise ValueError(f"Retired patch-only snapshot is invalid: {error}") from error
-        if historical_snapshot is not None:
-            archive = archived.get(attempt_id)
-            if (
-                receipt.input_schema != "pinboard-candidate-snapshot/v1"
-                or historical_snapshot.attempt_id != str(attempt_id)
-                or historical_snapshot.item_id != str(attempt.item_id)
-                or historical_snapshot.recorded_at != receipt.committed_at.isoformat()
-                or attempt.state != work_models.AttemptState.DONE
-                or archive is None
-                or archive.attempt_id != str(attempt_id)
-                or archive.item_id != str(attempt.item_id)
-                or not any(value.artifact_ref_id == int(reference.artifact_ref_id) for value in archive.sources)
-                or not any(value.history_id == int(receipt.history_id) for value in archive.receipts)
-            ):
-                raise ValueError("Retired patch-only snapshot lacks its exact verified terminal archive closure.")
-            linked.add(reference.artifact_ref_id)
-            continue
         current = (
             attempt.candidate_recorded_at == receipt.committed_at
             and attempt.candidate_revision is not None

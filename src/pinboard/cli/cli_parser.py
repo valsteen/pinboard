@@ -167,14 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_schema = _add_command_parser(
         commands,
         "migrate-schema",
-        summary="Advance a verified predecessor ledger explicitly; retained v6 plans still produce v7.",
+        summary="Check the selected ledger against the current SQLite schema.",
         rooted=True,
     )
     migrate_schema.add_argument("--json", action="store_true")
     schema_action = migrate_schema.add_mutually_exclusive_group()
     schema_action.add_argument("--apply", metavar="PLAN_ID")
-    schema_action.add_argument("--reverse", metavar="FORWARD_PLAN_ID")
-    migrate_schema.add_argument("--labels", metavar="LABEL_FILE")
+    schema_action.add_argument("--reverse", metavar="PLAN_ID")
     _select_command(migrate_schema, cli_commands.MigrateSchemaPreviewCommand)
     views = _add_command_parser(
         commands,
@@ -206,26 +205,14 @@ def parse_invocation(argv: Sequence[str] | None = None) -> cli_commands.CliInvoc
     if command_type is cli_commands.MigrateSchemaPreviewCommand:
         apply = untyped_values.pop("apply")
         reverse = untyped_values.pop("reverse")
-        labels = untyped_values.pop("labels")
-        if labels is not None and reverse is not None:
-            selected_parser.error("--labels selects the v12 preview or apply step; a reverse plan takes no labels")
-        command_type = (
-            cli_commands.MigrateSchemaLabelledApplyCommand
-            if apply is not None and labels is not None
-            else cli_commands.MigrateSchemaApplyCommand
-            if apply is not None
-            else cli_commands.MigrateSchemaReverseCommand
-            if reverse is not None
-            else cli_commands.MigrateSchemaLabelledPreviewCommand
-            if labels is not None
-            else cli_commands.MigrateSchemaPreviewCommand
-        )
+        if apply is not None:
+            command_type = cli_commands.MigrateSchemaApplyCommand
+        elif reverse is not None:
+            command_type = cli_commands.MigrateSchemaReverseCommand
         if apply is not None:
             untyped_values["apply"] = apply
         if reverse is not None:
             untyped_values["reverse"] = reverse
-        if labels is not None:
-            untyped_values["labels"] = labels
     try:
         roots = msgspec.convert(
             {
@@ -253,18 +240,11 @@ def installed_commands() -> tuple[InstalledCommand, ...]:
             leaf_usage = " ".join(parser.format_usage().removeprefix("usage: ").split())
             usage = root_usage + leaf_usage.removeprefix("pinboard")
             if command_type is cli_commands.MigrateSchemaPreviewCommand:
-                preview_usage = usage.removesuffix(
-                    " [--apply PLAN_ID | --reverse FORWARD_PLAN_ID] [--labels LABEL_FILE]"
-                )
+                preview_usage = usage.removesuffix(" [--apply PLAN_ID | --reverse PLAN_ID]")
                 variants: tuple[tuple[type[cli_commands.CliCommand], str], ...] = (
                     (cli_commands.MigrateSchemaPreviewCommand, preview_usage),
                     (cli_commands.MigrateSchemaApplyCommand, preview_usage + " --apply PLAN_ID"),
-                    (cli_commands.MigrateSchemaReverseCommand, preview_usage + " --reverse FORWARD_PLAN_ID"),
-                    (cli_commands.MigrateSchemaLabelledPreviewCommand, preview_usage + " --labels LABEL_FILE"),
-                    (
-                        cli_commands.MigrateSchemaLabelledApplyCommand,
-                        preview_usage + " --apply PLAN_ID --labels LABEL_FILE",
-                    ),
+                    (cli_commands.MigrateSchemaReverseCommand, preview_usage + " --reverse PLAN_ID"),
                 )
             else:
                 variants = ((command_type, usage),)

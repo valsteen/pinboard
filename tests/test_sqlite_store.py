@@ -19,14 +19,15 @@ from pinboard.adapters.files.file_io import (
     resolve_durable_roots,
 )
 from pinboard.adapters.sqlite.database import (
-    _sync_directory as sync_database_directory,
-)
-from pinboard.adapters.sqlite.database import (
+    SCHEMA_VERSION,
     initialize_database,
     open_database,
     read_operation,
     read_schema_bytes,
     write_transaction,
+)
+from pinboard.adapters.sqlite.database import (
+    _sync_directory as sync_database_directory,
 )
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
@@ -402,7 +403,7 @@ class SQLiteStoreTest(unittest.TestCase):
             connection.execute(
                 "CREATE TABLE project_meta (singleton INTEGER, application TEXT, schema_version INTEGER)"
             )
-            connection.execute("INSERT INTO project_meta VALUES (1, 'pinboard', 6)")
+            connection.execute("INSERT INTO project_meta VALUES (1, 'pinboard', ?)", (SCHEMA_VERSION,))
             connection.commit()
         finally:
             connection.close()

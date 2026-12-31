@@ -285,99 +285,21 @@ Refresh the installed code through the client's supported plugin update or reloa
 
 After updating, follow [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and check whether you need to [reconnect](#reconnect-when-pinboard-stays-unavailable). Codex and Claude Code register local Stop reminders through their native plugin hooks. The reminders are silent until the matching launcher entry is ready. A missing working directory by itself gives no cause for its removal.
 
-Before sharing an upgraded board, update every client that reads or writes it, prepare their runtimes and reconnect or restart them. The current build requires SQLite v23. It reads historical v1 structured pause decisions as originally recorded.
+Before sharing a board, update every client that reads or writes it, prepare their runtimes and reconnect or restart them. The current build requires SQLite v23. The SQLite database supplies accepted artifact bytes and supported history for validation, export and view rebuild.
 
-Update every writer sharing a board before the new installation enables WAL. Plugin updates and data migrations are separate operations. For an authorized project migration, stop every Pinboard process using that ledger before preview or apply. Use the same exact selected project and work roots for both commands:
+### Check the selected ledger schema
+
+Close all Pinboard processes and other SQLite connections using the selected ledger before running the schema check. Preview returns `current` and an ID bound to the selected v23 database and its main-file bytes. Apply and reverse with that exact ID both report `unchanged`. Use the same project and work roots for each command.
 
 ```sh
 <launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --json
 <launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --apply <plan-id> --json
+<launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --reverse <plan-id> --json
 ```
 
-Preview returns a read-only plan and ID. Apply retains the exact predecessor backup before the atomic schema change. Request a fresh preview after each step. Preserve the plan and backup and inspect reported effects before resuming an interrupted apply with the same ID. If the schema change commits with a view warning, run view repair. An apply refusal names the supported schema-recovery operation and exact selected plan. Preserve those inputs for predecessor advancement and unchanged-state reversal.
+If the current board’s WAL still contains data, keep the main file and sidecars together. Retry once SQLite has checkpointed the ledger and all connections are closed.
 
-### Move v22 artifact payloads into SQLite
-
-The v22-to-v23 preview counts the verified payloads to import and the closed-only payloads to mark purged. Apply stores the imported payloads in SQLite and leaves the legacy `artifacts/` directory in place. Fresh v23 initialization and v23 reads, validation, export and view rebuild use SQLite for accepted payloads. Closing an item in v23 purges its closed-only bytes in the same transaction. Accepted references, digests and history remain queryable. Live owners and unbound preparation protect shared bytes.
-
-Keep the original legacy files if v22 reversal is still needed. Reverse preview with `migrate-schema --reverse <forward-plan-id> --json`, using the same project and work roots, verifies the saved forward plan, exact `.v22` backup, unchanged v23 postimage and every legacy artifact file required by the backup, including files v23 skipped. Apply the returned reverse plan with `migrate-schema --apply <reverse-plan-id> --json` while those inputs still match. Missing or changed required files or later ledger changes block reversal.
-
-After you validate the migrated board and decide to give up v22 reversal, you can delete the legacy `artifacts/` directory. Keep the migration plan and database backup as recovery evidence.
-
-### Recover a quiescent WAL before preview
-
-If a runtime command reports `SQLITE_WAL_RECOVERY_REQUIRED`, the main file alone cannot establish the ledger's schema. Preserve the database, sidecars and any migration evidence together. Use the same checkpoint procedure below before inspecting current state.
-
-If migration reports that the WAL contains data and a standalone image cannot be verified, keep the main file and sidecars together. Stop every Pinboard process and any other SQLite connection using that ledger. With authorization to recover the ledger and write access to its work root, pass the exact absolute database path from the failure to this command.
-
-```sh
-uv run --no-project --isolated --managed-python --python 3.15.2 python - '/absolute/work-root/state.sqlite3' <<'PY'
-import sqlite3
-import sys
-from contextlib import closing
-from pathlib import Path
-
-path = Path(sys.argv[1]).resolve(strict=True)
-with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=10)) as connection:
-    checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-if checkpoint != (0, 0, 0):
-    raise SystemExit(f"Could not finish the WAL checkpoint for {path}: {checkpoint}")
-print(f"WAL checkpoint complete for {path}")
-PY
-```
-
-The command checkpoints the existing ledger and closes the SQLite connection. In a checkout without a Python project, uv may report that it found no project before printing the checkpoint result. After the checkpoint reports success, request a fresh migration preview with the same project and work roots. For reversal, request the preview against the original forward plan ID. If an apply was interrupted, preserve its plan and backup and confirm their identity before resuming the same apply. If the checkpoint reports a busy or unexpected result, or exits with an error, keep the database and sidecars together and resolve that failure before trying migration again.
-
-### Label held work before the v12 step
-
-From v13, every paused or blocked item records what it waits for, and the separate deferred state no longer exists. A v12 ledger can name that only for a pause that still waits for its decision batch and for a pause after an accepted checkpoint. Its preview lists every other live blocked item, blocked or paused attempt and deferred item, each with a proposed starting point, and refuses until a label file names one unblocker for each of them, or releases unstarted work that waits for nothing. Pass the file to both preview and apply; the plan binds its digest, and apply copies it next to the plan and backup:
-
-```sh
-<launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --labels <label-file> --json
-<launcher-root>/scripts/pinboard --project-root <managed-project> --work-root <selected-work-root> migrate-schema --apply <plan-id> --labels <label-file> --json
-```
-
-The label file is one JSON record:
-
-```json
-{
-  "schema": "pinboard-hold-labels/v1",
-  "source_sha256": "<SHA-256 of the exact v12 state.sqlite3 bytes>",
-  "labels": [
-    {"item_id": "build-map", "attempt_id": null, "unblocker": {"kind": "items", "items": ["survey-roads"]}},
-    {"item_id": "ship-docs", "attempt_id": "ship-docs-1", "unblocker": {"kind": "human-decision", "question": "Which audience should the guide address first?"}},
-    {"item_id": "try-later", "attempt_id": null, "unblocker": {"kind": "outside-condition", "condition": "The vendor publishes its v2 API."}},
-    {"item_id": "not-started", "attempt_id": null, "unblocker": null}
-  ]
-}
-```
-
-Each label names a live paused, blocked or deferred item and its live attempt, or `null` for unstarted work. An `items` label names only accepted dependencies of the item's current definition; questions and conditions are one line. A `null` unblocker releases unstarted work that waits for nothing: the item becomes ready like any other unstarted item, which suits a deferral or block that only meant "not started yet". Work with a live attempt can't be released this way. Any other deferred item becomes unstarted work waiting for an outside condition, so its label must use `outside-condition`, usually its reopen condition. A label for a hold the ledger already names replaces the derived unblocker. Any write to the ledger changes its digest, so relabel after it.
-
-An agent prepares the file with the human, and the label file is the only artifact that walk leaves behind:
-
-1. With every Pinboard process stopped, copy `state.sqlite3` to private scratch space and compute the SHA-256 of the original bytes.
-2. Run the preview without `--labels` to list the subjects that need a label and their proposals.
-3. For each subject, propose an unblocker from its accepted dependencies, its pause reason and its receipts and notes, reading only the private copy. Where the evidence does not say what the work waits for, ask the human instead of guessing.
-4. Write the strict label file, rerun the preview with `--labels` until it returns a plan, and apply only with the human's migration approval.
-
-Any helper the agent writes for this walk stays in its own scratch space, runs only through `uv run --locked` against the private copy, and is discarded once the ledger is labelled; Pinboard ships no labelling command.
-
-### Upgrade shared boards to v18
-
-Stop all clients using the board and update them together before opening it with v18. Use the label-free preview and apply commands for each step. A v16 board first advances to v17 with plan v11, which adds support for behavioral amendments.
-
-On v17, inspect the `released` entries in `pinboard-schema-plan/v12`. Each identifies a generated checkpoint hold by item, attempt, checkpoint and receipt revisions. Apply saves the exact `.v17` backup and returns those attempts and items to active, including holds carried through a paused rebind. A later explicit pause, pending decision or uncertain origin leaves the hold in place. Checkpoint evidence and history stay unchanged.
-
-Use the reverse preview and apply commands before any later writes if you need to restore the predecessor. Ordinary reads never upgrade a board.
-
-### Advance v15 ledgers to v16 attempt-scoped approvals
-
-Use the label-free preview and apply commands above. Preview returns a `pinboard-schema-plan/v10` plan. Apply keeps the exact `.v15` backup and preserves the approval set as it stood before migration. Approvals already historical stay in history. Active approvals follow their attempt through later brief replacements. An older resume without a recorded brief identity can require a full review.
-
-### Advance v14 ledgers to v15 automatic hold release
-
-From v15, an unstarted item held only until named prerequisites finish returns to `ready` automatically when every awaited item is done or superseded and no other prerequisite or planned replacement withholds resume. Upgrading a `sqlite-v14` ledger uses the ordinary label-free `migrate-schema` preview and `--apply` commands above: preview emits a `pinboard-schema-plan/v9` plan listing any already-satisfied unstarted items holds in `released_holds`, and `--apply` retains the exact `.v14` backup and releases those unstarted holds to `ready` without fabricating synthetic history rows or advancing `project_revision`. Started attempts, human-decision holds, outside-condition holds, and holds with remaining prerequisites or cancelled awaited items stay held unchanged.
+A predecessor ledger produces `SCHEMA_UNSUPPORTED` with its observed schema and the required v23 schema. Preserve the predecessor database, sidecars, previously saved migration plans and backups, and any original artifact files as recovery evidence. This release treats that evidence as read-only history.
 
 ## Direct CLI use from a source checkout
 
@@ -389,7 +311,7 @@ scripts/prepare-worktree
 /path/to/pinboard/scripts/pinboard --project-root /path/to/managed-project status --json
 ```
 
-Direct CLI use covers root discovery, initialization, schema migration, summary status, validation, generated-view repair, portable human export, direct human closure, and `tool-contract` diagnostics. Agents use the connected MCP tools for their workflows. See [reconnecting](#reconnect-when-pinboard-stays-unavailable) if those tools are unavailable.
+Direct CLI use covers root discovery, initialization, schema checks, summary status, validation, generated-view repair, portable human export, direct human closure, and `tool-contract` diagnostics. Agents use the connected MCP tools for their workflows. See [reconnecting](#reconnect-when-pinboard-stays-unavailable) if those tools are unavailable.
 
 ## After setup
 
@@ -411,7 +333,7 @@ Inspect the failed command and the exact path or host before approving access. F
 
 ### Pinboard cannot write its project data
 
-For a denied CLI database write, `SQLITE_READONLY` names the affected path, operation, any changes already made, and the access needed. MCP results give their own retry instructions. See [primary-checkout permissions](#allow-routine-project-data-writes) or [linked worktrees and custom locations](#linked-worktrees-and-custom-data-locations) before granting access. If the result reports a published artifact or migration change, preserve it and check the current state before retrying. See [invocation diagnostics](CONTRIBUTING.md#diagnose-pinboard-invocations-during-contributor-work) for recovery codes.
+For a denied CLI database write, `SQLITE_READONLY` names the affected path, operation, any changes already made, and the access needed. MCP results give their own retry instructions. See [primary-checkout permissions](#allow-routine-project-data-writes) or [linked worktrees and custom locations](#linked-worktrees-and-custom-data-locations) before granting access. If the result reports a published artifact, preserve it and check the current state before retrying. See [invocation diagnostics](CONTRIBUTING.md#diagnose-pinboard-invocations-during-contributor-work) for recovery codes.
 
 ### Claude Code reports the pinboard MCP server as failed
 

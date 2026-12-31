@@ -25,11 +25,7 @@ def read_generated_view_snapshot(
             if stored_state.prerequisite_outcome(selected_item.work_item.state) == work_models.PrerequisiteOutcome.LIVE:
                 live_ids.add(identity)
     for selected in facts.attempts:
-        attempt_ids = [selected.attempt.brief_artifact_ref_id]
-        if selected.archive is not None:
-            certificate, original = selected.archive
-            attempt_ids.append(certificate.artifact_ref_id)
-            attempt_ids.extend(source.artifact_ref_id for source in original.artifact_references)
+        attempt_ids = (selected.attempt.brief_artifact_ref_id, *selected.archive_reference_ids)
         reference_ids.update(dict.fromkeys(attempt_ids))
         if (
             selected.attempt.state != work_models.AttemptState.DONE

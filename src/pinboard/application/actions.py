@@ -433,8 +433,6 @@ def read_completion_availability(
                 alternatives=(),
             ),
         )
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return query_models.CompletionRecoveryRequired(attempt.attempt_id, work_briefs.READ_ONLY_BRIEF_RECOVERY)
     disposition = work_briefs.accepted_brief_disposition(brief)
     historic = completion.continued_submission
     if isinstance(disposition, work_brief_models.ContinueCheckpointDisposition) and (

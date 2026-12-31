@@ -277,7 +277,7 @@ class BaseSyncTest(CheckpointPackageSupport):
         assert isinstance(disposition, work_brief_models.ContinueCheckpointDisposition)
         remaining = disposition.remaining_work
         criterion = work_brief_models.AcceptanceCriterion(2, "A new requirement.")
-        cases: tuple[tuple[str, Callable[[int], work_brief_models.CurrentBrief]], ...] = (
+        cases: tuple[tuple[str, Callable[[int], work_brief_models.AcceptedBrief]], ...] = (
             (
                 "checkpoint.acceptance_criteria",
                 lambda revision: struct_replace(

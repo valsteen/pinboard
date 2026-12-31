@@ -68,18 +68,6 @@ EXEMPTIONS = (
         "Git effect boundary: any exit status other than applied or absent means Git could not check the diff.",
     ),
     Exemption(
-        "adapters/sqlite/migration/schema_unblockers_v12.py",
-        "classify_holds",
-        "_",
-        "Predecessor-schema decoding: a v12 held row must record a paused, blocked or deferred item state.",
-    ),
-    Exemption(
-        "cli/migration/schema_migration.py",
-        "_authority",
-        "_",
-        "Stored-schema decoding: a stored schema version outside the supported predecessors names no authority.",
-    ),
-    Exemption(
         "mcp/contracts.py",
         "decode_transition_request",
         "_",

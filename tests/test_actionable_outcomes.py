@@ -13,7 +13,6 @@ import msgspec
 from pinboard.adapters.files import contributor_traces, git_config
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
-from pinboard.adapters.sqlite.migration.schema_procedure import SchemaProcedureFailure
 from pinboard.application import query_models
 from pinboard.cli import cli_output, entrypoint, invocation_capture, work_state_commands
 from pinboard.domain.identifiers import AttemptId
@@ -260,30 +259,6 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         self.assertEqual(2, status)
         self.assertTrue(stderr.getvalue().startswith("CLI_IO_ERROR: "), stderr.getvalue())
         self.assertNotIn("CLI_FILESYSTEM_ERROR", stderr.getvalue())
-
-    def test_migration_preview_and_reverse_do_not_advertise_an_apply_plan(self) -> None:
-        fixture = self.checkpoint_fixture(local=True)
-        before = inspect_state(fixture.store)
-        failure = SchemaProcedureFailure("selected database cannot satisfy this preview", (), "correct-input")
-        for arguments, expected, forbidden in (
-            ((), "pinboard migrate-schema", "--apply"),
-            (("--reverse", "forward-id"), "--reverse forward-id", "--apply"),
-        ):
-            with (
-                self.subTest(arguments=arguments),
-                patch("pinboard.cli.migration.schema_migration.preview_schema", return_value=failure),
-            ):
-                status, output, _ = self.run_cli(*fixture.common, "migrate-schema", *arguments, "--json")
-                self.assertEqual(11, status)
-                reply = self.json_object(json.loads(output))
-                observations = {
-                    self.json_object(value)["field"]: self.json_object(value)["value"]
-                    for value in self.json_array(reply["observed"])
-                }
-                self.assertIn(expected, str(observations["next_step"]))
-                self.assertNotIn(forbidden, str(observations["next_step"]))
-                self.assertEqual([], reply["changed_surfaces"])
-        self.assertEqual(before, inspect_state(fixture.store))
 
     def test_withdrawn_replacement_revision_can_be_corrected_from_the_native_refusal(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

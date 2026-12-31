@@ -28,8 +28,8 @@ from pinboard.application import (
     dispatch_models,
     ports,
     query_models,
+    released_receipt_compatibility,
     stored_state,
-    work_brief_compatibility_models,
     work_brief_models,
     work_briefs,
 )
@@ -826,7 +826,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         exported = msgspec.json.decode(stdout, type=ProjectExportV13)
         receipt = next(value for value in exported.transitions if value.action_kind == "complete")
         historical_record = msgspec.json.decode(
-            bytes(receipt.input), type=work_brief_compatibility_models.HistoricalReviewedCompletionInputV2
+            bytes(receipt.input), type=released_receipt_compatibility.HistoricalReviewedCompletionInputV2
         )
         self.assertEqual(original.encode(), msgspec.json.encode(historical_record, order="sorted"))
         missing = {key: value for key, value in historical.items() if key != "reviewer_task_id"}

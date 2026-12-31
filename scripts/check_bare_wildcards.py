@@ -83,10 +83,6 @@ EXEMPTIONS = (
         "Unrecognized recorded action/schema pairs carry no supported proof of a continued candidate.",
     ),
     Exemption(
-        MatchSite("adapters/sqlite/migration/schema_unblockers_v12.py", "classify_holds", "held.item_state"),
-        "The v12 reader validates stored state text and reports unrecognized held state labels.",
-    ),
-    Exemption(
         MatchSite("adapters/sqlite/state.py", "_validate_hold_receipts", "receipt.input_schema"),
         "The hold receipt validation pass skips other stored receipt schemas.",
     ),
@@ -105,10 +101,6 @@ EXEMPTIONS = (
     Exemption(
         MatchSite("application/queries.py", "_decode_checkpoint_acceptance", "receipt.outcome_schema"),
         "An unsupported schema string marks the stored checkpoint acceptance receipt as damaged.",
-    ),
-    Exemption(
-        MatchSite("cli/migration/schema_migration.py", "_authority", "version"),
-        "The migration boundary rejects unsupported integer schema versions.",
     ),
     Exemption(
         MatchSite("cli/tool_contract.py", "describe_operation", "operation_id"),

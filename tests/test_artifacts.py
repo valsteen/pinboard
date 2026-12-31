@@ -3,7 +3,6 @@ import tempfile
 import traceback
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from threading import Barrier
@@ -18,7 +17,6 @@ from pinboard.adapters.files.errors import (
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.migration.legacy_artifacts import read_legacy_reference
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity
@@ -229,22 +227,6 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertIsNone(store.read_latest_artifact_reference(work_models.ArtifactKind.RESULT, "blocking-review"))
         self.assertIsNone(store.read_latest_artifact_reference(work_models.ArtifactKind.EVIDENCE, "other"))
 
-    def test_reference_verification_rejects_escape_size_and_digest(self) -> None:
-        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        roots = resolve_durable_roots(project)
-        reference = write_revision(
-            roots,
-            NewArtifact(work_models.ArtifactKind.EVIDENCE, "review-a", 1, ".json", b"{}\n"),
-        )
-
-        for changed in (
-            replace(reference, selector="../outside"),
-            replace(reference, size_bytes=reference.size_bytes + 1),
-            replace(reference, content_sha256="0" * 64),
-        ):
-            with self.subTest(reference=changed), self.assertRaises(ArtifactError):
-                read_legacy_reference(roots.work_root, changed)
-
     def test_artifact_identity_and_publication_failure_matrix_is_stable(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
@@ -257,15 +239,6 @@ class ArtifactPersistenceTest(unittest.TestCase):
             with self.subTest(artifact=artifact), self.assertRaises(ArtifactError) as raised:
                 write_revision(roots, artifact)
             self.assertEqual(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, raised.exception.code)
-
-        published = write_revision(roots, NewArtifact(work_models.ArtifactKind.BRIEF, "brief", 1, ".json", b"x"))
-        for selector in (
-            "artifacts/briefs/other/1.json",
-            "artifacts/briefs/brief/not-a-revision.json",
-            "artifacts/briefs/brief/1.json/extra",
-        ):
-            with self.subTest(selector=selector), self.assertRaises(ArtifactError):
-                read_legacy_reference(roots.work_root, replace(published, selector=selector))
 
     def test_artifact_acceptance_reuses_identical_reference_without_mutation(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

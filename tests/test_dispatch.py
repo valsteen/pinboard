@@ -1078,7 +1078,7 @@ class DispatchTest(unittest.TestCase):
 
         def render_then_accept_unrelated_revision(
             brief: work_brief_models.WorkBrief,
-            reviewed_brief: work_brief_models.StandardWorkBrief,
+            reviewed_brief: work_brief_models.WorkBrief,
             accepted_brief_bytes: bytes,
             work_root: Path,
             attempt_path: Path,

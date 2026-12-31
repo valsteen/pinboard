@@ -77,15 +77,6 @@ class ChangedVerificationTest(unittest.TestCase):
                 ("test_plugin_packaging", "test_predecessor_corpus", "test_sqlite_store", "test_storage_migration"),
                 "packaging inputs changed",
             ),
-            *(
-                (
-                    (f"src/pinboard/adapters/sqlite/migration/schema_compatibility_v{version}.sql",),
-                    ("verify-repo", "verify-package"),
-                    ("test_plugin_packaging", "test_predecessor_corpus", "test_storage_migration"),
-                    "packaging inputs changed",
-                )
-                for version in (18, 19, 20)
-            ),
             (("tests/support.py",), ("verify-repo", "verify-types"), (), "shared test input"),
             (("src/pinboard/example/removed.py",), ("verify-repo", "verify-types"), (), "removed Python input"),
             (("new-surface.data",), ("verify-repo", "verify-types"), (), "unmapped input"),

@@ -1,7 +1,6 @@
 """Validate checkpoint and terminal packages from verified accepted facts without effects."""
 
 from collections.abc import Mapping
-from typing import assert_never
 
 import msgspec
 
@@ -12,17 +11,16 @@ from pinboard.application import (
     candidate_snapshots,
     checkpoint_packages,
     dispatch_models,
-    history_archives,
     landing_decisions,
     project_export,
+    released_receipt_compatibility,
     stored_state,
-    work_brief_compatibility_models,
     work_brief_models,
     work_briefs,
 )
 from pinboard.application.work_briefs import (
+    decode_canonical_accepted_brief,
     decode_canonical_checkpoint_review_package,
-    decode_canonical_historical_work_brief,
     decode_completion_history_package,
 )
 from pinboard.domain import decision_models, history, work_models
@@ -88,7 +86,6 @@ def validate_checkpoint_review_packages(
     artifact_references: tuple[stored_state.ArtifactReference, ...],
     transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    archives: Mapping[AttemptId, history_archives.HistoryArchive],
     purged: frozenset[ArtifactRefId],
 ) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCheckpointPackageV3, ...]]:
     """Validate historical package provenance from one loaded state and verified bytes."""
@@ -118,15 +115,6 @@ def validate_checkpoint_review_packages(
                 f"Checkpoint acceptance history {int(receipt.history_id)} links an unavailable review package."
             )
         linked_package_ids.add(receipt.artifact_ref_id)
-        if history_archives.retired_checkpoint_package(artifact_bytes[receipt.artifact_ref_id]):
-            archive = archives.get(AttemptId(str(receipt.subject_id)))
-            if archive is None or not any(
-                value.history_id == int(receipt.history_id)
-                and value.package_artifact_ref_id == int(receipt.artifact_ref_id)
-                for value in archive.checkpoints
-            ):
-                return _package_provenance_failure("Retired checkpoint requires its verified terminal archive.")
-            continue
         package = decode_canonical_checkpoint_review_package(artifact_bytes[receipt.artifact_ref_id])
         if isinstance(package, work_brief_models.ReviewEvidenceFailure):
             return work_brief_models.ReviewEvidenceFailure(
@@ -183,20 +171,20 @@ def _completion_outcome(
 def _completion_input(
     receipt: stored_state.StoredTransitionReceipt,
 ) -> work_brief_models.ReviewEvidenceResult[
-    work_brief_compatibility_models.HistoricalCoveredCompletionInput
-    | work_brief_compatibility_models.HistoricalReviewedCompletionInputV2
+    released_receipt_compatibility.HistoricalCoveredCompletionInput
+    | released_receipt_compatibility.HistoricalReviewedCompletionInputV2
     | action_models.ReviewedCompletionReceiptPayload
 ]:
     match receipt.input_schema:
         case "pinboard-covered-completion/v1":
-            model = work_brief_compatibility_models.HistoricalCoveredCompletionInput
+            model = released_receipt_compatibility.HistoricalCoveredCompletionInput
         case "pinboard-reviewed-completion/v2":
-            model = work_brief_compatibility_models.HistoricalReviewedCompletionInputV2
+            model = released_receipt_compatibility.HistoricalReviewedCompletionInputV2
         case "pinboard-reviewed-completion/v3":
             model = action_models.ReviewedCompletionReceiptPayload
         case _:
             return _package_provenance_failure(
-                f"Completion history {int(receipt.history_id)} has unsupported completion input."
+                f"Completion history {int(receipt.history_id)} has unsupported completion input schema {receipt.input_schema!r}."
             )
     try:
         value = msgspec.json.decode(bytes(receipt.input_payload), type=model)
@@ -212,8 +200,8 @@ def _completion_input(
 
 
 def _completion_input_matches_package(
-    value: work_brief_compatibility_models.HistoricalCoveredCompletionInput
-    | work_brief_compatibility_models.HistoricalReviewedCompletionInputV2
+    value: released_receipt_compatibility.HistoricalCoveredCompletionInput
+    | released_receipt_compatibility.HistoricalReviewedCompletionInputV2
     | action_models.ReviewedCompletionReceiptPayload,
     package: work_briefs.CompletionHistoryPackage,
 ) -> bool:
@@ -222,13 +210,7 @@ def _completion_input_matches_package(
         and value.evidence == package.outcome_evidence
         and value.reviewer_task_id == package.reviewer_task_id
         and (
-            isinstance(
-                package,
-                (
-                    work_brief_models.VerifiedCompletionReviewPackage,
-                    work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
-                ),
-            )
+            isinstance(package, work_brief_models.VerifiedCompletionReviewPackage)
             or (
                 value.result_sha256 == package.terminal_result.content_sha256
                 and value.review_sha256 == package.final_review.content_sha256
@@ -274,10 +256,7 @@ def _completion_reference(
 
 
 def _completion_evidence_reference(
-    proof: (
-        work_brief_models.AcceptedCompletionEvidence
-        | work_brief_compatibility_models.HistoricalAcceptedCompletionEvidence
-    ),
+    proof: work_brief_models.AcceptedCompletionEvidence,
     references: Mapping[ArtifactRefId, stored_state.ArtifactReference],
     before_revision: int,
 ) -> stored_state.ArtifactReference | None:
@@ -293,10 +272,7 @@ def _completion_evidence_reference(
 
 
 def _validate_landing_difference(
-    package: (
-        work_brief_models.VerifiedCompletionReviewPackage
-        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-    ),
+    package: work_brief_models.VerifiedCompletionReviewPackage,
     receipt: stored_state.StoredTransitionReceipt,
     brief_owner: str,
     references: Mapping[ArtifactRefId, stored_state.ArtifactReference],
@@ -347,10 +323,7 @@ def _validate_landing_difference(
 
 
 def _validate_completion_landing_decisions(
-    package: (
-        work_brief_models.VerifiedCompletionReviewPackage
-        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-    ),
+    package: work_brief_models.VerifiedCompletionReviewPackage,
     attempt: stored_state.StoredAttempt,
     accepted_brief: stored_state.ArtifactReference,
     receipt: stored_state.StoredTransitionReceipt,
@@ -358,31 +331,17 @@ def _validate_completion_landing_decisions(
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     if package.landing is None:
         return None
-    match package:
-        case work_brief_models.VerifiedCompletionReviewPackage():
-            traverse_refresh_base_chain = True
-        case work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3():
-            traverse_refresh_base_chain = False
-        case _ as unreachable:
-            assert_never(unreachable)
     try:
         decision_basis = decision_history.at_completion(
             attempt,
             accepted_brief,
             receipt,
-            traverse_refresh_base_chain=traverse_refresh_base_chain,
         )
     except (ValueError, KeyError) as error:
         return _package_provenance_failure(f"Completion's landing decision history is invalid: {error}")
     if package.landing.decisions != decision_basis:
         return _package_provenance_failure("Completion's landing decisions do not match its accepted receipt history.")
     return None
-
-
-type CommissionedCompletionPackage = (
-    work_brief_models.VerifiedCompletionReviewPackage
-    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-)
 
 
 def _early_completion_binding(
@@ -399,7 +358,7 @@ def _early_completion_binding(
 
 
 def _completion_reviewer_prompt(
-    package: CommissionedCompletionPackage,
+    package: work_brief_models.VerifiedCompletionReviewPackage,
     ready: work_brief_models.CandidateReview,
     ready_reference: stored_state.ArtifactReference,
     by_key: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
@@ -423,7 +382,7 @@ def _completion_reviewer_prompt(
 
 
 def _verify_early_completion_scope(
-    package: CommissionedCompletionPackage,
+    package: work_brief_models.VerifiedCompletionReviewPackage,
     snapshot_reference: stored_state.ArtifactReference,
     accepted_brief: stored_state.ArtifactReference,
     prompt: stored_state.ArtifactReference,
@@ -454,10 +413,7 @@ def _verify_early_completion_scope(
 
 
 def _validate_verified_completion(
-    package: (
-        work_brief_models.VerifiedCompletionReviewPackage
-        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-    ),
+    package: work_brief_models.VerifiedCompletionReviewPackage,
     completion_input: action_models.ReviewedCompletionReceiptPayload,
     receipt: stored_state.StoredTransitionReceipt,
     attempt: stored_state.StoredAttempt,
@@ -553,8 +509,6 @@ def index_completion_base_bindings(
 
 def _completion_checkpoint_index(
     checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
-    archives: Mapping[AttemptId, history_archives.HistoryArchive],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
 ) -> dict[str, list[tuple[int, str, str, str, int]]]:
     checkpoints_by_attempt: dict[str, list[tuple[int, str, str, str, int]]] = {}
     for checkpoint in checkpoint_packages:
@@ -567,20 +521,6 @@ def _completion_checkpoint_index(
                 checkpoint.package_artifact_ref_id,
             )
         )
-    for archive in archives.values():
-        for checkpoint in archive.checkpoints:
-            if history_archives.retired_checkpoint_package(
-                artifact_bytes[ArtifactRefId(checkpoint.package_artifact_ref_id)]
-            ):
-                checkpoints_by_attempt.setdefault(archive.attempt_id, []).append(
-                    (
-                        checkpoint.history_id,
-                        checkpoint.checkpoint_id,
-                        checkpoint.checkpoint_sha256,
-                        checkpoint.candidate.candidate,
-                        checkpoint.package_artifact_ref_id,
-                    )
-                )
     for checkpoints in checkpoints_by_attempt.values():
         checkpoints.sort()
     return checkpoints_by_attempt
@@ -592,7 +532,6 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
     transition_receipts: tuple[stored_state.StoredTransitionReceipt, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     checkpoint_packages: tuple[project_export.ProjectExportCheckpointPackageV3, ...],
-    archives: Mapping[AttemptId, history_archives.HistoryArchive],
     purged: frozenset[ArtifactRefId],
 ) -> work_brief_models.ReviewEvidenceResult[tuple[project_export.ProjectExportCompletionReviewPackage, ...]]:
     references_by_id = {value.artifact_ref_id: value for value in artifact_references}
@@ -602,8 +541,8 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
     attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
     definitions = {(str(value.item_id), value.revision): value.digest for value in lifecycle.definition_revisions}
-    checkpoints_by_attempt = _completion_checkpoint_index(checkpoint_packages, archives, artifact_bytes)
-    # Checkpoint provenance is already verified, including archive-covered packages.
+    checkpoints_by_attempt = _completion_checkpoint_index(checkpoint_packages)
+    # Checkpoint acceptance links have already been checked.
     linked_package_ids: set[ArtifactRefId] = {
         receipt.artifact_ref_id
         for receipt in transition_receipts
@@ -673,13 +612,7 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
             or attempt.brief_artifact_ref_id != accepted_brief.artifact_ref_id
         ):
             return _package_provenance_failure("Completion package artifact identities are not canonical.")
-        if isinstance(
-            package,
-            (
-                work_brief_models.VerifiedCompletionReviewPackage,
-                work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
-            ),
-        ):
+        if isinstance(package, work_brief_models.VerifiedCompletionReviewPackage):
             if not isinstance(completion_input, action_models.ReviewedCompletionReceiptPayload):
                 return _package_provenance_failure("Verified completion needs its current decision receipt.")
             if (
@@ -716,7 +649,7 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                 or attempt.result_artifact_ref_id != terminal_result.artifact_ref_id
             ):
                 return _package_provenance_failure("Completion package report identities are not canonical.")
-        brief = decode_canonical_historical_work_brief(artifact_bytes[accepted_brief.artifact_ref_id])
+        brief = decode_canonical_accepted_brief(artifact_bytes[accepted_brief.artifact_ref_id])
         if (
             isinstance(brief, work_brief_models.WorkBriefFailure)
             or brief.attempt_id != package.attempt_id
@@ -748,7 +681,11 @@ def validate_completion_review_packages(  # noqa: C901, PLR0912 - one exact term
                     "package_artifact_ref_id": int(receipt.artifact_ref_id),
                     **msgspec.to_builtins(package),
                 },
-                type=project_export.ProjectExportCompletionReviewPackage,
+                type=(
+                    project_export.ProjectExportCompletionReviewPackageV4
+                    if isinstance(package, work_brief_models.VerifiedCompletionReviewPackage)
+                    else project_export.ProjectExportCompletionReviewPackageV2
+                ),
                 strict=True,
             )
         )

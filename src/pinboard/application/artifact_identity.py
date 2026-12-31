@@ -80,3 +80,12 @@ def artifact_key(address: LifecycleAddress) -> str:
 
 def canonical_ownership(value: Ownership) -> bytes:
     return msgspec.json.encode(value, order="sorted")
+
+
+def archive_attempt_ids(owners: tuple[Ownership, ...]) -> tuple[AttemptId, ...]:
+    """Recognize the published archive role on existing references without decoding payloads."""
+    return tuple(
+        owner.attempt_id
+        for owner in owners
+        if isinstance(owner, AttemptMembership) and owner.role == AttemptRole.ARCHIVE
+    )

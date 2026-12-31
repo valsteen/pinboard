@@ -38,27 +38,6 @@ class ProjectExportProjectV13(msgspec.Struct, frozen=True, forbid_unknown_fields
     updated_at: str
 
 
-class ProjectExportProjectV12(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    application: Literal["pinboard"]
-    schema_version: Literal[22]
-    created_at: str
-    updated_at: str
-
-
-class ProjectExportProjectV11(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    application: Literal["pinboard"]
-    schema_version: Literal[21]
-    created_at: str
-    updated_at: str
-
-
-class ProjectExportProjectV20(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    application: Literal["pinboard"]
-    schema_version: Literal[20]
-    created_at: str
-    updated_at: str
-
-
 class ProjectExportWorkItem(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     item_id: str
     state: stored_state.StoredWorkItemState
@@ -101,7 +80,7 @@ class ProjectExportReviewBase(msgspec.Struct, frozen=True, forbid_unknown_fields
 class ProjectExportMigratedAmendmentEnd(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="historical-at-v15-migration", tag_field="kind"
 ):
-    pass
+    """Published v13 wire alternative without a current producer."""
 
 
 class ProjectExportSupersededAmendment(
@@ -493,7 +472,7 @@ class _ProjectExportCompletionReports(_ProjectExportCompletionReviewPackage, fro
 class ProjectExportCompletionReviewPackageV1(
     _ProjectExportCompletionReports, tag="pinboard-completion-review-package/v1", tag_field="schema", frozen=True
 ):
-    pass
+    """Published v13 wire alternative without a current producer."""
 
 
 class ProjectExportCompletionReviewPackageV2(
@@ -516,7 +495,7 @@ class ProjectExportCompletionReviewPackageV3(
     tag_field="schema",
     frozen=True,
 ):
-    pass
+    """Published v13 wire alternative without a current producer."""
 
 
 class ProjectExportCompletionReviewPackageV4(
@@ -551,17 +530,11 @@ class ProjectExportBriefReviewBinding(msgspec.Struct, frozen=True, forbid_unknow
     binding_kind: work_models.BriefReviewBindingKind
 
 
-class _ProjectExport[
-    Schema: str,
-    Authority: str,
-    Project: msgspec.Struct,
-    ItemArtifactLink: msgspec.Struct,
-    ArtifactReference: msgspec.Struct,
-](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Schema
-    authority: Authority
+class ProjectExportV13(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-project-export/v13"]
+    authority: Literal["sqlite-v23"]
     revision: int
-    project: Project
+    project: ProjectExportProjectV13
     work_items: tuple[ProjectExportWorkItem, ...]
     unblockers: tuple[ProjectExportUnblocker, ...]
     released_holds: tuple[ProjectExportReleasedHold, ...]
@@ -576,56 +549,13 @@ class _ProjectExport[
     planned_replacements: tuple[ProjectExportPlannedReplacement, ...]
     replacement_dispositions: tuple[ProjectExportReplacementDisposition, ...]
     transitions: tuple[ProjectExportTransition, ...]
-    item_artifact_links: tuple[ItemArtifactLink, ...]
-    artifact_references: tuple[ArtifactReference, ...]
+    item_artifact_links: tuple[ProjectExportItemArtifactLinkV11, ...]
+    artifact_references: tuple[ProjectExportArtifactReferenceV13, ...]
     artifact_contents: tuple[ProjectExportArtifactContent, ...]
     checkpoint_packages: tuple[ProjectExportCheckpointPackageV3, ...]
     completion_packages: tuple[ProjectExportCompletionReviewPackage, ...]
     initiatives: tuple[initiative_records.InitiativeRecord, ...]
     off_roadmap_episodes: tuple[initiative_records.OffRoadmapEpisodeRecord, ...]
-
-
-class ProjectExportV13(
-    _ProjectExport[
-        Literal["pinboard-project-export/v13"],
-        Literal["sqlite-v23"],
-        ProjectExportProjectV13,
-        ProjectExportItemArtifactLinkV11,
-        ProjectExportArtifactReferenceV13,
-    ],
-    frozen=True,
-):
-    schema: Literal["pinboard-project-export/v13"]
-    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
-    design_notes: tuple[note_models.DesignNoteLink, ...]
-
-
-class ProjectExportV12(
-    _ProjectExport[
-        Literal["pinboard-project-export/v12"],
-        Literal["sqlite-v22"],
-        ProjectExportProjectV12,
-        ProjectExportItemArtifactLinkV11,
-        ProjectExportArtifactReferenceV11,
-    ],
-    frozen=True,
-):
-    schema: Literal["pinboard-project-export/v12"]
-    queue_revision: Annotated[int, msgspec.Meta(ge=0)]
-    design_notes: tuple[note_models.DesignNoteLink, ...]
-
-
-class ProjectExportV11(
-    _ProjectExport[
-        Literal["pinboard-project-export/v11"],
-        Literal["sqlite-v21"],
-        ProjectExportProjectV11,
-        ProjectExportItemArtifactLinkV11,
-        ProjectExportArtifactReferenceV11,
-    ],
-    frozen=True,
-):
-    schema: Literal["pinboard-project-export/v11"]
     queue_revision: Annotated[int, msgspec.Meta(ge=0)]
     design_notes: tuple[note_models.DesignNoteLink, ...]
 
@@ -806,8 +736,6 @@ def _project_amendment(value: stored_state.StoredAttemptAmendment) -> ProjectExp
     match value.end:
         case None:
             end = None
-        case stored_state.MigratedAmendmentEnd():
-            end = ProjectExportMigratedAmendmentEnd()
         case stored_state.SupersededAmendment(history_id=history_id, human_decision=words):
             end = ProjectExportSupersededAmendment(int(history_id), words)
     return ProjectExportAmendment(
@@ -1026,66 +954,3 @@ def project_export_from_state(
         state.queue_revision,
         state.design_notes,
     )
-
-
-# The frozen v9 and v10 manifests bind these model names and their component schemas.
-class ArtifactKind(Enum):
-    REQUIREMENTS = "requirements"
-    BRIEF = "brief"
-    RESULT = "result"
-    EVIDENCE = "evidence"
-
-
-class ProjectExportProject(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    application: Literal["pinboard"]
-    schema_version: Literal[19]
-    created_at: str
-    updated_at: str
-
-
-class ProjectExportItemArtifactLink(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    item_id: str
-    artifact_ref_id: int
-    role: ArtifactKind
-    position: int
-
-
-class ProjectExportArtifactReference(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    artifact_ref_id: int
-    logical_name: str
-    revision: int
-    kind: ArtifactKind
-    selector: str
-    filename: str
-    media_type: str
-    content_sha256: str
-    size_bytes: int
-    accepted_revision: int
-    created_at: str
-    owners: tuple[artifact_identity.Ownership, ...]
-
-
-class ProjectExport(
-    _ProjectExport[
-        Literal["pinboard-project-export/v9"],
-        Literal["sqlite-v19"],
-        ProjectExportProject,
-        ProjectExportItemArtifactLink,
-        ProjectExportArtifactReference,
-    ],
-    frozen=True,
-):
-    schema: Literal["pinboard-project-export/v9"]
-
-
-class ProjectExportV10(
-    _ProjectExport[
-        Literal["pinboard-project-export/v10"],
-        Literal["sqlite-v20"],
-        ProjectExportProjectV20,
-        ProjectExportItemArtifactLink,
-        ProjectExportArtifactReference,
-    ],
-    frozen=True,
-):
-    queue_revision: Annotated[int, msgspec.Meta(ge=0)]

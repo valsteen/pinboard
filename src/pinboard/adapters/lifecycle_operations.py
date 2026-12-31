@@ -34,7 +34,6 @@ from pinboard.application.artifacts import WorkBriefIdentity
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
-    READ_ONLY_BRIEF_RECOVERY,
     decode_attempt_brief,
     decode_canonical_accepted_brief,
     read_selected_work_brief_identity,
@@ -378,8 +377,6 @@ def _validate_bound_schema(
     data: bytes,
 ) -> DecisionFailure[Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]] | None:
     original = decode_canonical_accepted_brief(data)
-    if isinstance(original, work_brief_models.ReadOnlyWorkBrief):
-        return _input_failure(READ_ONLY_BRIEF_RECOVERY, ())
     if isinstance(original, work_brief_models.WorkBriefFailure):
         return _input_failure(original.message, ())
     return None
@@ -432,12 +429,6 @@ def _resume_with_bound_brief(
     brief = decode_attempt_brief(attempt, attempt.brief_reference, store)
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _input_failure(brief.message, ())
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        if attempt.state is work_models.AttemptState.PAUSED and attempt.candidate_revision is not None:
-            # Both reference forms restore the same protected review. The domain still checks the
-            # current action, the complete pause resolution and the prohibition on superseding approvals.
-            return replace(command, value=replace(command.value, brief_artifact_ref_id=None))
-        return _input_failure(READ_ONLY_BRIEF_RECOVERY, ())
     if (
         command.value.brief_artifact_ref_id is not None
         and (failure := validate_executable_work_brief(store, brief, classify_checkout(source_checkout))) is not None

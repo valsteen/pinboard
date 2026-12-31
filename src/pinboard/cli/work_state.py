@@ -22,17 +22,21 @@ from pinboard.adapters.files.errors import ArtifactError, FileIOError, ViewRefre
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
 from pinboard.adapters.files.root import ensure_git_exclude
 from pinboard.adapters.files.views import ViewInputs, derive_expected_view_bytes, rebuild_facts
-from pinboard.adapters.generated_views import ComposedBoardReader, archive_attempt_views, materialize_current_briefs
+from pinboard.adapters.generated_views import (
+    ComposedBoardReader,
+    materialize_current_briefs,
+    render_attempt_history_views,
+)
 from pinboard.adapters.sqlite.database import initialize_database, open_database, reconcile_database_publication
 from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import InitReceipt, OpenMode
 from pinboard.application import (
+    artifact_identity,
     base_advances,
     cancellation,
     candidate_snapshots,
     close_compatibility,
     design_notes,
-    history_archives,
     hotspot_map,
     lifecycle_packages,
     ports,
@@ -43,7 +47,11 @@ from pinboard.application import (
     work_brief_views,
     work_briefs,
 )
-from pinboard.application.artifacts import ArtifactPayloadFailure, VerifiedArtifactContents
+from pinboard.application.artifacts import (
+    ArtifactPayloadFailure,
+    VerifiedArtifactContents,
+    unsupported_available_archive,
+)
 from pinboard.cli.errors import (
     CliEffectFailure,
     InitializationAfterCommittedEffects,
@@ -84,8 +92,8 @@ def initialize_work_state(
             briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)
             if isinstance(briefs, work_brief_models.WorkBriefFailure):
                 return briefs
-            archived = archive_attempt_views(snapshot, briefs)
-            if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+            archived = render_attempt_history_views(snapshot, briefs)
+            if isinstance(archived, work_brief_models.ReviewEvidenceFailure):
                 return archived
             materialize_current_briefs(roots, snapshot)
             return ViewInputs(snapshot.facts, archived, snapshot.payloads)
@@ -198,25 +206,23 @@ def _rebind_receipt_failure(
 
 def _apply_attempt_history_views(
     state: stored_state.StoredWorkState,
-    archive_views: Mapping[AttemptId, history_archives.HistoryArchive],
     purged: frozenset[ArtifactRefId],
     all_attempt_briefs: dict[AttemptId, bytes],
 ) -> None:
     item_states = {item.item_id: item.state for item in state.lifecycle.work_items}
     purged_archives = frozenset(
-        owner.attempt_id
+        attempt_id
         for reference in state.artifact_references
         if reference.artifact_ref_id in purged
-        for owner in history_archives.archive_memberships(reference)
+        for attempt_id in artifact_identity.archive_attempt_ids(reference.owners)
     )
     for attempt in state.lifecycle.attempts:
-        archive_view: work_brief_views.AttemptArchiveView
-        if (verified_archive := archive_views.get(attempt.attempt_id)) is not None:
-            archive_view = verified_archive
-        else:
-            archive_view = "purged" if attempt.attempt_id in purged_archives else "absent"
         view = work_brief_views.render_attempt_history(
-            attempt, item_states[attempt.item_id], archive_view, purged, state.transition_receipts
+            attempt,
+            item_states[attempt.item_id],
+            attempt.attempt_id in purged_archives,
+            purged,
+            state.transition_receipts,
         )
         if view is not None:
             all_attempt_briefs[attempt.attempt_id] = view
@@ -242,17 +248,12 @@ def validate_loaded_work_state(
         )
     )
     all_attempt_briefs = dict(attempt_briefs)
-    archived = history_archives.verify_archives(state, verified_artifacts, payloads.purged)
-    if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
-        diagnostics.append(_error_diagnostic(archived.code.value, work_root, archived.message))
-        archive_views: Mapping[AttemptId, history_archives.HistoryArchive] = {}
-    else:
-        archive_views = archived
+    if (archive_failure := unsupported_available_archive(state.artifact_references, payloads.purged)) is not None:
+        diagnostics.append(_error_diagnostic(archive_failure.code.value, work_root, archive_failure.message))
     try:
         candidate_snapshots.validate_candidate_snapshot_history(
             state,
             verified_artifacts,
-            archive_views,
             payloads.purged,
         )
     except ValueError as error:
@@ -264,7 +265,6 @@ def validate_loaded_work_state(
         state.artifact_references,
         state.transition_receipts,
         verified_artifacts,
-        archive_views,
         payloads.purged,
     )
     if isinstance(packages, work_brief_models.ReviewEvidenceFailure):
@@ -276,7 +276,6 @@ def validate_loaded_work_state(
             state.transition_receipts,
             verified_artifacts,
             packages,
-            archive_views,
             payloads.purged,
         )
         if isinstance(completion_packages, work_brief_models.ReviewEvidenceFailure):
@@ -307,7 +306,7 @@ def validate_loaded_work_state(
         and (message := _rebind_receipt_failure(receipt, brief_bytes, payloads.purged)) is not None
     )
     view_root = work_root / "views"
-    _apply_attempt_history_views(state, archive_views, payloads.purged, all_attempt_briefs)
+    _apply_attempt_history_views(state, payloads.purged, all_attempt_briefs)
     try:
         expected_views = derive_expected_view_bytes(
             state, all_attempt_briefs, board_history, artifact_contents=payloads, now=now

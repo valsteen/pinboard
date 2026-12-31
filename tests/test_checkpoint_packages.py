@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 from unittest.mock import patch
 
 import msgspec
@@ -28,10 +27,8 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
-    checkpoint_packages,
     lifecycle_packages,
     stored_state,
-    work_brief_compatibility_models,
     work_brief_models,
     work_briefs,
 )
@@ -70,131 +67,6 @@ from tests.support import SQLITE_NOW, JsonObject, JsonValue
 
 
 class CheckpointPackageTest(CheckpointPackageSupport):
-    def historical_package_fixture(self, version: Literal[2, 3, 4]) -> AcceptedPackageFixture:
-        original = version == 2
-        fixture = self.accepted_package_fixture()
-        current = fixture.brief
-        payload = msgspec.to_builtins(current)
-        assert isinstance(payload, dict)
-        payload["non_goals"] = payload.pop("exclusions")
-        del payload["edit_boundaries"]
-        payload["schema"] = f"pinboard-work-brief/v{version}"
-        payload["artifact_revision"] = 2
-        checkpoint = payload["checkpoint"]
-        assert isinstance(checkpoint, dict)
-        if version != 4:
-            disposition = checkpoint.pop("disposition")
-            assert isinstance(disposition, dict)
-            payload["remaining_work"] = disposition["remaining_work"]
-        if original:
-            del payload["checkout_selection"]
-            del payload["obligation_correspondence"]
-        brief_bytes = msgspec.json.encode(payload, order="sorted") + b"\n"
-        retained = work_briefs.decode_canonical_historical_work_brief(brief_bytes)
-        assert not isinstance(retained, (work_brief_models.WorkBriefFailure, work_brief_models.SmallWorkBrief))
-        retained_checkpoint = retained.checkpoint
-        assert isinstance(
-            retained_checkpoint,
-            (
-                work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint,
-                work_brief_models.CrossBoundaryCheckpoint,
-            ),
-        )
-        checkpoint_sha256 = hashlib.sha256(work_briefs.canonical_checkpoint_bytes(retained_checkpoint)).hexdigest()
-        authority_sha256 = hashlib.sha256(
-            work_briefs.canonical_reviewed_authority_set_bytes(retained_checkpoint.reviewed_authorities)
-        ).hexdigest()
-        coverage = retained_checkpoint.coverage[0]
-        review_bytes = canonical_work_brief_review_bytes(
-            work_brief_models.WorkBriefReview(
-                "pinboard-work-brief-review/v3",
-                retained.attempt_id,
-                retained_checkpoint.checkpoint_id,
-                hashlib.sha256(brief_bytes).hexdigest(),
-                checkpoint_sha256,
-                authority_sha256,
-                "retained-v3-reviewer",
-                "complete",
-                "ready",
-                (
-                    work_brief_models.ReviewCoverageResult(
-                        coverage.authority_id,
-                        coverage.family,
-                        coverage.owner,
-                        "covered",
-                        "Retained v3 relationship remains ready.",
-                    ),
-                ),
-            )
-        )
-        if original:
-            review_payload = self.json_object(json.loads(review_bytes))
-            review_payload["schema"] = "pinboard-work-brief-review/v2"
-            del review_payload["accepted_brief_sha256"]
-            review_bytes = msgspec.json.encode(review_payload, order="sorted") + b"\n"
-        roots = resolve_durable_roots(fixture.project)
-
-        def accepted_identity(
-            role: str,
-            kind: work_models.ArtifactKind,
-            key: str,
-            revision: int,
-            content: bytes,
-        ) -> work_brief_models.PortableArtifactIdentity:
-            published = write_revision(roots, NewArtifact(kind, key, revision, ".json", content))
-            accepted = fixture.store.accept_artifact_reference(
-                published,
-                SQLITE_NOW,
-                ownership=artifact_identity.source_artifact_owner(
-                    WorkItemId(fixture.brief.item_id), AttemptId(fixture.brief.attempt_id)
-                ),
-            )
-            self.assertNotIsInstance(accepted, DecisionFailure)
-            return msgspec.convert(
-                {
-                    "role": role,
-                    "kind": kind.value,
-                    "key": key,
-                    "revision": revision,
-                    "selector": published.selector,
-                    "content_sha256": published.content_sha256,
-                    "size_bytes": published.size_bytes,
-                },
-                type=work_brief_models.PortableArtifactIdentity,
-                strict=True,
-            )
-
-        brief_identity = accepted_identity(
-            "accepted-brief", work_models.ArtifactKind.BRIEF, retained.attempt_id, 2, brief_bytes
-        )
-        review_identity = accepted_identity(
-            "brief-review",
-            work_models.ArtifactKind.EVIDENCE,
-            f"{retained.attempt_id}-brief-review-{checkpoint_sha256 if original else hashlib.sha256(brief_bytes).hexdigest()}",
-            1,
-            review_bytes,
-        )
-        package = self.package(fixture)
-        assert isinstance(package, work_brief_models.CheckpointReviewPackageV3)
-        basis = package.review_basis
-        assert isinstance(basis, work_brief_models.CrossBoundaryReviewBasis)
-        self.replace_package(
-            fixture,
-            replace_struct(
-                package,
-                checkpoint=replace_struct(package.checkpoint, sha256=checkpoint_sha256),
-                accepted_brief=brief_identity,
-                review_basis=replace_struct(
-                    basis,
-                    brief_review=review_identity,
-                    checkpoint_sha256=checkpoint_sha256,
-                    reviewed_authority_set_sha256=authority_sha256,
-                ),
-            ),
-        )
-
-        return fixture
-
     def test_checkpoint_fixture_copies_the_git_base_independently_of_the_test_ledger(self) -> None:
         first = self.checkpoint_fixture()
         committed = self.commit_all(first.project, "mutated first fixture")
@@ -209,83 +81,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertFalse((first.work / "state.sqlite3").exists())
         self.assertNotEqual(first.payload.read_bytes(), second.payload.read_bytes())
 
-    def test_v3_and_v4_briefs_keep_cross_boundary_package_provenance(self) -> None:
-        for version in (3, 4):
-            with self.subTest(version=version):
-                fixture = self.historical_package_fixture(version)
-                package = self.package(fixture)
-                brief = fixture.work / package.accepted_brief.selector
-                original = brief.read_bytes()
-                self.run_json_cli(*fixture.common, "validate")
-                self.run_json_cli(*fixture.common, "export")
-                self.assertEqual(original, brief.read_bytes())
-
-    def test_original_ready_review_facts_validate_and_export_without_current_readiness(self) -> None:
-        fixture = self.historical_package_fixture(2)
-        self.run_json_cli(*fixture.common, "validate")
-        self.run_json_cli(*fixture.common, "export")
-        package = self.package(fixture)
-        basis = package.review_basis
-        assert isinstance(basis, work_brief_models.CrossBoundaryReviewBasis)
-        state = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
-        reference = next(row for row in state.artifact_references if row.key == basis.brief_review.key)
-        data = {
-            row.artifact_ref_id: read_artifact_bytes(fixture.work, row.selector) for row in state.artifact_references
-        }
-        self.assertIsInstance(
-            decode_canonical_work_brief_review(data[reference.artifact_ref_id]), work_brief_models.WorkBriefFailure
-        )
-        original_review = work_brief_compatibility_models.decode_canonical_historical_work_brief_review(
-            data[reference.artifact_ref_id]
-        )
-        assert not isinstance(original_review, work_brief_models.WorkBriefFailure)
-        self.assertIsNone(
-            checkpoint_packages.validate_checkpoint_package_closure(
-                package,
-                state.artifact_references,
-                data,
-                brief_derivations=state.lifecycle.brief_derivations,
-                brief_review_bindings=state.lifecycle.brief_review_bindings,
-            )
-        )
-        for changed in (
-            {"attempt_id": "foreign-attempt"},
-            {"checkpoint_id": "foreign-checkpoint"},
-            {"checkpoint_sha256": "f" * 64},
-            {"reviewed_authority_set_sha256": "f" * 64},
-            {"reviewer_task_id": fixture.brief.owner_task_id},
-            {"coverage": ()},
-            {
-                "coverage": (
-                    replace_struct(original_review.coverage[0], owner=work_brief_models.AcceptanceCoverageOwner(1)),
-                )
-            },
-        ):
-            with self.subTest(changed=changed):
-                raw = msgspec.json.encode(replace_struct(original_review, **changed), order="sorted") + b"\n"
-                digest = hashlib.sha256(raw).hexdigest()
-                references = tuple(
-                    replace(row, content_sha256=digest, size_bytes=len(raw)) if row == reference else row
-                    for row in state.artifact_references
-                )
-                changed_package = replace_struct(
-                    package,
-                    review_basis=replace_struct(
-                        basis,
-                        brief_review=replace_struct(basis.brief_review, content_sha256=digest, size_bytes=len(raw)),
-                    ),
-                )
-                self.assertIsInstance(
-                    checkpoint_packages.validate_checkpoint_package_closure(
-                        changed_package,
-                        references,
-                        {**data, reference.artifact_ref_id: raw},
-                        brief_derivations=state.lifecycle.brief_derivations,
-                        brief_review_bindings=state.lifecycle.brief_review_bindings,
-                    ),
-                    work_brief_models.ReviewEvidenceFailure,
-                )
-
     def test_completion_package_round_trips_exact_closed_identities_and_coverage(self) -> None:
         accepted_brief = work_brief_models.AcceptedBriefCompletionIdentity(
             "brief", "attempt-1", 2, "artifacts/briefs/attempt-1/2.json", "a" * 64, 10
@@ -299,8 +94,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         checkpoint_package = work_brief_models.CheckpointPackageCompletionIdentity(
             "evidence", "attempt-1-checkpoint-review-package", 1, "artifacts/evidence/package.json", "d" * 64, 13
         )
-        package = work_brief_compatibility_models.HistoricalCompletionReviewPackageV1(
-            "pinboard-completion-review-package/v1",
+        package = work_brief_models.CompletionReviewPackage(
+            "pinboard-completion-review-package/v2",
             "attempt-1",
             "item-1",
             "candidate",
@@ -322,17 +117,13 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             ),
         )
 
-        encoded = work_brief_compatibility_models.canonical_historical_completion_review_package_bytes(package)
+        encoded = canonical_completion_review_package_bytes(package)
 
-        self.assertEqual(package, work_briefs.decode_canonical_historical_completion_review_package(encoded))
-        self.assertIsInstance(
-            decode_canonical_completion_review_package(encoded), work_brief_models.ReviewEvidenceFailure
-        )
+        self.assertEqual(package, decode_canonical_completion_review_package(encoded))
         payload = json.loads(encoded)
         for changes in (
             {"unknown": True},
             {"schema": "pinboard-unknown/v1"},
-            {"checkpoint_coverage": list[JsonValue]()},
             {"checkpoint_coverage": [*payload["checkpoint_coverage"], *payload["checkpoint_coverage"]]},
             {
                 "checkpoint_coverage": [
@@ -343,26 +134,26 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         ):
             with self.subTest(original_completion=changes):
                 self.assertIsInstance(
-                    work_briefs.decode_canonical_historical_completion_review_package(
+                    decode_canonical_completion_review_package(
                         msgspec.json.encode(payload | changes, order="sorted") + b"\n"
                     ),
                     work_brief_models.ReviewEvidenceFailure,
                 )
         self.assertIsInstance(
-            work_briefs.decode_canonical_historical_completion_review_package(encoded.rstrip()),
+            decode_canonical_completion_review_package(encoded.rstrip()),
             work_brief_models.ReviewEvidenceFailure,
         )
         mixed = json.loads(encoded)
         assert isinstance(mixed, dict)
         mixed["accepted_brief"]["role"] = "terminal-result"
         self.assertIsInstance(
-            work_briefs.decode_canonical_historical_completion_review_package(json.dumps(mixed).encode()),
+            decode_canonical_completion_review_package(json.dumps(mixed).encode()),
             work_brief_models.ReviewEvidenceFailure,
         )
 
     def test_current_completion_package_round_trips_without_checkpoint_history(self) -> None:
-        retained = work_brief_compatibility_models.HistoricalCompletionReviewPackageV1(
-            "pinboard-completion-review-package/v1",
+        package = work_brief_models.CompletionReviewPackage(
+            "pinboard-completion-review-package/v2",
             "attempt-1",
             "item-1",
             "candidate",
@@ -378,38 +169,8 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             work_brief_models.FinalReviewCompletionIdentity(
                 "evidence", "attempt-1-terminal-review", 1, "artifacts/evidence/review.md", "c" * 64, 12
             ),
-            (
-                work_brief_models.CompletionCheckpointCoverage(
-                    7,
-                    work_brief_models.CheckpointIdentity("checkpoint-1", "f" * 64),
-                    "checkpoint-candidate",
-                    work_brief_models.CheckpointPackageCompletionIdentity(
-                        "evidence",
-                        "attempt-1-checkpoint-review-package",
-                        1,
-                        "artifacts/evidence/package.json",
-                        "d" * 64,
-                        13,
-                    ),
-                    "revalidated",
-                    "relationship rechecked",
-                ),
-            ),
-        )
-        package = work_brief_models.CompletionReviewPackage(
-            "pinboard-completion-review-package/v2",
-            retained.attempt_id,
-            retained.item_id,
-            retained.candidate,
-            retained.outcome_evidence,
-            retained.reviewer_task_id,
-            retained.accepted_scope,
-            retained.accepted_brief,
-            retained.terminal_result,
-            retained.final_review,
             (),
         )
-
         self.assertEqual(
             package, decode_canonical_completion_review_package(canonical_completion_review_package_bytes(package))
         )
@@ -1577,7 +1338,6 @@ class CheckpointPackageTest(CheckpointPackageSupport):
                 (*completed.transition_receipts[:-1], receipt),
                 available,
                 checkpoints,
-                {},
                 frozenset(),
             )
 

@@ -158,10 +158,6 @@ class DecisionFailureCode(DescribedCode):
         "SCHEMA_MIGRATION_INVALID",
         "The selected schema migration failed validation for this operation.",
     )
-    SCHEMA_MIGRATION_FAILED = (
-        "SCHEMA_MIGRATION_FAILED",
-        "Schema migration failed after zero or more reported filesystem changes.",
-    )
 
 
 @final

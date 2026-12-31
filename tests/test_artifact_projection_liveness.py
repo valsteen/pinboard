@@ -3,7 +3,6 @@
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -29,7 +28,7 @@ from pinboard.domain.identifiers import WorkItemId
 from pinboard.mcp import tool_names
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
-from tests.sqlite_support import downgrade_to_v22, trace_evidence_read
+from tests.sqlite_support import trace_evidence_read
 from tests.support import SQLITE_NOW, JsonObject
 from tests.test_item_status_facts import ItemLifecycleSupport
 from tests.test_proposals import proposal as proposal_input
@@ -432,44 +431,6 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
         self.assertIn(f"Return to live attempt '{fixture.brief.attempt_id}'", str(result["continuation"]))
         self.assertEqual(["attempts", "brief", "lease"], [label for label, _ in observed[-3:]])
         self.assertEqual(1, len({connection for _, connection in observed[-3:]}))
-
-    def test_migration_uses_one_verified_staged_brief_for_its_non_brief_sibling(self) -> None:
-        fixture = self.checkpoint_fixture(local=True)
-        repository = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
-        staged = work_c_brief()
-        accepted = work_briefs.publish_work_brief(fixture.store, repository, staged, SQLITE_NOW)
-        assert isinstance(accepted, AcceptedArtifactPublication), accepted
-        prompt = self._stage(fixture, "Staged artifact with no item ID in its body.", "work-c", staged.attempt_id)
-        path = fixture.work / "state.sqlite3"
-        downgrade_to_v22(path)
-        # Reproduce a v22 close of an item with immutable, unactivated preparations.
-        with closing(sqlite3.connect(path)) as predecessor, predecessor:
-            predecessor.execute(
-                "UPDATE work_items SET state = 'done', outcome_evidence = 'Closed', queue_position = NULL WHERE item_id = 'work-c'"
-            )
-            predecessor.execute("UPDATE work_item_state_counts SET item_count = item_count + 1 WHERE state = 'done'")
-            predecessor.execute("UPDATE work_item_state_counts SET item_count = item_count - 1 WHERE state = 'ready'")
-        before = path.read_bytes()
-        plan = self.run_json_cli(*fixture.common, "migrate-schema")
-        plan_id = str(plan["plan_id"])
-        self.assertEqual(before, path.read_bytes())
-        applied = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self.assertEqual("migrated", applied["status"], applied)
-        self.assertEqual(before, (fixture.work / "migration" / f"{plan_id}.v22").read_bytes())
-        with closing(sqlite3.connect(path)) as current:
-            actual = current.execute(
-                """SELECT artifact_ref_id, item_id, availability
-                   FROM artifact_ownership JOIN artifact_blobs USING (artifact_ref_id)
-                   WHERE attempt_id = ? ORDER BY artifact_ref_id""",
-                (staged.attempt_id,),
-            ).fetchall()
-        self.assertEqual(
-            [
-                (accepted.reference.artifact_ref_id, "work-c", "purged"),
-                (prompt.reference.accepted_artifact_reference_id, "work-c", "purged"),
-            ],
-            actual,
-        )
 
     def test_launch_reports_the_exact_path_prepared_for_the_review_brief(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

@@ -333,10 +333,13 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 before = inspect_state(fixture.store)
                 result = self.focused_completion(fixture)
                 self.assertEqual("ACTION_NOT_AVAILABLE", result.get("code"), result)
-                inspection = self.assert_bounded_completion_warning(result)
-                self.assertIn("pinboard-work-brief/v6", str(result["message"]))
-                self.assertIn("return a protected candidate for correction", str(result["message"]))
-                self.assertEqual("review", self.json_object(inspection["continuation"])["state"])
+                self.assertEqual("unchanged", result["effect"])
+                self.assertIn("Unsupported work brief schema 'pinboard-work-brief/v5'", str(result["message"]))
+                attempt = before.lifecycle.attempts[0]
+                self.assertEqual(
+                    [{"field": "accepted_brief_artifact_ref_id", "value": int(attempt.brief_artifact_ref_id)}],
+                    result["observed"],
+                )
                 subject = self.actions_result(
                     fixture, {"role": "project", "subject": {"kind": "attempt", "attempt_id": "work-a-1"}}
                 )

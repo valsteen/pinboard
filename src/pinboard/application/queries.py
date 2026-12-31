@@ -264,7 +264,7 @@ def project_nonterminal_attempt_continuation(
     """Select a legal continuation using the verified brief."""
     item = context.work_item
     requires_brief_review = (
-        isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief))
+        isinstance(brief, work_brief_models.WorkBrief)
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
         and (item.route_facts is None or item.route_facts.size_class.requires_cross_boundary_brief_review)
     )
@@ -349,7 +349,7 @@ def project_nonterminal_attempt_continuation(
             if context.state is not state:
                 return _attempt_item_state_disagreement(context)
             actions = (*groups.attempt_actions, *groups.item_actions)
-            held = _select_held_operation(context, actions, brief)
+            held = _select_held_operation(context, actions)
             if isinstance(held, DecisionFailure):
                 return held
             if item.unblocker is None:
@@ -434,8 +434,6 @@ def _lineage_correction_condition(brief: work_brief_models.AcceptedBrief) -> str
         "correction with the lineage evidence as the reason, preserve its history_id, "
     )
     match brief:
-        case work_brief_models.CompatibilityWorkBriefV4() | work_brief_models.CompatibilityWorkBriefV5():
-            return work_briefs.READ_ONLY_BRIEF_RECOVERY
         case work_brief_models.WorkBrief():
             return (
                 f"{returned}obtain correction-source review, then dispatch correction work that submits a current "
@@ -622,10 +620,6 @@ def _select_review_operation(
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
     if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
         return stale_rebind
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        for action in actions:
-            if isinstance(action, decision_models.ReturnForCorrectionAction):
-                return query_models.ReviewActionContinuation(action, work_briefs.READ_ONLY_BRIEF_RECOVERY)
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,
@@ -658,7 +652,6 @@ def _select_review_operation(
 def _select_held_operation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.PausedAttemptLegalAction, ...],
-    brief: work_brief_models.AcceptedBrief,
 ) -> DecisionResult[query_models.HeldContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     """Select close, resume, or dependency recovery for held work."""
 
@@ -679,16 +672,7 @@ def _select_held_operation(
                     "If scope changed, rebind from review with a matching revised brief.",
                 )
             required_match = f"the current definition, this branch and bound base {context.base_revision}"
-            match brief:
-                case work_brief_models.CompatibilityWorkBriefV4() | work_brief_models.CompatibilityWorkBriefV5():
-                    condition = (
-                        "Request a pinboard-work-brief/v6 starter from pinboard_brief_contract (small starter if eligible). "
-                        f"Publish a brief matching {required_match} and send its brief_artifact_ref_id with resume."
-                    )
-                case work_brief_models.WorkBrief() | work_brief_models.SmallWorkBrief():
-                    condition = f"{reference} to use the bound brief, or supply a brief matching {required_match}."
-                case _ as unreachable:
-                    assert_never(unreachable)
+            condition = f"{reference} to use the bound brief, or supply a brief matching {required_match}."
             rebind_timing = "after resuming into active"
             if any(isinstance(option, decision_models.RebindAttemptAction) for option in actions):
                 rebind_timing = "while paused or after resume"

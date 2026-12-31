@@ -243,7 +243,7 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertEqual("committed", completed["status"], completed)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
-    def test_terminal_v6_completion_verifies_v5_checkpoint_and_bound_review(self) -> None:
+    def test_terminal_completion_refuses_an_available_retired_checkpoint_brief(self) -> None:
         fixture = self.accepted_package_fixture(candidate_form="current-head")
         package = self.package(fixture)
         basis = package.review_basis
@@ -304,29 +304,17 @@ class CheckpointObligationPhasingTest(SubmittedCandidateSupport):
         self.assertEqual(("TRANSITION_INPUT_INVALID", "unchanged"), (stale["code"], stale["effect"]), stale)
         self.assertIn("accepted-brief identity", str(stale["message"]))
 
-        package = replace_struct(
-            package,
-            accepted_brief=replace_struct(package.accepted_brief, content_sha256=legacy_digest),
-        )
-        self.replace_package(fixture, package)
-        stale = finish()
-        self.assertEqual(("TRANSITION_INPUT_INVALID", "unchanged"), (stale["code"], stale["effect"]), stale)
-        self.assertIn("not bound to the exact accepted brief", str(stale["message"]))
-
-        review = read_artifact_bytes(fixture.work, review_ref.selector)
-        legacy_review = review.replace(legacy_brief_ref.content_sha256.encode(), legacy_digest.encode())
-        self.replace_artifact_bytes(fixture, review_ref, legacy_review)
         self.replace_package(
             fixture,
             replace_struct(
-                package,
-                review_basis=replace_struct(
-                    basis,
-                    brief_review=replace_struct(
-                        basis.brief_review, content_sha256=hashlib.sha256(legacy_review).hexdigest()
-                    ),
-                ),
+                package, accepted_brief=replace_struct(package.accepted_brief, content_sha256=legacy_digest)
             ),
         )
+        rejected = finish()
+        self.assertEqual(("TRANSITION_INPUT_INVALID", "unchanged"), (rejected["code"], rejected["effect"]), rejected)
+        self.assertIn("Unsupported work brief schema 'pinboard-work-brief/v5'", str(rejected["message"]))
+
+        self.replace_artifact_bytes(fixture, legacy_brief_ref, original)
+        self.replace_package(fixture, package)
         completed = finish()
         self.assertEqual("committed", completed["status"], completed)

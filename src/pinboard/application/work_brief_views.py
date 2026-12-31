@@ -2,26 +2,22 @@
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Literal, assert_never
+from typing import assert_never
 
 import msgspec
 
 from pinboard.application import (
-    history_archives,
     query_models,
     stored_state,
-    work_brief_compatibility_models,
     work_brief_models,
 )
 from pinboard.application.artifact_publication import ArtifactReader
 from pinboard.application.artifacts import BriefArtifactRef
 from pinboard.application.work_briefs import (
-    CheckpointWorkBriefValue,
-    HistoricalWorkBriefValue,
     coverage_owner_key,
     decode_attempt_brief,
 )
-from pinboard.domain import history, work_models
+from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
 
@@ -63,13 +59,11 @@ def _section(lines: list[str], heading: str, values: tuple[str, ...]) -> None:
 
 
 def _obligation_target_text(
-    target: work_brief_models.ObligationTarget | work_brief_models.CurrentObligationTarget,
+    target: work_brief_models.CurrentObligationTarget,
 ) -> str:
     match target:
         case work_brief_models.ContractRefObligationTarget(contract=position):
             return f"contract-ref:{position}"
-        case work_brief_models.CompatibilityInvariantObligationTarget(invariant=invariant):
-            return f"contract:{invariant}"
         case work_brief_models.CriterionObligationTarget(number=number):
             return f"criterion:{number}"
         case work_brief_models.DeferralObligationTarget(deferral_id=deferral_id):
@@ -99,15 +93,12 @@ def _contract_ref_note(
 
 
 def _boundary_text(
-    checkpoint: work_brief_models.WorkBriefCheckpoint | work_brief_compatibility_models.HistoricalWorkBriefCheckpoint,
+    checkpoint: work_brief_models.WorkBriefCheckpoint,
 ) -> str:
     match checkpoint:
-        case work_brief_models.LocalCheckpoint() | work_brief_compatibility_models.HistoricalLocalCheckpoint():
+        case work_brief_models.LocalCheckpoint():
             return "local"
-        case (
-            work_brief_models.CrossBoundaryCheckpoint()
-            | work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint()
-        ):
+        case work_brief_models.CrossBoundaryCheckpoint():
             return "cross-boundary"
         case _ as unreachable:
             assert_never(unreachable)
@@ -115,27 +106,16 @@ def _boundary_text(
 
 def render_work_brief_markdown(brief: work_brief_models.AcceptedBrief) -> bytes:
     """Render the selected operational brief family."""
-    return render_historical_work_brief_markdown(brief)
-
-
-def render_historical_work_brief_markdown(brief: HistoricalWorkBriefValue) -> bytes:
-    """Project verified historical facts without making them operational briefs."""
     match brief:
         case work_brief_models.SmallWorkBrief():
             return _render_small_work_brief_markdown(brief)
-        case (
-            work_brief_models.WorkBrief()
-            | work_brief_models.CompatibilityWorkBriefV4()
-            | work_brief_models.CompatibilityWorkBriefV5()
-            | work_brief_compatibility_models.HistoricalWorkBriefV3()
-            | work_brief_compatibility_models.HistoricalWorkBriefV2()
-        ):
+        case work_brief_models.WorkBrief():
             return _render_work_brief_markdown(brief)
         case _ as unreachable:
             assert_never(unreachable)
 
 
-def _brief_view_front_matter(brief: HistoricalWorkBriefValue) -> list[str]:
+def _brief_view_front_matter(brief: work_brief_models.AcceptedBrief) -> list[str]:
     return [
         "---",
         "kind: work-attempt-view",
@@ -148,11 +128,7 @@ def _brief_view_front_matter(brief: HistoricalWorkBriefValue) -> list[str]:
         f"accepted_scope_revision: {brief.accepted_scope.revision}",
         f"accepted_scope_digest: {brief.accepted_scope.digest}",
         f"artifact_revision: {brief.artifact_revision}",
-        *(
-            (f"checkout_selection: {brief.checkout_selection.value}",)
-            if not isinstance(brief, work_brief_compatibility_models.HistoricalWorkBriefV2)
-            else ()
-        ),
+        f"checkout_selection: {brief.checkout_selection.value}",
         "---",
         "",
         "> Generated projection; canonical JSON is authoritative.",
@@ -198,14 +174,10 @@ def _checkpoint_disposition_markdown(disposition: work_brief_models.CheckpointDi
             assert_never(unreachable)
 
 
-def brief_limits(brief: HistoricalWorkBriefValue) -> str:
+def brief_limits(brief: work_brief_models.AcceptedBrief) -> str:
     """Give both launch roles the same labelled view as the Markdown projection."""
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return ""
-    if not isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.CompatibilityWorkBriefV5)):
-        historical: list[str] = []
-        _section(historical, "Historical non-goals (provenance unknown)", brief.non_goals)
-        return "\n".join(historical)
     accepted: list[str] = []
     phased: list[str] = []
     for entry in brief.exclusions:
@@ -238,7 +210,7 @@ def brief_limits(brief: HistoricalWorkBriefValue) -> str:
     return "\n".join(lines)
 
 
-def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
+def _render_work_brief_markdown(brief: work_brief_models.WorkBrief) -> bytes:
     checkpoint = brief.checkpoint
     lines = [
         *_brief_view_front_matter(brief),
@@ -262,17 +234,12 @@ def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
     lines.append(brief_limits(brief))
     lines.extend(("## Product decision and provenance", "", brief.product_decision_and_provenance, ""))
     lines.extend(("## Testing strategy", "", brief.testing_strategy, ""))
-    if not isinstance(brief, work_brief_compatibility_models.HistoricalWorkBriefV2):
-        lines.extend(("## Obligation correspondence", ""))
-        lines.extend(
-            f"- `{row.obligation_id}` — `{_obligation_target_text(row.target)}`"
-            for row in brief.obligation_correspondence
-        )
-        lines.append("")
-    if isinstance(
-        checkpoint,
-        (work_brief_models.CrossBoundaryCheckpoint, work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint),
-    ):
+    lines.extend(("## Obligation correspondence", ""))
+    lines.extend(
+        f"- `{row.obligation_id}` — `{_obligation_target_text(row.target)}`" for row in brief.obligation_correspondence
+    )
+    lines.append("")
+    if isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint):
         lines.extend(("## Contract", ""))
         for record in checkpoint.contracts:
             lines.extend(
@@ -341,20 +308,7 @@ def _render_work_brief_markdown(brief: CheckpointWorkBriefValue) -> bytes:
     lines.extend(
         f"- `{value.deferral_id}` — {value.reason} Reopen when: {value.reopen_when}" for value in checkpoint.deferrals
     )
-    match brief:
-        case (
-            work_brief_models.WorkBrief(checkpoint=current_checkpoint)
-            | work_brief_models.CompatibilityWorkBriefV4(checkpoint=current_checkpoint)
-            | work_brief_models.CompatibilityWorkBriefV5(checkpoint=current_checkpoint)
-        ):
-            lines.extend(_checkpoint_disposition_markdown(current_checkpoint.disposition))
-        case (
-            work_brief_compatibility_models.HistoricalWorkBriefV3(remaining_work=remaining_work)
-            | work_brief_compatibility_models.HistoricalWorkBriefV2(remaining_work=remaining_work)
-        ):
-            lines.extend(("", "## Remaining work", "", remaining_work, ""))
-        case _ as unreachable:
-            assert_never(unreachable)
+    lines.extend(_checkpoint_disposition_markdown(checkpoint.disposition))
     return "\n".join(lines).encode()
 
 
@@ -402,43 +356,6 @@ def build_selected_attempt_brief_views(
     return MappingProxyType(result)
 
 
-def render_archive(archive: history_archives.HistoryArchive) -> bytes:
-    lines = [
-        f"# Archived attempt {archive.attempt_id}",
-        "",
-        f"Item: {archive.item_id}",
-        "",
-        "This is historical evidence. It cannot authorize execution, restoration, correction or a new ready review.",
-        "",
-        "## Original accepted checkpoints",
-        "",
-    ]
-    for checkpoint in archive.checkpoints:
-        match checkpoint.candidate:
-            case history_archives.UnavailableCandidate():
-                assurance = "candidate bytes unavailable"
-            case history_archives.PatchCandidate():
-                assurance = "patch-only evidence"
-            case history_archives.CompleteCandidate():
-                assurance = "complete-state snapshot"
-            case _ as unreachable:
-                assert_never(unreachable)
-        lines.append(
-            f"- History {checkpoint.history_id}: {checkpoint.checkpoint_id}; {checkpoint.candidate.candidate}; {assurance}. {history.nest_record_text(checkpoint.acceptance_evidence, '  ')}"
-        )
-    lines.extend(["", "## Original completion evidence", ""])
-    lines.extend(
-        f"- History {value.history_id}: {value.candidate}; covers {', '.join(map(str, value.checkpoint_history_ids)) or 'no checkpoints'}. {value.outcome_evidence}"
-        for value in archive.completions
-    )
-    for brief in archive.briefs:
-        lines.extend(["", f"## Original brief reference {brief.artifact_ref_id}", "", brief.markdown])
-    return ("\n".join(lines) + "\n").encode()
-
-
-type AttemptArchiveView = history_archives.HistoryArchive | Literal["purged", "absent"]
-
-
 def describe_attempt_state(attempt: stored_state.StoredAttempt, item_state: stored_state.StoredWorkItemState) -> str:
     if item_state == stored_state.StoredWorkItemState.SUPERSEDED:
         return "superseded (item superseded)"
@@ -450,22 +367,29 @@ def describe_attempt_state(attempt: stored_state.StoredAttempt, item_state: stor
 def render_attempt_history(
     attempt: stored_state.StoredAttempt,
     item_state: stored_state.StoredWorkItemState,
-    archive: AttemptArchiveView,
+    archive_purged: bool,
     purged: frozenset[ArtifactRefId],
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> bytes | None:
-    """Select the historical override for rebuild and validation of the same attempt view."""
-    match archive:
-        case history_archives.HistoryArchive():
-            return render_archive(archive)
-        case "purged":
-            return render_closed_attempt_history(attempt, item_state, receipts)
-        case "absent":
-            if attempt.brief_artifact_ref_id in purged:
-                return render_closed_attempt_history(attempt, item_state, receipts)
-            return None
-        case _ as unreachable:
-            assert_never(unreachable)
+    """Render a closed attempt from receipt facts when its evidence was purged."""
+    if archive_purged or attempt.brief_artifact_ref_id in purged:
+        return render_closed_attempt_history(attempt, item_state, receipts)
+    return None
+
+
+def _receipt_belongs_to_attempt(receipt: stored_state.StoredTransitionReceipt, attempt_id: str) -> bool:
+    if str(receipt.subject_id) != attempt_id:
+        return False
+    if receipt.input_schema == "attempt-authority/v1":
+        return str(receipt.action_id).startswith(f"continue:attempt-authority:{attempt_id}:")
+    if receipt.input_schema in ("preparation-authority/v1", "proposal-intake/v1"):
+        return False
+    return (
+        isinstance(receipt.action_kind, decision_models.ActionKind)
+        and decision_models.action_semantics(receipt.action_kind).subject_kind
+        == decision_models.ActionSubjectKind.ATTEMPT
+        and str(receipt.action_id) == f"{receipt.action_kind.value}:{attempt_id}"
+    )
 
 
 def render_closed_attempt_history(
@@ -490,7 +414,7 @@ def render_closed_attempt_history(
         "",
     ]
     for receipt in receipts:
-        if not history_archives.receipt_belongs_to_attempt(receipt, str(attempt.attempt_id)):
+        if not _receipt_belongs_to_attempt(receipt, str(attempt.attempt_id)):
             continue
         if receipt.outcome_schema == "checkpoint-acceptance/v2":
             outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CheckpointAcceptanceOutcome)

@@ -2573,21 +2573,12 @@ class ArtifactVerified(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     changed_surfaces: Empty
 
 
-type MigrationPreviewArguments = tuple[
-    Literal["--project-root"],
-    RootPath,
-    Literal["--work-root"],
-    RootPath,
-    Literal["migrate-schema"],
-    Literal["--json"],
-]
-
-
 class SchemaMismatch(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     database_path: RootPath
     observed_schema: NonEmptyText
     required_schema: NonEmptyText
-    preview_arguments: MigrationPreviewArguments | None
+    preview_arguments: None
+    migration_supported: Literal[False]
 
 
 class TracePreflightEffects(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -2619,7 +2610,7 @@ class SchemaUnsupportedResult(msgspec.Struct, frozen=True, forbid_unknown_fields
 class _StorageRecoveryResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-storage-recovery/v1"]
     status: Literal["rejected"]
-    code: Literal["SQLITE_READONLY", "SQLITE_WAL_RECOVERY_REQUIRED"]
+    code: Literal["SQLITE_READONLY"]
     message: NonEmptyText
     database_path: RootPath
     operation: NonEmptyText

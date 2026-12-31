@@ -8,7 +8,6 @@ import msgspec
 from pinboard.application import (
     artifact_identity,
     stored_state,
-    work_brief_compatibility_models,
     work_brief_models,
 )
 from pinboard.application.artifact_publication import (
@@ -33,22 +32,6 @@ from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, WorkItemId
 
-type CheckpointWorkBriefValue = (
-    work_brief_models.StandardWorkBrief
-    | work_brief_compatibility_models.HistoricalWorkBriefV3
-    | work_brief_compatibility_models.HistoricalWorkBriefV2
-)
-type HistoricalWorkBriefValue = CheckpointWorkBriefValue | work_brief_models.SmallWorkBrief
-
-
-READ_ONLY_BRIEF_RECOVERY = (
-    "pinboard-work-brief/v4 and pinboard-work-brief/v5 are read-only. "
-    "Request a pinboard-work-brief/v6 starter from pinboard_brief_contract "
-    "(small starter for small items without checkpoints). Publish a fresh brief without inferring provenance. "
-    "For an unfinished attempt inspect pinboard_attempt_inspect, return a protected candidate for correction "
-    "if necessary, then use an available rebind or revised-brief resume and obtain fresh review."
-)
-READ_ONLY_BRIEF_SCHEMAS = ("pinboard-work-brief/v4", "pinboard-work-brief/v5")
 _SMALL_BRIEF_SCHEMA = "pinboard-small-work-brief/v1"
 _SMALL_BRIEF_NOT_STANDARD = (
     "The accepted brief is a pinboard-small-work-brief/v1 brief, which this operation does not take. "
@@ -69,8 +52,6 @@ def publish_work_brief(
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     if (failure := validate_current_brief_definition(store, brief)) is not None:
         return failure
     if (failure := _validate_brief_route(store, brief)) is not None:
@@ -123,23 +104,19 @@ def _brief_schema(data: bytes) -> str | None:
 
 
 def canonical_work_brief_bytes(
-    brief: work_brief_models.ReadableWorkBrief | work_brief_models.SmallWorkBrief,
+    brief: work_brief_models.AcceptedBrief,
 ) -> bytes:
     return _canonical_bytes(brief) + b"\n"
 
 
 def decode_accepted_brief(data: bytes) -> work_brief_models.AcceptedBrief:
-    """Decode the current or historical accepted shape. Invalid bytes raise msgspec.DecodeError."""
+    """Decode the accepted standard or small brief. Invalid bytes raise msgspec.DecodeError."""
     schema = _brief_schema(data)
-    if schema == "pinboard-work-brief/v4":
-        return msgspec.json.decode(data, type=work_brief_models.CompatibilityWorkBriefV4)
-    if schema == "pinboard-work-brief/v5":
-        return msgspec.json.decode(data, type=work_brief_models.CompatibilityWorkBriefV5)
-    return (
-        msgspec.json.decode(data, type=work_brief_models.SmallWorkBrief)
-        if schema == _SMALL_BRIEF_SCHEMA
-        else msgspec.json.decode(data, type=work_brief_models.WorkBrief)
-    )
+    if schema == _SMALL_BRIEF_SCHEMA:
+        return msgspec.json.decode(data, type=work_brief_models.SmallWorkBrief)
+    if schema == "pinboard-work-brief/v6":
+        return msgspec.json.decode(data, type=work_brief_models.WorkBrief)
+    raise msgspec.ValidationError(f"Unsupported work brief schema {schema!r}")
 
 
 def decode_canonical_accepted_brief(
@@ -163,8 +140,6 @@ def decode_canonical_work_brief(data: bytes) -> work_brief_models.WorkBriefResul
     brief = decode_canonical_accepted_brief(data)
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return _invalid(_SMALL_BRIEF_NOT_STANDARD)
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     return brief
 
 
@@ -185,29 +160,6 @@ def accepted_brief_disposition(brief: work_brief_models.AcceptedBrief) -> work_b
     return brief.checkpoint.disposition
 
 
-def decode_canonical_historical_work_brief(
-    data: bytes,
-) -> work_brief_models.WorkBriefResult[HistoricalWorkBriefValue]:
-    """Read exact original facts for archive, checkpoint and completion closure only."""
-    try:
-        schema = _brief_schema(data)
-        if schema in ("pinboard-work-brief/v2", "pinboard-work-brief/v3"):
-            brief = (
-                msgspec.json.decode(data, type=work_brief_compatibility_models.HistoricalWorkBriefV2)
-                if schema == "pinboard-work-brief/v2"
-                else msgspec.json.decode(data, type=work_brief_compatibility_models.HistoricalWorkBriefV3)
-            )
-            if data != canonical_work_brief_bytes(brief):
-                return work_brief_models.WorkBriefFailure(
-                    work_brief_models.WorkBriefErrorCode.BRIEF_NOT_CANONICAL,
-                    "Historical work brief bytes are not the canonical msgspec encoding.",
-                )
-            return brief
-    except msgspec.DecodeError as error:
-        return _invalid(f"Cannot decode historical work brief facts: {error}")
-    return decode_canonical_accepted_brief(data)
-
-
 def _validate_checkout_selection(
     definition: work_models.WorkItemDefinition,
     selection: work_models.CheckoutSelection,
@@ -226,8 +178,6 @@ def validate_definition_brief_agreement(
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     match brief:
-        case work_brief_models.CompatibilityWorkBriefV4() | work_brief_models.CompatibilityWorkBriefV5():
-            return _invalid(READ_ONLY_BRIEF_RECOVERY)
         case work_brief_models.WorkBrief():
             for entry in brief.exclusions:
                 if isinstance(entry, work_brief_models.ItemNonScope) and (
@@ -319,8 +269,6 @@ def validate_current_brief_definition(
     store: EvidenceSelectionFacts,
     brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     if isinstance(brief, work_brief_models.WorkBrief) and (owners := phasing_owners(brief)):
         definitions = store.read_brief_definitions(brief_definition_ids(brief, owners))
         return check_brief_definitions(brief, owners, definitions)
@@ -397,7 +345,7 @@ def takes_small_brief(route: work_models.RouteFacts | None) -> bool:
 
 def _validate_brief_route(
     store: WorkStore,
-    brief: work_brief_models.CurrentBrief,
+    brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     """Require the small brief exactly for a recorded small item that declares no checkpoints.
 
@@ -437,7 +385,7 @@ def _validate_brief_route(
 
 
 def _validate_contract_reference_form(
-    brief: work_brief_models.CurrentBrief,
+    brief: work_brief_models.AcceptedBrief,
 ) -> work_brief_models.WorkBriefFailure | None:
     """Require positional coverage owners. The current obligation target union already enforces this."""
     if isinstance(brief, work_brief_models.SmallWorkBrief) or not isinstance(
@@ -493,7 +441,7 @@ def validate_executable_work_brief(
     return None
 
 
-def canonical_checkpoint_bytes(checkpoint: work_brief_models.ReadableCheckpoint) -> bytes:
+def canonical_checkpoint_bytes(checkpoint: work_brief_models.WorkBriefCheckpoint) -> bytes:
     return _canonical_bytes(checkpoint)
 
 
@@ -748,7 +696,7 @@ def decode_canonical_work_brief_review_needs_correction(
 
 
 def needs_correction_review_key(
-    brief: work_brief_models.StandardWorkBrief,
+    brief: work_brief_models.WorkBrief,
     checkpoint: work_brief_models.CrossBoundaryCheckpoint,
 ) -> str:
     brief_sha256 = hashlib.sha256(canonical_work_brief_bytes(brief)).hexdigest()
@@ -848,8 +796,6 @@ def bind_source_plan_to_brief_bytes(
         schema = None if schema_raw is None else msgspec.json.decode(schema_raw, type=str)
     except msgspec.DecodeError as error:
         return work_brief_models.BriefSourceBindingDecodeFailure("Cannot decode work brief JSON", error)
-    if schema in READ_ONLY_BRIEF_SCHEMAS:
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     if schema != "pinboard-work-brief/v6":
         return _invalid(
             "source_plan binding applies only to pinboard-work-brief/v6 briefs with a cross-boundary checkpoint; "
@@ -885,8 +831,6 @@ def validate_draft_export_brief(
     refresh_sources: bool,
 ) -> work_brief_models.WorkBriefFailure | None:
     """Assess the accepted shape before the caller reads a selected source plan."""
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     if refresh_sources and not (
         isinstance(brief, work_brief_models.WorkBrief)
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
@@ -1004,8 +948,6 @@ def publish_brief_review_needs_correction(
         selected = read_accepted_work_brief(snapshot, snapshot, brief_artifact_ref_id)
     if isinstance(selected, work_brief_models.WorkBriefFailure):
         return selected
-    if isinstance(selected.brief, work_brief_models.ReadOnlyWorkBrief):
-        return _invalid(READ_ONLY_BRIEF_RECOVERY)
     if (
         failure := validate_work_brief_review_needs_correction(review, selected.brief, selected.checkpoint)
     ) is not None:
@@ -1048,7 +990,7 @@ def read_brief_review_status(
 
 def validate_work_brief_review_needs_correction(
     review: work_brief_models.WorkBriefReviewNeedsCorrection,
-    brief: work_brief_models.StandardWorkBrief,
+    brief: work_brief_models.WorkBrief,
     checkpoint: work_brief_models.CrossBoundaryCheckpoint,
 ) -> work_brief_models.WorkBriefFailure | None:
     if review.attempt_id != brief.attempt_id or review.checkpoint_id != checkpoint.checkpoint_id:
@@ -1121,11 +1063,7 @@ def decode_completion_review_package(
 
 
 def canonical_completion_review_package_bytes(
-    package: (
-        work_brief_models.CompletionReviewPackage
-        | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-        | work_brief_models.VerifiedCompletionReviewPackage
-    ),
+    package: (work_brief_models.CompletionReviewPackage | work_brief_models.VerifiedCompletionReviewPackage),
 ) -> bytes:
     return _canonical_bytes(package) + b"\n"
 
@@ -1143,9 +1081,7 @@ def landing_review_key(review: work_brief_models.LandingDifferenceReview) -> str
 
 
 type CompletionHistoryPackage = (
-    work_brief_compatibility_models.HistoricalCompletionReviewPackage
-    | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-    | work_brief_models.VerifiedCompletionReviewPackage
+    work_brief_models.CompletionReviewPackage | work_brief_models.VerifiedCompletionReviewPackage
 )
 
 
@@ -1160,71 +1096,34 @@ def _completion_package_schema(data: bytes) -> work_brief_models.ReviewEvidenceR
         )
 
 
-def _decode_report_completion_package(
-    data: bytes,
-    schema: str | None,
-) -> work_brief_models.ReviewEvidenceResult[work_brief_compatibility_models.HistoricalCompletionReviewPackage]:
-    if schema != "pinboard-completion-review-package/v1":
-        return decode_canonical_completion_review_package(data)
-    try:
-        package = msgspec.json.decode(data, type=work_brief_compatibility_models.HistoricalCompletionReviewPackageV1)
-    except msgspec.DecodeError as error:
-        return work_brief_models.ReviewEvidenceFailure(
-            work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
-            f"Cannot decode historical completion review package facts: {error}",
-        )
-    if data != work_brief_compatibility_models.canonical_historical_completion_review_package_bytes(package):
-        return work_brief_models.ReviewEvidenceFailure(
-            work_brief_models.ReviewEvidenceErrorCode.PACKAGE_NOT_CANONICAL,
-            "Historical completion review package bytes are not the canonical msgspec encoding.",
-        )
-    return package
-
-
-def decode_canonical_historical_completion_review_package(
-    data: bytes,
-) -> work_brief_models.ReviewEvidenceResult[work_brief_compatibility_models.HistoricalCompletionReviewPackage]:
-    """Decode completion packages that own the original result and review report roles."""
-    schema = _completion_package_schema(data)
-    if isinstance(schema, work_brief_models.ReviewEvidenceFailure):
-        return schema
-    return _decode_report_completion_package(data, schema)
-
-
 def decode_completion_history_package(data: bytes) -> work_brief_models.ReviewEvidenceResult[CompletionHistoryPackage]:
-    """Decode current and historical completion packages for validation and export."""
-    schema = _completion_package_schema(data)
-    if isinstance(schema, work_brief_models.ReviewEvidenceFailure):
-        return schema
-    if schema == "pinboard-completion-review-package/v4":
-        try:
-            package: (
-                work_brief_models.VerifiedCompletionReviewPackage
-                | work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-            ) = msgspec.json.decode(data, type=work_brief_models.VerifiedCompletionReviewPackage)
-        except msgspec.DecodeError as error:
+    """Decode available supported completion packages for validation and export."""
+    match schema := _completion_package_schema(data):
+        case work_brief_models.ReviewEvidenceFailure():
+            return schema
+        case "pinboard-completion-review-package/v2":
+            return decode_canonical_completion_review_package(data)
+        case "pinboard-completion-review-package/v4":
+            try:
+                package = msgspec.json.decode(data, type=work_brief_models.VerifiedCompletionReviewPackage)
+            except msgspec.DecodeError as error:
+                return work_brief_models.ReviewEvidenceFailure(
+                    work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
+                    f"Cannot decode completion review package: {error}",
+                )
+            if data != canonical_completion_review_package_bytes(package):
+                return work_brief_models.ReviewEvidenceFailure(
+                    work_brief_models.ReviewEvidenceErrorCode.PACKAGE_NOT_CANONICAL,
+                    "Completion review package bytes are not the canonical msgspec encoding.",
+                )
+            return package
+        case str() | None:
             return work_brief_models.ReviewEvidenceFailure(
                 work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
-                f"Cannot decode completion review package: {error}",
+                f"Unsupported completion review package schema {schema!r}.",
             )
-    elif schema == "pinboard-completion-review-package/v3":
-        try:
-            package = msgspec.json.decode(
-                data, type=work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3
-            )
-        except msgspec.DecodeError as error:
-            return work_brief_models.ReviewEvidenceFailure(
-                work_brief_models.ReviewEvidenceErrorCode.PACKAGE_INVALID,
-                f"Cannot decode historical completion review package: {error}",
-            )
-    else:
-        return _decode_report_completion_package(data, schema)
-    if data != canonical_completion_review_package_bytes(package):
-        return work_brief_models.ReviewEvidenceFailure(
-            work_brief_models.ReviewEvidenceErrorCode.PACKAGE_NOT_CANONICAL,
-            "Completion review package bytes are not the canonical msgspec encoding.",
-        )
-    return package
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def decode_canonical_completion_review_package(
@@ -1243,14 +1142,11 @@ def decode_canonical_completion_review_package(
 
 def validate_work_brief_review(
     review: work_brief_models.WorkBriefReview,
-    brief: work_brief_models.StandardWorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3,
+    brief: work_brief_models.WorkBrief,
 ) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
     """Check exact ready-review facts; current callers separately require current briefs."""
     checkpoint = brief.checkpoint
-    if not isinstance(
-        checkpoint,
-        (work_brief_models.CrossBoundaryCheckpoint, work_brief_compatibility_models.HistoricalCrossBoundaryCheckpoint),
-    ):
+    if not isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint):
         return work_brief_models.WorkBriefFailure(
             work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, "Local checkpoints do not use brief reviews."
         )
@@ -1288,7 +1184,7 @@ def validate_work_brief_review(
     return None
 
 
-def ready_review_key_sha256(brief: work_brief_models.ReadableWorkBrief) -> str:
+def ready_review_key_sha256(brief: work_brief_models.WorkBrief) -> str:
     return hashlib.sha256(canonical_work_brief_bytes(brief)).hexdigest()
 
 
@@ -1461,8 +1357,8 @@ def decode_bound_work_brief_review(
 
 def validate_bound_work_brief_review(
     review: work_brief_models.WorkBriefReview,
-    brief: work_brief_models.StandardWorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3,
-    reviewed_brief: work_brief_models.StandardWorkBrief | work_brief_compatibility_models.HistoricalWorkBriefV3,
+    brief: work_brief_models.WorkBrief,
+    reviewed_brief: work_brief_models.WorkBrief,
 ) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
     """Validate a bound WorkBriefReview against its reviewed_brief and require checkpoint/authority equivalence."""
     if (failure := validate_work_brief_review(review, reviewed_brief)) is not None:

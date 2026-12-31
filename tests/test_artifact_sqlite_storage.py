@@ -21,7 +21,6 @@ from pinboard.adapters.sqlite import artifact_blobs, artifacts, database
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.decision_reads import SelectedBriefReader
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
@@ -45,7 +44,6 @@ from tests.domain_support import expect_success
 from tests.native_support import artifact_read_arguments
 from tests.sqlite_support import (
     block_sqlite_commit,
-    downgrade_to_v21,
     inspect_state,
 )
 from tests.support import SQLITE_NOW, JsonObject, board_reader
@@ -366,70 +364,6 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         assert final is not None
         self.assertEqual(expected_state, final.work_item.state.value)
         self.assert_purged_note(fixture, note, item_id)
-
-    def test_migration_binds_live_shared_and_closed_note_bytes_and_reverses(self) -> None:
-        fixture = self.checkpoint_fixture(local=True)
-        live_id = self._accept(fixture, "compressed-live", b"live text\n" * 100)
-        shared_id = self._accept(fixture, "shared", b"shared")
-        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
-        for item_id in ("work-b", "work-c"):
-            self._publish_design_note(fixture, roots, item_id)
-        state = inspect_state(fixture.store)
-        note_ids = {str(note.item_id): note.artifact_ref_id for note in state.design_notes}
-        refs = {reference.artifact_ref_id: reference for reference in state.artifact_references}
-        self.assert_note_projection_rebuilds(fixture, refs[note_ids["work-c"]])
-        path = fixture.work / "state.sqlite3"
-        downgrade_to_v21(path)
-        step = schema_procedure.preview_schema(path)
-        assert isinstance(step, schema_procedure.PlannedSchema) and isinstance(
-            step.plan, schema_procedure.ReviewPauseAdvancePlan
-        ), step
-        applied = schema_procedure.apply_schema(path, step.plan_id)
-        assert isinstance(applied, schema_procedure.AppliedSchema), applied
-        self.assertEqual(22, applied.resulting_version)
-        # A terminal receipt and the live attempt both refer to the same payload.
-        with contextlib.closing(sqlite3.connect(path)) as connection, connection:
-            connection.execute(
-                """INSERT INTO transition_history
-                   SELECT (SELECT max(history_id) + 1 FROM transition_history),
-                          (SELECT revision FROM project_meta),
-                          'close:work-b', 'close', 'work-b', ?, 'evidence',
-                          'project', NULL, NULL, 'decision/v1', '{}',
-                          'transition-receipt/v1', '{"evidence":"Shared evidence","outcome":"superseded"}', ?
-                   FROM project_meta""",
-                (shared_id, SQLITE_NOW.isoformat()),
-            )
-        closed_path = fixture.work / refs[note_ids["work-b"]].selector
-        closed_data = closed_path.read_bytes()
-        closed_path.unlink()
-        live_path = fixture.work / refs[live_id].selector
-        live_data = live_path.read_bytes()
-        v22_image = path.read_bytes()
-        with contextlib.closing(sqlite3.connect(path)) as connection:
-            database._verify_v22_schema(connection)
-        plan = self.run_json_cli(*fixture.common, "migrate-schema")
-        bound = self.json_object(plan["plan"])
-        self.assertEqual("pinboard-schema-plan/v17", bound["schema"])
-        self.assertEqual(1, bound["purged_artifact_count"])
-        self.assertEqual(hashlib.sha256(v22_image).hexdigest(), bound["source_sha256"])
-        plan_id = str(plan["plan_id"])
-        self.assertEqual(v22_image, path.read_bytes())
-
-        live_path.write_bytes(b"bad")
-        status, _, _ = self.run_cli(*fixture.common, "migrate-schema", "--apply", plan_id, "--json")
-        self.assertNotEqual(0, status)
-        self.assertEqual(v22_image, path.read_bytes())
-        live_path.write_bytes(live_data)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self.assertEqual(v22_image, (fixture.work / "migration" / f"{plan_id}.v22").read_bytes())
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self._assert_reversal_refuses_legacy_failure(fixture, ("--reverse", plan_id), closed_path)
-        closed_path.write_bytes(closed_data)
-        reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan_id)
-        self._assert_imported_payloads(fixture, roots, live_id, shared_id, note_ids, refs, live_data)
-        self._assert_reversal_guards_and_exact_restore(
-            fixture, plan_id, str(reverse["plan_id"]), refs[live_id], live_data, v22_image
-        )
 
     def _assert_reversal_guards_and_exact_restore(
         self,

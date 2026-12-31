@@ -15,7 +15,7 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters.files import views
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewWarning
 from pinboard.adapters.sqlite.errors import (
-    SQLiteWalRecoveryRequired,
+    SQLiteReadOnlyError,
     SQLiteWriteUnconfirmed,
     StorageError,
     StorageErrorCode,
@@ -496,14 +496,14 @@ class DesignNoteTest(CheckpointPackageSupport):
                 self.assertEqual(1, self.json_object(published["metadata"])["note_revision"])
                 self.assertEqual(note, self.design_call(native, self.request(fixture, "read", note_revision=1))["note"])
 
-    def test_note_read_reports_wal_recovery_without_an_acceptance_effect(self) -> None:
+    def test_note_read_reports_readonly_without_an_acceptance_effect(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         native = shared_native_tools()
         database = fixture.work / "state.sqlite3"
-        error = SQLiteWalRecoveryRequired(database, database.with_name("state.sqlite3-wal"))
+        error = SQLiteReadOnlyError(database)
         with patch("pinboard.adapters.sqlite.design_notes.database.open_database", side_effect=error):
             read = self.design_call(native, self.request(fixture, "read"))
-        self.assertEqual("SQLITE_WAL_RECOVERY_REQUIRED", read["code"])
+        self.assertEqual("SQLITE_READONLY", read["code"])
         self.assertEqual(str(database), read["database_path"])
         self.assertEqual("unchanged", read["effect"])
         self.assertEqual([], read["changed_surfaces"])

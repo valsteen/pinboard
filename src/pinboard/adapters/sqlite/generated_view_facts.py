@@ -27,7 +27,6 @@ from pinboard.adapters.sqlite.dependencies import read_accepted_checkpoints
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
     current_definition_anchor,
-    decode_definition_revision,
     read_current_definitions,
     read_history_receipts_by_ids,
     read_item_released_hold_views,
@@ -49,7 +48,6 @@ from pinboard.adapters.sqlite.proposals import (
 from pinboard.adapters.sqlite.replacements import read_current_replacements
 from pinboard.application import (
     artifact_identity,
-    history_archives,
     queries,
     query_models,
     stored_state,
@@ -59,6 +57,7 @@ from pinboard.application.artifacts import (
 )
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import (
+    ArtifactRefId,
     AttemptId,
     HistoryId,
     ProposalId,
@@ -73,76 +72,30 @@ class _SelectedAttemptLinkRow(msgspec.Struct, frozen=True, forbid_unknown_fields
     subject_revision: int
 
 
-def _read_archive_projections(
+def _read_archive_reference_ids(
     connection: sqlite3.Connection,
     attempt_ids: tuple[AttemptId, ...],
-    selected_attempt_records: dict[AttemptId, stored_state.StoredAttempt],
-) -> dict[AttemptId, tuple[stored_state.ArtifactReference, stored_state.ArchiveHistoryFacts]]:
-    archive_references = {
-        owner.attempt_id: value
-        for value in decode_reference_rows(
-            connection,
-            select_by_ids(
-                connection,
-                """SELECT artifact_refs.artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
-                          relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-                   FROM artifact_ownership JOIN artifact_refs USING (artifact_ref_id) WHERE ownership_json IN ({ids})""",
-                tuple(
-                    artifact_identity.canonical_ownership(
-                        artifact_identity.AttemptMembership(value, artifact_identity.AttemptRole.ARCHIVE)
-                    )
-                    for value in attempt_ids
-                ),
-            ),
-        )
-        for owner in value.owners
-        if isinstance(owner, artifact_identity.AttemptMembership)
-        and owner.role == artifact_identity.AttemptRole.ARCHIVE
-    }
-    archived_attempt_ids = tuple(value for value in attempt_ids if value in archive_references)
-    # Read candidate references; the shared selector preserves exact links and original ownership.
-    archive_sources = decode_reference_rows(
+) -> dict[AttemptId, tuple[ArtifactRefId, ...]]:
+    references = decode_reference_rows(
         connection,
         select_by_ids(
             connection,
-            """SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
+            """SELECT artifact_refs.artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
                       relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
-               FROM artifact_refs WHERE artifact_ref_id IN (
-                   SELECT artifact_ref_id FROM artifact_ownership WHERE attempt_id IN ({ids})
-               ) ORDER BY artifact_ref_id""",
-            archived_attempt_ids,
+               FROM artifact_ownership JOIN artifact_refs USING (artifact_ref_id) WHERE ownership_json IN ({ids})""",
+            tuple(
+                artifact_identity.canonical_ownership(
+                    artifact_identity.AttemptMembership(value, artifact_identity.AttemptRole.ARCHIVE)
+                )
+                for value in attempt_ids
+            ),
         ),
     )
-    # Subject text supplies candidates; the shared selector resolves receipt-family ownership.
-    archive_history_ids = tuple(
-        decode_row(row, HistoryIdRow).history_id
-        for row in select_by_ids(
-            connection,
-            "SELECT history_id FROM transition_history WHERE subject_id IN ({ids}) ORDER BY history_id",
-            archived_attempt_ids,
-        )
-    )
-    archive_receipts = tuple(read_history_receipts_by_ids(connection, archive_history_ids).values())
-    archive_definitions = tuple(
-        decode_definition_revision(row)
-        for row in select_by_ids(
-            connection,
-            """SELECT item_id, definition_revision AS revision, definition_digest AS digest,
-                      definition_json, reason, source_task_id, before_digest, after_digest,
-                      accepted_project_revision, accepted_at
-               FROM work_item_definition_revisions WHERE item_id IN ({ids}) ORDER BY item_id, definition_revision""",
-            tuple(dict.fromkeys(selected_attempt_records[value].item_id for value in archived_attempt_ids)),
-        )
-    )
-    return {
-        attempt_id: (
-            archive_references[attempt_id],
-            history_archives.select_archive_facts(
-                selected_attempt_records[attempt_id], archive_sources, archive_receipts, archive_definitions
-            ),
-        )
-        for attempt_id in archived_attempt_ids
-    }
+    by_attempt: dict[AttemptId, list[ArtifactRefId]] = {}
+    for reference in references:
+        for attempt_id in artifact_identity.archive_attempt_ids(reference.owners):
+            by_attempt.setdefault(attempt_id, []).append(reference.artifact_ref_id)
+    return {attempt_id: tuple(ref_ids) for attempt_id, ref_ids in by_attempt.items()}
 
 
 def _read_selected_attempts(
@@ -335,7 +288,7 @@ def read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pro
             if attempt.state != work_models.AttemptState.DONE
         ),
     )
-    archives = _read_archive_projections(connection, attempt_ids, selected_attempt_records)
+    archive_references = _read_archive_reference_ids(connection, attempt_ids)
     parent_states = {
         decode_row(row, ItemStateRevisionRow).item_id: decode_row(row, ItemStateRevisionRow).state
         for row in select_by_ids(
@@ -375,7 +328,7 @@ def read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pro
                     reference.size_bytes,
                     reference.kind,
                 ),
-                archives.get(attempt_id),
+                archive_references.get(attempt_id, ()),
                 holds.get(attempt.item_id)
                 if attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}
                 else None,

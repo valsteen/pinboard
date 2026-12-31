@@ -82,11 +82,6 @@
       "max_bytes": 128174
     },
     {
-      "path": "tests/test_checkpoint_packages.py",
-      "max_lines": 2000,
-      "max_bytes": 91744
-    },
-    {
       "path": "tests/test_contributor_traces.py",
       "max_lines": 2000,
       "max_bytes": 93432

@@ -111,11 +111,8 @@ class WorkBriefContractTest(unittest.TestCase):
             "obligation-target": work_brief_models.CurrentObligationTarget,
             "checkpoint-disposition": work_brief_models.CheckpointDisposition,
         }
-        # Retained invariant-text forms decode for stored briefs but are never offered to new briefs.
-        retained_tags = {
-            work_brief_models.CompatibilityInvariantCoverageOwner.__struct_config__.tag,
-            work_brief_models.CompatibilityInvariantObligationTarget.__struct_config__.tag,
-        }
+        # The published review vocabulary still includes the historical owner.
+        historical_owner = work_brief_models.CompatibilityInvariantCoverageOwner.__struct_config__.tag
         for choice_id, shape in shape_types.items():
             definitions = msgspec.json.schema(shape).get("$defs", {})
             expected = {
@@ -127,7 +124,8 @@ class WorkBriefContractTest(unittest.TestCase):
             }
             if choice_id == "checkout-selection":
                 expected = {member.value for member in work_brief_models.work_models.CheckoutSelection}
-            expected -= retained_tags
+            if choice_id == "coverage-owner":
+                expected.discard(historical_owner)
             self.assertEqual(expected, {variant.selector for variant in choices[choice_id].variants})
             for variant in choices[choice_id].variants:
                 payload = fill_variant_template(msgspec.json.decode(bytes(variant.template)), "")

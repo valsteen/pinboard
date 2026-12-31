@@ -38,7 +38,6 @@ from pinboard.adapters.files.setting_resolution import (
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
-    SQLiteWalRecoveryRequired,
     StorageError,
 )
 from pinboard.diagnostic_codes import TraceEvent
@@ -344,36 +343,17 @@ def settings_recovery(  # noqa: C901, PLR0912, PLR0915 - one boundary distinguis
     return resource, repair, retry
 
 
-def _schema_mismatch(error: SQLiteSchemaError, project_root: str) -> tuple[contracts.SchemaMismatch, str]:
-    """Present verified schema facts and a separately authorized, quiescent CLI preview."""
-    arguments: contracts.MigrationPreviewArguments | None = None
-    if error.migration_supported:
-        arguments = (
-            "--project-root",
-            project_root,
-            "--work-root",
-            str(error.database_path.parent),
-            "migrate-schema",
-            "--json",
-        )
-        command = " ".join(shlex.quote(value) for value in arguments)
-        repair = (
-            "Obtain explicit human authorization for migration, then stop every Pinboard process using "
-            f"{error.database_path} before preview. Using the same Pinboard launcher from the original caller "
-            f"context, run `<launcher> {command}`. Preview is read-only; inspect its plan before any separately "
-            "authorized apply. Do not replay the refused operation or edit the database to bypass this failure."
-        )
-    else:
-        repair = (
-            f"Preserve {error.database_path} and report its sqlite-v{error.observed} schema and this installation's "
-            f"required sqlite-v{error.required} to the human. No supported migration preview exists for this schema; "
-            "do not edit metadata, apply another schema's plan or replay the refused operation."
-        )
+def _schema_mismatch(error: SQLiteSchemaError) -> tuple[contracts.SchemaMismatch, str]:
+    repair = (
+        f"Preserve {error.database_path} and its sidecars. Report the observed sqlite-v{error.observed} "
+        f"and required sqlite-v{error.required} to the human. This release has no migration for that schema."
+    )
     return contracts.SchemaMismatch(
         str(error.database_path),
         f"sqlite-v{error.observed}",
         f"sqlite-v{error.required}",
-        arguments,
+        None,
+        error.migration_supported,
     ), repair
 
 
@@ -386,35 +366,25 @@ def _trace_preflight_effects(settings: SettingEffects, directory_created: bool) 
     )
 
 
-type _RecoverableStorageError = SQLiteReadOnlyError | SQLiteWalRecoveryRequired
-
-
 def _storage_recovery(
-    error: _RecoverableStorageError,
+    error: SQLiteReadOnlyError,
     operation: str,
     trace_effects: contracts.TracePreflightEffects,
     *,
     target_ran: bool,
     target_read_only: bool,
 ) -> contracts.StorageRecoveryResult:
-    match error:
-        case SQLiteReadOnlyError(database_path=path):
-            code: Literal["SQLITE_READONLY", "SQLITE_WAL_RECOVERY_REQUIRED"] = "SQLITE_READONLY"
-            repair = (
-                "Grant the Pinboard MCP service write access only to the exact selected work root "
-                f"'{path.parent}' so SQLite can access the ledger and its sidecars. In Codex, use a "
-                "permission profile extending ':workspace' with a narrow write rule for that directory."
-            )
-        case SQLiteWalRecoveryRequired(database_path=path):
-            code = "SQLITE_WAL_RECOVERY_REQUIRED"
-            repair = error.recovery
-        case _ as unreachable:
-            assert_never(unreachable)
+    path = error.database_path
+    repair = (
+        "Grant the Pinboard MCP service write access only to the exact selected work root "
+        f"'{path.parent}' so SQLite can access the ledger and its sidecars. In Codex, use a "
+        "permission profile extending ':workspace' with a narrow write rule for that directory."
+    )
     if target_ran and not target_read_only:
         return contracts.StorageRecoveryUnconfirmed(
             "pinboard-mcp-storage-recovery/v1",
             "rejected",
-            code,
+            "SQLITE_READONLY",
             str(error),
             str(path),
             operation,
@@ -429,7 +399,7 @@ def _storage_recovery(
     return contracts.StorageRecoveryUnchanged(
         "pinboard-mcp-storage-recovery/v1",
         "rejected",
-        code,
+        "SQLITE_READONLY",
         str(error),
         str(path),
         operation,
@@ -445,7 +415,7 @@ def _storage_recovery(
 
 @dataclass(frozen=True, slots=True)
 class AutomaticCaptureStorageFailure:
-    error: _RecoverableStorageError
+    error: SQLiteReadOnlyError
     effects: contracts.TracePreflightEffects
 
 
@@ -528,7 +498,7 @@ class AutomaticCapture:
             except ValueError, OSError, FileIOError:
                 probe_effect = "unconfirmed"
                 raise
-        except (SQLiteReadOnlyError, SQLiteWalRecoveryRequired) as error:
+        except SQLiteReadOnlyError as error:
             # Item selection is the only SQLite read in trace preflight, before capture directory setup.
             return AutomaticCaptureStorageFailure(error, _trace_preflight_effects(settings_effects, False))
         except (ValueError, OSError, FileIOError, StorageError) as error:
@@ -568,7 +538,7 @@ class AutomaticCapture:
                 )
                 retry = "retry-same-input"
             elif isinstance(error, SQLiteSchemaError):
-                schema_mismatch, repair = _schema_mismatch(error, project_root)
+                schema_mismatch, repair = _schema_mismatch(error)
                 resource_text = str(error.database_path)
             elif isinstance(error, StorageError):
                 repair = f"Inspect Pinboard state under {resource} and resolve this read error before retrying."
@@ -766,10 +736,10 @@ class Diagnostics:
 
 
 def _schema_unsupported(
-    error: SQLiteSchemaError, project_root: str, settings_effects: SettingEffects, trace_directory_created: bool
+    error: SQLiteSchemaError, settings_effects: SettingEffects, trace_directory_created: bool
 ) -> TypedOperationResult[contracts.SchemaUnsupportedResult]:
     """Refuse a callback whose ledger schema is unsupported, keeping trace preflight effects separate."""
-    mismatch, repair = _schema_mismatch(error, project_root)
+    mismatch, repair = _schema_mismatch(error)
     return TypedOperationResult(
         contracts.SchemaUnsupportedResult(
             "pinboard-mcp-schema-result/v1",
@@ -897,8 +867,8 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
             token.checkpoint()
             result = callback(token)
         except SQLiteSchemaError as error:
-            result = _schema_unsupported(error, safe_project_root, settings_effects, trace_directory_created)
-        except (SQLiteReadOnlyError, SQLiteWalRecoveryRequired) as error:
+            result = _schema_unsupported(error, settings_effects, trace_directory_created)
+        except SQLiteReadOnlyError as error:
             recovery = _storage_recovery(
                 error,
                 operation,

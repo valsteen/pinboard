@@ -652,6 +652,13 @@ class SchemaProcedureFailure:
     retry: Literal["correct-input", "retry-same-input"]
 
 
+@dataclass(frozen=True, slots=True)
+class _ArtifactBlobReversalRefusal:
+    """Keep the exact v22 reversal diagnosis when applying a saved plan."""
+
+    failure: SchemaProcedureFailure
+
+
 type SchemaApplication = AppliedSchema | SchemaProcedureFailure
 
 
@@ -986,12 +993,19 @@ def _preview_advancement(  # noqa: C901, PLR0912, PLR0915 - exact supported pred
     return PlannedSchema(_identity(plan), plan)
 
 
-def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
+def preview_schema(
     path: Path, reverse_forward_id: str | None = None, labels: Path | None = None
 ) -> PlannedSchema | SchemaProcedureFailure:
     """Preview the selected advancement or unchanged-state reversal; only the v12 step takes hold labels."""
     if reverse_forward_id is None:
         return _preview_advancement(path, labels)
+    reversal = _preview_schema_reversal(path, reverse_forward_id)
+    return reversal.failure if isinstance(reversal, _ArtifactBlobReversalRefusal) else reversal
+
+
+def _preview_schema_reversal(  # noqa: C901, PLR0912 - exact reversal families
+    path: Path, reverse_forward_id: str
+) -> PlannedSchema | SchemaProcedureFailure | _ArtifactBlobReversalRefusal:
     folder = path.parent / "migration"
     try:
         forward = _read_plan(folder, reverse_forward_id)
@@ -1002,13 +1016,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 "The selected current forward schema plan is unavailable at this work root.", (), "correct-input"
             )
         backup = folder / f"{reverse_forward_id}.v{forward.source_version}"
-        backup_digest = sha256(backup.read_bytes()).hexdigest()
-        if backup_digest != forward.source_sha256:
-            return SchemaProcedureFailure(
-                f"The retained exact v{forward.source_version} backup differs from its forward plan.",
-                (),
-                "correct-input",
-            )
+        backup_digest = forward.source_sha256
         match forward:
             case CompatibilityAdvancePlanV2():
                 plan = CompatibilityRestorePlanV2(
@@ -1070,6 +1078,7 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 plan = ArtifactBlobRestorePlan(
                     "pinboard-schema-plan/v17", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
                 )
+                return _verify_artifact_blob_reversal_plan(path, backup, forward, plan)
             case ReviewPauseAdvancePlan():
                 plan = ReviewPauseRestorePlan(
                     "pinboard-schema-plan/v16", str(path), reverse_forward_id, forward.postimage_sha256, backup_digest
@@ -1084,6 +1093,12 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
 def _verify_reversal_plan(
     path: Path, backup: Path, forward: AdvancePlan, plan: SchemaPlan
 ) -> PlannedSchema | SchemaProcedureFailure:
+    if sha256(backup.read_bytes()).hexdigest() != forward.source_sha256:
+        return SchemaProcedureFailure(
+            f"The retained exact v{forward.source_version} backup differs from its forward plan.",
+            (),
+            "correct-input",
+        )
     version, source, _ = inspect_current_schema_migration(path)
     plan_id = _identity(plan)
     if version == forward.target_version:
@@ -1103,9 +1118,22 @@ def _verify_reversal_plan(
             (),
             "correct-input",
         )
-    if isinstance(forward, ArtifactBlobAdvancePlan):
-        verify_v22_legacy_artifacts(backup, path.parent)
     return PlannedSchema(plan_id, plan)
+
+
+def _verify_artifact_blob_reversal_plan(
+    path: Path, backup: Path, forward: ArtifactBlobAdvancePlan, plan: ArtifactBlobRestorePlan
+) -> PlannedSchema | _ArtifactBlobReversalRefusal:
+    try:
+        reversal = _verify_reversal_plan(path, backup, forward, plan)
+        if isinstance(reversal, SchemaProcedureFailure):
+            return _ArtifactBlobReversalRefusal(reversal)
+        verify_v22_legacy_artifacts(backup, path.parent)
+    except (ArtifactError, OSError, StorageError, ValueError, msgspec.ValidationError) as error:
+        return _ArtifactBlobReversalRefusal(
+            SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+        )
+    return reversal
 
 
 def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> SchemaApplication:  # noqa: C901, PLR0912, PLR0915 - one bound migration commit point
@@ -1295,9 +1323,9 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                     "correct-input",
                 )
             return AppliedSchema(plan_id, "forward", tuple(changed), selected.target_version)
-        reverse_preview = preview_schema(path, selected.forward_plan_id)
-        if isinstance(reverse_preview, SchemaProcedureFailure) and isinstance(selected, ArtifactBlobRestorePlan):
-            return reverse_preview
+        reverse_preview = _preview_schema_reversal(path, selected.forward_plan_id)
+        if isinstance(reverse_preview, _ArtifactBlobReversalRefusal):
+            return reverse_preview.failure
         if not isinstance(reverse_preview, PlannedSchema) or selected != reverse_preview.plan:
             return SchemaProcedureFailure(
                 "The reverse schema plan no longer matches its predecessor; preserve later writes.", (), "correct-input"

@@ -3046,7 +3046,7 @@ def _inspection_context(
     if context is None:
         return execution.TypedOperationResult(
             contracts.AttemptNotFound(
-                "pinboard-mcp-attempt-inspection-result/v2",
+                "pinboard-mcp-attempt-inspection-result/v3",
                 "rejected",
                 "ATTEMPT_NOT_FOUND",
                 f"Attempt '{attempt_id}' does not exist. Check the exact roots and accepted attempt_id; pinboard_item_status operation item for the accepted item lists its current attempt. Do not create a new task or attempt merely to satisfy this read.",
@@ -3064,7 +3064,7 @@ def _inspection_context(
         observed, mismatches = _damaged_receipt_evidence(context)
         return execution.TypedOperationResult(
             contracts.AttemptReceiptDamaged(
-                "pinboard-mcp-attempt-inspection-result/v2",
+                "pinboard-mcp-attempt-inspection-result/v3",
                 "rejected",
                 "TRANSITION_RECEIPT_DAMAGED",
                 queries.damaged_receipt_message(context),
@@ -3226,7 +3226,7 @@ def _read_attempt_inspection(
         )
         return execution.TypedOperationResult(
             contracts.AttemptInspectInvalid(
-                "pinboard-mcp-attempt-inspection-result/v2",
+                "pinboard-mcp-attempt-inspection-result/v3",
                 "rejected",
                 "ATTEMPT_INSPECT_INVALID",
                 input_diagnostics.format_rejection_message(
@@ -3288,7 +3288,7 @@ def _read_attempt_inspection(
         terminal = queries.project_terminal_attempt_continuation(inspection)
         return execution.TypedOperationResult(
             contracts.TerminalAttemptInspectionSuccess(
-                "pinboard-mcp-attempt-inspection-result/v2",
+                "pinboard-mcp-attempt-inspection-result/v3",
                 "ok",
                 _mcp_attempt_continuation(terminal),
                 recovery,
@@ -3344,7 +3344,7 @@ def _read_attempt_inspection(
         observed, mismatches = common._failure_evidence(details)
         return execution.TypedOperationResult(
             contracts.AttemptActionUnavailable(
-                "pinboard-mcp-attempt-inspection-result/v2",
+                "pinboard-mcp-attempt-inspection-result/v3",
                 "rejected",
                 "ACTION_NOT_AVAILABLE",
                 continuation.message
@@ -3360,7 +3360,7 @@ def _read_attempt_inspection(
             None,
         )
     inspected = contracts.NonterminalAttemptInspectionSuccess(
-        "pinboard-mcp-attempt-inspection-result/v2",
+        "pinboard-mcp-attempt-inspection-result/v3",
         "ok",
         _mcp_attempt_continuation(continuation),
         recovery,
@@ -3412,7 +3412,7 @@ def _attempt_turn_continuation(continuation: query_models.NonterminalAttemptCont
 def _attempt_brief_invalid(message: str, details: FailureDetails) -> contracts.AttemptBriefInvalid:
     observed, mismatches = common._failure_evidence(details)
     return contracts.AttemptBriefInvalid(
-        "pinboard-mcp-attempt-inspection-result/v2",
+        "pinboard-mcp-attempt-inspection-result/v3",
         "rejected",
         "ATTEMPT_BRIEF_INVALID",
         message,

@@ -287,7 +287,7 @@ def _inspection(
     """Build the nonterminal inspection result exactly as pinboard_attempt_inspect does for this continuation."""
     return execution.wire_content(
         contracts.NonterminalAttemptInspectionSuccess(
-            "pinboard-mcp-attempt-inspection-result/v2",
+            "pinboard-mcp-attempt-inspection-result/v3",
             "ok",
             wire,
             contracts.CandidateRecoveryAbsent(),

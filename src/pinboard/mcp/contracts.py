@@ -1717,28 +1717,28 @@ class AttemptLeaseRequired(_ReadEvidenceUnavailable, frozen=True):
 
 
 class AttemptInspectInvalid(_InvalidReadRequest, frozen=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     code: diagnostic_codes.AttemptInspectInvalidCode
 
 
 class AttemptNotFound(_InvalidReadRequest, frozen=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     code: diagnostic_codes.AttemptNotFoundCode
 
 
 class AttemptBriefInvalid(_ReadEvidenceUnavailable, frozen=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     code: diagnostic_codes.AttemptBriefInvalidCode
     retry: Literal["do-not-retry"]
 
 
 class AttemptReceiptDamaged(_DamagedReadEvidence, frozen=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     code: diagnostic_codes.DamagedReceiptResultCode
 
 
 class AttemptActionUnavailable(_UnchangedReadRejection, frozen=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     code: diagnostic_codes.ActionUnavailableCode
     retry: Literal["refresh-action"]
 
@@ -2331,7 +2331,7 @@ type CandidateRecovery = CandidateRecoveryAbsent | CandidateRecoveryPresent | Ca
 
 
 class TerminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     status: Literal["ok"]
     continuation: TerminalAttemptContinuation | CancelledAttemptContinuation | SupersededAttemptContinuation
     candidate_recovery: CandidateRecovery
@@ -2346,7 +2346,7 @@ class TerminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unkno
 
 
 class NonterminalAttemptInspectionSuccess(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-attempt-inspection-result/v2"]
+    schema: Literal["pinboard-mcp-attempt-inspection-result/v3"]
     status: Literal["ok"]
     continuation: NonterminalAttemptContinuation
     candidate_recovery: CandidateRecovery

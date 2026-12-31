@@ -313,6 +313,9 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual("reversed", self.run_json_cli(*fixture.common, "migrate-schema", *apply_reverse)["status"])
         self.assertEqual(v22_image, path.read_bytes())
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
+        live_path.unlink()
+        self._assert_reversal_refuses_legacy_failure(fixture, apply_reverse, live_path)
+        live_path.write_bytes(live_data)
         self._accept(fixture, "accepted-after-migration", b"new accepted bytes")
         later_image = path.read_bytes()
         status, _, _ = self.run_cli(*fixture.common, "migrate-schema", "--reverse", plan_id, "--json")
@@ -525,7 +528,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         arguments = self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None}
         before = fixture.store.validated_snapshot()
         present = fixture.call_advertised_tool(tool_names.ATTEMPT_INSPECT_TOOL, arguments)
-        self.assertEqual("ok", present["status"], present)
+        self.assertEqual(("pinboard-mcp-attempt-inspection-result/v3", "ok"), (present["schema"], present["status"]))
         accepted = self.json_object(present["accepted_brief"])
         native_path = accepted["path"]
         assert isinstance(native_path, str), accepted
@@ -535,7 +538,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         projection.unlink()
 
         missing = fixture.call_advertised_tool(tool_names.ATTEMPT_INSPECT_TOOL, arguments)
-        self.assertEqual("ok", missing["status"], missing)
+        self.assertEqual(("pinboard-mcp-attempt-inspection-result/v3", "ok"), (missing["schema"], missing["status"]))
         self.assertEqual([], missing["changed_surfaces"], missing)
         self.assertEqual(accepted | {"path": None}, missing["accepted_brief"])
         recovery = self.json_object(self.json_object(missing["accepted_brief"])["evidence_read"])
@@ -545,6 +548,35 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertTrue(page["text"], page)
         self.assertTrue(expected.decode().startswith(str(page["text"])))
         self.assertFalse(projection.exists())
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
+    def test_attempt_inspection_reports_purged_terminal_candidate_recovery(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.complete(fixture, "Completed with an independently reviewed candidate.")
+        snapshot = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
+        assert snapshot is not None
+        path = fixture.work / "state.sqlite3"
+        downgrade_to_v22(path)
+        preview = self.run_json_cli(*fixture.common, "migrate-schema")
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+
+        before = fixture.store.validated_snapshot()
+        inspection = fixture.call_advertised_tool(
+            tool_names.ATTEMPT_INSPECT_TOOL,
+            self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None},
+        )
+        self.assertEqual("pinboard-mcp-attempt-inspection-result/v3", inspection["schema"])
+        self.assertEqual("ok", inspection["status"], inspection)
+        self.assertEqual(
+            {
+                "kind": "purged",
+                "artifact_ref_id": int(snapshot.reference.artifact_ref_id),
+                "selector": snapshot.reference.selector,
+            },
+            inspection["candidate_recovery"],
+        )
+        self.assertEqual([], inspection["changed_surfaces"])
         self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_advertised_review_job_recovers_after_a_prerequisite_projection_fails(self) -> None:

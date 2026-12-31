@@ -3460,7 +3460,7 @@ class McpTransportTest(unittest.TestCase):
         presented_continuation = mcp_reads._mcp_attempt_continuation(continuation)
         assert not isinstance(presented_continuation, contracts.TerminalAttemptContinuation)
         inspection = contracts.NonterminalAttemptInspectionSuccess(
-            "pinboard-mcp-attempt-inspection-result/v2",
+            "pinboard-mcp-attempt-inspection-result/v3",
             "ok",
             presented_continuation,
             contracts.CandidateRecoveryAbsent(),

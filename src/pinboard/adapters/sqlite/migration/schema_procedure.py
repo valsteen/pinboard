@@ -25,6 +25,7 @@ def _require_quiescent_image(path: Path) -> None:
             StorageErrorCode.OPERATION_FAILED,
             f"Cannot identify a standalone ledger image for {path} while {wal} contains data. "
             "Close all users of the current ledger and retry after SQLite has checkpointed it.",
+            retryable=True,
         )
 
 

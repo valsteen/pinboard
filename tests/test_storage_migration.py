@@ -71,6 +71,7 @@ class StorageMigrationTests(unittest.TestCase):
                             selected_result["state_changed"],
                         ),
                     )
+                    self.assertIsNone(selected_result["plan"])
                     code, refusal = self.run_cli(project, *args, "migrate-schema", verb, old_plan.stem)
                     self.assertEqual(11, code, refusal)
                     self.assertEqual("SCHEMA_MIGRATION_INVALID", refusal["code"])
@@ -96,7 +97,11 @@ class StorageMigrationTests(unittest.TestCase):
                 self.assertEqual(12, code, refusal)
                 self.assertIn("while", str(refusal["message"]))
                 self.assertIn("contains data", str(refusal["message"]))
+                self.assertEqual("retry-same-input", refusal["retry"])
                 self.assertEqual(before, {entry: entry.read_bytes() for entry in before})
+            code, preview = self.run_cli(project, "migrate-schema")
+            self.assertEqual(0, code, preview)
+            self.assertEqual("current", preview["status"])
 
     def test_schema_preview_is_read_only_and_stale_apply_rejects_before_effects(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

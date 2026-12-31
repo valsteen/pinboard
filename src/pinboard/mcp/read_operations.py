@@ -3090,6 +3090,7 @@ class _LiveAttemptInspectionContext:
 
 
 def _read_live_attempt_inspection_context(
+    source_checkout: Path,
     durable: DurableRoots,
     store: WorkStore,
     context: query_models.NonterminalAttemptContextFacts,
@@ -3181,15 +3182,31 @@ def _read_live_attempt_inspection_context(
                 alternatives=(),
             ),
         )
+    path = projection_path(durable.work_root, reference.content_sha256, ".json")
     accepted_brief = contracts.AcceptedBriefIdentity(
         int(context.brief_artifact_ref_id),
-        str(projection_path(durable.work_root, reference.content_sha256, ".json")),
+        str(path) if path.is_file() else None,
         reference.selector,
         reference.content_sha256,
         reference.size_bytes,
         stored_reference.accepted_revision,
         context.accepted_scope_revision,
         context.accepted_scope_digest,
+        contracts.EvidenceReadInvocation(
+            contracts.EvidenceReadEnvelope(
+                contracts.EvidenceReadArtifactStart(
+                    str(source_checkout),
+                    str(durable.work_root),
+                    contracts.EvidenceReadArtifactSource(
+                        int(context.brief_artifact_ref_id),
+                        reference.selector,
+                        reference.content_sha256,
+                        reference.size_bytes,
+                    ),
+                    "host-profile",
+                )
+            ),
+        ),
     )
     return _LiveAttemptInspectionContext(context, brief, accepted_brief)
 
@@ -3235,7 +3252,7 @@ def _read_attempt_inspection(
         return execution.TypedOperationResult(context.record, context.classification, context.commit_reference)
     token.checkpoint()
     if isinstance(context, query_models.NonterminalAttemptContextFacts):
-        inspection = _read_live_attempt_inspection_context(durable, store, context)
+        inspection = _read_live_attempt_inspection_context(source_checkout, durable, store, context)
         if isinstance(inspection, contracts.AttemptBriefInvalid):
             return execution.TypedOperationResult(inspection, "rejected", None)
     else:

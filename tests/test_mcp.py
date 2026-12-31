@@ -3466,7 +3466,24 @@ class McpTransportTest(unittest.TestCase):
             contracts.CandidateRecoveryAbsent(),
             contracts.CandidateReviewAbsent(),
             contracts.AcceptedBriefIdentity(
-                1, "/work/brief.json", "artifacts/briefs/a/1.json", "a" * 64, 1, 1, 1, "b" * 64
+                1,
+                "/work/brief.json",
+                "artifacts/briefs/a/1.json",
+                "a" * 64,
+                1,
+                1,
+                1,
+                "b" * 64,
+                contracts.EvidenceReadInvocation(
+                    contracts.EvidenceReadEnvelope(
+                        contracts.EvidenceReadArtifactStart(
+                            "/project",
+                            "/work",
+                            contracts.EvidenceReadArtifactSource(1, "artifacts/briefs/a/1.json", "a" * 64, 1),
+                            "host-profile",
+                        )
+                    )
+                ),
             ),
             (),
             absent,

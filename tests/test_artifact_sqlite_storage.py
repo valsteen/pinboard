@@ -258,7 +258,9 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
                    FROM project_meta""",
                 (shared_id, SQLITE_NOW.isoformat()),
             )
-        (fixture.work / refs[note_ids["work-b"]].selector).unlink()
+        closed_path = fixture.work / refs[note_ids["work-b"]].selector
+        closed_data = closed_path.read_bytes()
+        closed_path.unlink()
         live_path = fixture.work / refs[live_id].selector
         live_data = live_path.read_bytes()
         v22_image = path.read_bytes()
@@ -280,17 +282,55 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
         self.assertEqual(v22_image, (fixture.work / "migration" / f"{plan_id}.v22").read_bytes())
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self._assert_imported_payloads(fixture, roots, live_id, shared_id, note_ids, refs, live_data)
+        self._assert_reversal_refuses_legacy_failure(fixture, ("--reverse", plan_id), closed_path)
+        closed_path.write_bytes(closed_data)
         reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", plan_id)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
-        self.assertEqual(v22_image, path.read_bytes())
+        self._assert_imported_payloads(fixture, roots, live_id, shared_id, note_ids, refs, live_data)
+        self._assert_reversal_guards_and_exact_restore(
+            fixture, plan_id, str(reverse["plan_id"]), refs[live_id], live_data, v22_image
+        )
+
+    def _assert_reversal_guards_and_exact_restore(
+        self,
+        fixture: CheckpointFixture,
+        plan_id: str,
+        reverse_id: str,
+        live_reference: stored_state.ArtifactReference,
+        live_data: bytes,
+        v22_image: bytes,
+    ) -> None:
+        path = fixture.work / "state.sqlite3"
+        apply_reverse = ("--apply", reverse_id)
+        self._assert_reversal_refuses_legacy_failure(fixture, ("--reverse", plan_id), fixture.work / "artifacts")
+        self._assert_reversal_refuses_legacy_failure(fixture, apply_reverse, fixture.work / "artifacts")
         (fixture.work / "legacy-artifacts").rename(fixture.work / "artifacts")
+        live_path = fixture.work / live_reference.selector
+        live_path.write_bytes(b"!" + live_data[1:])
+        self._assert_reversal_refuses_legacy_failure(fixture, ("--reverse", plan_id), live_path)
+        self._assert_reversal_refuses_legacy_failure(fixture, apply_reverse, live_path)
+        self.assertEqual(live_data, read_artifact_bytes(fixture.work, live_reference.selector))
+        live_path.write_bytes(live_data)
+        self.assertEqual("reversed", self.run_json_cli(*fixture.common, "migrate-schema", *apply_reverse)["status"])
+        self.assertEqual(v22_image, path.read_bytes())
         self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
         self._accept(fixture, "accepted-after-migration", b"new accepted bytes")
         later_image = path.read_bytes()
         status, _, _ = self.run_cli(*fixture.common, "migrate-schema", "--reverse", plan_id, "--json")
         self.assertNotEqual(0, status)
         self.assertEqual(later_image, path.read_bytes())
+
+    def _assert_reversal_refuses_legacy_failure(
+        self, fixture: CheckpointFixture, arguments: tuple[str, str], resource: Path
+    ) -> None:
+        path = fixture.work / "state.sqlite3"
+        v23_image = path.read_bytes()
+        status, stdout, stderr = self.run_cli(*fixture.common, "migrate-schema", *arguments, "--json")
+        self.assertNotEqual(0, status, stdout + stderr)
+        refusal = self.json_object(json.loads(stdout))
+        self.assertEqual("SCHEMA_MIGRATION_INVALID", refusal["code"], refusal)
+        self.assertEqual([], refusal["changed_surfaces"], refusal)
+        self.assertIn(str(resource), str(refusal["message"]))
+        self.assertEqual(v23_image, path.read_bytes())
 
     def test_terminal_attempt_and_live_preparation_with_the_same_id_have_distinct_ownership(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -477,6 +517,35 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         repeated = self.review_result(fixture, request)
         self.assertEqual(reference["selector"], self.json_object(repeated["prompt_reference"])["selector"])
         self.assertEqual(prompt, path.read_bytes())
+
+    def test_attempt_inspection_reports_missing_brief_projection_with_a_read_only_recovery(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
+        arguments = self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None}
+        before = fixture.store.validated_snapshot()
+        present = fixture.call_advertised_tool(tool_names.ATTEMPT_INSPECT_TOOL, arguments)
+        self.assertEqual("ok", present["status"], present)
+        accepted = self.json_object(present["accepted_brief"])
+        native_path = accepted["path"]
+        assert isinstance(native_path, str), accepted
+        projection = Path(native_path)
+        expected = projection.read_bytes()
+        self.assertEqual(read_artifact_bytes(fixture.work, str(accepted["selector"])), expected)
+        projection.unlink()
+
+        missing = fixture.call_advertised_tool(tool_names.ATTEMPT_INSPECT_TOOL, arguments)
+        self.assertEqual("ok", missing["status"], missing)
+        self.assertEqual([], missing["changed_surfaces"], missing)
+        self.assertEqual(accepted | {"path": None}, missing["accepted_brief"])
+        recovery = self.json_object(self.json_object(missing["accepted_brief"])["evidence_read"])
+        self.assertEqual(tool_names.EVIDENCE_READ_TOOL, recovery["tool"])
+        page = fixture.call_advertised_tool(str(recovery["tool"]), self.json_object(recovery["arguments"]))
+        self.assertEqual("ok", page["status"], page)
+        self.assertTrue(page["text"], page)
+        self.assertTrue(expected.decode().startswith(str(page["text"])))
+        self.assertFalse(projection.exists())
+        self.assertEqual(before, fixture.store.validated_snapshot())
 
     def test_advertised_review_job_recovers_after_a_prerequisite_projection_fails(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

@@ -588,6 +588,12 @@ class EvidenceReadEnvelope(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
     request: EvidenceReadArtifactStart | EvidenceReadFileStart | EvidenceReadContinue
 
 
+class EvidenceReadInvocation(
+    msgspec.Struct, tag="pinboard_evidence_read", tag_field="tool", frozen=True, forbid_unknown_fields=True
+):
+    arguments: EvidenceReadEnvelope
+
+
 class EvidenceReadPage(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-evidence-read-page/v1"]
     status: Literal["ok"]
@@ -2002,13 +2008,14 @@ class CloseActionsSuccess(ActionsSuccess, frozen=True, forbid_unknown_fields=Tru
 
 class AcceptedBriefIdentity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: PositiveInt
-    path: NonEmptyText
+    path: NonEmptyText | None
     selector: NonEmptyText
     sha256: Sha256
     size_bytes: PositiveInt
     accepted_revision: PositiveInt
     accepted_scope_revision: PositiveInt
     accepted_scope_digest: Sha256
+    evidence_read: EvidenceReadInvocation
 
 
 class EvidenceAbsent(msgspec.Struct, tag="absent", tag_field="kind", frozen=True, forbid_unknown_fields=True):

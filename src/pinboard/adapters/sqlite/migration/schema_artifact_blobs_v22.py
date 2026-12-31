@@ -69,6 +69,18 @@ def inspect_v22_migration(path: Path) -> tuple[str, tuple[int, int], str]:
     )
 
 
+def verify_v22_legacy_artifacts(backup: Path, work_root: Path) -> None:
+    """Verify every file that the restored v22 ledger would require, including closed history."""
+    try:
+        with migration_database.migration_reader(backup) as connection:
+            connection.row_factory = sqlite3.Row
+            database._verify_v22_schema(connection)
+            for reference in artifacts.read_artifacts(connection):
+                read_legacy_reference(work_root, reference)
+    except sqlite3.Error as error:
+        raise database.translate_database_error(error, opening=True).with_database_path(backup) from error
+
+
 def migrate_v22_database(path: Path, expected_postimage: str) -> bool:
     with migration_database.migration_connection(path) as connection:
         _upgrade(connection, path.parent, expected_postimage)

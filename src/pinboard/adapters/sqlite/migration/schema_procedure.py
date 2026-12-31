@@ -31,7 +31,11 @@ from pinboard.adapters.sqlite.migration.database import (
 )
 from pinboard.adapters.sqlite.migration.schema_amendment_lifetime_v15 import inspect_v15_migration, migrate_v15_database
 from pinboard.adapters.sqlite.migration.schema_amendments_v13 import migrate_v13_database
-from pinboard.adapters.sqlite.migration.schema_artifact_blobs_v22 import inspect_v22_migration, migrate_v22_database
+from pinboard.adapters.sqlite.migration.schema_artifact_blobs_v22 import (
+    inspect_v22_migration,
+    migrate_v22_database,
+    verify_v22_legacy_artifacts,
+)
 from pinboard.adapters.sqlite.migration.schema_behavioral_amendments_v16 import (
     inspect_v16_migration,
     migrate_v16_database,
@@ -1005,7 +1009,6 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 (),
                 "correct-input",
             )
-        version, source, _ = inspect_current_schema_migration(path)
         match forward:
             case CompatibilityAdvancePlanV2():
                 plan = CompatibilityRestorePlanV2(
@@ -1073,24 +1076,36 @@ def preview_schema(  # noqa: C901, PLR0912 - exact retained reversal families
                 )
             case _ as unreachable:
                 assert_never(unreachable)
-        if version == forward.target_version:
-            if current_schema_logical_digest(path) != forward.postimage_sha256:
-                return SchemaProcedureFailure(
-                    "The migrated ledger changed after schema migration; retain later writes and diagnose before reversal.",
-                    (),
-                    "correct-input",
-                )
-        elif (
-            version != forward.source_version or source != backup_digest or _read_plan(folder, _identity(plan)) != plan
-        ):
+        return _verify_reversal_plan(path, backup, forward, plan)
+    except (ArtifactError, OSError, StorageError, ValueError, msgspec.ValidationError) as error:
+        return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+
+
+def _verify_reversal_plan(
+    path: Path, backup: Path, forward: AdvancePlan, plan: SchemaPlan
+) -> PlannedSchema | SchemaProcedureFailure:
+    version, source, _ = inspect_current_schema_migration(path)
+    plan_id = _identity(plan)
+    if version == forward.target_version:
+        if current_schema_logical_digest(path) != forward.postimage_sha256:
             return SchemaProcedureFailure(
-                "The forward migration has not committed or its predecessor changed; preserve the ledger and resume its original plan before reversal.",
+                "The migrated ledger changed after schema migration; retain later writes and diagnose before reversal.",
                 (),
                 "correct-input",
             )
-        return PlannedSchema(_identity(plan), plan)
-    except (OSError, StorageError, ValueError, msgspec.ValidationError) as error:
-        return SchemaProcedureFailure(f"Schema reversal evidence is unavailable: {error}", (), "correct-input")
+    elif (
+        version != forward.source_version
+        or source != forward.source_sha256
+        or _read_plan(backup.parent, plan_id) != plan
+    ):
+        return SchemaProcedureFailure(
+            "The forward migration has not committed or its predecessor changed; preserve the ledger and resume its original plan before reversal.",
+            (),
+            "correct-input",
+        )
+    if isinstance(forward, ArtifactBlobAdvancePlan):
+        verify_v22_legacy_artifacts(backup, path.parent)
+    return PlannedSchema(plan_id, plan)
 
 
 def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> SchemaApplication:  # noqa: C901, PLR0912, PLR0915 - one bound migration commit point
@@ -1281,6 +1296,8 @@ def apply_schema(path: Path, plan_id: str, labels: Path | None = None) -> Schema
                 )
             return AppliedSchema(plan_id, "forward", tuple(changed), selected.target_version)
         reverse_preview = preview_schema(path, selected.forward_plan_id)
+        if isinstance(reverse_preview, SchemaProcedureFailure) and isinstance(selected, ArtifactBlobRestorePlan):
+            return reverse_preview
         if not isinstance(reverse_preview, PlannedSchema) or selected != reverse_preview.plan:
             return SchemaProcedureFailure(
                 "The reverse schema plan no longer matches its predecessor; preserve later writes.", (), "correct-input"

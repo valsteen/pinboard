@@ -7,8 +7,6 @@ from pathlib import Path
 
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import (
-    ArtifactAvailabilityAccess,
-    artifact_availability_lock,
     atomic_replace,
     contained_directory,
     ensure_child_directory,
@@ -48,14 +46,13 @@ def _projection_entries(directory: Path) -> tuple[Path, ...]:
 type AvailableDigestsReader = Callable[[frozenset[str]], frozenset[str]]
 
 
-def _remove_unavailable(work_root: Path, candidates: tuple[Path, ...], read_available: AvailableDigestsReader) -> None:
+def _remove_unavailable(candidates: tuple[Path, ...], read_available: AvailableDigestsReader) -> None:
     if not candidates:
         return
-    with artifact_availability_lock(work_root, ArtifactAvailabilityAccess.PRUNE):
-        available = read_available(frozenset(path.stem for path in candidates))
-        for path in candidates:
-            if path.stem not in available:
-                remove_replaceable_file(path)
+    available = read_available(frozenset(path.stem for path in candidates))
+    for path in candidates:
+        if path.stem not in available:
+            remove_replaceable_file(path)
 
 
 def prune_stale_projections(work_root: Path, available: frozenset[str], read_available: AvailableDigestsReader) -> None:
@@ -65,7 +62,7 @@ def prune_stale_projections(work_root: Path, available: frozenset[str], read_ava
         for path in _projection_entries(directory)
         if path.suffix in _SUFFIXES and path.stem not in available and _DIGEST.fullmatch(path.stem) is not None
     )
-    _remove_unavailable(work_root, candidates, read_available)
+    _remove_unavailable(candidates, read_available)
 
 
 def remove_cold_projections(
@@ -79,4 +76,4 @@ def remove_cold_projections(
         for suffix in _SUFFIXES
     )
     if directory.exists():
-        _remove_unavailable(work_root, candidates, read_available)
+        _remove_unavailable(candidates, read_available)

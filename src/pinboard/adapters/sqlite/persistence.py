@@ -21,7 +21,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
-from pinboard.adapters.sqlite.artifact_blobs import artifact_publication_lock, read_blob
+from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -1340,7 +1340,6 @@ class SQLiteWorkTransaction:
         self._path = path
         self._connection: sqlite3.Connection | None = None
         self._rejected = False
-        self._publishes_artifacts = False
 
     def __enter__(self) -> Self:
         connection = open_database(self._path, OpenMode.READ_WRITE)
@@ -1370,11 +1369,7 @@ class SQLiteWorkTransaction:
                 return False
             if not self._rejected:
                 try:
-                    if self._publishes_artifacts:
-                        with artifact_publication_lock(self._path):
-                            connection.commit()
-                    else:
-                        connection.commit()
+                    connection.commit()
                 except sqlite3.Error as commit_error:
                     raise rollback_write_failure(connection, commit_error, during_commit=True).with_database_path(
                         self._path
@@ -1512,17 +1507,12 @@ class SQLiteWorkTransaction:
         now: datetime,
         owner: artifact_identity.ItemArtifactOwner,
     ) -> ArtifactRefId:
-        accepted = accept_checkpoint_artifact(self.connection, artifact, artifact_id, revision, now, owner)
-        self._publishes_artifacts = True
-        return accepted
+        return accept_checkpoint_artifact(self.connection, artifact, artifact_id, revision, now, owner)
 
     def accept_artifact_reference(
         self, published: ArtifactRef, accepted_at: datetime, ownership: artifact_identity.ItemArtifactOwner | None
     ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
-        result = write_artifact_reference(self.connection, published, accepted_at, ownership)
-        if isinstance(result, ArtifactReferenceAcceptance) and result.ledger_changed:
-            self._publishes_artifacts = True
-        return result
+        return write_artifact_reference(self.connection, published, accepted_at, ownership)
 
     def commit_proposal(self, mutation: ProposalCreationMutation) -> DecisionResult[CommittedEffect, StaleWriteCode]:
         return self._commit(mutation, lambda _facts: _persist_proposal_creation(self.connection, mutation))

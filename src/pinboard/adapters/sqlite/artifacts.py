@@ -15,10 +15,10 @@ from pinboard.adapters.sqlite.artifact_blobs import insert_blob, read_blob, veri
 from pinboard.adapters.sqlite.artifact_ownership import (
     accept_ownership,
     attach_ownership,
+    check_current_owner,
     has_ownership,
-    is_current_owner,
 )
-from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids, stale_write
+from pinboard.adapters.sqlite.database import decode_row, require_one_changed_row, select_by_ids
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.application import artifact_identity, stored_state
 from pinboard.application.artifacts import (
@@ -327,10 +327,8 @@ def accept_artifact_reference(
 ) -> DecisionResult[ArtifactReferenceAcceptance, StaleWriteCode]:
     """Accept one verified reference; the caller owns transaction and readback."""
 
-    if ownership is not None and not is_current_owner(connection, ownership):
-        return stale_write(
-            f"Item '{ownership.item_id}' is no longer a live owner for attempt '{ownership.relationship.attempt_id}'."
-        )
+    if ownership is not None and (failure := check_current_owner(connection, ownership)) is not None:
+        return failure
 
     validate_reference_selector(published)
     verify_bytes(published, published.content)

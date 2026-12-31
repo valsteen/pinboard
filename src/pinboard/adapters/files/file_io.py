@@ -1,13 +1,10 @@
 import errno
-import fcntl
 import hashlib
 import os
 import secrets
 import stat
-from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import assert_never
 
@@ -281,33 +278,6 @@ def contained_directory(root: Path, path: Path) -> Path:
             f"{canonical_root}. Fix or remove the link, then retry.",
         )
     return resolved
-
-
-class ArtifactAvailabilityAccess(Enum):
-    PUBLISH = fcntl.LOCK_SH
-    PRUNE = fcntl.LOCK_EX
-
-
-@contextmanager
-def artifact_availability_lock(work_root: Path, access: ArtifactAvailabilityAccess) -> Generator[None]:
-    """Order commits that add payloads against native deletion on the existing work-root directory inode."""
-
-    try:
-        descriptor = os.open(work_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    except OSError as error:
-        raise FileIOError(
-            FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not open artifact availability lock at {work_root}."
-        ) from error
-    try:
-        try:
-            fcntl.flock(descriptor, access.value)
-        except OSError as error:
-            raise FileIOError(
-                FileIOErrorCode.DIRECTORY_VERIFY_FAILED, f"Could not acquire artifact availability lock at {work_root}."
-            ) from error
-        yield
-    finally:
-        os.close(descriptor)
 
 
 def _write_and_sync(path: Path, content: bytes) -> None:

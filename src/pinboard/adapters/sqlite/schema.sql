@@ -609,6 +609,8 @@ CREATE TRIGGER artifact_ownership_available_insert
 BEFORE INSERT ON artifact_ownership
 WHEN (EXISTS (
         SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
+    ) OR EXISTS (
+        SELECT 1 FROM artifact_ownership WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
     ) OR (NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
         AND (EXISTS (SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id)
             OR NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id))
@@ -620,7 +622,9 @@ WHEN (EXISTS (
 BEGIN
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
-    ) THEN RAISE(ABORT, 'Artifact ownership item differs from its bound attempt.') END;
+    ) OR EXISTS (
+        SELECT 1 FROM artifact_ownership WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
+    ) THEN RAISE(ABORT, 'Artifact ownership item differs from its attempt owner.') END;
     SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
 END;
 
@@ -628,6 +632,8 @@ CREATE TRIGGER artifact_ownership_available_update
 BEFORE UPDATE OF attempt_id, artifact_ref_id, item_id ON artifact_ownership
 WHEN (EXISTS (
         SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
+    ) OR EXISTS (
+        SELECT 1 FROM artifact_ownership WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
     ) OR (NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
         AND (EXISTS (SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id)
             OR NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id))
@@ -639,7 +645,9 @@ WHEN (EXISTS (
 BEGIN
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM attempts WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
-    ) THEN RAISE(ABORT, 'Artifact ownership item differs from its bound attempt.') END;
+    ) OR EXISTS (
+        SELECT 1 FROM artifact_ownership WHERE attempt_id = NEW.attempt_id AND item_id != NEW.item_id
+    ) THEN RAISE(ABORT, 'Artifact ownership item differs from its attempt owner.') END;
     SELECT RAISE(ABORT, 'Live artifact owner cannot reference purged content.');
 END;
 

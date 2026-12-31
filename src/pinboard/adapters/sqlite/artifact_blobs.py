@@ -2,22 +2,17 @@
 
 import sqlite3
 import zlib
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
-from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, assert_never
 
 import msgspec
 
 from pinboard.adapters.files.artifacts import validate_reference_selector
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, FileIOError
-from pinboard.adapters.files.file_io import ArtifactAvailabilityAccess, artifact_availability_lock
+from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite.artifact_reachability import closed_only_artifacts
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
-from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import AttemptIdRow, ItemIdRow
 from pinboard.application import stored_state
 from pinboard.application.artifacts import (
@@ -81,15 +76,6 @@ def insert_blob(
            VALUES (?, 'available', ?, ?)""",
         (artifact_ref_id, encoding, payload),
     )
-
-
-@contextmanager
-def artifact_publication_lock(database_path: Path) -> Generator[None]:
-    try:
-        with artifact_availability_lock(database_path.parent, ArtifactAvailabilityAccess.PUBLISH):
-            yield
-    except FileIOError as error:
-        raise StorageError(StorageErrorCode.IO_ERROR, str(error)) from error
 
 
 class _DigestRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

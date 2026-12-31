@@ -6,9 +6,12 @@ from dataclasses import replace
 
 import msgspec
 
-from pinboard.adapters.sqlite.database import decode_row, select_by_ids
+from pinboard.adapters.sqlite.database import decode_row, select_by_ids, stale_write
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.models import ItemIdRow
 from pinboard.application import artifact_identity, stored_state
+from pinboard.application.ports import StaleWriteCode
+from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
 
@@ -62,10 +65,23 @@ def has_ownership(
     )
 
 
-def is_current_owner(connection: sqlite3.Connection, owner: artifact_identity.ItemArtifactOwner) -> bool:
-    """Resolve staged or bound ownership under the publication transaction."""
+def check_current_owner(
+    connection: sqlite3.Connection, owner: artifact_identity.ItemArtifactOwner
+) -> DecisionFailure[StaleWriteCode] | None:
+    """Refuse a competing staged claim or a nonlive owner in the publication transaction."""
 
-    return (
+    attempt_id = owner.relationship.attempt_id
+    conflicting = connection.execute(
+        """SELECT item_id FROM artifact_ownership
+           WHERE attempt_id = ? AND item_id != ?
+           ORDER BY artifact_ref_id LIMIT 1""",
+        (attempt_id, owner.item_id),
+    ).fetchone()
+    if conflicting is not None:
+        item_id = decode_row(conflicting, ItemIdRow).item_id
+        return stale_write(f"Attempt '{attempt_id}' already has artifact ownership from item '{item_id}'.")
+
+    if (
         connection.execute(
             """SELECT 1
                FROM work_items AS item LEFT JOIN attempts AS attempt ON attempt.attempt_id = ?
@@ -78,10 +94,12 @@ def is_current_owner(connection: sqlite3.Connection, owner: artifact_identity.It
                         SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = attempt.attempt_id
                     ))
                  )""",
-            (owner.relationship.attempt_id, owner.item_id),
+            (attempt_id, owner.item_id),
         ).fetchone()
-        is not None
-    )
+        is None
+    ):
+        return stale_write(f"Item '{owner.item_id}' is no longer a live owner for attempt '{attempt_id}'.")
+    return None
 
 
 def accept_ownership(

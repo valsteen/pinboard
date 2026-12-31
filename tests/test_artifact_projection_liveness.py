@@ -1,6 +1,5 @@
 """Artifact ownership and generated-file lifetime through the native entry points."""
 
-import fcntl
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -8,14 +7,13 @@ from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from threading import Event
 from unittest.mock import patch
 
 import msgspec
 
 from pinboard.adapters import native_inputs, review_operations
 from pinboard.adapters.artifact_repository import ArtifactRepository
-from pinboard.adapters.files import artifact_projections, file_io
+from pinboard.adapters.files import artifact_projections
 from pinboard.adapters.files.artifact_projections import materialize
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import store as sqlite_store
@@ -129,6 +127,68 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
             )
         )
 
+    def test_staged_attempt_rejects_a_competing_item_and_activates_for_its_owner(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        brief = msgspec.structs.replace(
+            work_c_brief(),
+            attempt_id="work-c-9",
+            artifact_revision=1,
+            branch=fixture.brief.branch,
+            base_revision=fixture.brief.base_revision,
+        )
+        roots = self.roots(fixture)
+        prepared = fixture.call_advertised_tool(
+            tool_names.PREPARATION_AUTHORITY_TOOL,
+            {
+                "request": roots
+                | {
+                    "operation": "start",
+                    "item_id": brief.item_id,
+                    "task_id": brief.owner_task_id,
+                    "host_id": "local",
+                    "ttl_seconds": 300,
+                }
+            },
+        )
+        self.assertEqual("committed", prepared["status"], prepared)
+        original = fixture.call_advertised_tool(
+            tool_names.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(brief)}
+        )
+        revised = fixture.call_advertised_tool(
+            tool_names.BRIEF_PUBLISH_TOOL,
+            roots | {"brief": msgspec.to_builtins(msgspec.structs.replace(brief, artifact_revision=2))},
+        )
+        self.assertEqual("committed", original["status"], original)
+        self.assertEqual("committed", revised["status"], revised)
+
+        prior = self.item_leaf(fixture, brief.item_id)
+        competing = msgspec.structs.replace(fixture.brief, attempt_id=brief.attempt_id, artifact_revision=3)
+        refused = fixture.call_advertised_tool(
+            tool_names.BRIEF_PUBLISH_TOOL, roots | {"brief": msgspec.to_builtins(competing)}
+        )
+        self.assertEqual(
+            ("rejected", "unchanged", False), (refused["status"], refused["effect"], refused["state_changed"]), refused
+        )
+        self.assertEqual("ACTION_NOT_AVAILABLE", refused["code"])
+        self.assertEqual([], refused["changed_surfaces"])
+        self.assertIn(brief.attempt_id, str(refused["message"]))
+        self.assertIn(brief.item_id, str(refused["message"]))
+        self.assertIsNone(fixture.store.read_artifact_reference(work_models.ArtifactKind.BRIEF, brief.attempt_id, 3))
+        self.assertEqual(prior["revision"], self.item_leaf(fixture, brief.item_id)["revision"])
+
+        action = self.native_actions(fixture, "activate", brief.item_id, role="preparer", lease=prepared)
+        invocation = self.json_object(action["invocation"])
+        request = self.json_object(self.json_object(invocation["arguments"])["request"])
+        brief_id = self.json_object(revised["reference"])["artifact_ref_id"]
+        activated = fixture.call_advertised_tool(
+            tool_names.TRANSITION_TOOL, {"request": request | {"payload": {"brief_artifact_ref_id": brief_id}}}
+        )
+        self.assertEqual("committed", activated["status"], activated)
+        current = self.item_leaf(fixture, brief.item_id)
+        self.assertEqual("active", current["state"], current)
+        (attempt,) = self.json_array(current["attempts"])
+        self.assertEqual(brief.attempt_id, self.json_object(attempt)["attempt_id"])
+
     def test_terminal_prune_checks_for_newly_committed_digest_siblings_and_never_recreates_purged_input(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         cold = self._stage(fixture, "Cold after close.", "work-c", "staged-cold")
@@ -223,41 +283,28 @@ class ArtifactProjectionLivenessTest(ItemLifecycleSupport):
         self.assertEqual(0, result, stdout + stderr)
         self.assertEqual(content, projected.read_bytes())
 
-    def test_artifact_commit_waits_for_the_last_availability_check_and_unlink(self) -> None:
+    def test_publication_after_the_final_check_can_recreate_a_pruned_projection(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
-        content = b"Publication reaches commit while pruning is about to unlink."
+        content = b"Publication commits while cleanup is about to unlink."
         projected = materialize(fixture.work, content, ".txt")
-        wait_for_prune = Event()
-        lock = fcntl.flock
         remove = artifact_projections.remove_replaceable_file
+        published: list[dispatch_models.PublishedAgentPrompt] = []
         with ThreadPoolExecutor(max_workers=1) as writer:
-
-            def observe_shared_lock(descriptor: int, operation: int) -> None:
-                if operation != fcntl.LOCK_SH:
-                    lock(descriptor, operation)
-                    return
-                try:
-                    lock(descriptor, operation | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    wait_for_prune.set()
-                    lock(descriptor, operation)
 
             def start_publication_at_unlink(path: Path) -> None:
                 if path == projected:
                     pending = writer.submit(self._stage, fixture, content.decode(), "work-a", fixture.brief.attempt_id)
-                    self.assertTrue(wait_for_prune.wait(5), "Artifact acceptance did not wait for the pruning lock.")
-                    self.assertFalse(pending.done())
+                    published.append(pending.result(timeout=5))
                     self.assertEqual(content, path.read_bytes())
                 remove(path)
 
-            with (
-                patch.object(file_io.fcntl, "flock", observe_shared_lock),
-                patch.object(artifact_projections, "remove_replaceable_file", start_publication_at_unlink),
-            ):
+            with patch.object(artifact_projections, "remove_replaceable_file", start_publication_at_unlink):
                 result, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
             self.assertEqual(0, result, stdout + stderr)
         self.assertFalse(projected.exists())
-        self.assertEqual({projected.stem}, fixture.store.read_available_sibling_digests(frozenset({projected.stem})))
+        (prompt,) = published
+        self.assertEqual(projected, native_inputs.project_native_prompt(fixture.work, prompt))
+        self.assertEqual(content, projected.read_bytes())
 
     def test_candidate_observe_and_submit_share_context_brief_and_comparison_reads(self) -> None:
         fixture = self.checkpoint_fixture(local=True, submitted=False)

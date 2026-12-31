@@ -25,7 +25,7 @@ from pinboard.mcp.contracts import (
     StorageRecoveryUnchanged,
     StorageRecoveryUnconfirmed,
     SubjectActionsRequest,
-    TracePreflightResult,
+    TracePreflightRejection,
     TransitionRequest,
     _committed_transition_surfaces,
     action_invocation_tool,
@@ -496,10 +496,11 @@ def _apply_prompt_flag_constraints(definitions: dict[str, JsonSchemaValue]) -> N
 
 @cache
 def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -> dict[str, JsonSchemaValue]:
+    preflight_types = get_args(TracePreflightRejection.__value__)
     if ExecutorBusyResult in boundary_types:
         boundary_types = (
             *boundary_types,
-            TracePreflightResult,
+            *preflight_types,
             SchemaUnsupportedResult,
             StorageRecoveryUnchanged,
             StorageRecoveryUnconfirmed,
@@ -535,24 +536,25 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
         }
         inspection["then"] = {"properties": {"review_launch": {"type": "object"}}}
         inspection["else"] = {"properties": {"review_launch": {"type": "null"}}}
-    preflight = definitions.get("TracePreflightResult")
-    if isinstance(preflight, dict):
-        # Execution owns this record's construction, so it stays one record whose effect derives from its parts.
-        preflight["anyOf"] = [
-            {
-                "properties": {
-                    "state_changed": {"const": changed},
-                    "effect": {"const": effect},
-                    "changed_surfaces": {"const": list[JsonSchemaValue](surfaces)},
+    # Both preflight kinds derive their effect summary from the same auxiliary effects.
+    for preflight_type in preflight_types:
+        preflight = definitions.get(preflight_type.__name__)
+        if isinstance(preflight, dict):
+            preflight["anyOf"] = [
+                {
+                    "properties": {
+                        "state_changed": {"const": changed},
+                        "effect": {"const": effect},
+                        "changed_surfaces": {"const": list[JsonSchemaValue](surfaces)},
+                    }
                 }
-            }
-            for changed, effect, surfaces in (
-                (False, "unchanged", ()),
-                (True, "committed", ("work-root",)),
-                (None, "unconfirmed", ()),
-                (None, "unconfirmed", ("work-root",)),
-            )
-        ]
+                for changed, effect, surfaces in (
+                    (False, "unchanged", ()),
+                    (True, "committed", ("work-root",)),
+                    (None, "unconfirmed", ()),
+                    (None, "unconfirmed", ("work-root",)),
+                )
+            ]
     return {"type": "object", "anyOf": list[JsonSchemaValue](schemas), "$defs": definitions}
 
 

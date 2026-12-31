@@ -69,7 +69,7 @@ EXEMPTIONS = (
         # A review launch is present exactly when the next operation is a review, and binds the inspected subject.
         "NonterminalAttemptInspectionSuccess",
         # The effect, state and surfaces derive from the auxiliary setting, directory and probe effects.
-        "TracePreflightResult",
+        "_TracePreflightRejection",
         # The changed surfaces belong to the committed action kind, and only completion carries local cleanup.
         "CommittedTransitionResult",
         # An advance names the committed action and the previous and accepted revisions must differ.

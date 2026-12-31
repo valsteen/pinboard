@@ -2641,18 +2641,16 @@ class StorageRecoveryUnconfirmed(_StorageRecoveryResult, frozen=True):
 type StorageRecoveryResult = StorageRecoveryUnchanged | StorageRecoveryUnconfirmed
 
 
-class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _TracePreflightRejection(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Literal["pinboard-mcp-execution-result/v1"]
     status: Literal["rejected"]
     code: diagnostic_codes.TracePreflightResultCode
     message: NonEmptyText
     resource: NonEmptyText
     repair: NonEmptyText
-    schema_mismatch: SchemaMismatch | None
     target_ran: Literal[False]
     state_changed: bool | None
     effect: Literal["unchanged", "committed", "unconfirmed"]
-    retry: Literal["correct-input", "retry-same-input", "do-not-retry"]
     changed_surfaces: tuple[Literal["work-root"], ...]
     settings_parent_creation: Literal["none", "unconfirmed"]
     settings_file_creation: Literal["none", "confirmed", "unconfirmed"]
@@ -2681,6 +2679,23 @@ class TracePreflightResult(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
             raise ValueError("Trace preflight effect disagrees with its auxiliary effects.")
         if (self.state_changed, self.changed_surfaces) != expected[self.effect]:
             raise ValueError("Trace preflight effect and changed surfaces disagree.")
+
+
+class TracePreflightResult(_TracePreflightRejection, frozen=True):
+    """An ordinary preflight failure that the caller can correct or retry."""
+
+    schema_mismatch: None
+    retry: Literal["correct-input", "retry-same-input"]
+
+
+class TracePreflightSchemaRefusal(_TracePreflightRejection, frozen=True):
+    """An unsupported published SQLite schema prevents the callback from running."""
+
+    schema_mismatch: SchemaMismatch
+    retry: Literal["do-not-retry"]
+
+
+type TracePreflightRejection = TracePreflightResult | TracePreflightSchemaRefusal
 
 
 class ExecutorBusyResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

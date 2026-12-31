@@ -131,6 +131,20 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             with self.subTest(drift=drift), self.assertRaises(RuntimeError):
                 validate_advertised_result(tool, payload)
 
+        tool, _, schema_refusal = emitted["TracePreflightSchemaRefusal"]
+        # A schema refusal always carries its mismatch. Ordinary failures can be corrected or retried.
+        for drift in (
+            schema_refusal | {"retry": "correct-input"},
+            schema_refusal | {"retry": "retry-same-input"},
+            schema_refusal | {"schema_mismatch": None},
+        ):
+            with self.subTest(preflight_drift=drift):
+                for record_type in (contracts.TracePreflightResult, contracts.TracePreflightSchemaRefusal):
+                    with self.assertRaises(msgspec.ValidationError):
+                        msgspec.convert(drift, type=record_type, strict=True)
+                with self.assertRaises(RuntimeError):
+                    validate_advertised_result(tool, drift)
+
     @staticmethod
     def busy_drifts(emitted: dict[str, Emitted]) -> dict[str, tuple[str, JsonObject]]:
         drifts: dict[str, tuple[str, JsonObject]] = {}
@@ -661,7 +675,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         brief = self.json_object(msgspec.to_builtins(fixture.brief))
         self.json_object(self.json_object(brief["checkpoint"])["architecture_impact"])["kind"] = "unsupported"
         impact_rejected = call_advertised_tool(mcp_server.BRIEF_PUBLISH_TOOL, roots | {"brief": brief})
-        trace_rejected = self.trace_preflight_rejection(fixture)
+        trace_results = self.trace_preflight_failures(fixture)
 
         authority = mcp_server.PREPARATION_AUTHORITY_TOOL
         consolidate = mcp_server.CONSOLIDATE_TOOL
@@ -705,11 +719,11 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                 contracts.BriefArchitectureImpactRejected,
                 impact_rejected,
             ),
-            "TracePreflightResult": (mcp_server.ITEM_STATUS_TOOL, contracts.TracePreflightResult, trace_rejected),
+            **trace_results,
         }
 
-    def trace_preflight_rejection(self, fixture: CheckpointFixture) -> JsonObject:
-        """Resolve capture for a linked worktree whose board names an invalid item trace mode."""
+    def trace_preflight_failures(self, fixture: CheckpointFixture) -> dict[str, Emitted]:
+        """Produce both ordinary retry dispositions from the same linked-worktree preflight."""
         worktree = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "trace-worktree"
         _git(fixture.project, "worktree", "add", "-q", "-b", "trace-worktree", str(worktree))
         settings = fixture.work / contributor_traces.SETTINGS_NAME
@@ -717,15 +731,28 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             '[pinboard "unsafe_persist_exact_pinboard_traces"]\n\tmode = off\n[item "work-a"]\n\tmode = invalid\n',
             encoding="utf-8",
         )
+        capture = mcp_execution.AutomaticCapture(mcp_common.select_capture_item)
+        arguments: JsonObject = {"work_root": str(fixture.work), "item_id": "work-a"}
         try:
-            rejected = mcp_execution.AutomaticCapture(mcp_common.select_capture_item).resolve(
-                str(worktree), {"work_root": str(fixture.work), "item_id": "work-a"}
-            )
+            invalid = capture.resolve(str(worktree), arguments)
+            with patch.object(
+                contributor_traces,
+                "read_project_trace_settings",
+                side_effect=FileNotFoundError(2, "Git unavailable", "git"),
+            ):
+                unavailable = capture.resolve(str(worktree), arguments)
         finally:
             settings.unlink()
-        assert isinstance(rejected, contracts.TracePreflightResult)
-        content: JsonObject = json.loads(json.dumps(mcp_execution.wire_content(rejected)))
-        return content
+        results: dict[str, Emitted] = {}
+        for retry, rejected in (("correct-input", invalid), ("retry-same-input", unavailable)):
+            assert isinstance(rejected, contracts.TracePreflightResult)
+            self.assertEqual(retry, rejected.retry)
+            results[f"TracePreflightResult/{retry}"] = (
+                mcp_server.ITEM_STATUS_TOOL,
+                contracts.TracePreflightResult,
+                mcp_execution.wire_content(rejected),
+            )
+        return results
 
     def dispatch_results(self) -> dict[str, Emitted]:
         jobs = test_mcp_jobs.McpJobsTest()
@@ -1021,10 +1048,17 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         schema_failures = test_mcp_schema_failures.NativeSchemaFailureTest()
         self.addCleanup(schema_failures.doCleanups)
         project, work, native = schema_failures.world(6)
-        refused = native.call_advertised_tool(
-            mcp_server.ATTEMPT_INSPECT_TOOL,
-            {"project_root": str(project), "work_root": str(work), "attempt_id": "one-1", "reconciliation": None},
-        )
+        tool = mcp_server.ATTEMPT_INSPECT_TOOL
+        arguments: JsonObject = {
+            "project_root": str(project),
+            "work_root": str(work),
+            "attempt_id": "one-1",
+            "reconciliation": None,
+        }
+        refused = native.call_advertised_tool(tool, arguments)
+        (work / contributor_traces.SETTINGS_NAME).write_text('[item "one"]\nmode = off\n')
+        preflight = native.call_advertised_tool(tool, arguments)
         return {
-            "SchemaUnsupportedResult": (mcp_server.ATTEMPT_INSPECT_TOOL, contracts.SchemaUnsupportedResult, refused)
+            "SchemaUnsupportedResult": (tool, contracts.SchemaUnsupportedResult, refused),
+            "TracePreflightSchemaRefusal": (tool, contracts.TracePreflightSchemaRefusal, preflight),
         }

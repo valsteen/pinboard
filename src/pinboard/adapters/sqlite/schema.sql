@@ -527,10 +527,8 @@ SELECT attempt_id
 FROM attempts JOIN artifact_closed_items USING (item_id)
 WHERE state = 'done';
 
-CREATE VIEW artifact_attempt_bindings(artifact_ref_id, attempt_id) AS
+CREATE VIEW artifact_attempt_child_bindings(artifact_ref_id, attempt_id) AS
 SELECT artifact_ref_id, attempt_id FROM artifact_ownership
-UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM attempts
-UNION ALL SELECT result_artifact_ref_id, attempt_id FROM attempts WHERE result_artifact_ref_id IS NOT NULL
 UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM brief_derivations
 UNION ALL SELECT parent_brief_artifact_ref_id, attempt_id FROM brief_derivations
 UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM brief_review_bindings
@@ -540,6 +538,11 @@ UNION ALL SELECT brief_artifact_ref_id, attempt_id FROM attempt_amendments
 UNION ALL SELECT cleared_snapshot_ref_id, attempt_id FROM attempt_amendments WHERE cleared_snapshot_ref_id IS NOT NULL
 UNION ALL SELECT base_snapshot_ref_id, attempt_id FROM attempt_amendments WHERE base_snapshot_ref_id IS NOT NULL
 UNION ALL SELECT base_review_ref_id, attempt_id FROM attempt_amendments WHERE base_review_ref_id IS NOT NULL;
+
+CREATE VIEW artifact_attempt_bindings(artifact_ref_id, attempt_id) AS
+SELECT brief_artifact_ref_id, attempt_id FROM attempts
+UNION ALL SELECT result_artifact_ref_id, attempt_id FROM attempts WHERE result_artifact_ref_id IS NOT NULL
+UNION ALL SELECT artifact_ref_id, attempt_id FROM artifact_attempt_child_bindings;
 
 CREATE VIEW artifact_owner_liveness(artifact_ref_id, is_live) AS
 SELECT artifact_ref_id, closed.attempt_id IS NULL
@@ -556,7 +559,7 @@ GROUP BY artifact_ref_id
 HAVING MAX(is_live) = 0;
 
 CREATE TRIGGER artifact_ownership_available_insert
-AFTER INSERT ON artifact_ownership
+BEFORE INSERT ON artifact_ownership
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -568,7 +571,7 @@ BEGIN
 END;
 
 CREATE TRIGGER artifact_ownership_available_update
-AFTER UPDATE OF attempt_id, artifact_ref_id ON artifact_ownership
+BEFORE UPDATE OF attempt_id, artifact_ref_id ON artifact_ownership
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -580,7 +583,7 @@ BEGIN
 END;
 
 CREATE TRIGGER brief_derivations_available_insert
-AFTER INSERT ON brief_derivations
+BEFORE INSERT ON brief_derivations
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -592,7 +595,7 @@ BEGIN
 END;
 
 CREATE TRIGGER brief_derivations_available_update
-AFTER UPDATE OF attempt_id, brief_artifact_ref_id, parent_brief_artifact_ref_id ON brief_derivations
+BEFORE UPDATE OF attempt_id, brief_artifact_ref_id, parent_brief_artifact_ref_id ON brief_derivations
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -604,7 +607,7 @@ BEGIN
 END;
 
 CREATE TRIGGER brief_review_bindings_available_insert
-AFTER INSERT ON brief_review_bindings
+BEFORE INSERT ON brief_review_bindings
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -616,7 +619,7 @@ BEGIN
 END;
 
 CREATE TRIGGER brief_review_bindings_available_update
-AFTER UPDATE OF attempt_id, brief_artifact_ref_id, review_artifact_ref_id, reviewed_brief_artifact_ref_id ON brief_review_bindings
+BEFORE UPDATE OF attempt_id, brief_artifact_ref_id, review_artifact_ref_id, reviewed_brief_artifact_ref_id ON brief_review_bindings
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -628,7 +631,7 @@ BEGIN
 END;
 
 CREATE TRIGGER attempt_amendments_available_insert
-AFTER INSERT ON attempt_amendments
+BEFORE INSERT ON attempt_amendments
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -640,7 +643,7 @@ BEGIN
 END;
 
 CREATE TRIGGER attempt_amendments_available_update
-AFTER UPDATE OF attempt_id, brief_artifact_ref_id, cleared_snapshot_ref_id, base_snapshot_ref_id, base_review_ref_id ON attempt_amendments
+BEFORE UPDATE OF attempt_id, brief_artifact_ref_id, cleared_snapshot_ref_id, base_snapshot_ref_id, base_review_ref_id ON attempt_amendments
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -652,7 +655,7 @@ BEGIN
 END;
 
 CREATE TRIGGER item_design_notes_available_insert
-AFTER INSERT ON item_design_notes
+BEFORE INSERT ON item_design_notes
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -664,7 +667,7 @@ BEGIN
 END;
 
 CREATE TRIGGER item_design_notes_available_update
-AFTER UPDATE OF item_id, artifact_ref_id ON item_design_notes
+BEFORE UPDATE OF item_id, artifact_ref_id ON item_design_notes
 WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
@@ -676,8 +679,8 @@ BEGIN
 END;
 
 CREATE TRIGGER attempts_available_insert
-AFTER INSERT ON attempts
-WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+BEFORE INSERT ON attempts
+WHEN (NEW.state != 'done' OR NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id))
     AND EXISTS (
         SELECT 1 FROM artifact_blobs
         WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.result_artifact_ref_id)
@@ -688,10 +691,14 @@ BEGIN
 END;
 
 CREATE TRIGGER attempts_available_update
-AFTER UPDATE OF state, item_id, attempt_id, brief_artifact_ref_id, result_artifact_ref_id ON attempts
-WHEN NOT EXISTS (SELECT 1 FROM artifact_closed_attempts WHERE attempt_id = NEW.attempt_id)
+BEFORE UPDATE OF state, item_id, attempt_id, brief_artifact_ref_id, result_artifact_ref_id ON attempts
+WHEN (NEW.state != 'done' OR NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id))
     AND EXISTS (
-        SELECT 1 FROM artifact_attempt_bindings
+        SELECT 1 FROM artifact_blobs
+        WHERE artifact_ref_id IN (NEW.brief_artifact_ref_id, NEW.result_artifact_ref_id)
+          AND availability = 'purged'
+        UNION ALL
+        SELECT 1 FROM artifact_attempt_child_bindings
         JOIN artifact_blobs USING (artifact_ref_id)
         WHERE attempt_id = NEW.attempt_id AND availability = 'purged'
     )
@@ -700,9 +707,9 @@ BEGIN
 END;
 
 CREATE TRIGGER work_items_available_update
-AFTER UPDATE OF state ON work_items
+BEFORE UPDATE OF state ON work_items
 WHEN OLD.state IN ('done', 'dropped', 'superseded')
-    AND NOT EXISTS (SELECT 1 FROM artifact_closed_items WHERE item_id = NEW.item_id)
+    AND NEW.state NOT IN ('done', 'dropped', 'superseded')
     AND EXISTS (
         SELECT 1 FROM artifact_blobs AS blobs
         JOIN item_design_notes AS notes USING (artifact_ref_id)

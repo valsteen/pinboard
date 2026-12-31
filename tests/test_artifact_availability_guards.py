@@ -17,14 +17,15 @@ _PURGE = """
 _INSERT_PURGED = "INSERT INTO artifact_blobs (artifact_ref_id, availability) VALUES (?, 'purged')"
 _INSERT_ATTEMPT = """
     INSERT INTO attempts
-    SELECT ?, ?, 'done', branch, base_revision, provenance, ?, 'brief', NULL, NULL,
+    SELECT '{attempt}', '{item}', 'done', branch, base_revision, provenance, {brief}, 'brief',
+           {result}, CASE WHEN {result} IS NOT NULL THEN 'result' END,
            NULL, NULL, accepted_scope_revision, accepted_scope_digest, subject_revision, recorded_at, updated_at
     FROM attempts WHERE attempt_id = 'work-a-1'
 """
 _INSERT_NOTE = """
     INSERT INTO item_design_notes
-    SELECT item_id, 1, ?, 'design', definition_revision, definition_digest, ?
-    FROM work_item_definition_revisions WHERE item_id = ?
+    SELECT item_id, 1, ?, 'design', definition_revision, definition_digest, '{base}'
+    FROM work_item_definition_revisions WHERE item_id = '{item}'
 """
 
 
@@ -84,24 +85,30 @@ class ArtifactAvailabilityGuardsTest(ItemLifecycleSupport):
                             "SELECT brief_artifact_ref_id FROM attempts WHERE attempt_id = 'work-a-1'"
                         ).fetchone()[0]
                     )
-                    connection.execute(_INSERT_ATTEMPT, ("closed-1", "work-b", current_brief))
+                    connection.execute(
+                        _INSERT_ATTEMPT.format(attempt="closed-1", item="work-b", brief="?1", result="NULL"),
+                        (current_brief,),
+                    )
                 self.exercise_relation_guards(path, current_brief)
 
     def exercise_relation_guards(self, path: Path, current_brief: int) -> None:
         cases = (
             (
-                "attempts",
+                "attempt-brief",
                 "brief",
-                _INSERT_ATTEMPT.replace("?, ?, 'done'", "'guard-attempt-1', 'work-c', 'done'"),
-                "UPDATE attempts SET brief_artifact_ref_id = ? WHERE attempt_id = 'guard-attempt-1'",
+                _INSERT_ATTEMPT.format(attempt="guard-brief-1", item="work-c", brief="?1", result="NULL"),
+                "UPDATE attempts SET brief_artifact_ref_id = ? WHERE attempt_id = 'guard-brief-1'",
+            ),
+            (
+                "attempt-result",
+                "result",
+                _INSERT_ATTEMPT.format(attempt="guard-result-1", item="work-c", brief=current_brief, result="?1"),
+                "UPDATE attempts SET result_artifact_ref_id = ? WHERE attempt_id = 'guard-result-1'",
             ),
             (
                 "item_design_notes",
                 "design",
-                _INSERT_NOTE.replace(
-                    "?, 'design', definition_revision, definition_digest, ?",
-                    f"?, 'design', definition_revision, definition_digest, '{'a' * 40}'",
-                ).replace("item_id = ?", "item_id = 'work-c'"),
+                _INSERT_NOTE.format(item="work-c", base="a" * 40),
                 "UPDATE item_design_notes SET artifact_ref_id = ? WHERE item_id = 'work-c'",
             ),
             (
@@ -171,7 +178,7 @@ class ArtifactAvailabilityGuardsTest(ItemLifecycleSupport):
             unbound = _seed_artifact(connection, "brief", "staged-brief")
             connection.execute("INSERT INTO artifact_ownership VALUES (?, 'work-b', X'02')", (unbound,))
             note = _seed_artifact(connection, "design", "historic-note")
-            connection.execute(_INSERT_NOTE, (note, "a" * 40, "work-b"))
+            connection.execute(_INSERT_NOTE.format(item="work-b", base="a" * 40), (note,))
             connection.execute(_PURGE, (note,))
         self.assert_rejected(path, _PURGE, (unbound,), "cannot be purged", reinsert=False)
         self.assert_rejected(

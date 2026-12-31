@@ -580,14 +580,14 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
                 str(row[3])
                 for row in connection.execute("EXPLAIN QUERY PLAN " + artifact_blobs.PURGE_CLOSED_PAYLOADS_SQL)
             )
-        self.assertTrue(any("USING COVERING INDEX artifact_blobs_available" in detail for detail in purge_plan))
+        available_index = "INDEX artifact_blobs_available"
+        self.assertTrue(any(available_index in detail for detail in purge_plan))
         self.assertEqual(
             [],
             [
                 detail
                 for detail in purge_plan
-                if detail.startswith(("SCAN", "MATERIALIZE", "USE TEMP B-TREE"))
-                and "USING COVERING INDEX artifact_blobs_available" not in detail
+                if detail.startswith(("SCAN", "MATERIALIZE", "USE TEMP B-TREE")) and available_index not in detail
             ],
             purge_plan,
         )

@@ -35,6 +35,7 @@ from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, call_advertised_tool, native_tools
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject, JsonValue
 from tests.test_item_integration import git
+from tests.test_merge_delta_and_refresh_base import _advance_target_and_merge
 from tests.test_pause_decisions import pause_payload
 from tests.work_brief_support import work_c_brief
 
@@ -496,9 +497,7 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
                 review_condition="missing", candidate_form="current-head", checkout_selection=checkout_selection
             )
 
-    def _assert_predecessor_review_resume(
-        self, brief_version: str, pause_version: str, explicit_reference: bool, stale: bool
-    ) -> None:
+    def _predecessor_resume_fixture(self, brief_version: str) -> CheckpointFixture:
         fixture = dataclasses.replace(
             self._predecessor_review_fixture(brief_version, checkout_selection=work_models.CheckoutSelection.ISOLATED),
             call_native_tool=call_advertised_tool,
@@ -516,6 +515,165 @@ class NativeLifecycleEffectsTest(CheckpointPackageSupport):
             "--host-id",
             "local",
         )
+        return fixture
+
+    def test_unprotected_predecessor_holds_direct_resume_to_current_brief(self) -> None:
+        for brief_version in ("pinboard-work-brief/v4", "pinboard-work-brief/v5"):
+            for hold in ("blocked", "plain", "v2", "v3"):
+                with self.subTest(brief=brief_version, hold=hold):
+                    self._assert_unprotected_predecessor_resume(brief_version, hold, rebind_first=False)
+
+    def test_unprotected_predecessor_can_rebind_moved_base_while_paused(self) -> None:
+        self._assert_unprotected_predecessor_resume("pinboard-work-brief/v5", "v3", rebind_first=True)
+
+    def _assert_unprotected_predecessor_resume(self, brief_version: str, hold: str, *, rebind_first: bool) -> None:
+        fixture = self._predecessor_resume_fixture(brief_version)
+        attempt = AttemptId(fixture.brief.attempt_id)
+        inspect_arguments: JsonObject = {
+            "project_root": str(fixture.project),
+            "work_root": str(fixture.work),
+            "attempt_id": attempt,
+            "reconciliation": None,
+        }
+        initial = fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_arguments)
+        original = self.json_object(initial["accepted_brief"])
+        original_path = fixture.work / str(original["selector"])
+        original_bytes = original_path.read_bytes()
+        self.assertEqual(self._predecessor_brief_bytes(fixture.brief, brief_version), original_bytes)
+        returned = self.transition_result(
+            fixture,
+            self.project_action(fixture, f"return-for-correction:{attempt}"),
+            {"reason": "Restore implementation with a current-format brief."},
+        )
+        self.assertEqual("committed", returned["status"], returned)
+        answers = self._hold_unprotected_predecessor(fixture, hold)
+
+        moved_base, _ = _advance_target_and_merge(
+            fixture,
+            base_revision=fixture.brief.base_revision,
+            target_file="unrelated-target.txt",
+            target_content="Task-independent change.\n",
+        )
+        git(fixture.work.parent, "branch", "main", moved_base)
+        self.assertNotEqual(fixture.brief.base_revision, moved_base)
+        moved_fixture = dataclasses.replace(fixture, brief=replace_struct(fixture.brief, base_revision=moved_base))
+        moved_reference = self._publish_replacement_brief(moved_fixture, 2)
+        current = self._publish_replacement_brief(fixture, 3)
+
+        self._assert_predecessor_hold_guidance(fixture, hold, inspect_arguments)
+        resume_payload = answers | {"brief_artifact_ref_id": current}
+        expected_base = fixture.brief.base_revision
+        if rebind_first:
+            rebound = self.transition_result(
+                fixture,
+                self.project_action(fixture, f"rebind-attempt:{attempt}"),
+                {"branch": fixture.brief.branch, "base_revision": moved_base, "brief_artifact_ref_id": moved_reference},
+            )
+            self.assertEqual("committed", rebound["status"], rebound)
+            readback = SQLiteWorkStore(fixture.work / "state.sqlite3").read_attempt_context(attempt)
+            assert isinstance(readback, query_models.NonterminalAttemptContextFacts)
+            assert readback.decision_batch is not None
+            self.assertEqual(work_models.AttemptState.PAUSED, readback.state)
+            self.assertIsNone(readback.decision_batch.resolution)
+            current, expected_base = moved_reference, moved_base
+            resume_payload = answers | {"brief_artifact_ref_id": None}
+        else:
+            self._assert_predecessor_resume_refusals(fixture, answers, original["artifact_ref_id"], moved_reference)
+
+        resumed = self.transition_result(fixture, self.project_action(fixture, "resume:work-a"), resume_payload)
+        self.assertEqual("committed", resumed["status"], resumed)
+        self.project_action(fixture, f"rebind-attempt:{attempt}")
+        reopened = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        readback = reopened.read_attempt_context(attempt)
+        assert isinstance(readback, query_models.NonterminalAttemptContextFacts)
+        self.assertEqual(
+            (work_models.AttemptState.ACTIVE, current, expected_base, None),
+            (readback.state, readback.brief_artifact_ref_id, readback.base_revision, readback.candidate_revision),
+        )
+        if answers:
+            assert readback.decision_batch is not None and readback.decision_batch.resolution is not None
+            self.assertEqual(resumed["history_id"], readback.decision_batch.resolution.resume_history_id)
+        else:
+            self.assertIsNone(readback.decision_batch)
+        reopened.validated_snapshot()
+        self.assertEqual(original_bytes, original_path.read_bytes())
+
+    def _assert_predecessor_hold_guidance(
+        self, fixture: CheckpointFixture, hold: str, inspect_arguments: JsonObject
+    ) -> None:
+        inspected = fixture.call_advertised_tool(mcp_server.ATTEMPT_INSPECT_TOOL, inspect_arguments)
+        continuation = self.json_object(inspected["continuation"])
+        next_operation = self.json_object(continuation["next_operation"])
+        self.assertEqual("blocked" if hold == "blocked" else "paused", continuation["state"])
+        self.assertEqual("resume", self.json_object(next_operation["action"])["action_kind"])
+        condition = str(next_operation["condition"])
+        self.assertIn("pinboard-work-brief/v6", condition)
+        self.assertIn("send its brief_artifact_ref_id", condition)
+        self.assertIn(fixture.brief.base_revision, condition)
+        self.assertNotIn("brief_artifact_ref_id: null", condition)
+        self.assertNotIn("Omit the brief reference", condition)
+        rebind = self.actions_result(
+            fixture, {"role": "project", "action_id": {"kind": "rebind-attempt", "subject": fixture.brief.attempt_id}}
+        )
+        if hold == "blocked":
+            self.assertEqual("ACTION_NOT_AVAILABLE", rebind["code"])
+            self.assertIn("after resuming into active", condition)
+            self.assertNotIn("while paused", condition)
+        else:
+            self.assertEqual("ok", rebind["status"], rebind)
+            self.assertIn("while paused or after resume", condition)
+
+    def _assert_predecessor_resume_refusals(
+        self, fixture: CheckpointFixture, answers: JsonObject, old_reference: JsonValue, wrong_base: int
+    ) -> None:
+        before = fixture.store.validated_snapshot()
+        resume = self.project_action(fixture, "resume:work-a")
+        old_payload = answers | {"brief_artifact_ref_id": None} if answers else answers
+        for invalid in (old_payload, answers | {"brief_artifact_ref_id": old_reference}):
+            refused = self.transition_result(fixture, resume, invalid)
+            self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
+            self.assertIn("are read-only", str(refused["message"]))
+            self.assertEqual(before, fixture.store.validated_snapshot())
+        refused = self.transition_result(fixture, resume, answers | {"brief_artifact_ref_id": wrong_base})
+        self.assertEqual("TRANSITION_INPUT_INVALID", refused["code"], refused)
+        self.assertIn("base_revision", str(refused["mismatches"]))
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
+    def _hold_unprotected_predecessor(self, fixture: CheckpointFixture, hold: str) -> JsonObject:
+        attempt = fixture.brief.attempt_id
+        payload: JsonObject
+        answers: JsonObject = {}
+        match hold:
+            case "blocked":
+                action = self.project_action(fixture, f"block:{attempt}")
+                payload = {"unblocker": HOLD_UNBLOCKER}
+            case "plain":
+                action = self.project_action(fixture, f"pause:{attempt}")
+                payload = {"reason": "Wait for the operator.", "unblocker": HOLD_UNBLOCKER}
+            case "v2" | "v3":
+                action = self.project_action(fixture, f"pause:{attempt}")
+                payload = pause_payload()
+                payload["schema"] = f"pinboard-pause-decisions/{hold}"
+                if hold == "v3":
+                    decision = self.json_object(self.json_array(payload["decisions"])[0])
+                    decision["stop_kind"] = "review-loop-circuit-breaker"
+                answers = {
+                    "schema": "pinboard-resolve-pause-decisions/v1",
+                    "resolutions": [
+                        {"kind": "answer", "decision_id": "input-policy", "human_decision": "Reject."},
+                        {"kind": "answer", "decision_id": "queue-placement", "human_decision": "Back."},
+                    ],
+                }
+            case _:
+                self.fail(f"Unexpected hold {hold}")
+        held = self.transition_result(fixture, action, payload)
+        self.assertEqual("committed", held["status"], held)
+        return answers
+
+    def _assert_predecessor_review_resume(
+        self, brief_version: str, pause_version: str, explicit_reference: bool, stale: bool
+    ) -> None:
+        fixture = self._predecessor_resume_fixture(brief_version)
         target_checkout = fixture.work.parent
         git(target_checkout, "switch", "-c", "main", fixture.brief.base_revision)
         database_path = fixture.work / "state.sqlite3"

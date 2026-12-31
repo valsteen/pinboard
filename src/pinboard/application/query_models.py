@@ -146,6 +146,7 @@ class AttemptProjectionFacts:
     """The held attempt's item hold sentence; none while the attempt is not paused or blocked."""
     amendments: tuple[stored_state.StoredAttemptAmendment, ...]
     """Every amendment recorded on the attempt, in recording order."""
+    acceptance_receipts: tuple[stored_state.StoredTransitionReceipt, ...]
 
 
 @dataclass(frozen=True, slots=True)

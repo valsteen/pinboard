@@ -283,6 +283,26 @@ def _read_selected_attempts(
     }
 
 
+def _read_closed_attempt_acceptances(
+    connection: sqlite3.Connection, attempt_ids: tuple[AttemptId, ...]
+) -> dict[AttemptId, tuple[stored_state.StoredTransitionReceipt, ...]]:
+    acceptances = sqlite_state.read_checkpoint_receipts(connection, attempt_ids)
+    completion_ids = tuple(
+        decode_row(row, HistoryIdRow).history_id
+        for row in select_by_ids(
+            connection,
+            """SELECT history_id FROM attempts
+               JOIN transition_history ON project_revision = subject_revision AND subject_id = attempt_id
+               WHERE attempt_id IN ({ids}) AND outcome_schema = 'completion-acceptance/v2'""",
+            attempt_ids,
+        )
+    )
+    for receipt in read_history_receipts_by_ids(connection, completion_ids).values():
+        attempt = AttemptId(str(receipt.subject_id))
+        acceptances[attempt] = (*acceptances.get(attempt, ()), receipt)
+    return acceptances
+
+
 def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every projection a view refresh renders
     connection: sqlite3.Connection,
     item_ids: tuple[WorkItemId, ...],
@@ -443,6 +463,14 @@ def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pr
         )
     }
     attempt_amendments = read_attempt_amendments(connection, attempt_ids, current_only=False)
+    closed_acceptances = _read_closed_attempt_acceptances(
+        connection,
+        tuple(
+            value.attempt_id
+            for value in selected_attempt_records.values()
+            if value.state == work_models.AttemptState.DONE
+        ),
+    )
     attempts: list[query_models.AttemptProjectionFacts] = []
     for attempt_id in attempt_ids:
         attempt = selected_attempt_records.get(attempt_id)
@@ -470,6 +498,7 @@ def _read_generated_view_facts(  # noqa: PLR0915 - one selected read of every pr
                 if attempt.state in {work_models.AttemptState.PAUSED, work_models.AttemptState.BLOCKED}
                 else None,
                 attempt_amendments.get(attempt_id, ()),
+                closed_acceptances.get(attempt_id, ()),
             )
         )
     selected_receipts = read_history_receipts_by_ids(connection, history_ids)

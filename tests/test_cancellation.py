@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import msgspec
 
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.lifecycle import move_item_state_count
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import cancellation, cancellation_models, pr_reviews, project_export, service, stored_state
@@ -19,6 +20,7 @@ from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import AttemptId, HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import contracts
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.domain_support import expect_success
 from tests.native_support import call_advertised_tool
@@ -148,6 +150,10 @@ class CancellationTest(CheckpointPackageSupport):
                 self.assertEqual((stored_state.StoredWorkItemState.DROPPED, None), (item.state, item.queue_position))
                 self.assertEqual(work_models.AttemptState.DONE, attempt.state)
                 self.assertEqual(before.artifact_references, after.artifact_references)
+                brief = fresh.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+                assert brief is not None
+                with self.assertRaises(ArtifactPurgedError):
+                    read_artifact_bytes(fixture.work, brief.selector)
                 self.assertEqual(before.lifecycle.definition_revisions, after.lifecycle.definition_revisions)
                 self.assertEqual(before.transition_receipts, after.transition_receipts[:-1])
                 self.assertEqual("candidate\n", (fixture.project / "tracked.txt").read_text())

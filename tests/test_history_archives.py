@@ -34,7 +34,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes, write_revision
+from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22, write_revision
 from tests.checkpoint_support import AcceptedPackageFixture
 from tests.native_support import call_native_tool
 from tests.sqlite_support import _insert_artifacts, downgrade_to_v22
@@ -220,7 +220,9 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
                 }
             ],
         }
-        result = self.transition_result(fixture, self.project_action(fixture, "complete:work-a-1"), payload)
+        # These fixtures exercise certificates issued before v23 terminal purging.
+        with terminal_payloads_as_in_v22():
+            result = self.transition_result(fixture, self.project_action(fixture, "complete:work-a-1"), payload)
         self.assertEqual("committed", result["status"], result)
         return fixture
 
@@ -390,19 +392,21 @@ class HistoryArchiveTest(SubmittedCandidateSupport):
         retired = self.json_object(json.loads(self.retain_v2_checkpoint(fixture)))
         request = self.roots(fixture) | {"item_id": fixture.brief.item_id}
         preview = fixture.call_advertised_tool(mcp_server.CANCEL_TOOL, {"request": request | {"operation": "preview"}})
-        cancelled = fixture.call_advertised_tool(
-            mcp_server.CANCEL_TOOL,
-            {
-                "request": request
-                | {
-                    "operation": "confirm",
-                    "binding": preview["binding"],
-                    "human_confirmation": "Cancel the remaining work and preserve its accepted history.",
-                    "actor_task_id": "archive-coordinator",
-                    "actor_host_id": "local",
-                }
-            },
-        )
+        # The predecessor issues a certificate while the terminal payloads are still available.
+        with terminal_payloads_as_in_v22():
+            cancelled = fixture.call_advertised_tool(
+                mcp_server.CANCEL_TOOL,
+                {
+                    "request": request
+                    | {
+                        "operation": "confirm",
+                        "binding": preview["binding"],
+                        "human_confirmation": "Cancel the remaining work and preserve its accepted history.",
+                        "actor_task_id": "archive-coordinator",
+                        "actor_host_id": "local",
+                    }
+                },
+            )
         self.assertEqual("committed", cancelled["status"], cancelled)
         state = fixture.store.validated_snapshot()
         selected = next(

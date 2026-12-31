@@ -11,6 +11,7 @@ import msgspec
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.sqlite.artifact_reachability import closed_only_artifacts
 from pinboard.adapters.sqlite.database import decode_row, select_by_ids
+from pinboard.adapters.sqlite.models import AttemptIdRow, ItemIdRow
 from pinboard.application import stored_state
 from pinboard.application.artifacts import (
     ArtifactRef,
@@ -19,7 +20,7 @@ from pinboard.application.artifacts import (
     ResultArtifactRef,
     VerifiedArtifactContents,
 )
-from pinboard.domain.identifiers import ArtifactRefId
+from pinboard.domain.identifiers import ArtifactRefId, AttemptId, WorkItemId
 
 type ArtifactIdentity = (
     ArtifactRef
@@ -65,6 +66,34 @@ def insert_blob(
            VALUES (?, 'available', ?, ?)""",
         (artifact_ref_id, encoding, payload),
     )
+
+
+def purge_closed_payloads(connection: sqlite3.Connection) -> tuple[tuple[WorkItemId, ...], tuple[AttemptId, ...]]:
+    """Clear closed-only bytes after the closure writes and identify the views that used them."""
+    purged = tuple(
+        ArtifactRefId(row[0])
+        for row in connection.execute(
+            """
+            UPDATE artifact_blobs SET availability = 'purged', content_encoding = NULL, payload = NULL
+            WHERE availability = 'available'
+              AND artifact_ref_id IN (SELECT artifact_ref_id FROM artifact_closed_only)
+            RETURNING artifact_ref_id
+            """
+        )
+    )
+    item_ids = {
+        decode_row(row, ItemIdRow).item_id
+        for row in select_by_ids(
+            connection, "SELECT item_id FROM item_design_notes WHERE artifact_ref_id IN ({ids})", purged
+        )
+    }
+    attempt_ids = {
+        decode_row(row, AttemptIdRow).attempt_id
+        for row in select_by_ids(
+            connection, "SELECT attempt_id FROM artifact_attempt_bindings WHERE artifact_ref_id IN ({ids})", purged
+        )
+    }
+    return tuple(sorted(item_ids)), tuple(sorted(attempt_ids))
 
 
 def _decode_payload(blob: _BlobRow | None, reference: ArtifactIdentity) -> bytes | ArtifactError:

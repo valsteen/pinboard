@@ -115,7 +115,7 @@ def archive_attempt_views(
         archive: work_brief_views.AttemptArchiveView
         if selected.archive is None:
             archive = "absent"
-            receipts = tuple(value.receipt for value in facts.receipts)
+            receipts = selected.acceptance_receipts
         else:
             reference, original = selected.archive
             receipts = original.transition_receipts
@@ -128,7 +128,11 @@ def archive_attempt_views(
                 if isinstance(verified, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
                     return verified
                 archive = verified
-        if (view := work_brief_views.render_attempt_history(attempt, archive, payloads.purged, receipts)) is not None:
+        if (
+            view := work_brief_views.render_attempt_history(
+                attempt, selected.item_state, archive, payloads.purged, receipts
+            )
+        ) is not None:
             rendered[attempt.attempt_id] = view
     return rendered
 

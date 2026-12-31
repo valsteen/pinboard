@@ -285,7 +285,7 @@ Refresh the installed code through the client's supported plugin update or reloa
 
 After updating, follow [runtime preparation](#the-launcher-says-runtime-preparation-is-required) and check whether you need to [reconnect](#reconnect-when-pinboard-stays-unavailable). Codex and Claude Code register local Stop reminders through their native plugin hooks. The reminders are silent until the matching launcher entry is ready. A missing working directory by itself gives no cause for its removal.
 
-Before anyone records a v2 structured pause, stop older sessions on that board, update every client that reads or writes it, prepare their runtimes and reconnect or restart them. An old v22 client can record provenance-free v1 pauses or fail on v2 history. This update keeps SQLite at v22 and reads historical v1 decisions as originally recorded. A board already at v22 needs no migration for structured pause provenance.
+Before sharing an upgraded board, update every client that reads or writes it, prepare their runtimes and reconnect or restart them. The current build requires SQLite v23. It reads historical v1 structured pause decisions as originally recorded.
 
 Update every writer sharing a board before the new installation enables WAL. Plugin updates and data migrations are separate operations. For an authorized project migration, stop every Pinboard process using that ledger before preview or apply. Use the same exact selected project and work roots for both commands:
 
@@ -295,6 +295,14 @@ Update every writer sharing a board before the new installation enables WAL. Plu
 ```
 
 Preview returns a read-only plan and ID. Apply retains the exact predecessor backup before the atomic schema change. Request a fresh preview after each step. Preserve the plan and backup and inspect reported effects before resuming an interrupted apply with the same ID. If the schema change commits with a view warning, run view repair. An apply refusal names the supported schema-recovery operation and exact selected plan. Preserve those inputs for predecessor advancement and unchanged-state reversal.
+
+### Move v22 artifact payloads into SQLite
+
+The v22-to-v23 preview counts the verified payloads to import and the closed-only payloads to mark purged. Apply stores the imported payloads in SQLite and leaves the legacy `artifacts/` directory in place. Fresh v23 initialization and v23 reads, validation, export and view rebuild use SQLite for accepted payloads. Closing an item in v23 purges its closed-only bytes in the same transaction. Accepted references, digests and history remain queryable. Live owners and unbound preparation protect shared bytes.
+
+Keep the original legacy files if v22 reversal is still needed. Reverse preview with `migrate-schema --reverse <forward-plan-id> --json`, using the same project and work roots, verifies the saved forward plan, exact `.v22` backup, unchanged v23 postimage and every legacy artifact file required by the backup, including files v23 skipped. Apply the returned reverse plan with `migrate-schema --apply <reverse-plan-id> --json` while those inputs still match. Missing or changed required files or later ledger changes block reversal.
+
+After you validate the migrated board and decide to give up v22 reversal, you can delete the legacy `artifacts/` directory. Keep the migration plan and database backup as recovery evidence.
 
 ### Recover a quiescent WAL before preview
 

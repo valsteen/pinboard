@@ -35,7 +35,7 @@ from pinboard.mcp import contracts
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
 from pinboard.mcp.transition_presentation import local_cleanup_steps
-from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
+from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, terminal_payloads_as_in_v22
 from tests.candidate_diff_support import historical_candidate_diffs
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
@@ -352,6 +352,10 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             return fixture.call_advertised_tool(
                 mcp_server.TRANSITION_TOOL, self.native_transition_request(fixture, action, payload)
             )
+
+    def complete_with_available_evidence(self, fixture: CheckpointFixture, payload: JsonObject) -> JsonObject:
+        with terminal_payloads_as_in_v22():
+            return self.complete(fixture, payload)
 
     def landing_review(self, fixture: CheckpointFixture, choice: JsonObject) -> JsonObject:
         return fixture.call_advertised_tool(mcp_server.REVIEW_JOB_TOOL, {**self.roots(fixture), "review": choice})
@@ -1083,7 +1087,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (stale["status"], stale["effect"]))
         self.assertIn("no matching independent difference review", str(stale["message"]))
-        completed = self.complete(fixture, payload | {"landed": reviewed_landing})
+        completed = self.complete_with_available_evidence(fixture, payload | {"landed": reviewed_landing})
         self.assertEqual("committed", completed["status"], completed)
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         exported = self.run_json_cli(*fixture.common, "export")
@@ -1216,7 +1220,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
             },
             "Reject invalid input. Do not replace it.",
         )
-        completed = self.complete(
+        completed = self.complete_with_available_evidence(
             fixture, complete_payload | {"landed": landing | {"difference_review_ref_id": fresh["artifact_ref_id"]}}
         )
         self.assertEqual("committed", completed["status"], completed)

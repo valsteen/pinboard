@@ -543,48 +543,43 @@ class SQLiteStoreTest(unittest.TestCase):
             self.assertEqual(StorageErrorCode.INVALID_STATE, raised.exception.code)
 
     def test_durable_root_and_single_file_interruption_contract(self) -> None:
-        for failure in range(1, 3):
+        for use_external_root in (False, True):
             project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-            roots = resolve_durable_roots(project)
-            calls = 0
-
-            def interrupt(_path: Path, *, failure_at: int = failure) -> None:
-                nonlocal calls
-                calls += 1
-                if calls == failure_at:
-                    raise FileIOError(
+            roots = resolve_durable_roots(project, project / "board" if use_external_root else None)
+            with (
+                self.subTest(external_root=use_external_root),
+                patch(
+                    "pinboard.adapters.files.file_io._sync_directory",
+                    side_effect=FileIOError(
                         FileIOErrorCode.DIRECTORY_SYNC_FAILED,
                         "injected directory synchronization stop",
-                    )
-
-            with (
-                self.subTest(failure=failure),
-                patch("pinboard.adapters.files.file_io._sync_directory", side_effect=interrupt),
+                    ),
+                ),
                 self.assertRaises(StorageError) as raised,
             ):
                 initialize_database(roots, SQLITE_NOW)
             self.assertEqual(StorageErrorCode.IO_ERROR, raised.exception.code)
             self.assertFalse(roots.database_path.exists())
             initialize_database(roots, SQLITE_NOW)
-            self.assertTrue(roots.artifacts_root.is_dir())
+            self.assertFalse(roots.artifacts_root.exists())
 
         external_parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         external = resolve_durable_roots(external_parent, external_parent / "external-work")
         initialize_database(external, SQLITE_NOW)
         self.assertTrue(external.database_path.exists())
-        self.assertTrue(external.artifacts_root.is_dir())
+        self.assertFalse(external.artifacts_root.exists())
 
         (external_parent / ".codex").mkdir()
         explicit_legacy = resolve_durable_roots(external_parent, external_parent / ".codex" / "work")
         self.assertEqual(external_parent / ".codex" / "work", explicit_legacy.work_root)
 
-        immutable = external.artifacts_root / "evidence.md"
+        immutable = external.work_root / "evidence.md"
         self.assertTrue(create_immutable(immutable, b"accepted evidence"))
         self.assertEqual(b"accepted evidence", immutable.read_bytes())
         self.assertFalse(create_immutable(immutable, b"accepted evidence"))
         with self.assertRaises(FileIOError):
             create_immutable(immutable, b"replacement")
-        replaceable = external.artifacts_root / "view.md"
+        replaceable = external.work_root / "view.md"
         atomic_replace(replaceable, b"revision one")
         initial_metadata = replaceable.stat()
         atomic_replace(replaceable, b"revision one")
@@ -598,7 +593,7 @@ class SQLiteStoreTest(unittest.TestCase):
         self.assertEqual(b"revision two", replaceable.read_bytes())
         self.assertNotEqual(initial_metadata.st_ino, replaceable.stat().st_ino)
 
-        immutable_staging = external.artifacts_root / "staged-evidence.md"
+        immutable_staging = external.work_root / "staged-evidence.md"
         with (
             patch("pinboard.adapters.files.file_io.secrets.token_hex", return_value="immutable-token"),
             patch("pinboard.adapters.files.file_io.os.link", wraps=os.link) as linked,
@@ -611,7 +606,7 @@ class SQLiteStoreTest(unittest.TestCase):
         def replace_staged(source: Path, target: Path) -> Path:
             return original_replace(source, target)
 
-        replace_staging = external.artifacts_root / "staged-view.md"
+        replace_staging = external.work_root / "staged-view.md"
         with (
             patch("pinboard.adapters.files.file_io.secrets.token_hex", return_value="replace-token"),
             patch(
@@ -651,7 +646,7 @@ class SQLiteStoreTest(unittest.TestCase):
         with self.assertRaises(FileIOError):
             create_immutable(missing_parent_file, b"evidence")
 
-        publication = roots.artifacts_root / "publication.md"
+        publication = roots.work_root / "publication.md"
         with (
             patch("pinboard.adapters.files.file_io.os.link", side_effect=OSError("injected link failure")),
             self.assertRaises(FileIOError),
@@ -659,7 +654,7 @@ class SQLiteStoreTest(unittest.TestCase):
             create_immutable(publication, b"evidence")
         self.assertFalse(publication.exists())
 
-        cleanup_tolerant = roots.artifacts_root / "cleanup-tolerant.md"
+        cleanup_tolerant = roots.work_root / "cleanup-tolerant.md"
         with patch(
             "pinboard.adapters.files.file_io.Path.unlink",
             side_effect=OSError("injected staging cleanup failure"),
@@ -671,7 +666,7 @@ class SQLiteStoreTest(unittest.TestCase):
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
-        publication = roots.artifacts_root / "post-link.md"
+        publication = roots.work_root / "post-link.md"
         original_fsync = os.fsync
 
         def fail_after_link(descriptor: int) -> None:
@@ -694,14 +689,14 @@ class SQLiteStoreTest(unittest.TestCase):
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         ensure_directory_chain(roots)
-        immutable_directory = roots.artifacts_root / "immutable-directory"
+        immutable_directory = roots.work_root / "immutable-directory"
         immutable_directory.mkdir()
-        immutable_target = roots.artifacts_root / "immutable-target"
+        immutable_target = roots.work_root / "immutable-target"
         immutable_target.write_bytes(b"accepted evidence")
-        immutable_symlink = roots.artifacts_root / "immutable-symlink"
+        immutable_symlink = roots.work_root / "immutable-symlink"
         immutable_symlink.symlink_to(immutable_target)
-        dangling_symlink = roots.artifacts_root / "immutable-dangling"
-        dangling_symlink.symlink_to(roots.artifacts_root / "missing-target")
+        dangling_symlink = roots.work_root / "immutable-dangling"
+        dangling_symlink.symlink_to(roots.work_root / "missing-target")
 
         self.assertFalse(create_immutable(immutable_symlink, b"accepted evidence"))
         for collision_path, payload in (
@@ -808,10 +803,10 @@ class SQLiteStoreTest(unittest.TestCase):
                 self.assertIn(str(expected_target), str(work_error.exception))
                 self.assertIn(expected_repair, str(work_error.exception))
 
-        dangling_child = roots.artifacts_root / "dangling-child"
+        dangling_child = roots.work_root / "dangling-child"
         dangling_child.symlink_to(missing_target, target_is_directory=True)
         with self.assertRaises(FileIOError) as child_error:
-            ensure_child_directory(roots.artifacts_root, "dangling-child")
+            ensure_child_directory(roots.work_root, "dangling-child")
         self.assertEqual(FileIOErrorCode.DIRECTORY_VERIFY_FAILED, child_error.exception.code)
         self.assertIn(str(dangling_child), str(child_error.exception))
         self.assertIn(str(missing_target), str(child_error.exception))

@@ -198,6 +198,7 @@ def _apply_attempt_history_views(
     purged: frozenset[ArtifactRefId],
     all_attempt_briefs: dict[AttemptId, bytes],
 ) -> None:
+    item_states = {item.item_id: item.state for item in state.lifecycle.work_items}
     purged_archives = frozenset(
         owner.attempt_id
         for reference in state.artifact_references
@@ -210,7 +211,9 @@ def _apply_attempt_history_views(
             archive_view = verified_archive
         else:
             archive_view = "purged" if attempt.attempt_id in purged_archives else "absent"
-        view = work_brief_views.render_attempt_history(attempt, archive_view, purged, state.transition_receipts)
+        view = work_brief_views.render_attempt_history(
+            attempt, item_states[attempt.item_id], archive_view, purged, state.transition_receipts
+        )
         if view is not None:
             all_attempt_briefs[attempt.attempt_id] = view
 

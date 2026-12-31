@@ -37,6 +37,7 @@ from pinboard.application import (
     stored_state,
     unblockers,
     work_brief_models,
+    work_brief_views,
 )
 from pinboard.application.artifacts import VerifiedArtifactContents
 from pinboard.application.queries import (
@@ -304,13 +305,7 @@ def _render_attempt(
     hold_section = _render_amendments(amendments) + hold_section
     if (brief := attempt_briefs.get(attempt.attempt_id)) is not None:
         return brief + hold_section
-    state = (
-        "superseded (item superseded)"
-        if item_state == stored_state.StoredWorkItemState.SUPERSEDED
-        else "cancelled (item dropped)"
-        if item_state == stored_state.StoredWorkItemState.DROPPED
-        else attempt.state.value
-    )
+    state = work_brief_views.describe_attempt_state(attempt, item_state)
     return (
         _render_header("work-attempt-view")
         + f"# Attempt {attempt.attempt_id}\n\n"

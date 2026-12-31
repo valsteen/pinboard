@@ -187,6 +187,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual("pinboard-work-state-initialized/v1", created["schema"])
         self.assertEqual(str(work), created["work_root"])
         self.assertFalse(created["resumed"])
+        self.assertTrue((work / "state.sqlite3").is_file())
+        self.assertTrue((work / "views" / "board.md").is_file())
+        self.assertFalse((work / "artifacts").exists())
         self.assertEqual(
             ["investigate-and-plan", "repository-readiness", "slop-cleanup", "maintaining-agent-guidance"],
             created["optional_next_skills"],

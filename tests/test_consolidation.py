@@ -12,6 +12,7 @@ import msgspec
 from pinboard.adapters.files.models import UnavailableViewRefresh, ViewWarning
 from pinboard.adapters.sqlite import lifecycle
 from pinboard.adapters.sqlite import state as sqlite_state
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import consolidation, consolidation_models, stored_state
 from pinboard.domain import work_models
@@ -20,6 +21,7 @@ from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import execution
 from pinboard.mcp import server as mcp_server
+from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
 from tests.native_support import NativeTools
@@ -735,6 +737,12 @@ class ConsolidationTest(CheckpointPackageSupport):
                     (retained.brief_artifact_ref_id, retained.result_artifact_ref_id, retained.candidate_revision),
                 )
                 self.assertEqual(work_models.AttemptState.DONE, retained.state)
+                brief = SQLiteWorkStore(fixture.work / "state.sqlite3").read_artifact_reference_by_id(
+                    retained.brief_artifact_ref_id
+                )
+                assert brief is not None
+                with self.assertRaises(ArtifactPurgedError):
+                    read_artifact_bytes(fixture.work, brief.selector)
                 authority = fixture.store.read_attempt_authority_status(AttemptId("work-a-1"))
                 assert authority is not None
                 self.assertEqual("revoked", authority.status.value)

@@ -23,7 +23,7 @@ from pinboard.application.project_export import ProjectExportV13
 from pinboard.domain import history
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes
+from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22
 from tests.checkpoint_support import CheckpointFixture
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_item_status_facts import ItemLifecycleSupport
@@ -291,27 +291,28 @@ class RecordTextJourneyTest(RecordTextSupport):
         receipt = next(
             value for value in reloaded.transition_receipts if value.outcome_schema == "checkpoint-acceptance/v2"
         )
-        self.transition(
-            fixture,
-            "complete:work-a-1",
-            {
-                "schema": "pinboard-reviewed-completion/v3",
-                "human_decision": "Complete this item with its reviewed outcome.",
-                "candidate": completed,
-                "evidence": "The item outcome is complete.",
-                "reviewer_task_id": "independent-reviewer",
-                "result_sha256": self.digest(attempt_root / "result.md"),
-                "review_sha256": self.digest(attempt_root / "review.md"),
-                "packages": [
-                    {
-                        "history_id": int(receipt.history_id),
-                        "package_sha256": package_reference.content_sha256,
-                        "disposition": "revalidated",
-                        "evidence": "The accepted package still holds.",
-                    }
-                ],
-            },
-        )
+        with terminal_payloads_as_in_v22():
+            self.transition(
+                fixture,
+                "complete:work-a-1",
+                {
+                    "schema": "pinboard-reviewed-completion/v3",
+                    "human_decision": "Complete this item with its reviewed outcome.",
+                    "candidate": completed,
+                    "evidence": "The item outcome is complete.",
+                    "reviewer_task_id": "independent-reviewer",
+                    "result_sha256": self.digest(attempt_root / "result.md"),
+                    "review_sha256": self.digest(attempt_root / "review.md"),
+                    "packages": [
+                        {
+                            "history_id": int(receipt.history_id),
+                            "package_sha256": package_reference.content_sha256,
+                            "disposition": "revalidated",
+                            "evidence": "The accepted package still holds.",
+                        }
+                    ],
+                },
+            )
         final = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         attempt = next(value for value in final.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))
         facts = history_archives.select_archive_facts(

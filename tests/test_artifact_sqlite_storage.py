@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import msgspec
+from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace as replace_struct
 
 from pinboard.adapters import artifact_repository, native_inputs
@@ -19,6 +20,7 @@ from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite import artifacts, database
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.decision_reads import SelectedBriefReader
+from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import schema_procedure
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
@@ -37,11 +39,11 @@ from pinboard.application.artifacts import ArtifactPayloadFailure, NewArtifact, 
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import tool_names
-from tests.artifact_support import read_artifact_bytes
+from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
 from tests.native_support import artifact_read_arguments
-from tests.sqlite_support import downgrade_to_v21, downgrade_to_v22
+from tests.sqlite_support import block_sqlite_commit, downgrade_to_v21, downgrade_to_v22
 from tests.support import SQLITE_NOW, JsonObject, board_reader
 from tests.test_item_status_facts import ItemLifecycleSupport
 from tests.test_proposals import proposal as proposal_input
@@ -77,20 +79,18 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         )
         self.assertEqual("committed", created["status"], created)
 
-    def test_proposal_citations_survive_migration_and_new_intake_with_purged_bytes(self) -> None:
+    def test_proposal_citations_survive_terminal_purge_and_new_intake(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         shared = self._accept(fixture, "proposed-evidence", b"evidence for the new item")
-        self.complete(fixture, "Completed with an independently reviewed candidate.")
         reference = fixture.store.read_artifact_reference_by_id(shared)
         assert reference is not None
         self._create_proposal(fixture, "available-citation", (reference.selector,))
         path = fixture.work / "state.sqlite3"
-        downgrade_to_v22(path)
-        (fixture.work / reference.selector).unlink()
-        preview = self.run_json_cli(*fixture.common, "migrate-schema")
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
+        self.complete(fixture, "Completed with an independently reviewed candidate.")
+        self.assertEqual(reference, SQLiteWorkStore(path).read_artifact_reference_by_id(shared))
         (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
         self._create_proposal(fixture, "purged-citation", (reference.selector, "source:arbitrary"))
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         self.run_json_cli(*fixture.common, "diagnose")
         exported = msgspec.json.decode(
@@ -116,6 +116,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assert_consolidation_keeps_citations(fixture, reference.selector)
 
     def assert_consolidation_keeps_citations(self, fixture: CheckpointFixture, purged_selector: str) -> None:
+        note = self._publish_design_note(fixture, self.roots(fixture), "purged-citation")
         source = fixture.call_advertised_tool(
             tool_names.ITEM_DEFINITION_TOOL,
             {"request": self.roots(fixture) | {"operation": "current", "item_id": "purged-citation"}},
@@ -155,6 +156,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             },
         )
         self.assertEqual("committed", committed["status"], committed)
+        self.assert_purged_note(fixture, note, "purged-citation")
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         self.run_json_cli(*fixture.common, "diagnose")
         exported = msgspec.json.decode(
@@ -201,7 +203,9 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual("committed", committed["status"], committed)
         self.assertEqual(len(before.artifact_references) + 4, len(fresh.validated_snapshot().artifact_references))
 
-    def _publish_design_note(self, fixture: CheckpointFixture, roots: JsonObject, item_id: str) -> None:
+    def _publish_design_note(
+        self, fixture: CheckpointFixture, roots: JsonObject, item_id: str
+    ) -> stored_state.ArtifactReference:
         definition = fixture.store.read_item_definition(WorkItemId(item_id)).definition
         assert definition is not None
         note = fixture.call_advertised_tool(
@@ -228,6 +232,132 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             },
         )
         self.assertEqual("published", note["status"], note)
+        metadata = self.json_object(note["metadata"])
+        reference = fixture.store.read_artifact_reference_by_id(ArtifactRefId(int(str(metadata["artifact_ref_id"]))))
+        assert reference is not None
+        return reference
+
+    def assert_purged_note(
+        self, fixture: CheckpointFixture, note: stored_state.ArtifactReference, item_id: str
+    ) -> None:
+        fresh = SQLiteWorkStore(fixture.work / "state.sqlite3")
+        self.assertEqual(note, fresh.read_artifact_reference_by_id(note.artifact_ref_id))
+        identity: JsonObject = {
+            "artifact_ref_id": note.artifact_ref_id,
+            "selector": note.selector,
+            "sha256": note.content_sha256,
+            "size_bytes": note.size_bytes,
+        }
+        result = fixture.call_advertised_tool(
+            tool_names.EVIDENCE_READ_TOOL, artifact_read_arguments(self.roots(fixture), identity)
+        )
+        self.assertEqual(
+            ("ARTIFACT_PURGED", "do-not-retry", "unchanged"), (result["code"], result["retry"], result["effect"])
+        )
+        self.assertFalse((fixture.work / "views" / "design-notes" / f"{item_id}.json").exists())
+
+    def test_direct_close_keeps_payload_through_stale_and_rolled_back_writes(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        roots = self.roots(fixture)
+        already_closed = self._publish_design_note(fixture, roots, "work-b")
+        note = self._publish_design_note(fixture, roots, "work-c")
+        action = self.project_action(fixture, "close:work-c")
+        request: JsonObject = roots | {
+            "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+            "payload": {"outcome": "done", "reason": "Delivered.", "human_decision": "Close the delivered work."},
+            "actor_task_id": "coordinator",
+            "actor_host_id": "local",
+        }
+        path = fixture.work / "state.sqlite3"
+        before = fixture.store.validated_snapshot()
+        selector = note.selector
+        original = read_artifact_bytes(fixture.work, selector)
+        stale = request | {"receipt": self.json_object(request["receipt"]) | {"subject_revision": "0"}}
+        refused = fixture.call_advertised_tool(tool_names.CLOSE_TOOL, stale)
+        self.assertEqual("unchanged", refused["effect"], refused)
+        with block_sqlite_commit(path), self.assertRaises(UnexpectedToolError) as failed:
+            fixture.call_native_tool(tool_names.CLOSE_TOOL, request)
+        cause = failed.exception.__cause__
+        assert isinstance(cause, StorageError), cause
+        self.assertEqual(StorageErrorCode.BUSY, cause.code)
+        self.assertEqual(before, SQLiteWorkStore(path).validated_snapshot())
+        self.assertEqual(original, read_artifact_bytes(fixture.work, selector))
+        closed = fixture.call_advertised_tool(tool_names.CLOSE_TOOL, request)
+        self.assertEqual("committed", closed["status"], closed)
+        self.assert_purged_note(fixture, note, "work-c")
+        self.assert_purged_note(fixture, already_closed, "work-b")
+        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
+
+    def test_pr_review_closes_purge_note_for_accepted_and_stopped_outcomes(self) -> None:
+        for outcome, state in (("accepted", "done"), ("stopped", "dropped")):
+            with self.subTest(outcome=outcome):
+                self.assert_pr_review_purges_note(outcome, state)
+
+    def assert_pr_review_purges_note(self, outcome: str, expected_state: str) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        item_id = WorkItemId("work-c")
+        roots = self.roots(fixture)
+        note = self._publish_design_note(fixture, roots, item_id)
+        current = fixture.store.read_item_status(item_id)
+        definition = fixture.store.read_item_definition(item_id).definition
+        assert current is not None and definition is not None
+        request = roots | {"item_id": item_id, "actor_task_id": "project-owner", "actor_host_id": "local"}
+        started = fixture.call_advertised_tool(
+            tool_names.PR_REVIEW_TOOL,
+            {
+                "request": request
+                | {
+                    "operation": "start",
+                    "expected_subject_revision": current.work_item.subject_revision,
+                    "brief": {
+                        "schema": "pinboard-pr-review-brief/v1",
+                        "item_id": item_id,
+                        "definition_revision": definition.revision,
+                        "definition_digest": definition.digest,
+                        "pr_url": "https://github.com/example/repo/pull/42",
+                        "pr_author": "colleague",
+                        "requirements": [
+                            {
+                                "source": "issue:42",
+                                "expected_behavior": "The CLI serves the selected record.",
+                                "consumer": "CLI",
+                                "owner": "application",
+                            }
+                        ],
+                        "repository_criteria": ["Repository tests"],
+                        "prepared_by_task_id": "project-owner",
+                    },
+                }
+            },
+        )
+        self.assertEqual("committed", started["status"], started)
+        closed = fixture.call_advertised_tool(
+            tool_names.PR_REVIEW_TOOL,
+            {
+                "request": request
+                | {
+                    "operation": "close",
+                    "expected_subject_revision": started["subject_revision"],
+                    "close": {
+                        "schema": "pinboard-pr-review-close/v1",
+                        "item_id": item_id,
+                        "final_round_history_id": None,
+                        "last_reviewed_head": None,
+                        "newer_observed_head": None,
+                        "newer_observation_source": None,
+                        "final_dispositions": [],
+                        "human_direction": "Close the PR review with the selected outcome.",
+                        "human_task_id": "project-owner",
+                        "outcome": outcome,
+                    },
+                }
+            },
+        )
+        self.assertEqual("committed", closed["status"], closed)
+        final = SQLiteWorkStore(fixture.work / "state.sqlite3").read_item_status(item_id)
+        assert final is not None
+        self.assertEqual(expected_state, final.work_item.state.value)
+        self.assert_purged_note(fixture, note, item_id)
 
     def test_migration_binds_live_shared_and_closed_note_bytes_and_reverses(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -341,7 +471,8 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def test_terminal_attempt_and_live_preparation_with_the_same_id_have_distinct_ownership(self) -> None:
         fixture = self.checkpoint_fixture()
         shared_id = self._accept(fixture, "shared-by-proposal", b"source for another item")
-        self.complete(fixture, "Completed with an independently reviewed candidate.")
+        with terminal_payloads_as_in_v22():
+            self.complete(fixture, "Completed with an independently reviewed candidate.")
         terminal = fixture.store.validated_snapshot()
         brief = next(
             reference
@@ -350,16 +481,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         )
         shared = next(reference for reference in terminal.artifact_references if reference.artifact_ref_id == shared_id)
         same_name = fixture.brief.attempt_id
-        created = fixture.call_advertised_tool(
-            tool_names.PROPOSAL_CREATE_TOOL,
-            {
-                **self.roots(fixture),
-                "proposal": {**proposal_input(), "proposal_id": same_name, "evidence": [shared.selector]},
-                "actor_task_id": "proposal-author",
-                "actor_host_id": "local",
-            },
-        )
-        self.assertEqual("committed", created["status"], created)
+        self._create_proposal(fixture, same_name, (shared.selector,))
         expect_success(
             authority_operations.start_preparation_authority(
                 fixture.store,
@@ -571,9 +693,6 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertFalse((fixture.work / "artifacts").exists())
 
         self.complete(replace(fixture, candidate_revision=current_candidate), "Completed the correction.")
-        downgrade_to_v22(fixture.work / "state.sqlite3")
-        preview = self.run_json_cli(*fixture.common, "migrate-schema")
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
         before = fixture.store.validated_snapshot()
         selected = fixture.call_advertised_tool(tool_names.RETURN_CONTEXT_TOOL, request)
         paged = fixture.call_advertised_tool(str(evidence["tool"]), self.json_object(evidence["arguments"]))
@@ -615,13 +734,10 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def test_attempt_inspection_reports_purged_terminal_candidate_recovery(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         self.complete(fixture, "Completed with an independently reviewed candidate.")
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
         snapshot = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
         assert snapshot is not None
-        path = fixture.work / "state.sqlite3"
-        downgrade_to_v22(path)
-        preview = self.run_json_cli(*fixture.common, "migrate-schema")
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
-        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+        self.assertFalse((fixture.work / "artifacts").exists())
 
         before = fixture.store.validated_snapshot()
         inspection = fixture.call_advertised_tool(

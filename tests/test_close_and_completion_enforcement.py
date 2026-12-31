@@ -18,9 +18,12 @@ from msgspec.structs import replace as replace_struct
 from pinboard.adapters import lifecycle_artifacts
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
+from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
+    artifact_identity,
     candidate_snapshots,
     dispatch_models,
     ports,
@@ -38,7 +41,7 @@ from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes
+from tests.artifact_support import read_artifact_bytes, terminal_payloads_as_in_v22
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import IsolationReason, native_tools
 from tests.sqlite_support import _insert_lifecycle
@@ -407,6 +410,15 @@ class SubmittedCandidateSupport(NativeFixtureSupport):
 
 
 class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
+    def complete_with_available_evidence(
+        self, fixture: CheckpointFixture, action: JsonObject, payload: JsonObject
+    ) -> JsonObject:
+        """Exercise the original package projection with bytes available as on a predecessor board."""
+        with terminal_payloads_as_in_v22():
+            return fixture.call_advertised_tool(
+                mcp_server.TRANSITION_TOOL, self.native_transition_request(fixture, action, payload)
+            )
+
     def sibling_checkpoint(self, fixture: AcceptedPackageFixture, candidate: str) -> AcceptedPackageFixture:
         state = fixture.store.validated_snapshot()
         original = next(
@@ -557,6 +569,36 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         fixture, candidate = self.review_fixture(checkpoint_id="part-one")
         fixture = self.terminalize_brief(fixture)
         self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
+        sibling = self.sibling_checkpoint(fixture, candidate)
+        repository = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
+        shared = repository.prepare(
+            NewArtifact(work_models.ArtifactKind.EVIDENCE, "shared-sibling-evidence", 1, ".txt", b"Shared evidence")
+        )
+        accepted = fixture.store.accept_artifact_reference(
+            shared,
+            SQLITE_NOW,
+            artifact_identity.AttemptMembership(
+                AttemptId(fixture.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+            ),
+        )
+        assert not isinstance(accepted, DecisionFailure), accepted
+        # Seed the nonexclusive direct ownership supported by the persisted relation.
+        with fixture.store.write() as transaction:
+            accept_ownership(
+                transaction.connection,
+                accepted.reference.artifact_ref_id,
+                artifact_identity.AttemptMembership(
+                    AttemptId(sibling.brief.attempt_id), artifact_identity.AttemptRole.SOURCE
+                ),
+            )
+        staged = dispatch_models.publish_agent_prompt(
+            fixture.store,
+            repository,
+            subject=dispatch_models.WorkerPromptSubject("work-c-1"),
+            prompt="Prepare the remaining work.",
+            accepted_at=SQLITE_NOW,
+        )
+        assert isinstance(staged, dispatch_models.PublishedAgentPrompt), staged
         completed = fixture.call_advertised_tool(
             mcp_server.TRANSITION_TOOL,
             self.native_transition_request(
@@ -567,11 +609,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertEqual("committed", completed["status"], completed)
         first = fixture.store.validated_snapshot()
-        preserved = {
-            value.artifact_ref_id: (value.selector, read_artifact_bytes(fixture.work, value.selector))
-            for value in first.artifact_references
-        }
-        sibling = self.sibling_checkpoint(fixture, candidate)
+        self.assertEqual(shared.content, read_artifact_bytes(fixture.work, shared.selector))
         sibling, candidate = self.submitted_checkpoint_fixture(sibling)
         sibling = self.terminalize_brief(sibling)
         self.record_commissioned_review(sibling, candidate, "sibling-reviewer")
@@ -585,21 +623,22 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertEqual("committed", completed["status"], completed)
         fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
-        self.assertTrue(set(preserved) <= {value.artifact_ref_id for value in fresh.artifact_references})
-        self.assertTrue(
-            all(content == read_artifact_bytes(fixture.work, selector) for selector, content in preserved.values())
-        )
+        self.assertTrue(set(first.artifact_references) <= set(fresh.artifact_references))
+        with self.assertRaises(ArtifactPurgedError):
+            read_artifact_bytes(fixture.work, shared.selector)
+        self.assertEqual(b"Prepare the remaining work.", read_artifact_bytes(fixture.work, staged.reference.selector))
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
         code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
         self.assertEqual(0, code, stderr)
         exported = msgspec.json.decode(stdout, type=ProjectExportV13)
-        self.assertEqual((2, 2), (len(exported.checkpoint_packages), len(exported.completion_packages)))
+        self.assertEqual(2, sum(value.outcome_schema == "checkpoint-acceptance/v2" for value in exported.transitions))
+        self.assertEqual(2, sum(value.outcome_schema == "completion-acceptance/v2" for value in exported.transitions))
+        self.assertEqual(((), ()), (exported.checkpoint_packages, exported.completion_packages))
 
     def test_freely_chosen_checkpoint_names_preserve_distinct_terminal_artifacts(self) -> None:
         for checkpoint_id in ("completion", "terminal", "package", "component-" * 30 + "tail"):
             with self.subTest(checkpoint=checkpoint_id):
                 fixture, candidate = self.review_fixture(checkpoint_id=checkpoint_id)
-                checkpoint_bytes = read_artifact_bytes(fixture.work, fixture.package_reference.selector)
                 fixture = self.terminalize_brief(fixture)
                 self.record_commissioned_review(fixture, candidate, "commissioned-reviewer")
                 committed = fixture.call_advertised_tool(
@@ -613,15 +652,19 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                 self.assertEqual("committed", committed["status"], committed)
                 fresh = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
                 completion = fresh.transition_receipts[-1]
+                assert completion.artifact_ref_id is not None
                 self.assertNotEqual(fixture.package_reference.artifact_ref_id, completion.artifact_ref_id)
-                self.assertEqual(
-                    checkpoint_bytes, read_artifact_bytes(fixture.work, fixture.package_reference.selector)
-                )
                 self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
                 code, stdout, stderr = self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(0, code, stderr)
                 exported = msgspec.json.decode(stdout, type=ProjectExportV13)
-                self.assertEqual(1, len(exported.completion_packages))
+                references = {value.artifact_ref_id: value for value in exported.artifact_references}
+                checkpoint = references[fixture.package_reference.artifact_ref_id]
+                self.assertEqual(fixture.package_reference.content_sha256, checkpoint.content_sha256)
+                self.assertEqual(
+                    ("purged", "purged"),
+                    (checkpoint.availability.value, references[completion.artifact_ref_id].availability.value),
+                )
 
     def completion_payload(self, fixture: AcceptedPackageFixture, candidate: str, reviewer: str) -> JsonObject:
         state = fixture.store.validated_snapshot()
@@ -755,10 +798,10 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
                         bytes(completion.input), type=action_models.ReviewedCompleteInputPayload
                     ).human_decision,
                 )
-                self.assertEqual(
-                    "pinboard-completion-review-package/v2",
-                    msgspec.to_builtins(exported.completion_packages[0])["schema"],
+                reference = next(
+                    value for value in exported.artifact_references if value.artifact_ref_id == receipt.artifact_ref_id
                 )
+                self.assertEqual("purged", reference.availability.value)
 
     def test_historical_v2_receipt_validates_and_exports_exactly_but_rejects_malformed_facts(self) -> None:
         fixture, candidate = self.review_fixture()
@@ -1167,10 +1210,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         )
         self.assertEqual(("rejected", "unchanged"), (rejected_checkpoint["status"], rejected_checkpoint["effect"]))
         accounting["steps"] = [owner_check, sitting]
-        done = fixture.call_advertised_tool(
-            mcp_server.TRANSITION_TOOL,
-            self.native_transition_request(fixture, action, payload | {"accounting": accounting}),
-        )
+        done = self.complete_with_available_evidence(fixture, action, payload | {"accounting": accounting})
         self.assertEqual("committed", done["status"], done)
         after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))
@@ -1291,10 +1331,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
         self.assertIn("work-b", str(terminal_receiver["message"]))
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
         receiver.update(original_receiver | {"definition_digest": revised["definition_digest"]})
-        result = fixture.call_advertised_tool(
-            mcp_server.TRANSITION_TOOL,
-            self.native_transition_request(fixture, action, payload | {"accounting": accounting}),
-        )
+        result = self.complete_with_available_evidence(fixture, action, payload | {"accounting": accounting})
         self.assertEqual("committed", result["status"], result)
         after = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         self.assertEqual(len(before.transition_receipts) + 1, len(after.transition_receipts))

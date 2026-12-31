@@ -114,7 +114,7 @@ Four guarantees hold across all of these paths:
 
 The same care applies at the end. A merge alone does not close an item: the agent checks that the reviewed change reached the target branch, even after a rebase or squash merge, and records completion when you decide. A change you keep off the main branch, such as an experiment, stays on its branch, and the item says so. Cancelling an obsolete item asks for your separate confirmation, then records it as dropped while keeping its code and evidence. Pinboard checks branches as they are stored locally, so it cannot prove a remote is up to date; the agent fetches first when that matters. A negative answer is not proof that the change was left out either, because later edits to the same code can hide it.
 
-When you validate or export a board with archived attempts, Pinboard checks the original files and records, reconstructs each certificate in its original format and compares the bytes. A new heading in a view or prompt leaves that evidence intact. Current checks on snapshots, checkpoints and completion still apply. You can read the history without reopening the work.
+Closing an item permanently clears the payloads owned only by closed work. Evidence shared with an open attempt or a live item stays available. You can still read and export the closed item's definitions, receipts, artifact references and digests. Validation and export verify available payloads from SQLite and use the accepted metadata for purged history.
 
 ## A functional core with ports and adapters
 

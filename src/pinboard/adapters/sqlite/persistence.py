@@ -19,7 +19,7 @@ from pinboard.adapters.sqlite import initiatives as initiative_storage
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
-from pinboard.adapters.sqlite.artifact_blobs import read_blob
+from pinboard.adapters.sqlite.artifact_blobs import purge_closed_payloads, read_blob
 from pinboard.adapters.sqlite.artifacts import (
     accept_artifact_reference as write_artifact_reference,
 )
@@ -1229,17 +1229,12 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
             assert_never(unreachable)
 
 
-def _changes_live_queue(mutation: StoredStateMutation) -> bool:
+def _closes_items(mutation: StoredStateMutation) -> bool:
     match mutation:
-        case (
-            ProposalCreationMutation()
-            | CancellationMutation()
-            | ConsolidationMutation()
-            | CompletionAcceptanceMutation()
-        ):
+        case CancellationMutation() | CompletionAcceptanceMutation():
             return True
-        case OrderMutation(change=change):
-            return bool(change.changed_positions)
+        case ConsolidationMutation(change=change):
+            return bool(change.source_closures)
         case TransitionMutation(decision=decision):
             return isinstance(
                 decision.change,
@@ -1251,7 +1246,9 @@ def _changes_live_queue(mutation: StoredStateMutation) -> bool:
                 ),
             )
         case (
-            AttemptAuthorityMutation()
+            ProposalCreationMutation()
+            | OrderMutation()
+            | AttemptAuthorityMutation()
             | PreparationAuthorityMutation()
             | CheckpointAcceptanceMutation()
             | ReviewSubmissionMutation()
@@ -1290,12 +1287,9 @@ def _persist[Code: DecisionFailureCode](
     connection: sqlite3.Connection,
     mutation: StoredStateMutation,
     persist_change: Callable[[_PersistenceFacts], DecisionFailure[Code] | None],
+    closes_items: bool,
 ) -> DecisionFailure[Code | StaleWriteCode] | None:
-    """Persist one targeted accepted mutation without rebuilding unrelated relations.
-
-    ``persist_change`` writes the mutation's own rows, so its declared failure range, joined with the stale
-    project-revision refusal, is the range of the whole persistence step.
-    """
+    """Persist the accepted rows and reject a stale project revision before writing."""
 
     receipt = stored_transition_receipt(mutation)
     allocation = connection.execute(
@@ -1321,6 +1315,11 @@ def _persist[Code: DecisionFailureCode](
     connection.execute("PRAGMA defer_foreign_keys = ON")
     if (failure := persist_change(facts)) is not None:
         return failure
+    queue_changed = (
+        closes_items
+        or isinstance(mutation, (ProposalCreationMutation, ConsolidationMutation))
+        or (isinstance(mutation, OrderMutation) and bool(mutation.change.changed_positions))
+    )
     if (
         failure := require_one_changed_row(
             connection.execute(
@@ -1331,7 +1330,7 @@ def _persist[Code: DecisionFailureCode](
                 """,
                 (
                     receipt.project_revision,
-                    int(_changes_live_queue(mutation)),
+                    int(queue_changed),
                     receipt.committed_at.isoformat(),
                     current_revision,
                 ),
@@ -1578,8 +1577,13 @@ class SQLiteWorkTransaction:
             ).fetchone()
             if row is not None:
                 continuation_attempt_id = decode_row(row, AttemptIdRow).attempt_id
-        if (failure := _persist(self.connection, mutation, persist_change)) is not None:
+        closes_items = _closes_items(mutation)
+        if (failure := _persist(self.connection, mutation, persist_change, closes_items)) is not None:
             return self._select(failure)
+        if closes_items:
+            purged_items, purged_attempts = purge_closed_payloads(self.connection)
+            item_ids = tuple(dict.fromkeys((*item_ids, *purged_items)))
+            attempt_ids = tuple(dict.fromkeys((*attempt_ids, *purged_attempts)))
         if (
             continuation_attempt_id is None
             and isinstance(mutation, TransitionMutation)

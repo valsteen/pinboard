@@ -439,8 +439,17 @@ def render_archive(archive: history_archives.HistoryArchive) -> bytes:
 type AttemptArchiveView = history_archives.HistoryArchive | Literal["purged", "absent"]
 
 
+def describe_attempt_state(attempt: stored_state.StoredAttempt, item_state: stored_state.StoredWorkItemState) -> str:
+    if item_state == stored_state.StoredWorkItemState.SUPERSEDED:
+        return "superseded (item superseded)"
+    if item_state == stored_state.StoredWorkItemState.DROPPED:
+        return "cancelled (item dropped)"
+    return attempt.state.value
+
+
 def render_attempt_history(
     attempt: stored_state.StoredAttempt,
+    item_state: stored_state.StoredWorkItemState,
     archive: AttemptArchiveView,
     purged: frozenset[ArtifactRefId],
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
@@ -450,10 +459,10 @@ def render_attempt_history(
         case history_archives.HistoryArchive():
             return render_archive(archive)
         case "purged":
-            return render_closed_attempt_history(attempt, receipts)
+            return render_closed_attempt_history(attempt, item_state, receipts)
         case "absent":
             if attempt.brief_artifact_ref_id in purged:
-                return render_closed_attempt_history(attempt, receipts)
+                return render_closed_attempt_history(attempt, item_state, receipts)
             return None
         case _ as unreachable:
             assert_never(unreachable)
@@ -461,6 +470,7 @@ def render_attempt_history(
 
 def render_closed_attempt_history(
     attempt: stored_state.StoredAttempt,
+    item_state: stored_state.StoredWorkItemState,
     receipts: tuple[stored_state.StoredTransitionReceipt, ...],
 ) -> bytes:
     """Render the stored history of an attempt whose content was intentionally purged."""
@@ -468,8 +478,10 @@ def render_closed_attempt_history(
         f"# Closed attempt {attempt.attempt_id}",
         "",
         f"Item: {attempt.item_id}",
+        f"State: {describe_attempt_state(attempt, item_state)}",
         f"Branch: {attempt.branch}",
         f"Base revision: {attempt.base_revision}",
+        f"Candidate revision: {attempt.candidate_revision or 'none'}",
         f"Accepted definition revision: {attempt.accepted_scope_revision}",
         "",
         "Closed-only artifact payloads were intentionally purged.",

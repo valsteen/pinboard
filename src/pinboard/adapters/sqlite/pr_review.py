@@ -12,6 +12,7 @@ from typing import Literal, assert_never
 
 import msgspec
 
+from pinboard.adapters.sqlite.artifact_blobs import purge_closed_payloads
 from pinboard.adapters.sqlite.database import (
     decode_row,
     open_database,
@@ -709,19 +710,24 @@ def write(  # noqa: C901, PLR0912, PLR0915
                     connection, pre_release_items, released_holds, HistoryId(history_id), revision, now
                 )
             ) is not None:
+                connection.rollback()
                 return failure
             connection.execute(
                 "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
                 (revision, int(isinstance(payload, pr_reviews.ReviewClose)), now.isoformat()),
             )
+            purged_items, purged_attempts = (
+                purge_closed_payloads(connection) if isinstance(payload, pr_reviews.ReviewClose) else ((), ())
+            )
             updated = _load(connection, item_id)
             if updated is None:
                 raise ValueError("Committed review item disappeared.")
-            deduped_items = tuple(dict.fromkeys(affected_items))
+            deduped_items = tuple(dict.fromkeys((*affected_items, *purged_items)))
+            held_attempts = read_held_attempt_ids(connection, deduped_items)
             return WriteResult(
                 updated,
                 deduped_items,
-                read_held_attempt_ids(connection, deduped_items),
+                tuple(dict.fromkeys((*held_attempts, *purged_attempts))),
                 hotspot_map.aggregate_scope_for_action(kind),
             )
     finally:

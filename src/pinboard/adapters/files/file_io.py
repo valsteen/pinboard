@@ -214,7 +214,7 @@ def _sync_directory(path: Path) -> None:
 
 def ensure_directory_chain(roots: DurableRoots) -> None:
     current_directory = _verified_directory(roots.anchor, label="Durable-root anchor")
-    for component in (*roots.work_components, "artifacts"):
+    for component in roots.work_components:
         _validate_component(component)
         child = current_directory / component
         _verify_directory_links(child, label="Durable-root component")

@@ -48,7 +48,12 @@ from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.history import CheckpointAcceptanceOutcome
 from pinboard.domain.identifiers import AttemptId, CheckpointId, WorkItemId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
+from tests.artifact_support import (
+    read_artifact_bytes,
+    replace_artifact_payload,
+    terminal_payloads_as_in_v22,
+    write_revision,
+)
 from tests.checkpoint_support import AcceptedPackageFixture, CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import advertised_reply, call_native_tool
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
@@ -1421,7 +1426,9 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         self.assertIsInstance(raised.exception.__cause__, StorageError)
         self.assertEqual(before_fault, fixture.store.validated_snapshot())
 
-        self.transition_json(fixture, complete_action, payload)
+        # Compare deliberately altered receipts against the original available package.
+        with terminal_payloads_as_in_v22():
+            self.transition_json(fixture, complete_action, payload)
 
         completed = SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot()
         attempt = next(value for value in completed.lifecycle.attempts if value.attempt_id == AttemptId("work-a-1"))

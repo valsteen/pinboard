@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import assert_never
 
 from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
@@ -31,25 +31,44 @@ def read_reference(work_root: Path, reference: ArtifactIdentity) -> bytes:
 
 
 @dataclass(frozen=True, slots=True)
+class AcceptedReferenceSelection:
+    identity: PreparedArtifactIdentity
+    artifact_ref_id: ArtifactRefId
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedPublicationSelection:
+    identity: PreparedArtifactIdentity
+
+
+@dataclass(frozen=True, slots=True)
 class VerifiedSelectedArtifact:
     artifact_ref_id: ArtifactRefId
     content: bytes
 
 
 def read_selected_reference(
-    database_path: Path, identity: PreparedArtifactIdentity, selection: ArtifactRefId | Literal["publication"]
+    database_path: Path, selection: AcceptedReferenceSelection | PreparedPublicationSelection
 ) -> VerifiedSelectedArtifact | None:
     """Verify one exact accepted identity and read its bytes from the same snapshot."""
+    identity = selection.identity
     with closing(open_database(database_path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
         reference = read_artifact_reference_by_selector(connection, identity.selector)
         if (
             reference is None
             or reference.content_sha256 != identity.content_sha256
             or reference.size_bytes != identity.size_bytes
-            or (selection != "publication" and reference.artifact_ref_id != selection)
         ):
             return None
-        return VerifiedSelectedArtifact(reference.artifact_ref_id, read_blob(connection, reference))
+        match selection:
+            case AcceptedReferenceSelection(artifact_ref_id=artifact_ref_id):
+                if reference.artifact_ref_id != artifact_ref_id:
+                    return None
+            case PreparedPublicationSelection():
+                artifact_ref_id = reference.artifact_ref_id
+            case _ as unreachable:
+                assert_never(unreachable)
+        return VerifiedSelectedArtifact(artifact_ref_id, read_blob(connection, reference))
 
 
 @dataclass(frozen=True, slots=True)

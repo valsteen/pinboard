@@ -6,7 +6,11 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard.adapters.artifact_repository import read_selected_reference
+from pinboard.adapters.artifact_repository import (
+    AcceptedReferenceSelection,
+    PreparedPublicationSelection,
+    read_selected_reference,
+)
 from pinboard.adapters.files import evidence_read as files
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
@@ -172,15 +176,17 @@ def _read_artifact(
     start: int,
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
+    identity = PreparedArtifactIdentity(expected.selector, expected.sha256, expected.size_bytes)
+    match expected:
+        case contracts.EvidenceReadArtifactSource(artifact_ref_id=artifact_ref_id):
+            selection = AcceptedReferenceSelection(identity, ArtifactRefId(artifact_ref_id))
+        case contracts.EvidenceReadPublicationSource():
+            selection = PreparedPublicationSelection(identity)
+        case _ as unreachable:
+            assert_never(unreachable)
     try:
         durable = common._resolve_durable(request.project_root, request.work_root)
-        selected = read_selected_reference(
-            durable.database_path,
-            PreparedArtifactIdentity(expected.selector, expected.sha256, expected.size_bytes),
-            ArtifactRefId(expected.artifact_ref_id)
-            if isinstance(expected, contracts.EvidenceReadArtifactSource)
-            else "publication",
-        )
+        selected = read_selected_reference(durable.database_path, selection)
         if selected is None:
             return _rejected(
                 expected.selector,

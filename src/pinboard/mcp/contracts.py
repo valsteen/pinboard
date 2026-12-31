@@ -531,6 +531,14 @@ class EvidenceReadArtifactSource(
     size_bytes: PositiveInt
 
 
+class EvidenceReadPublicationSource(
+    msgspec.Struct, tag="publication", tag_field="kind", frozen=True, forbid_unknown_fields=True
+):
+    selector: NonEmptyText
+    sha256: Sha256
+    size_bytes: PositiveInt
+
+
 class EvidenceReadFileSource(msgspec.Struct, tag="file", tag_field="kind", frozen=True, forbid_unknown_fields=True):
     path: RootPath
     sha256: Sha256
@@ -547,7 +555,7 @@ class EvidenceReadArtifactStart(
 ):
     project_root: RootPath
     work_root: RootPath
-    source: EvidenceReadArtifactSource
+    source: EvidenceReadArtifactSource | EvidenceReadPublicationSource
     max_batch_bytes: EvidenceReadBudget
 
 
@@ -3505,6 +3513,7 @@ class BriefReviewInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure,
 
 class BriefReviewAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
     schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    evidence_read: EvidenceReadInvocation
 
 
 class PublishedJobReady(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -3794,6 +3803,7 @@ class DispatchWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
         tuple[JobPublicationSurface, ...],
         msgspec.Meta(extra_json_schema={"enum": [[], _REFERENCE_SURFACES, ["ledger"]]}),
     ]
+    evidence_read: EvidenceReadInvocation
 
 
 class DispatchBindingWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
@@ -3808,6 +3818,7 @@ class ReviewJobWriteUnconfirmed(_JobWriteUnconfirmed, frozen=True):
     schema: Literal["pinboard-mcp-review-job-result/v4"]
     code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
     changed_surfaces: Empty
+    evidence_read: EvidenceReadInvocation
 
 
 type DispatchResult = (

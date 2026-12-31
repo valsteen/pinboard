@@ -9,6 +9,7 @@ from pinboard.application.artifacts import (
     BriefArtifactRef,
     CurrentAttemptWorkBriefIdentity,
     NewArtifact,
+    PreparedArtifactIdentity,
     WorkBriefIdentity,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
@@ -89,7 +90,7 @@ class UnpublishedFailureDetails:
 
 @dataclass(frozen=True, slots=True)
 class ArtifactAcceptanceFailure:
-    selector: str
+    identity: PreparedArtifactIdentity
     cause: WorkStoreError
     details: PublishedFailureDetails | UnpublishedFailureDetails
 
@@ -118,18 +119,17 @@ def publish_accepted_artifact(
     except WorkStoreError as error:
         if error.invariant_violation:
             raise
+        identity = PreparedArtifactIdentity(reference.selector, reference.content_sha256, reference.size_bytes)
         if error.write_unconfirmed:
             return ArtifactAcceptanceFailure(
-                reference.selector,
+                identity,
                 error,
                 UnconfirmedWriteDetails(
                     selector_facts, (), (), (), AggregateViewScope.BOARD_ONLY, RetryDisposition.DO_NOT_RETRY
                 ),
             )
         retry = RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY
-        return ArtifactAcceptanceFailure(
-            reference.selector, error, UnpublishedFailureDetails(selector_facts, (), retry)
-        )
+        return ArtifactAcceptanceFailure(identity, error, UnpublishedFailureDetails(selector_facts, (), retry))
     if isinstance(accepted, DecisionFailure):
         return accepted
     return AcceptedArtifactPublication(accepted.reference, accepted.ledger_changed, accepted.aggregate_scope)

@@ -153,6 +153,21 @@ def read_artifact_reference_by_id(
     return None if row is None else decode_reference_rows(connection, [row])[0]
 
 
+def read_artifact_reference_by_selector(
+    connection: sqlite3.Connection, selector: str
+) -> stored_state.ArtifactReference | None:
+    """Read the unique immutable locator without loading unrelated ownership."""
+    row = connection.execute(
+        """
+        SELECT artifact_ref_id, artifact_key AS key, artifact_revision AS revision, kind,
+               relative_path AS selector, content_sha256, size_bytes, accepted_revision, created_at
+        FROM artifact_refs WHERE relative_path = ?
+        """,
+        (selector,),
+    ).fetchone()
+    return None if row is None else decode_reference_row(row)
+
+
 def read_artifact_references_by_ids(
     connection: sqlite3.Connection, artifact_ids: tuple[ArtifactRefId, ...]
 ) -> dict[ArtifactRefId, stored_state.ArtifactReference]:

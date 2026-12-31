@@ -996,10 +996,10 @@ def publish_brief_review_needs_correction(
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):
-    """Validate an independent negative review, publish bytes, then accept their reference.
+    """Validate an independent negative review and accept its reference and bytes atomically.
 
-    Publication retains its irreversible-file failure contract. This operation
-    does not acquire authority, change lifecycle, or establish dispatch readiness.
+    A confirmed rollback leaves acceptance unchanged. An unconfirmed write requires
+    exact readback. This operation has no authority, lifecycle, or readiness effect.
     """
     selected = read_accepted_work_brief(store, reader, brief_artifact_ref_id)
     if isinstance(selected, work_brief_models.WorkBriefFailure):

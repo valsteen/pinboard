@@ -62,6 +62,7 @@ from pinboard.application import (
 from pinboard.application.artifact_publication import (
     AcceptedEvidencePublication,
     ArtifactAcceptanceFailure,
+    UnconfirmedWriteDetails,
 )
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.diagnostic_codes import (
@@ -1312,7 +1313,7 @@ def _brief_review(  # noqa: PLR0912 - select status or publish and classify the 
                     None,
                 )
             if isinstance(publication, ArtifactAcceptanceFailure):
-                return _brief_review_publication_failure(publication)
+                return _brief_review_publication_failure(publication, request.project_root, request.work_root)
             if isinstance(publication, DecisionFailure):
                 return _brief_review_rejected(
                     "ACTION_NOT_AVAILABLE", publication.message, "correct-input", publication.details
@@ -1503,16 +1504,29 @@ def _brief_review_failure_code(failure: work_brief_models.WorkBriefFailure) -> B
 
 
 def _brief_review_publication_failure(
-    failure: ArtifactAcceptanceFailure,
+    failure: ArtifactAcceptanceFailure, project_root: str, work_root: str
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    record = common.brief_acceptance_failure(
-        failure,
-        "pinboard-mcp-brief-review-result/v2",
-        contracts.BriefReviewInfrastructureUnchangedFailure,
-        contracts.BriefReviewAcceptanceUnconfirmed,
-        "Read pinboard_brief_review status for the exact accepted brief and confirm the ledger outcome before continuing.",
-    )
-    return execution.TypedOperationResult(record, record.status, failure.selector)
+    record: contracts.BriefReviewAcceptanceUnconfirmed | contracts.BriefReviewInfrastructureUnchangedFailure
+    schema = "pinboard-mcp-brief-review-result/v2"
+    if isinstance(failure.details, UnconfirmedWriteDetails):
+        record = contracts.BriefReviewAcceptanceUnconfirmed(
+            schema,
+            "write-outcome-unconfirmed",
+            "ARTIFACT_ACCEPTANCE_FAILED",
+            str(failure.cause),
+            None,
+            "unconfirmed",
+            "do-not-retry",
+            (),
+            (),
+            (),
+            failure.identity.selector,
+            common.UNCONFIRMED_PUBLICATION_RECOVERY,
+            common.publication_evidence_read(project_root, work_root, failure.identity),
+        )
+    else:
+        record = common.brief_acceptance_unchanged(failure, schema, contracts.BriefReviewInfrastructureUnchangedFailure)
+    return execution.TypedOperationResult(record, record.status, failure.identity.selector)
 
 
 def _draft_file_error_code(code: FileIOErrorCode) -> BriefDraftExportRejectedCode:

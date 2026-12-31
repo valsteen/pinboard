@@ -35,6 +35,7 @@ from tests.native_support import (
     shared_native_tools,
     validate_advertised_result,
 )
+from tests.sqlite_support import block_sqlite_commit
 from tests.support import JsonObject
 
 
@@ -461,6 +462,35 @@ class DesignNoteTest(CheckpointPackageSupport):
             self.assertIsNone(response["state_changed"])
         self.assertEqual(first["selector"], second["selector"])
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
+
+    def test_confirmed_rollback_allows_identical_inline_and_file_publication(self) -> None:
+        native = shared_native_tools()
+        for operation in ("publish", "publish-file"):
+            with self.subTest(operation=operation):
+                fixture = self.checkpoint_fixture(local=True)
+                note = self.note(fixture)
+                if operation == "publish":
+                    request = self.request(fixture, operation, note=note)
+                else:
+                    source = fixture.work / "note.json"
+                    content = msgspec.json.encode(note)
+                    source.write_bytes(content)
+                    request = self.request(
+                        fixture, operation, note_path=str(source), note_sha256=sha256(content).hexdigest()
+                    )
+                store = SQLiteWorkStore(fixture.work / "state.sqlite3")
+                before = store.validated_snapshot()
+                with block_sqlite_commit(fixture.work / "state.sqlite3"):
+                    refused = self.design_call(native, request)
+                self.assertEqual("STORAGE_BUSY", refused["code"])
+                self.assertEqual("unchanged", refused["effect"])
+                self.assertEqual("retry-same-input", refused["retry"])
+                self.assertEqual([], refused["changed_surfaces"])
+                self.assertEqual(before, store.validated_snapshot())
+                published = self.design_call(native, request)
+                self.assertEqual("published", published["status"], published)
+                self.assertEqual(1, self.json_object(published["metadata"])["note_revision"])
+                self.assertEqual(note, self.design_call(native, self.request(fixture, "read", note_revision=1))["note"])
 
     def test_note_read_reports_wal_recovery_without_an_acceptance_effect(self) -> None:
         fixture = self.checkpoint_fixture(local=True)

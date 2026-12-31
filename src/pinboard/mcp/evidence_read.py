@@ -10,6 +10,7 @@ from pinboard.adapters.artifact_repository import read_selected_reference
 from pinboard.adapters.files import evidence_read as files
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
+from pinboard.application.artifacts import PreparedArtifactIdentity
 from pinboard.domain.identifiers import ArtifactRefId
 from pinboard.mcp import common, contracts, execution, host_profiles, input_diagnostics, tool_names
 
@@ -107,17 +108,19 @@ def _read_selected(
     token: execution.CancellationToken,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     start = request.start_character if isinstance(request, contracts.EvidenceReadContinue) else 0
-    expected: contracts.EvidenceReadSource | None
+    expected: contracts.EvidenceReadFileSource | None
     match request:
         case contracts.EvidenceReadFileStart():
             expected = None
             path = Path(request.path)
-        case contracts.EvidenceReadArtifactStart() | contracts.EvidenceReadContinue():
-            expected = request.source
-            match expected:
-                case contracts.EvidenceReadArtifactSource():
-                    return _read_artifact(request, expected, budget, page_bytes, profile, start, token)
+        case contracts.EvidenceReadArtifactStart():
+            return _read_artifact(request, request.source, budget, page_bytes, profile, start, token)
+        case contracts.EvidenceReadContinue():
+            match request.source:
+                case contracts.EvidenceReadArtifactSource() as source:
+                    return _read_artifact(request, source, budget, page_bytes, profile, start, token)
                 case contracts.EvidenceReadFileSource():
+                    expected = request.source
                     path = Path(expected.path)
                 case _ as unreachable:
                     assert_never(unreachable)
@@ -162,7 +165,7 @@ def _read_selected(
 
 def _read_artifact(
     request: contracts.EvidenceReadArtifactStart | contracts.EvidenceReadContinue,
-    expected: contracts.EvidenceReadArtifactSource,
+    expected: contracts.EvidenceReadArtifactSource | contracts.EvidenceReadPublicationSource,
     budget: int,
     page_bytes: int,
     profile: host_profiles.HostProfile,
@@ -171,14 +174,14 @@ def _read_artifact(
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     try:
         durable = common._resolve_durable(request.project_root, request.work_root)
-        data = read_selected_reference(
+        selected = read_selected_reference(
             durable.database_path,
-            ArtifactRefId(expected.artifact_ref_id),
-            expected.selector,
-            expected.sha256,
-            expected.size_bytes,
+            PreparedArtifactIdentity(expected.selector, expected.sha256, expected.size_bytes),
+            ArtifactRefId(expected.artifact_ref_id)
+            if isinstance(expected, contracts.EvidenceReadArtifactSource)
+            else "publication",
         )
-        if data is None:
+        if selected is None:
             return _rejected(
                 expected.selector,
                 "The supplied identity does not match an accepted artifact.",
@@ -186,7 +189,7 @@ def _read_artifact(
                 page_bytes,
                 profile,
             )
-        text = data.decode("utf-8")
+        text = selected.content.decode("utf-8")
     except ArtifactPurgedError as error:
         result = contracts.EvidenceReadPurged(
             "pinboard-evidence-read-result/v1",
@@ -217,7 +220,10 @@ def _read_artifact(
             profile,
         )
     token.checkpoint()
-    return _bounded_page(request, budget, page_bytes, profile, expected, text, start, token)
+    source = contracts.EvidenceReadArtifactSource(
+        int(selected.artifact_ref_id), expected.selector, expected.sha256, expected.size_bytes
+    )
+    return _bounded_page(request, budget, page_bytes, profile, source, text, start, token)
 
 
 def _bounded_page(

@@ -6,16 +6,17 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity, read_blob, verify_bytes
-from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_id
+from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_selector
 from pinboard.adapters.sqlite.database import open_database, read_operation
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import stored_state
-from pinboard.application.artifacts import ArtifactRef, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact, PreparedArtifactIdentity
 from pinboard.domain.identifiers import ArtifactRefId
 
 
@@ -29,19 +30,26 @@ def read_reference(work_root: Path, reference: ArtifactIdentity) -> bytes:
         return read_blob(connection, reference)
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedSelectedArtifact:
+    artifact_ref_id: ArtifactRefId
+    content: bytes
+
+
 def read_selected_reference(
-    database_path: Path, artifact_ref_id: ArtifactRefId, selector: str, digest: str, size: int
-) -> bytes | None:
+    database_path: Path, identity: PreparedArtifactIdentity, selection: ArtifactRefId | Literal["publication"]
+) -> VerifiedSelectedArtifact | None:
     """Verify one exact accepted identity and read its bytes from the same snapshot."""
     with closing(open_database(database_path, OpenMode.READ_ONLY)) as connection, read_operation(connection):
-        reference = read_artifact_reference_by_id(connection, artifact_ref_id)
-        if reference is None or (reference.selector, reference.content_sha256, reference.size_bytes) != (
-            selector,
-            digest,
-            size,
+        reference = read_artifact_reference_by_selector(connection, identity.selector)
+        if (
+            reference is None
+            or reference.content_sha256 != identity.content_sha256
+            or reference.size_bytes != identity.size_bytes
+            or (selection != "publication" and reference.artifact_ref_id != selection)
         ):
             return None
-        return read_blob(connection, reference)
+        return VerifiedSelectedArtifact(reference.artifact_ref_id, read_blob(connection, reference))
 
 
 @dataclass(frozen=True, slots=True)

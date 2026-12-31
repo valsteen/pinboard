@@ -165,9 +165,24 @@ class EvidenceReadTest(CheckpointPackageSupport):
         ):
             with self.subTest(change=change):
                 self.assertEqual("rejected", self.call(request | {"source": source | change})["status"])
+        publication = {key: value for key, value in source.items() if key != "artifact_ref_id"} | {
+            "kind": "publication"
+        }
+        recovered = self.call(request | {"source": publication, "max_batch_bytes": 2200})
+        self.assertEqual("ok", recovered["status"], recovered)
+        self.assertEqual(source, recovered["source"])
+        continuation = recovered["continuation"]
+        assert isinstance(continuation, dict)
+        self.assertEqual(source, continuation["source"])
+        self.assertEqual("rejected", self.call(continuation | {"source": publication})["status"])
+        for change in ({"selector": "absent"}, {"sha256": "0" * 64}, {"size_bytes": 1}):
+            with self.subTest(publication=change):
+                refused = self.call(request | {"source": publication | change})
+                self.assertEqual("rejected", refused["status"])
         original = read_artifact_bytes(fixture.work, reference.selector)
         replace_artifact_payload(fixture.work, reference.selector, original + b" ")
         self.assertEqual("rejected", self.call(request)["status"])
+        self.assertEqual("rejected", self.call(request | {"source": publication})["status"])
         replace_artifact_payload(fixture.work, reference.selector, original)
         self.assertEqual("ok", self.call(request)["status"])
 

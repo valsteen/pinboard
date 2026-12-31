@@ -82,12 +82,17 @@ class PublicationRefused:
 
 
 @dataclass(frozen=True, slots=True)
+class PublicationBusy:
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class PublicationUnconfirmed:
     selector: str
     message: str
 
 
-type PublicationResult = Publication | PublicationRefused | PublicationUnconfirmed
+type PublicationResult = Publication | PublicationRefused | PublicationBusy | PublicationUnconfirmed
 
 
 class InvalidDesignNoteLink(StorageError):
@@ -353,4 +358,6 @@ class SQLiteDesignNotes:
         except (StorageError, ArtifactError, ValueError) as error:
             if published is not None and isinstance(error, SQLiteWriteUnconfirmed):
                 return PublicationUnconfirmed(published.selector, str(error))
+            if isinstance(error, StorageError) and error.code == StorageErrorCode.BUSY and error.retryable:
+                return PublicationBusy(str(error))
             return PublicationRefused("publication-failed", str(error), None)

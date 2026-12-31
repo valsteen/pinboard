@@ -159,44 +159,47 @@ def _dispatch_job_failure(
     project_root: str, work_root: str, attempt_id: str, failure: JobFailure, refresh_warning: ViewWarning | None
 ) -> execution.TypedOperationResult[contracts.DispatchResult]:
     """Project one dispatch failure; published details mark a failure after publication, others changed nothing."""
+    if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
+        observed, mismatches = common._failure_evidence(failure.details)
+        return execution.TypedOperationResult(
+            contracts.DispatchWriteUnconfirmed(
+                "pinboard-mcp-dispatch-result/v1",
+                "write-outcome-unconfirmed",
+                attempt_id,
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                _unconfirmed_publication_message(failure, refresh_warning),
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                _job_publication_surfaces(failure.details.changed_surfaces),
+                observed,
+                mismatches,
+                common.publication_evidence_read(project_root, work_root, failure.identity),
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
     evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
-    if isinstance(failure, (ArtifactAcceptanceFailure, dispatch_operations.DispatchFailure)) and isinstance(
+    if isinstance(failure, dispatch_operations.DispatchFailure) and isinstance(
         failure.details, UnconfirmedWriteDetails
     ):
-        surfaces = _job_publication_surfaces(failure.details.changed_surfaces)
-        record: contracts.DispatchWriteUnconfirmed | contracts.DispatchBindingWriteUnconfirmed
-        match failure:
-            case ArtifactAcceptanceFailure():
-                record = contracts.DispatchWriteUnconfirmed(
-                    "pinboard-mcp-dispatch-result/v1",
-                    "write-outcome-unconfirmed",
-                    attempt_id,
-                    "ARTIFACT_ACCEPTANCE_FAILED",
-                    str(failure.cause) + evidence.suffix,
-                    None,
-                    "unconfirmed",
-                    "do-not-retry",
-                    surfaces,
-                    evidence.observed,
-                    evidence.mismatches,
-                )
-            case dispatch_operations.DispatchFailure():
-                record = contracts.DispatchBindingWriteUnconfirmed(
-                    "pinboard-mcp-dispatch-result/v1",
-                    "write-outcome-unconfirmed",
-                    attempt_id,
-                    "DISPATCH_BINDING_FAILED",
-                    failure.message + evidence.suffix,
-                    None,
-                    "unconfirmed",
-                    "do-not-retry",
-                    surfaces,
-                    evidence.observed,
-                    evidence.mismatches,
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-        return execution.TypedOperationResult(record, "write-outcome-unconfirmed", None)
+        return execution.TypedOperationResult(
+            contracts.DispatchBindingWriteUnconfirmed(
+                "pinboard-mcp-dispatch-result/v1",
+                "write-outcome-unconfirmed",
+                attempt_id,
+                "DISPATCH_BINDING_FAILED",
+                failure.message + evidence.suffix,
+                None,
+                "unconfirmed",
+                "do-not-retry",
+                _job_publication_surfaces(failure.details.changed_surfaces),
+                evidence.observed,
+                evidence.mismatches,
+            ),
+            "write-outcome-unconfirmed",
+            None,
+        )
     outcome: _JobFailureOutcome[DecisionFailureCode | dispatch_operations.DispatchErrorCode]
     match failure:
         case ArtifactAcceptanceFailure() | NativeLaunchProjectionWarning():
@@ -248,25 +251,27 @@ def _review_job_failure(
     refresh_warning: ViewWarning | None,
 ) -> execution.TypedOperationResult[contracts.ReviewJobResult]:
     """Project one review-job failure; published details mark a failure after publication, others changed nothing."""
-    evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
     if isinstance(failure, ArtifactAcceptanceFailure) and isinstance(failure.details, UnconfirmedWriteDetails):
+        observed, mismatches = common._failure_evidence(failure.details)
         return execution.TypedOperationResult(
             contracts.ReviewJobWriteUnconfirmed(
                 "pinboard-mcp-review-job-result/v4",
                 "write-outcome-unconfirmed",
                 attempt_id,
                 "ARTIFACT_ACCEPTANCE_FAILED",
-                str(failure.cause) + evidence.suffix,
+                _unconfirmed_publication_message(failure, refresh_warning),
                 None,
                 "unconfirmed",
                 "do-not-retry",
                 (),
-                evidence.observed,
-                evidence.mismatches,
+                observed,
+                mismatches,
+                common.publication_evidence_read(project_root, work_root, failure.identity),
             ),
             "write-outcome-unconfirmed",
             None,
         )
+    evidence = _job_failure_evidence(project_root, work_root, attempt_id, failure.details, refresh_warning)
     outcome: _JobFailureOutcome[JobDecisionCode]
     match failure:
         case NativeLaunchProjectionWarning():
@@ -305,6 +310,11 @@ def _review_job_failure(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _unconfirmed_publication_message(failure: ArtifactAcceptanceFailure, refresh_warning: ViewWarning | None) -> str:
+    warning = "" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}"
+    return f"{failure.cause} {common.UNCONFIRMED_PUBLICATION_RECOVERY}{warning}"
 
 
 # The observations and mismatches that close every job failure record.

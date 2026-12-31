@@ -29,6 +29,15 @@ class ArtifactRef:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedArtifactIdentity:
+    """Content identity available before acceptance assigns a reference ID."""
+
+    selector: str
+    content_sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class VerifiedArtifactContents:
     """Verified available contents and explicitly purged identities from one snapshot."""
 

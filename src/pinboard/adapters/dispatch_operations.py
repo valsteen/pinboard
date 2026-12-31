@@ -345,7 +345,7 @@ def _artifact_failure_after_publication(
         _publication_scope(scope, _failed_publication_scope(prior)),
         prior.retry,
     )
-    return ArtifactAcceptanceFailure(failure.selector, failure.cause, published)
+    return dataclass_replace(failure, details=published)
 
 
 def _after_infrastructure_failure(

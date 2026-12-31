@@ -103,6 +103,14 @@ class Rejected(_Unchanged, frozen=True):
     retry: Literal["correct-input", "do-not-retry"]
 
 
+class PublishBusy(_Unchanged, frozen=True):
+    status: Literal["rejected"]
+    code: Literal["STORAGE_BUSY"]
+    message: str
+    recovery: str
+    retry: Literal["retry-same-input"]
+
+
 class ReadResult(_Unchanged, frozen=True):
     status: Literal["read"]
     metadata: design_notes.DesignNoteMetadata
@@ -146,4 +154,12 @@ class PublishedWithWarning(_Published[Literal["published-with-warning"], ViewWar
     pass
 
 
-type Result = Published | PublishedWithWarning | DesignNoteAcceptanceUnconfirmed | Rejected | ReadResult | HistoryResult
+type Result = (
+    Published
+    | PublishedWithWarning
+    | DesignNoteAcceptanceUnconfirmed
+    | Rejected
+    | PublishBusy
+    | ReadResult
+    | HistoryResult
+)

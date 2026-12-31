@@ -410,7 +410,7 @@ def _brief_publication_failed(
         contracts.BriefPublicationAcceptanceUnconfirmed,
         "Inspect the exact accepted reference with pinboard_brief_lookup and confirm the ledger outcome before continuing.",
     )
-    return execution.TypedOperationResult(record, record.status, failure.selector)
+    return execution.TypedOperationResult(record, record.status, failure.identity.selector)
 
 
 def _publish_brief(

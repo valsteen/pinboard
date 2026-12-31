@@ -21,6 +21,7 @@ from pinboard.adapters.sqlite.errors import (
     StorageError,
 )
 from pinboard.application import design_notes
+from pinboard.application.artifact_publication import RETRY_PUBLICATION
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.mcp import common, execution, input_diagnostics
 from pinboard.mcp import design_note_contracts as contracts
@@ -78,6 +79,22 @@ def _publish(
                 result.message,
                 "Inspect the named condition and read the current item definition and note history before another publication.",
                 result.current_pin,
+            )
+        case storage.PublicationBusy():
+            return execution.TypedOperationResult(
+                contracts.PublishBusy(
+                    schema=_SCHEMA,
+                    status="rejected",
+                    code="STORAGE_BUSY",
+                    message=result.message,
+                    recovery=RETRY_PUBLICATION,
+                    state_changed=False,
+                    effect="unchanged",
+                    retry="retry-same-input",
+                    changed_surfaces=(),
+                ),
+                "rejected",
+                None,
             )
         case storage.PublicationUnconfirmed():
             return execution.TypedOperationResult(

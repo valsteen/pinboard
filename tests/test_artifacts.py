@@ -107,7 +107,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertEqual((), outcome.details.changed_surfaces)
         persisted = SQLiteWorkStore(roots.database_path).read_artifact_reference(artifact.kind, artifact.key, 1)
         assert persisted is not None
-        self.assertEqual(outcome.selector, persisted.selector)
+        self.assertEqual(outcome.identity.selector, persisted.selector)
 
     def test_artifact_acceptance_recovers_after_real_busy_commit_rollback(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -125,12 +125,12 @@ class ArtifactPersistenceTest(unittest.TestCase):
             self.assertEqual(StorageErrorCode.BUSY, failed.cause.code)
             self.assertEqual(RetryDisposition.RETRY_SAME_INPUT, failed.details.retry)
             assert isinstance(failed.details, UnpublishedFailureDetails)
-            self.assertFalse((roots.work_root / failed.selector).exists())
+            self.assertFalse((roots.work_root / failed.identity.selector).exists())
             self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
         accepted = expect_success(publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None))
         assert isinstance(accepted, AcceptedArtifactPublication)
-        self.assertEqual(failed.selector, accepted.reference.selector)
+        self.assertEqual(failed.identity.selector, accepted.reference.selector)
         self.assertTrue(accepted.ledger_changed)
         persisted = SQLiteWorkStore(roots.database_path).validated_snapshot()
         self.assertEqual(before.lifecycle.project.revision + 1, persisted.lifecycle.project.revision)
@@ -180,7 +180,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             self.assertIsInstance(failure.details, UnpublishedFailureDetails)
             self.assertIsInstance(failure.cause, SQLiteReadOnlyError)
             self.assertEqual(RetryDisposition.DO_NOT_RETRY, failure.details.retry)
-            self.assertFalse((roots.work_root / failure.selector).exists())
+            self.assertFalse((roots.work_root / failure.identity.selector).exists())
         self.assertEqual(before, store.validated_snapshot())
 
     def test_accepting_transaction_verifies_bytes_and_fresh_reload_contains_reference(self) -> None:

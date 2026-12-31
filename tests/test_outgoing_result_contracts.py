@@ -30,6 +30,7 @@ from pinboard.application.artifact_publication import (
     UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
 )
+from pinboard.application.artifacts import PreparedArtifactIdentity
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import initiatives, work_models
 from pinboard.domain.errors import ChangedSurface, DecisionFailure, DecisionFailureCode, FailureFact, RetryDisposition
@@ -287,8 +288,10 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             failure = mcp_jobs._review_job_failure("/project", "/work", "work-a-1", value, None)
             return mcp_server.REVIEW_JOB_TOOL, record_type, _content(failure)
 
+        selector = "artifacts/evidence/ready/1.json"
+        identity = PreparedArtifactIdentity(selector, "0" * 64, 1)
         unconfirmed = ArtifactAcceptanceFailure(
-            "artifacts/evidence/ready/1.json",
+            identity,
             UNCONFIRMED_WRITE,
             UnconfirmedWriteDetails(
                 (),
@@ -299,9 +302,8 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                 RetryDisposition.DO_NOT_RETRY,
             ),
         )
-        selector = "artifacts/evidence/ready/1.json"
         busy = ArtifactAcceptanceFailure(
-            selector,
+            identity,
             ACCEPTANCE_FAULT,
             dataclasses.replace(
                 published,
@@ -324,7 +326,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
                 _content(
                     mcp_mutations._brief_publication_failed(
                         ArtifactAcceptanceFailure(
-                            selector,
+                            identity,
                             ACCEPTANCE_FAULT,
                             UnpublishedFailureDetails((), (), RetryDisposition.RETRY_SAME_INPUT),
                         )

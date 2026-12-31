@@ -419,18 +419,22 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             "size_bytes": brief.size_bytes,
         }
         with patch.object(artifact_repository, "open_database", traced_exact_open):
-            for budget in (8000, 420, 1):
-                with self.subTest(budget=budget):
-                    arguments = artifact_read_arguments(roots, reference)
-                    selected = self.json_object(arguments["request"])
-                    selected["max_batch_bytes"] = budget
-                    absent = fixture.call_advertised_tool(tool_names.EVIDENCE_READ_TOOL, {"request": selected})
-                    self.assertEqual(
-                        ("ARTIFACT_PURGED", "do-not-retry", "unchanged"),
-                        (absent["code"], absent["retry"], absent["effect"]),
-                    )
-                    self.assertIn("permanently unavailable", str(absent["recovery"]))
-                    self.assertNotIn("restart", str(absent["recovery"]))
+            selected = self.json_object(artifact_read_arguments(roots, reference)["request"])
+            artifact = self.json_object(selected["source"])
+            publication = {key: value for key, value in artifact.items() if key != "artifact_ref_id"} | {
+                "kind": "publication"
+            }
+            for source in (artifact, publication):
+                for budget in (8000, 420, 1):
+                    with self.subTest(budget=budget, source=source["kind"]):
+                        selected.update(source=source, max_batch_bytes=budget)
+                        absent = fixture.call_advertised_tool(tool_names.EVIDENCE_READ_TOOL, {"request": selected})
+                        self.assertEqual(
+                            ("ARTIFACT_PURGED", "do-not-retry", "unchanged"),
+                            (absent["code"], absent["retry"], absent["effect"]),
+                        )
+                        self.assertIn("permanently unavailable", str(absent["recovery"]))
+                        self.assertNotIn("restart", str(absent["recovery"]))
             accepted_brief = fixture.call_advertised_tool(
                 tool_names.BRIEF_LOOKUP_TOOL,
                 roots | {"attempt_id": brief.key, "artifact_revision": brief.revision},

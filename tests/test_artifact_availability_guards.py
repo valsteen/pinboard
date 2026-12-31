@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pinboard.adapters.sqlite import database
-from pinboard.adapters.sqlite.migration import schema_procedure
-from tests.sqlite_support import downgrade_to_v22
 from tests.test_item_status_facts import ItemLifecycleSupport
 
 _PURGE = """
@@ -217,36 +215,28 @@ class ArtifactAvailabilityGuardsTest(ItemLifecycleSupport):
             connection.execute(sql, values)
         self.assertEqual(before, _image(path))
 
-    def test_insert_update_and_purge_guard_each_direct_owner_in_fresh_and_migrated_schema(self) -> None:
-        for migrated in (False, True):
-            with self.subTest(migrated=migrated):
-                fixture = self.checkpoint_fixture(local=True)
-                path = fixture.work / "state.sqlite3"
-                if migrated:
-                    downgrade_to_v22(path)
-                    preview = schema_procedure.preview_schema(path)
-                    assert isinstance(preview, schema_procedure.PlannedSchema), preview
-                    applied = schema_procedure.apply_schema(path, preview.plan_id)
-                    assert isinstance(applied, schema_procedure.AppliedSchema), applied
-                with _write(path) as connection:
-                    database._verify_current_schema(connection)
-                    (current_brief,) = connection.execute(
-                        "SELECT brief_artifact_ref_id FROM attempts WHERE attempt_id = 'work-a-1'"
-                    ).fetchone()
-                    evidence = _seed_artifact(connection, "evidence", "guard-companion")
-                    cases = _guard_cases(current_brief, evidence)
-                    self.assertEqual(len(cases), len({(case.table, case.columns) for case in cases}))
-                    self.assertEqual(
-                        _grouped_artifact_foreign_keys(connection),
-                        {(case.table, case.columns) for case in cases} | _EXEMPT,
-                    )
-                for case in cases:
-                    with self.subTest(table=case.table, columns=case.columns):
-                        copy = path.with_name("guard-case.sqlite3")
-                        with closing(sqlite3.connect(path)) as original, closing(sqlite3.connect(copy)) as snapshot:
-                            original.backup(snapshot)
-                        self.exercise_relation_guards(copy, case)
-                        copy.unlink()
+    def test_insert_update_and_purge_guard_each_direct_owner_in_fresh_schema(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        path = fixture.work / "state.sqlite3"
+        with _write(path) as connection:
+            database._verify_current_schema(connection)
+            (current_brief,) = connection.execute(
+                "SELECT brief_artifact_ref_id FROM attempts WHERE attempt_id = 'work-a-1'"
+            ).fetchone()
+            evidence = _seed_artifact(connection, "evidence", "guard-companion")
+            cases = _guard_cases(current_brief, evidence)
+            self.assertEqual(len(cases), len({(case.table, case.columns) for case in cases}))
+            self.assertEqual(
+                _grouped_artifact_foreign_keys(connection),
+                {(case.table, case.columns) for case in cases} | _EXEMPT,
+            )
+        for case in cases:
+            with self.subTest(table=case.table, columns=case.columns):
+                copy = path.with_name("guard-case.sqlite3")
+                with closing(sqlite3.connect(path)) as original, closing(sqlite3.connect(copy)) as snapshot:
+                    original.backup(snapshot)
+                self.exercise_relation_guards(copy, case)
+                copy.unlink()
 
     def exercise_relation_guards(self, path: Path, case: GuardCase) -> None:
         with _write(path) as connection:

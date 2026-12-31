@@ -91,7 +91,6 @@ from pinboard.application.dispatch_models import DispatchFailure as ApplicationD
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import EvidenceSelectionFacts, EvidenceSelectionSnapshot, WorkStore, WorkStoreError
 from pinboard.application.work_briefs import (
-    READ_ONLY_BRIEF_RECOVERY,
     canonical_checkpoint_bytes,
     canonical_correction_source_review_bytes,
     canonical_reviewed_authority_set_bytes,
@@ -1649,8 +1648,6 @@ def _read_current_return(
         brief = decode_canonical_accepted_brief(store.read(attempt.brief_reference))
     except ArtifactError as error:
         return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, str(error), None)
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return CorrectionReadFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, READ_ONLY_BRIEF_RECOVERY, None)
     if isinstance(brief, work_brief_models.SmallWorkBrief):
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_INVALID,
@@ -1901,7 +1898,7 @@ def _read_bound_ready_review(
     artifacts: ArtifactReader,
     attempt: query_models.NonterminalAttemptContextFacts,
     accepted_brief: work_brief_models.WorkBrief,
-) -> DispatchResult[tuple[bytes, work_brief_models.StandardWorkBrief]]:
+) -> DispatchResult[tuple[bytes, work_brief_models.WorkBrief]]:
     binding = attempt.brief_review_binding
     if binding is None:
         return DispatchFailure(
@@ -1917,7 +1914,7 @@ def _read_bound_ready_review(
             None,
         )
     if binding.reviewed_brief_artifact_ref_id == attempt.brief_artifact_ref_id:
-        reviewed_brief: work_brief_models.StandardWorkBrief = accepted_brief
+        reviewed_brief: work_brief_models.WorkBrief = accepted_brief
     else:
         reviewed_brief_ref = store.read_artifact_reference_by_id(binding.reviewed_brief_artifact_ref_id)
         if reviewed_brief_ref is None or reviewed_brief_ref.kind != work_models.ArtifactKind.BRIEF:
@@ -1948,7 +1945,7 @@ def _read_reusable_ready_review(
     accepted_brief: work_brief_models.WorkBrief,
     sources: CorrectionSources,
     review_source: _CorrectionReviewBindingSource,
-) -> DispatchResult[tuple[bytes, work_brief_models.StandardWorkBrief]]:
+) -> DispatchResult[tuple[bytes, work_brief_models.WorkBrief]]:
     if sources.removed_selectors:
         removed = ", ".join(sources.removed_selectors)
         return DispatchFailure(
@@ -2108,7 +2105,7 @@ def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and di
 
 def _validate_accepted_review(
     brief: work_brief_models.WorkBrief,
-    reviewed_brief: work_brief_models.StandardWorkBrief,
+    reviewed_brief: work_brief_models.WorkBrief,
     accepted_review: bytes | None,
     binding_source: _ReviewBindingSource,
     requires_brief_review: bool,
@@ -2144,7 +2141,7 @@ def _validate_accepted_review(
 
 def _render_dispatch_prompt(
     brief: work_brief_models.WorkBrief,
-    reviewed_brief: work_brief_models.StandardWorkBrief,
+    reviewed_brief: work_brief_models.WorkBrief,
     accepted_brief_bytes: bytes,
     work_root: Path,
     attempt_path: Path,
@@ -2302,7 +2299,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 return observed.dispatch_failure()
             correction_sources = observed
             validated_brief = observed.brief
-            reusable_reviewed_brief: work_brief_models.StandardWorkBrief = validated_brief
+            reusable_reviewed_brief: work_brief_models.WorkBrief = validated_brief
             if isinstance(choice.review, work_brief_models.ReusedCoverageCorrectionReview):
                 reusable = _read_reusable_ready_review(
                     selection, selection, attempt, accepted_source_brief, observed, review_source
@@ -2343,7 +2340,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         if isinstance(review_choice, ReuseAcceptedDispatchReview):
             bound = _read_bound_ready_review(selection, selection, attempt, accepted_source_brief)
     accepted_review_bytes: bytes | None = None
-    reviewed_brief_for_validation: work_brief_models.StandardWorkBrief = reusable_reviewed_brief
+    reviewed_brief_for_validation: work_brief_models.WorkBrief = reusable_reviewed_brief
     review_selector_facts: tuple[FailureFact, ...] = ()
     review_publication_surfaces: tuple[PublicationSurface, ...] = ()
     review_scope = AggregateViewScope.BOARD_ONLY

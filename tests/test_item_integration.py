@@ -931,7 +931,7 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         self.assertEqual("committed", result["status"], result)
         self.assertEqual({"branch": fixture.brief.branch, "disposition": "remove"}, result["local_cleanup"])
 
-    def test_v4_landing_observation_cannot_publish_a_commission_or_verdict(self) -> None:
+    def test_retired_v4_brief_refuses_landing_reads_and_publication(self) -> None:
         fixture = self.checkpoint_fixture()
 
         def old_bytes(brief: work_brief_models.WorkBrief) -> bytes:
@@ -963,21 +963,22 @@ class ItemIntegrationLeafTest(FixedGitIdentity, CheckpointPackageSupport):
         before = inspect_state(fixture.store)
         original = artifacts()
         self.assertIn(old_bytes(fixture.brief), original.values())
-        observed = self.landing_review(fixture, selection | {"kind": "observe-landing-difference"})
+        with patch("pinboard.application.work_briefs.decode_canonical_accepted_brief", return_value=fixture.brief):
+            observed = self.landing_review(fixture, selection | {"kind": "observe-landing-difference"})
         self.assertEqual("landing-difference-observed", observed["status"], observed)
         verdict = self.external_landing_review(
             self.json_object(observed["subject"]), "Review the full range.", "Checked both files."
         )
-        writes: tuple[JsonObject, ...] = (
+        choices: tuple[JsonObject, ...] = (
+            {"kind": "observe-landing-difference"},
             {"kind": "commission-landing-difference", "runtime": "codex", "background": False},
             {"kind": "record-landing-difference", "review": verdict},
         )
-        for choice in writes:
+        for choice in choices:
             with self.subTest(operation=choice["kind"]):
                 result = self.landing_review(fixture, selection | choice)
                 self.assertEqual(("rejected", "unchanged"), (result["status"], result["effect"]))
-                self.assertIn("pinboard-work-brief/v6", str(result["message"]))
-                self.assertIn("rebind", str(result["message"]))
+                self.assertIn("Unsupported work brief schema 'pinboard-work-brief/v4'", str(result["message"]))
                 self.assertEqual(before, inspect_state(fixture.store))
                 self.assertEqual(original, artifacts())
 

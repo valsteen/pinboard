@@ -1,6 +1,7 @@
 """SQLite-boundary failures that preserve transaction and storage diagnostics."""
 
 from pathlib import Path
+from typing import ClassVar, Literal
 
 from pinboard.application.errors import WorkStoreError
 from pinboard.domain.errors import DescribedCode
@@ -16,10 +17,6 @@ class StorageErrorCode(DescribedCode):
     SCHEMA_UNSUPPORTED = (
         "SCHEMA_UNSUPPORTED",
         "The stored ledger schema uses a schema or layout this installation does not support.",
-    )
-    WAL_RECOVERY_REQUIRED = (
-        "SQLITE_WAL_RECOVERY_REQUIRED",
-        "The live ledger schema cannot be verified without recovering the WAL.",
     )
     IO_ERROR = ("STORAGE_IO_ERROR", "The ledger read or write encountered a filesystem I/O failure.")
     READ_ONLY = (
@@ -68,44 +65,20 @@ class SQLiteWriteUnconfirmed(StorageError):
     write_unconfirmed = True
 
 
-class SQLiteWalRecoveryRequired(StorageError):
-    """The side-effect-free open cannot establish the live schema from the main file."""
-
-    database_path: Path
-    recovery: str
-
-    def __init__(self, database_path: Path, wal_path: Path) -> None:
-        self.database_path = database_path
-        self.recovery = (
-            f"Stop all Pinboard processes using {database_path} and preserve the database and its sidecars "
-            "together. Follow 'Recover a quiescent WAL before preview' in INSTALL.md to have SQLite "
-            "checkpoint and close the ledger. Verify current state before resuming the interrupted operation."
-        )
-        super().__init__(
-            StorageErrorCode.WAL_RECOVERY_REQUIRED,
-            f"The main file does not establish the live schema while {wal_path} contains data. {self.recovery}",
-        )
-
-
 class SQLiteSchemaError(StorageError):
     """Exact connection schema facts; the receiving operation owns prior-effect accounting."""
 
     database_path: Path
     observed: int
     required: int
-    migration_supported: bool
+    migration_supported: ClassVar[Literal[False]] = False
 
-    def __init__(self, database_path: Path, observed: int, required: int, migration_supported: bool) -> None:
+    def __init__(self, database_path: Path, observed: int, required: int) -> None:
         self.database_path = database_path
         self.observed = observed
         self.required = required
-        self.migration_supported = migration_supported
         super().__init__(
             StorageErrorCode.SCHEMA_UNSUPPORTED,
             f"Pinboard database {database_path} uses sqlite-v{observed}; this installation requires sqlite-v{required}. "
-            + (
-                "After explicit migration authorization and stopping every Pinboard process using this ledger, request a 'pinboard migrate-schema' preview with the same project and work roots."
-                if migration_supported
-                else "No supported migration is available for this schema; preserve the database and report these exact identities to the human."
-            ),
+            "No supported migration is available for this schema. Preserve the database and sidecars and report these schema identities to the human.",
         )

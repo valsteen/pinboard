@@ -106,23 +106,6 @@ class MigrateSchemaReverseCommand(msgspec.Struct, frozen=True, forbid_unknown_fi
     json: bool = False
 
 
-class MigrateSchemaLabelledPreviewCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Preview the v12 step with one hold label file."""
-
-    operation_id: ClassVar[Literal["migrate-schema/labelled"]] = "migrate-schema/labelled"
-    labels: str
-    json: bool = False
-
-
-class MigrateSchemaLabelledApplyCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Apply or resume the v12 step with the exact hold label file its plan was previewed with."""
-
-    operation_id: ClassVar[Literal["migrate-schema/labelled-apply"]] = "migrate-schema/labelled-apply"
-    apply: str
-    labels: str
-    json: bool = False
-
-
 class RebuildViewsCommand(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     operation_id: ClassVar[Literal["views/rebuild"]] = "views/rebuild"
 
@@ -140,8 +123,6 @@ type CliCommand = (
     | MigrateSchemaPreviewCommand
     | MigrateSchemaApplyCommand
     | MigrateSchemaReverseCommand
-    | MigrateSchemaLabelledPreviewCommand
-    | MigrateSchemaLabelledApplyCommand
     | RebuildViewsCommand
 )
 

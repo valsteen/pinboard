@@ -440,11 +440,6 @@ class StoredUnblocker:
 
 
 @dataclass(frozen=True, slots=True)
-class MigratedAmendmentEnd:
-    """The approval was already historical when its ledger advanced from v15."""
-
-
-@dataclass(frozen=True, slots=True)
 class SupersededAmendment:
     history_id: HistoryId
     human_decision: str
@@ -463,7 +458,7 @@ class StoredAttemptAmendment:
     prior_attempt_revision: int
     recorded_at: datetime
     amendment: work_models.AttemptAmendment
-    end: MigratedAmendmentEnd | SupersededAmendment | None
+    end: SupersededAmendment | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,13 +523,3 @@ class StoredWorkState:
     initiatives: tuple[initiatives.Initiative, ...]
     off_roadmap_episodes: tuple[initiatives.OffRoadmapEpisode, ...]
     design_notes: tuple[DesignNoteLink, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ArchiveHistoryFacts:
-    """Original terminal evidence selected for one archival certificate."""
-
-    attempt: StoredAttempt
-    artifact_references: tuple[ArtifactReference, ...]
-    transition_receipts: tuple[StoredTransitionReceipt, ...]
-    definition_revisions: tuple[ItemDefinitionRevision, ...]

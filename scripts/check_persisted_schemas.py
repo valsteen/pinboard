@@ -1,7 +1,7 @@
 """Enforce a transitive freeze over every released persisted `pinboard-*/vN` schema.
 
 Every persisted `pinboard-*/vN` msgspec record (accepted artifacts, SQLite definition and transition receipt payloads,
-migration plans, hold labels, history archives, replacement proofs, and portable export) is registered in
+replacement proofs and portable export) is registered in
 `PERSISTED_SCHEMA_MODELS` and frozen as a resolved transitive JSON-schema snapshot in
 `scripts/persisted_schemas_manifest.json`. Any unbumped mutation to a released tag or any transitively referenced nested
 struct, enum, literal tag, or regex pattern fails `verify-repo`. Every newly added `pinboard-*/vN` struct in
@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import msgspec
+from scripts import persisted_schema_compatibility
 
 from pinboard.adapters import dispatch_operations
-from pinboard.adapters.sqlite.migration import schema_procedure, schema_unblockers_v12
 from pinboard.application import (
     action_models,
     base_advances,
@@ -33,13 +33,12 @@ from pinboard.application import (
     decision_batches,
     definition_compatibility,
     design_notes,
-    history_archives,
     pause_decisions_compatibility,
     pr_reviews,
     project_export,
     proposal_models,
+    released_receipt_compatibility,
     unblockers,
-    work_brief_compatibility_models,
     work_brief_models,
 )
 from pinboard.domain import history, ordering
@@ -65,19 +64,14 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-proposal/v6": (proposal_models.Proposal,),
     "pinboard-proposal/v7": (proposal_models.OriginProposal,),
     # Work briefs and brief reviews
-    "pinboard-work-brief/v2": (work_brief_compatibility_models.HistoricalWorkBriefV2,),
-    "pinboard-work-brief/v3": (work_brief_compatibility_models.HistoricalWorkBriefV3,),
-    "pinboard-work-brief/v4": (work_brief_models.CompatibilityWorkBriefV4,),
-    "pinboard-work-brief/v5": (work_brief_models.CompatibilityWorkBriefV5,),
     "pinboard-work-brief/v6": (work_brief_models.WorkBrief,),
     "pinboard-small-work-brief/v1": (work_brief_models.SmallWorkBrief,),
-    "pinboard-work-brief-review/v2": (work_brief_compatibility_models.HistoricalWorkBriefReviewV2,),
     "pinboard-work-brief-review/v3": (work_brief_models.WorkBriefReview,),
     "pinboard-work-brief-review-needs-correction/v1": (work_brief_models.WorkBriefReviewNeedsCorrection,),
     # Candidate snapshots and reviews
     "pinboard-candidate-snapshot/v1": (
         candidate_snapshots.CommitCandidateSnapshot,
-        candidate_snapshots.HistoricalWorkingTreeCandidateSnapshotV1,
+        persisted_schema_compatibility.HistoricalWorkingTreeCandidateSnapshotV1,
     ),
     "pinboard-candidate-snapshot/v2": (candidate_snapshots.WorkingTreeCandidateSnapshot,),
     "pinboard-candidate-snapshot/v3": (
@@ -88,7 +82,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     # Correction source reviews and replacement readiness
     "pinboard-correction-source-review/v1": (
         work_brief_models.CorrectionSourceReview,
-        work_brief_compatibility_models.HistoricalCorrectionSourceReviewV1,
+        persisted_schema_compatibility.HistoricalCorrectionSourceReviewV1,
     ),
     "pinboard-correction-source-review/v2": (work_brief_models.ReusedCoverageCorrectionReview,),
     "pinboard-local-correction-source-review/v1": (work_brief_models.LocalCorrectionSourceReview,),
@@ -97,21 +91,16 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
         work_brief_models.CurrentLocalCorrectionReview,
     ),
     "pinboard-replacement-readiness-proof/v1": (dispatch_operations.ReplacementReadinessProof,),
-    # Checkpoint, completion, landing difference, and history archive packages
+    # Checkpoint, completion and landing difference packages
     "pinboard-checkpoint-review-package/v3": (work_brief_models.CheckpointReviewPackageV3,),
-    "pinboard-completion-review-package/v1": (work_brief_compatibility_models.HistoricalCompletionReviewPackageV1,),
     "pinboard-completion-review-package/v2": (work_brief_models.CompletionReviewPackage,),
-    "pinboard-completion-review-package/v3": (
-        work_brief_compatibility_models.HistoricalVerifiedCompletionReviewPackageV3,
-    ),
     "pinboard-completion-review-package/v4": (work_brief_models.VerifiedCompletionReviewPackage,),
     "pinboard-landing-difference-review/v1": (work_brief_models.LandingDifferenceReview,),
-    "pinboard-history-archive/v1": (history_archives.HistoryArchive,),
     # Transition receipt inputs and payloads persisted in SQLite transition_history
     "pinboard-attempt-amendment/v1": (action_models.RecordAmendmentInputPayload,),
     "pinboard-candidate-declaration/v1": (action_models.DeclaredSubmitReviewInputPayload,),
     "pinboard-close-decision/v1": (close_compatibility.StoredCloseDecisionInput,),
-    "pinboard-covered-completion/v1": (work_brief_compatibility_models.HistoricalCoveredCompletionInput,),
+    "pinboard-covered-completion/v1": (released_receipt_compatibility.HistoricalCoveredCompletionInput,),
     "pinboard-hold/v1": (unblockers.HoldReceiptInput,),
     "pinboard-rebind-attempt/v1": (base_advances.RebindReceipt,),
     "pinboard-rebind-attempt/v2": (base_advances.EarlyRebindReceipt,),
@@ -129,7 +118,7 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-resolved-pause-decisions/v1": (decision_batches.ResolvedDecisionsReceipt,),
     "pinboard-return-for-correction/v2": (action_models.ReturnForCorrectionReceiptV2,),
     "pinboard-return-for-correction/v3": (action_models.ReturnForCorrectionReceiptV3,),
-    "pinboard-reviewed-completion/v2": (work_brief_compatibility_models.HistoricalReviewedCompletionInputV2,),
+    "pinboard-reviewed-completion/v2": (released_receipt_compatibility.HistoricalReviewedCompletionInputV2,),
     "pinboard-reviewed-completion/v3": (action_models.ReviewedCompletionReceiptPayload,),
     "pinboard-revised-resume/v1": (decision_batches.AttemptResumeReceipt,),
     "pinboard-same-brief-resume/v1": (decision_batches.AttemptResumeReceipt,),
@@ -139,14 +128,8 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-cancellation-preview/v2": (cancellation_models.CancellationPreview,),
     "pinboard-cancellation/v1": (cancellation_models.CompatibilityCancellationRecordV1,),
     "pinboard-cancellation/v2": (cancellation_models.CurrentCancellationRecord,),
-    "pinboard-consolidation-binding/v1": (consolidation_models.CompatibilityBindingV1,),
-    "pinboard-consolidation-binding/v2": (consolidation_models.CompatibilityBindingV2,),
     "pinboard-consolidation-binding/v3": (consolidation_models.Binding,),
-    "pinboard-consolidation-preview/v1": (consolidation_models.CompatibilityPreviewV1,),
-    "pinboard-consolidation-preview/v2": (consolidation_models.CompatibilityPreviewV2,),
     "pinboard-consolidation-preview/v3": (consolidation_models.Preview,),
-    "pinboard-consolidation/v1": (consolidation_models.CompatibilityRecordV1,),
-    "pinboard-consolidation/v2": (consolidation_models.CompatibilityRecordV2,),
     "pinboard-consolidation/v3": (consolidation_models.Record,),
     # Saved source plans and PR review records
     "pinboard-brief-source-plan/v1": (brief_source_models.CheckoutPlanView,),
@@ -156,101 +139,20 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-pr-review-brief-review/v1": (pr_reviews.BriefReview,),
     "pinboard-pr-review-round/v1": (pr_reviews.ReviewRound,),
     "pinboard-pr-review-close/v1": (pr_reviews.ReviewClose,),
-    # Migration plans and hold labels
-    "pinboard-hold-labels/v1": (schema_unblockers_v12.HoldLabels,),
-    "pinboard-schema-plan/v1": (
-        schema_procedure.CompatibilityForwardPlan,
-        schema_procedure.CompatibilityReversePlan,
-        schema_procedure.CompatibilityUnchangedPlan,
-    ),
-    "pinboard-schema-plan/v2": (
-        schema_procedure.CompatibilityAdvancePlanV2,
-        schema_procedure.CompatibilityCurrentPlanV2,
-        schema_procedure.CompatibilityRestorePlanV2,
-    ),
-    "pinboard-schema-plan/v3": (
-        schema_procedure.OwnershipAdvancePlan,
-        schema_procedure.OwnershipCurrentPlan,
-        schema_procedure.OwnershipRestorePlan,
-    ),
-    "pinboard-schema-plan/v4": (
-        schema_procedure.DependencyAdvancePlan,
-        schema_procedure.DependencyCurrentPlan,
-        schema_procedure.DependencyRestorePlan,
-    ),
-    "pinboard-schema-plan/v5": (
-        schema_procedure.DecisionBatchAdvancePlan,
-        schema_procedure.DecisionBatchCurrentPlan,
-        schema_procedure.DecisionBatchRestorePlan,
-    ),
-    "pinboard-schema-plan/v6": (
-        schema_procedure.MembershipAdvancePlan,
-        schema_procedure.MembershipCurrentPlan,
-        schema_procedure.MembershipRestorePlan,
-    ),
-    "pinboard-schema-plan/v7": (
-        schema_procedure.UnblockerAdvancePlan,
-        schema_procedure.UnblockerCurrentPlan,
-        schema_procedure.UnblockerRestorePlan,
-    ),
-    "pinboard-schema-plan/v8": (
-        schema_procedure.AmendmentAdvancePlan,
-        schema_procedure.AmendmentCurrentPlan,
-        schema_procedure.AmendmentRestorePlan,
-    ),
-    "pinboard-schema-plan/v9": (
-        schema_procedure.HoldReleaseAdvancePlan,
-        schema_procedure.HoldReleaseCurrentPlan,
-        schema_procedure.HoldReleaseRestorePlan,
-    ),
-    "pinboard-schema-plan/v10": (
-        schema_procedure.AmendmentLifetimeAdvancePlan,
-        schema_procedure.AmendmentLifetimeCurrentPlan,
-        schema_procedure.AmendmentLifetimeRestorePlan,
-    ),
-    "pinboard-schema-plan/v11": (
-        schema_procedure.BehavioralAmendmentAdvancePlan,
-        schema_procedure.BehavioralAmendmentCurrentPlan,
-        schema_procedure.BehavioralAmendmentRestorePlan,
-    ),
-    "pinboard-schema-plan/v12": (
-        schema_procedure.CheckpointHoldAdvancePlan,
-        schema_procedure.CheckpointHoldCurrentPlan,
-        schema_procedure.CheckpointHoldRestorePlan,
-    ),
-    "pinboard-schema-plan/v13": (
-        schema_procedure.BriefLineageAdvancePlan,
-        schema_procedure.BriefLineageCurrentPlan,
-        schema_procedure.BriefLineageRestorePlan,
-    ),
-    "pinboard-schema-plan/v14": (
-        schema_procedure.QueueRevisionAdvancePlan,
-        schema_procedure.QueueRevisionCurrentPlan,
-        schema_procedure.QueueRevisionRestorePlan,
-    ),
-    "pinboard-schema-plan/v15": (
-        schema_procedure.DesignNoteAdvancePlan,
-        schema_procedure.DesignNoteCurrentPlan,
-        schema_procedure.DesignNoteRestorePlan,
-    ),
-    "pinboard-schema-plan/v16": (
-        schema_procedure.ReviewPauseAdvancePlan,
-        schema_procedure.ReviewPauseCurrentPlan,
-        schema_procedure.ReviewPauseRestorePlan,
-    ),
-    "pinboard-schema-plan/v17": (
-        schema_procedure.ArtifactBlobAdvancePlan,
-        schema_procedure.ArtifactBlobCurrentPlan,
-        schema_procedure.ArtifactBlobRestorePlan,
-    ),
     "pinboard-design-note/v1": (design_notes.DesignNote,),
     # Portable project export (transitively covers ProjectExportCheckpointPackageV3 and CompletionReviewPackageV1..V4)
-    "pinboard-project-export/v9": (project_export.ProjectExport,),
-    "pinboard-project-export/v10": (project_export.ProjectExportV10,),
-    "pinboard-project-export/v11": (project_export.ProjectExportV11,),
-    "pinboard-project-export/v12": (project_export.ProjectExportV12,),
     "pinboard-project-export/v13": (project_export.ProjectExportV13,),
 }
+
+# Released manifest identities survive moving receipt decoders and verification-only alternatives.
+_RELEASED_MODEL_NAMES: Mapping[type[msgspec.Struct], str] = {
+    pause_decisions_compatibility.PauseDecisionsInput: "pinboard.application.decision_batches.PauseDecisionsInput",
+    released_receipt_compatibility.HistoricalCoveredCompletionInput: "pinboard.application.work_brief_compatibility_models.HistoricalCoveredCompletionInput",
+    released_receipt_compatibility.HistoricalReviewedCompletionInputV2: "pinboard.application.work_brief_compatibility_models.HistoricalReviewedCompletionInputV2",
+    persisted_schema_compatibility.HistoricalCorrectionSourceReviewV1: "pinboard.application.work_brief_compatibility_models.HistoricalCorrectionSourceReviewV1",
+    persisted_schema_compatibility.HistoricalWorkingTreeCandidateSnapshotV1: "pinboard.application.candidate_snapshots.HistoricalWorkingTreeCandidateSnapshotV1",
+}
+
 
 # Structs declaring a pinboard-*/vN tag that are already transitively frozen inside a registered parent schema.
 NESTED_IN_PERSISTED: frozenset[tuple[str, str]] = frozenset(
@@ -391,17 +293,9 @@ def _strip_descriptions(value: SchemaJsonValue) -> SchemaJsonValue:
 def schema_entry_for_models(structs: StructTuple) -> dict[str, SchemaJsonValue]:
     """Build the canonical transitive JSON-schema snapshot for one persisted schema tag."""
     schemas, components = msgspec.json.schema_components(structs, ref_template="#/$defs/{name}")
-    model_names: list[SchemaJsonValue] = [f"{cls.__module__}.{cls.__qualname__}" for cls in structs]
-    if structs == (work_brief_models.CompatibilityWorkBriefV5,):
-        # The released v5 root kept this public manifest identity when its Python class was renamed.
-        released = components.pop("CompatibilityWorkBriefV5")
-        released["title"] = "WorkBrief"
-        components["WorkBrief"] = released
-        schemas[0]["$ref"] = schemas[0]["$ref"].replace("CompatibilityWorkBriefV5", "WorkBrief")
-        model_names = ["pinboard.application.work_brief_models.WorkBrief"]
-    if structs == (pause_decisions_compatibility.PauseDecisionsInput,):
-        # Keep the released manifest identity after moving the unchanged decoder to its compatibility owner.
-        model_names = ["pinboard.application.decision_batches.PauseDecisionsInput"]
+    model_names: list[SchemaJsonValue] = [
+        _RELEASED_MODEL_NAMES.get(cls, f"{cls.__module__}.{cls.__qualname__}") for cls in structs
+    ]
     raw_entry: SchemaJsonValue = {
         "models": model_names,
         "schemas": list(schemas),
@@ -503,7 +397,12 @@ def check_discovery_classification(
     """Verify every discovered `pinboard-*/vN` struct is classified and no classification entry is stale."""
     errors: list[str] = []
     registered_by_tag: dict[str, set[tuple[str, str]]] = {
-        tag: {(_module_relpath(cls), cls.__qualname__) for cls in structs} for tag, structs in models.items()
+        tag: {
+            (_module_relpath(cls), cls.__qualname__)
+            for cls in structs
+            if cls.__module__ != persisted_schema_compatibility.__name__
+        }
+        for tag, structs in models.items()
     }
     used_non_persisted_modules: set[str] = set()
     used_non_persisted_classes: set[tuple[str, str]] = set()

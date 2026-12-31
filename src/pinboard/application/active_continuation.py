@@ -15,14 +15,12 @@ def select_active_operation(
     continued_ready: bool,
 ) -> DecisionResult[query_models.ActiveActionContinuation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     completion = delivery = rebind = pause = None
-    legacy = isinstance(brief, work_brief_models.ReadOnlyWorkBrief)
     inline = isinstance(brief, work_brief_models.SmallWorkBrief)
     for action in actions:
         match action:
             case decision_models.CompleteAction():
                 if (
-                    not legacy
-                    and continued_ready
+                    continued_ready
                     and not context.checkpoint_requires_rebind
                     and not isinstance(
                         work_briefs.accepted_brief_disposition(brief), work_brief_models.ContinueCheckpointDisposition
@@ -32,13 +30,13 @@ def select_active_operation(
                         action, "Discover complete with the applicable continued ready review."
                     )
             case decision_models.DispatchAction():
-                if not legacy and not (active_worker or inline):
+                if not (active_worker or inline):
                     delivery = query_models.ActiveActionContinuation(
                         action,
                         "Discover dispatch in pinboard_actions for this attempt to select the current pinboard_dispatch leaf.",
                     )
             case decision_models.ContinueAction():
-                if not legacy and (active_worker or inline):
+                if active_worker or inline:
                     delivery = query_models.ActiveActionContinuation(
                         action,
                         "Follow the accepted brief and current amendments, then submit-review with the worker's lease.",
@@ -46,16 +44,12 @@ def select_active_operation(
             case decision_models.RebindAttemptAction():
                 rebind = query_models.ActiveActionContinuation(
                     action,
-                    work_briefs.READ_ONLY_BRIEF_RECOVERY
-                    if legacy
-                    else rebind_guidance.replacement_brief_condition(context),
+                    rebind_guidance.replacement_brief_condition(context),
                 )
             case decision_models.PauseAction():
                 pause = query_models.ActiveActionContinuation(
                     action,
-                    work_briefs.READ_ONLY_BRIEF_RECOVERY
-                    if legacy
-                    else "Preserve the attempt before binding a revised accepted brief.",
+                    "Preserve the attempt before binding a revised accepted brief.",
                 )
             case (
                 decision_models.BlockAttemptAction()

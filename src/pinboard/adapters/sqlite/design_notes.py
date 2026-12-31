@@ -14,7 +14,6 @@ from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError, read_bl
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
-    SQLiteWalRecoveryRequired,
     SQLiteWriteUnconfirmed,
     StorageError,
     StorageErrorCode,
@@ -357,7 +356,7 @@ class SQLiteDesignNotes:
                         StorageErrorCode.INVARIANT_VIOLATION, "The accepted design note did not reload exactly."
                     )
                 return Publication(design_notes.metadata(link, reference), reference.accepted_revision)
-        except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
+        except SQLiteSchemaError, SQLiteReadOnlyError:
             raise
         except (StorageError, ArtifactError, ValueError) as error:
             if published is not None and isinstance(error, SQLiteWriteUnconfirmed):

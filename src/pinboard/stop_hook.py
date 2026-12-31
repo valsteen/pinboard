@@ -262,7 +262,6 @@ def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply
 class _ReviewRecovery(Enum):
     CURRENT = "current"
     STALE_DEFINITION = queries.STALE_REVIEW_DEFINITION_REBIND
-    PREDECESSOR_BRIEF = work_briefs.READ_ONLY_BRIEF_RECOVERY
 
 
 def _review_recovery(
@@ -286,8 +285,6 @@ def _review_recovery(
         return None
     if queries.review_definition_is_stale(context):
         return _ReviewRecovery.STALE_DEFINITION
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _ReviewRecovery.PREDECESSOR_BRIEF
     return _ReviewRecovery.CURRENT
 
 
@@ -331,7 +328,7 @@ def _open_attempt_stop_reason(
                 return None
             case _ReviewRecovery.CURRENT:
                 pass
-            case (_ReviewRecovery.STALE_DEFINITION | _ReviewRecovery.PREDECESSOR_BRIEF) as recovery:
+            case _ReviewRecovery.STALE_DEFINITION as recovery:
                 return None if reply_requests_input else f"Pinboard review for {item_id}. {recovery.value}"
             case _ as unreachable:
                 assert_never(unreachable)

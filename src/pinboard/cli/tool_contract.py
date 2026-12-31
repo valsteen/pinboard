@@ -171,58 +171,24 @@ def _operation_contract(command: cli_parser.InstalledCommand) -> OperationContra
             postcondition = "Return work_root, resumed state, and optional next guidance; default initialization also owns its exact local Git exclusion."
             retry = "inspect-current-state-before-retry"
         case "migrate-schema":
-            purpose = "Preview the exact next supported schema advancement, retained v6-to-v7 upgrade, or current-schema no-op; a v12 ledger with unlabelled holds is refused with the exact subjects to label."
+            purpose = "Verify the current SQLite ledger and identify its unchanged schema selection."
             mutation = "read-only"
             scope = "explicit-project-wide"
             roles = ("local-caller",)
             authority = "read-access-and-quiescent-ledger"
             subject = "ledger"
-            precondition = "exact-supported-predecessor-or-current-schema-with-no-concurrent-users"
-            postcondition = "Return one canonical plan and digest without changing files or Git metadata."
+            precondition = "exact-current-schema-with-no-concurrent-users"
+            postcondition = "Report the current schema and its selection ID with no file changes."
             retry = "safe-to-repeat"
-        case "migrate-schema/apply":
-            purpose = "Apply or resume only the named schema plan with its exact predecessor backup."
-            mutation = "mutates-ledger"
-            scope = "explicit-project-wide"
-            roles = ("local-caller",)
-            authority = "filesystem-access-and-quiescent-ledger"
-            subject = "ledger"
-            precondition = "matching-preview-or-persisted-plan-with-unchanged-authoritative-database"
-            postcondition = "Retain verified predecessor bytes and atomically advance or restore the selected database."
-            retry = "resume-only-the-same-plan-after-inspecting-effects"
-        case "migrate-schema/labelled":
-            purpose = "Preview the v12-to-v13 step with one hold label file bound to the exact source ledger."
+        case "migrate-schema/apply" | "migrate-schema/reverse":
+            purpose = "Check that the supplied selection still matches the current SQLite ledger."
             mutation = "read-only"
             scope = "explicit-project-wide"
             roles = ("local-caller",)
             authority = "read-access-and-quiescent-ledger"
             subject = "ledger"
-            precondition = "exact-v12-ledger-with-every-live-hold-labelled-or-derivable"
-            postcondition = (
-                "Return one canonical plan binding the ledger and label digests without changing files or Git metadata."
-            )
-            retry = "safe-to-repeat"
-        case "migrate-schema/labelled-apply":
-            purpose = "Apply or resume the named v12-to-v13 plan with the exact label file it was previewed with."
-            mutation = "mutates-ledger"
-            scope = "explicit-project-wide"
-            roles = ("local-caller",)
-            authority = "filesystem-access-and-quiescent-ledger"
-            subject = "ledger"
-            precondition = "matching-labelled-preview-or-persisted-plan-with-unchanged-authoritative-database"
-            postcondition = (
-                "Retain the exact v12 backup and label evidence and atomically advance to v13 with every hold named."
-            )
-            retry = "resume-only-the-same-plan-after-inspecting-effects"
-        case "migrate-schema/reverse":
-            purpose = "Preview exact predecessor restoration while the selected migrated postimage is unchanged."
-            mutation = "read-only"
-            scope = "explicit-project-wide"
-            roles = ("local-caller",)
-            authority = "read-access-to-ledger-plan-and-backup"
-            subject = "ledger"
-            precondition = "completed-forward-plan-with-unchanged-postimage"
-            postcondition = "Return one bound reverse plan without changing files or Git metadata."
+            precondition = "matching-current-schema-selection"
+            postcondition = "Report the unchanged current schema without reading migration plans or backups."
             retry = "safe-to-repeat"
         case "close":
             purpose = "Close unstarted work as done or absorbed work as superseded, including preserved paused or blocked attempts."

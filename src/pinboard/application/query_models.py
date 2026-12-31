@@ -141,7 +141,7 @@ class AttemptProjectionFacts:
     attempt: stored_state.StoredAttempt
     item_state: stored_state.StoredWorkItemState
     brief_reference: artifacts.BriefArtifactRef | None
-    archive: tuple[stored_state.ArtifactReference, stored_state.ArchiveHistoryFacts] | None
+    archive_reference_ids: tuple[ArtifactRefId, ...]
     hold: unblockers.HoldDescription | None
     """The held attempt's item hold sentence; none while the attempt is not paused or blocked."""
     amendments: tuple[stored_state.StoredAttemptAmendment, ...]

@@ -74,8 +74,6 @@ def dispatch_guidance(store: WorkStore, attempt_id: AttemptId, source_checkout: 
             return f"Verify the accepted brief before dispatch. {error}"
         if isinstance(brief, work_brief_models.WorkBriefFailure):
             return brief.message
-        if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-            return work_briefs.READ_ONLY_BRIEF_RECOVERY
         if isinstance(brief, work_brief_models.SmallWorkBrief):
             return "The small brief is delivered inline under attempt authority."
         if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:

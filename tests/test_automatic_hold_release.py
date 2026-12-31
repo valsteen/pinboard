@@ -1121,7 +1121,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         )
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
-    def test_consolidate_v3_previews_and_releases_unstarted_holds_and_retains_v1_and_v2_receipt_compatibility(  # noqa: PLR0915 - one persisted consolidation v3 and historical v1/v2 compatibility journey
+    def test_consolidate_v3_releases_unstarted_holds_and_older_receipts_fail_validation(
         self,
     ) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -1210,62 +1210,47 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
 
         receipt = fresh.transition_receipts[-1]
         v3_record = msgspec.json.decode(bytes(receipt.input_payload), type=consolidation_models.Record)
-        v2_preview = msgspec.to_builtins(v3_record.preview)
-        assert isinstance(v2_preview, dict)
-        v2_preview.pop("released_holds")
-        v2_preview["schema"] = "pinboard-consolidation-preview/v2"
-        v2_preview["checkpoint_effect"] = (
-            "Declared checkpoints do not enforce execution ordering. Outside consumers wait for the whole campaign "
-            "unless the separately approved checkpoint mapping covers all their carried prerequisite work."
+        released_preview = msgspec.to_builtins(v3_record.preview)
+        assert isinstance(released_preview, dict)
+        released_preview.pop("released_holds")
+        released_preview.update(
+            checkpoint_effect=(
+                "Declared checkpoints do not enforce execution ordering. Outside consumers wait for the whole campaign "
+                "unless the separately approved checkpoint mapping covers all their carried prerequisite work."
+            ),
+            lifecycle_effect=consolidation_models.PRESERVED_LIFECYCLE_EFFECT,
         )
-        v2_preview["lifecycle_effect"] = consolidation_models.PRESERVED_LIFECYCLE_EFFECT
-        v2_preview_bytes = msgspec.json.encode(v2_preview, order="sorted")
-        v2_record = {
-            "schema": "pinboard-consolidation/v2",
-            "preview": v2_preview,
-            "binding": {
-                "schema": "pinboard-consolidation-binding/v2",
-                "work_root": v3_record.binding.work_root,
-                "preview_sha256": hashlib.sha256(v2_preview_bytes).hexdigest(),
-            },
-            "human_confirmation": v3_record.human_confirmation,
-        }
-        v2_bytes = msgspec.json.encode(v2_record, order="sorted").decode("utf-8")
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute("DELETE FROM released_item_holds WHERE history_id = ?", (history_id,))
-            connection.execute(
-                "UPDATE transition_history SET input_schema = 'pinboard-consolidation/v2', input_json = ? WHERE history_id = ?",
-                (v2_bytes, history_id),
-            )
-        rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
-        self.assertEqual(0, rebuilt, (stdout, stderr))
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        exported = self.run_json_cli(*fixture.common, "export")
-        self.assertIn("pinboard-consolidation/v2", str(exported))
-
-        v1_preview = dict(v2_preview)
-        v1_preview["schema"] = "pinboard-consolidation-preview/v1"
-        v1_preview.pop("source_dispositions", None)
-        v1_preview_bytes = msgspec.json.encode(v1_preview, order="sorted")
-        v1_record = {
-            "schema": "pinboard-consolidation/v1",
-            "preview": v1_preview,
-            "binding": {
-                "schema": "pinboard-consolidation-binding/v1",
-                "work_root": v3_record.binding.work_root,
-                "preview_sha256": hashlib.sha256(v1_preview_bytes).hexdigest(),
-            },
-            "human_confirmation": v3_record.human_confirmation,
-        }
-        v1_bytes = msgspec.json.encode(v1_record, order="sorted").decode("utf-8")
-        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
-            connection.execute(
-                "UPDATE transition_history SET input_schema = 'pinboard-consolidation/v1', input_json = ? WHERE history_id = ?",
-                (v1_bytes, history_id),
-            )
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        exported_v1 = self.run_json_cli(*fixture.common, "export")
-        self.assertIn("pinboard-consolidation/v1", str(exported_v1))
+        path = fixture.work / "state.sqlite3"
+        for version in (1, 2):
+            schema = f"pinboard-consolidation/v{version}"
+            with self.subTest(schema=schema):
+                preview = released_preview | {"schema": f"pinboard-consolidation-preview/v{version}"}
+                if version == 1:
+                    preview.pop("source_dispositions", None)
+                record = {
+                    "schema": schema,
+                    "preview": preview,
+                    "binding": {
+                        "schema": f"pinboard-consolidation-binding/v{version}",
+                        "work_root": v3_record.binding.work_root,
+                        "preview_sha256": hashlib.sha256(msgspec.json.encode(preview, order="sorted")).hexdigest(),
+                    },
+                    "human_confirmation": v3_record.human_confirmation,
+                }
+                with contextlib.closing(sqlite3.connect(path)) as connection, connection:
+                    connection.execute("DELETE FROM released_item_holds WHERE history_id = ?", (history_id,))
+                    connection.execute(
+                        "UPDATE transition_history SET input_schema = ?, input_json = ? WHERE history_id = ?",
+                        (schema, msgspec.json.encode(record, order="sorted").decode(), history_id),
+                    )
+                before = path.read_bytes()
+                message = f"Consolidation input schema '{schema}' is unsupported"
+                code, stdout, stderr = self.run_cli(*fixture.common, "validate", "--json")
+                self.assertEqual(10, code, (stdout, stderr))
+                self.assertIn(message, stdout)
+                with self.assertRaisesRegex(StorageError, message):
+                    self.run_cli(*fixture.common, "export", "--json")
+                self.assertEqual(before, path.read_bytes())
 
 
 class UnclassifiedUnstartedResumeTest(_HoldReleaseSupport):

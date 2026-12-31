@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from pinboard.application import work_brief_models
+from pinboard.application import artifact_identity, stored_state, work_brief_models
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId
 
@@ -119,3 +119,16 @@ class WorkBriefIdentity:
 class CurrentAttemptWorkBriefIdentity(WorkBriefIdentity):
     artifact_ref_id: ArtifactRefId
     disposition: Literal["continue", "terminal", "final-human-steps"]
+
+
+def unsupported_available_archive(
+    references: tuple[stored_state.ArtifactReference, ...],
+    purged: frozenset[ArtifactRefId],
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    for reference in references:
+        if reference.artifact_ref_id not in purged and artifact_identity.archive_attempt_ids(reference.owners):
+            return work_brief_models.ReviewEvidenceFailure(
+                work_brief_models.ReviewEvidenceErrorCode.PACKAGE_PROVENANCE_INVALID,
+                f"Available historical archive '{reference.selector}' has an unsupported payload. Preserve its bytes.",
+            )
+    return None

@@ -1,1 +1,1 @@
-"""SQLite schema migration procedures and predecessor resources."""
+"""Schema selection for the current-only migration command."""

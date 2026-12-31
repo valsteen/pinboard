@@ -199,7 +199,7 @@ class McpFileInputsTest(CheckpointPackageSupport):
         for tool, arguments in requests:
             refused = call_advertised_tool(tool, arguments)
             self.assertEqual(("WORK_BRIEF_INVALID", "unchanged"), (refused["code"], refused["effect"]), refused)
-            self.assertIn("pinboard-work-brief/v6 starter", str(refused["message"]))
+            self.assertIn("Unsupported work brief schema 'pinboard-work-brief/v5'", str(refused["message"]))
         self.assertFalse(draft.exists())
         self.assertEqual(before, inspect_state(fixture.store))
 

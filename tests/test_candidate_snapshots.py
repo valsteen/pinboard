@@ -514,13 +514,11 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         historical = replace(state, transition_receipts=(legacy_receipt,))
 
-        self.assertEqual((), validate_candidate_snapshot_history(historical, {}, {}, frozenset()))
+        self.assertEqual((), validate_candidate_snapshot_history(historical, {}, frozenset()))
         opaque = replace(legacy_receipt, outcome_payload=work_models.CanonicalJson(b'{"retained":"opaque history"}'))
         self.assertEqual(
             (),
-            validate_candidate_snapshot_history(
-                replace(historical, transition_receipts=(opaque,)), {}, {}, frozenset()
-            ),
+            validate_candidate_snapshot_history(replace(historical, transition_receipts=(opaque,)), {}, frozenset()),
         )
 
         attempt = historical.lifecycle.attempts[0]
@@ -535,7 +533,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             lifecycle=replace(historical.lifecycle, attempts=(live_attempt,)),
         )
         with self.assertRaisesRegex(ValueError, "live review attempt lacks"):
-            validate_candidate_snapshot_history(live, {}, {}, frozenset())
+            validate_candidate_snapshot_history(live, {}, frozenset())
 
         mismatched = replace(
             live,
@@ -545,7 +543,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             ),
         )
         with self.assertRaisesRegex(ValueError, "live review attempt lacks"):
-            validate_candidate_snapshot_history(mismatched, {}, {}, frozenset())
+            validate_candidate_snapshot_history(mismatched, {}, frozenset())
 
     def test_snapshot_verification_rejects_each_uncorrelated_source(self) -> None:
         snapshot, context, encoded = self.snapshot_context()
@@ -621,7 +619,7 @@ class CandidateSnapshotTest(unittest.TestCase):
             1,
             len(
                 validate_candidate_snapshot_history(
-                    correlated, {context.reference.artifact_ref_id: encoded}, {}, frozenset()
+                    correlated, {context.reference.artifact_ref_id: encoded}, frozenset()
                 )
             ),
         )
@@ -632,11 +630,10 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         for invalid in missing:
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "missing its attempt"):
-                validate_candidate_snapshot_history(invalid, {}, {}, frozenset())
+                validate_candidate_snapshot_history(invalid, {}, frozenset())
         with self.assertRaisesRegex(ValueError, "Every review submission"):
             validate_candidate_snapshot_history(
                 replace(correlated, transition_receipts=(replace(context.receipt, input_schema="unknown/v1"),)),
-                {},
                 {},
                 frozenset(),
             )
@@ -644,7 +641,6 @@ class CandidateSnapshotTest(unittest.TestCase):
             validate_candidate_snapshot_history(
                 replace(correlated, transition_receipts=(), lifecycle=replace(correlated.lifecycle, attempts=())),
                 {context.reference.artifact_ref_id: encoded},
-                {},
                 frozenset(),
             )
 

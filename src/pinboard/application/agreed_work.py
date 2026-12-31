@@ -39,13 +39,9 @@ def changed_agreed_work(
                     ),
                 ),
             )
-        case (
-            (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
-            | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
-            | (work_brief_models.CompatibilityWorkBriefV4(), _)
-            | (work_brief_models.CompatibilityWorkBriefV5(), _)
-            | (_, work_brief_models.CompatibilityWorkBriefV4())
-            | (_, work_brief_models.CompatibilityWorkBriefV5())
+        case (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief()) | (
+            work_brief_models.SmallWorkBrief(),
+            work_brief_models.WorkBrief(),
         ):
             return ("brief kind",)
         case _ as unreachable:
@@ -53,7 +49,7 @@ def changed_agreed_work(
 
 
 def _changed_identity(
-    reviewed: work_brief_models.CurrentBrief, replacement: work_brief_models.CurrentBrief
+    reviewed: work_brief_models.AcceptedBrief, replacement: work_brief_models.AcceptedBrief
 ) -> tuple[str, ...]:
     return _changed(
         ("item_id", reviewed.item_id == replacement.item_id),

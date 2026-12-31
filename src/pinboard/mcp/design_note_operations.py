@@ -16,7 +16,6 @@ from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.errors import (
     SQLiteReadOnlyError,
     SQLiteSchemaError,
-    SQLiteWalRecoveryRequired,
     StorageError,
 )
 from pinboard.application import design_notes
@@ -291,7 +290,7 @@ def operate(
                 return _history(store, request)
             case _ as unreachable:
                 assert_never(unreachable)
-    except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
+    except SQLiteSchemaError, SQLiteReadOnlyError:
         raise
     except (StorageError, ArtifactError, ValueError) as error:
         return _rejected(

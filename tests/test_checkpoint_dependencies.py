@@ -26,10 +26,7 @@ from tests import test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, predecessor_checkpoint_fixture
 from tests.domain_support import expect_success
 from tests.sqlite_support import (
-    advance_v19_to_current,
-    downgrade_to_v17,
     inspect_state,
-    use_v1_pause_receipt,
 )
 from tests.support import SQLITE_NOW, JsonObject, JsonValue
 from tests.test_proposals import proposal
@@ -229,7 +226,7 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
             connection.execute("UPDATE work_item_state_counts SET item_count=item_count-1 WHERE state='active'")
             connection.execute("UPDATE work_item_state_counts SET item_count=item_count+1 WHERE state='paused'")
 
-    def test_upgraded_brief_revision_cannot_reopen_an_accepted_checkpoint(self) -> None:
+    def test_more_recent_brief_revision_cannot_reopen_an_accepted_checkpoint(self) -> None:
         for route in ("rebind-attempt:work-a-1", "resume:work-a"):
             with self.subTest(route=route):
                 fixture = self.accepted_package_fixture()
@@ -251,19 +248,15 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 with patch("pinboard.adapters.lifecycle_operations.validate_executable_work_brief", return_value=None):
                     support.transition(fixture, route, payload)
                 fixture = replace(fixture, brief=revised)
+                if route.startswith("rebind"):
+                    support.transition(fixture, "resume:work-a", {})
                 lease = None
                 if route.startswith("resume"):
-                    # An already active v17 attempt could have a live worker at upgrade.
+                    # Existing older attempts could have a live worker when reloaded.
                     with patch(
                         "pinboard.adapters.sqlite.decision_reads._pending_checkpoint_rebinds", return_value=frozenset()
                     ):
                         lease = self.native_attempt_acquire(fixture, "existing-worker")
-                downgrade_to_v17(fixture.work / "state.sqlite3")
-                plan = self.run_json_cli(*fixture.common, "migrate-schema")
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(plan["plan_id"]))
-                lineage = self.run_json_cli(*fixture.common, "migrate-schema")
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(lineage["plan_id"]))
-                advance_v19_to_current(fixture.work / "state.sqlite3")
                 support.assert_valid(fixture)
                 self.assert_work_withheld(fixture)
                 if lease is not None:
@@ -300,88 +293,6 @@ class InstalledCheckpointDependencyTest(CheckpointPackageSupport):
                 )
                 self.assertEqual("rejected", stale["status"], stale)
                 self.assert_next_dispatch(fixture, self.rebind_after_checkpoint(fixture))
-
-    def _pause_v17_fixture(
-        self, fixture: CheckpointFixture, question: str, hold: JsonObject, *, structured: bool
-    ) -> None:
-        pause: JsonObject = {"reason": "Await a decision.", "unblocker": hold}
-        if structured:
-            pause = {
-                "schema": "pinboard-pause-decisions/v2",
-                "reason": "Need a choice.",
-                "decisions": [
-                    {
-                        "decision_id": "choice",
-                        "question": question,
-                        "options": ["Yes", "No"],
-                        "recommendation": "Yes",
-                        "unblocks": "Proceed",
-                        "deferral_cost": "Wait",
-                        "stop_kind": "product-tradeoff",
-                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
-                    }
-                ],
-            }
-        paused = self.transition_result(fixture, self.project_action(fixture, "pause:work-a-1"), pause)
-        self.assertEqual("committed", paused["status"], paused)
-        if structured:
-            history_id = paused["history_id"]
-            assert isinstance(history_id, int)
-            use_v1_pause_receipt(fixture.work / "state.sqlite3", history_id)
-
-    def test_v17_upgrade_releases_only_proven_checkpoint_holds_and_reverses_exactly(self) -> None:
-        for case in ("direct", "rebound", "explicit", "ambiguous", "pending"):
-            with self.subTest(case=case):
-                fixture = self.accepted_package_fixture(local=True)
-                path = fixture.work / "state.sqlite3"
-                checkpoint = fixture.brief.checkpoint.checkpoint_id
-                question = f"Checkpoint {checkpoint} is accepted; should work on work-a continue with its recorded remaining work?"
-                hold: JsonObject = {"kind": "human-decision", "question": question}
-                if case in {"explicit", "pending"}:
-                    self._pause_v17_fixture(fixture, question, hold, structured=case == "pending")
-                else:
-                    if case == "ambiguous":
-                        hold["question"] = "Do we need a second release?"
-                    self.put_on_checkpoint_hold(fixture, hold)
-                if case in {"rebound", "explicit"}:
-                    self.rebind_after_checkpoint(fixture)
-                prior = inspect_state(fixture.store)
-                downgrade_to_v17(path)
-                original = path.read_bytes()
-                preview = self.run_json_cli(*fixture.common, "migrate-schema")
-                self.assertEqual(original, path.read_bytes())
-                release = case in {"direct", "rebound"}
-                planned = self.json_array(self.json_object(preview["plan"])["released"])
-                self.assertEqual(
-                    ["work-a-1"] if release else [], [self.json_object(row)["attempt_id"] for row in planned]
-                )
-                plan_id = str(preview["plan_id"])
-                result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-                self.assertEqual("sqlite-v18", result["authority"])
-                self.assertEqual(original, (path.parent / "migration" / f"{plan_id}.v17").read_bytes())
-                reversals = [(plan_id, original)]
-                for authority in ("sqlite-v19", "sqlite-v20", "sqlite-v21", "sqlite-v22", "sqlite-v23"):
-                    snapshot = path.read_bytes()
-                    step = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                    result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", step)
-                    self.assertEqual(authority, result["authority"])
-                    reversals.append((step, snapshot))
-                fresh = inspect_state(SQLiteWorkStore(path))
-                self.assertEqual(prior.transition_receipts, fresh.transition_receipts)
-                self.assertEqual(prior.artifact_references, fresh.artifact_references)
-                self.assertEqual(prior.lifecycle.project.revision, fresh.lifecycle.project.revision)
-                attempt = next(a for a in fresh.lifecycle.attempts if a.attempt_id == "work-a-1")
-                self.assertEqual("active" if release else "paused", attempt.state.value)
-                self.assertEqual(not release, any(u.item_id == "work-a" for u in fresh.lifecycle.unblockers))
-                if release:
-                    self.assertEqual(
-                        "dispatch" if case == "rebound" else "rebind-attempt", self.inspection_step(fixture)
-                    )
-                self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-                for step, snapshot in reversed(reversals):
-                    reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", step)
-                    self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
-                    self.assertEqual(snapshot, path.read_bytes())
 
     def test_saved_checkpoint_acceptance_fresh_reload_views_export_and_cancellation_agree(self) -> None:  # noqa: PLR0915 - one persisted checkpoint dependency journey
         fixture = self.checkpoint_fixture(local=True)

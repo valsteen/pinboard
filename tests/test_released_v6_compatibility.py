@@ -15,10 +15,6 @@ from pathlib import Path
 
 from pinboard.adapters.sqlite.database import SCHEMA_VERSION, read_schema_bytes
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.migration.database import (
-    migrate_v6_database,
-    migrate_v7_database,
-)
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import queries, query_models, service, stored_state
 from pinboard.application.artifacts import WorkBriefIdentity
@@ -79,11 +75,9 @@ class ReleasedV6CompatibilityTest(unittest.TestCase):
 
     def _copy_fixture(self, name: str, destination: Path) -> SQLiteWorkStore:
         shutil.copyfile(FIXTURE_ROOT / f"{name}.sqlite3", destination)
-        assert migrate_v6_database(destination)
-        assert migrate_v7_database(destination)
         # These frozen relational fixtures have deliberately unavailable opaque artifact
-        # stubs. Project their unchanged rows into current test storage; the supported
-        # ownership migration independently requires genuine original bytes.
+        # stubs. Copy their unchanged rows into current test storage to exercise released
+        # proposal and transition facts independently of the schema open.
         current = destination.with_suffix(".current.sqlite3")
         with closing(sqlite3.connect(current)) as connection, connection:
             connection.executescript(read_schema_bytes().decode("utf-8"))

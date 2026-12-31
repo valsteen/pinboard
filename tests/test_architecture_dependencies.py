@@ -92,20 +92,6 @@ def _violations(source_root: Path) -> list[str]:
             for imported in dependencies[module]
             if imported.startswith(forbidden_prefixes)
         )
-    for owner in ("pinboard.application.history_archives", "pinboard.application.archive_compatibility_v1"):
-        paths: list[tuple[str, ...]] = [(owner,)]
-        visited: set[str] = set()
-        while paths:
-            chain = paths.pop()
-            current = chain[-1]
-            if current in visited:
-                continue
-            visited.add(current)
-            for imported in dependencies.get(current, ()):
-                if imported == "pinboard.application.work_brief_views":
-                    violations.append(" -> ".join((*chain, imported)))
-                elif imported in dependencies:
-                    paths.append((*chain, imported))
     return violations
 
 
@@ -237,22 +223,6 @@ class ArchitectureDependencyTest(unittest.TestCase):
 
         self.assertIn("application/probe.py imports pinboard.adapters", _violations(source_root))
 
-    def test_archive_identity_cannot_depend_on_views_even_through_a_relative_import(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            source_root = Path(directory) / "pinboard"
-            app = source_root / "application"
-            app.mkdir(parents=True)
-            (app / "history_archives.py").write_text("from .. import helper\n")
-            (source_root / "helper.py").write_text("from .application.work_brief_views import brief_limits\n")
-            (app / "archive_compatibility_v1.py").write_text("from pinboard.application import work_brief_views\n")
-            self.assertCountEqual(
-                _violations(source_root),
-                [
-                    "pinboard.application.history_archives -> pinboard.helper -> pinboard.application.work_brief_views",
-                    "pinboard.application.archive_compatibility_v1 -> pinboard.application.work_brief_views",
-                ],
-            )
-
     def test_relative_import_beyond_package_root_is_rejected(self) -> None:
         source_root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "src" / "pinboard"
         module = source_root / "application" / "probe.py"
@@ -306,9 +276,7 @@ class ArchitectureDependencyTest(unittest.TestCase):
         self.assertEqual((), _package_cycles("mcp"))
 
     def test_only_migrate_schema_route_imports_migration_packages(self) -> None:
-        packages = tuple(
-            SOURCE_ROOT / package for package in ("adapters/sqlite/migration", "application/migration", "cli/migration")
-        )
+        packages = tuple(SOURCE_ROOT / package for package in ("adapters/sqlite/migration", "cli/migration"))
         prefixes = tuple(f"{_package(package / '__init__.py', SOURCE_ROOT)}." for package in packages)
         entrypoint = SOURCE_ROOT / "cli/entrypoint.py"
         importers = {
@@ -350,8 +318,7 @@ class ArchitectureDependencyTest(unittest.TestCase):
             "pinboard.cli.work_inspection",
             "pinboard.cli.migration",
             "pinboard.cli.migration.schema_migration",
-            "pinboard.application.migration.schema_migration",
-            "pinboard.adapters.sqlite.migration.schema_migration",
+            "pinboard.adapters.sqlite.migration",
         )
         saved_modules = {
             name: sys.modules.pop(name) for name in list(sys.modules) if name.startswith(lazy_route_modules)

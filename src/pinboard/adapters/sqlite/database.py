@@ -16,7 +16,7 @@ both are SQLite effect-boundary exceptions.
 import os
 import sqlite3
 from collections.abc import Generator, Iterable
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
 from functools import cache
 from itertools import batched
@@ -30,7 +30,6 @@ from pinboard.adapters.files.errors import FileIOError
 from pinboard.adapters.files.file_io import DurableRoots, ensure_directory_chain
 from pinboard.adapters.sqlite.errors import (
     SQLiteSchemaError,
-    SQLiteWalRecoveryRequired,
     SQLiteWriteUnconfirmed,
     StorageError,
     StorageErrorCode,
@@ -44,7 +43,6 @@ APPLICATION: Final = "pinboard"
 SCHEMA_VERSION: Final = 23
 SCHEMA_ID = "sqlite-v23"
 BUSY_TIMEOUT_MS = 10_000
-_PREDECESSOR_SCHEMA_DIRECTORY = Path(__file__).with_name("migration")
 
 
 def decode_row[Record](row: sqlite3.Row, record_type: type[Record]) -> Record:
@@ -241,342 +239,13 @@ def _build_expected_schema_signature() -> tuple[tuple[str, str, str, str | None]
         connection.close()
 
 
-@cache
-def _build_v6_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    connection = sqlite3.connect(":memory:")
-    try:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v6.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-    except (OSError, sqlite3.Error, UnicodeError) as error:
-        raise StorageError(StorageErrorCode.IO_ERROR, "The installed v6 compatibility schema is invalid.") from error
-    finally:
-        connection.close()
-
-
-@cache
-def _build_v7_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    connection = sqlite3.connect(":memory:")
-    try:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v7.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-    finally:
-        connection.close()
-
-
-def _verify_v7_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 7
-        or _read_schema_signature(connection) != _build_v7_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v7 schema.")
-
-
-@cache
-def _build_v8_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v8.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v8_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 8
-        or _read_schema_signature(connection) != _build_v8_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v8 schema.")
-
-
-@cache
-def _build_v9_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v9.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v9_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 9
-        or _read_schema_signature(connection) != _build_v9_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v9 schema.")
-
-
-@cache
-def _build_v10_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v10.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v10_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 10
-        or _read_schema_signature(connection) != _build_v10_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v10 schema.")
-
-
-@cache
-def _build_v11_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v11.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v11_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 11
-        or _read_schema_signature(connection) != _build_v11_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v11 schema.")
-
-
-@cache
-def _build_v12_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v12.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v12_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 12
-        or _read_schema_signature(connection) != _build_v12_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v12 schema.")
-
-
-@cache
-def _build_v13_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v13.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v13_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 13
-        or _read_schema_signature(connection) != _build_v13_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v13 schema.")
-
-
-@cache
-def _build_v14_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v14.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v14_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 14
-        or _read_schema_signature(connection) != _build_v14_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v14 schema.")
-
-
-@cache
-def _build_v15_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v15.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v15_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 15
-        or _read_schema_signature(connection) != _build_v15_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v15 schema.")
-
-
-@cache
-def _build_v16_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v16.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v16_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 16
-        or _read_schema_signature(connection) != _build_v16_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v16 schema.")
-
-
-@cache
-def _build_v17_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v17.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v17_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 17
-        or _read_schema_signature(connection) != _build_v17_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v17 schema.")
-
-
-@cache
-def _build_v18_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v18.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v18_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 18
-        or _read_schema_signature(connection) != _build_v18_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v18 schema.")
-
-
-@cache
-def _build_v19_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v19.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v19_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 19
-        or _read_schema_signature(connection) != _build_v19_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v19 schema.")
-
-
-@cache
-def _build_v20_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v20.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v20_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 20
-        or _read_schema_signature(connection) != _build_v20_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v20 schema.")
-
-
-@cache
-def _build_v21_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v21.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v21_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 21
-        or _read_schema_signature(connection) != _build_v21_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v21 schema.")
-
-
-@cache
-def _build_v22_schema_signature() -> tuple[tuple[str, str, str, str | None], ...]:
-    with closing(sqlite3.connect(":memory:")) as connection:
-        connection.executescript(
-            (_PREDECESSOR_SCHEMA_DIRECTORY / "schema_compatibility_v22.sql").read_text(encoding="utf-8")
-        )
-        return _read_schema_signature(connection)
-
-
-def _verify_v22_schema(connection: sqlite3.Connection) -> None:
-    if (
-        _read_pinboard_schema_version(connection) != 22
-        or _read_schema_signature(connection) != _build_v22_schema_signature()
-    ):
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v22 schema.")
-
-
-def _verify_predecessor_schema(connection: sqlite3.Connection, version: int, database_file: str) -> None:  # noqa: C901, PLR0912 - exact supported predecessor schema versions
-    if version == 22:
-        _verify_v22_schema(connection)
-    elif version == 21:
-        _verify_v21_schema(connection)
-    elif version == 20:
-        _verify_v20_schema(connection)
-    elif version == 19:
-        _verify_v19_schema(connection)
-    elif version == 18:
-        _verify_v18_schema(connection)
-    elif version == 17:
-        _verify_v17_schema(connection)
-    elif version == 16:
-        _verify_v16_schema(connection)
-    elif version == 15:
-        _verify_v15_schema(connection)
-    elif version == 14:
-        _verify_v14_schema(connection)
-    elif version == 13:
-        _verify_v13_schema(connection)
-    elif version == 12:
-        _verify_v12_schema(connection)
-    elif version == 11:
-        _verify_v11_schema(connection)
-    elif version == 10:
-        _verify_v10_schema(connection)
-    elif version == 9:
-        _verify_v9_schema(connection)
-    elif version == 8:
-        _verify_v8_schema(connection)
-    elif version == 7:
-        _verify_v7_schema(connection)
-    elif version != 6:
-        raise SQLiteSchemaError(Path(database_file), version, SCHEMA_VERSION, False)
-    elif _read_schema_signature(connection) != _build_v6_schema_signature():
-        raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact v6 schema.")
-
-
 def _verify_current_schema(connection: sqlite3.Connection) -> None:
     version = _read_pinboard_schema_version(connection)
     if version != SCHEMA_VERSION:
         _, _, database_file = msgspec.convert(
             tuple(connection.execute("PRAGMA database_list").fetchone()), type=tuple[int, str, str], strict=True
         )
-        _verify_predecessor_schema(connection, version, database_file)
-        raise SQLiteSchemaError(Path(database_file), version, SCHEMA_VERSION, True)
+        raise SQLiteSchemaError(Path(database_file), version, SCHEMA_VERSION)
     try:
         if _read_schema_signature(connection) != _build_expected_schema_signature():
             raise StorageError(StorageErrorCode.INVALID_STATE, "The database does not have the exact current schema.")
@@ -804,7 +473,9 @@ def _open_verified_database(
         raise translate_database_error(error, opening=True, uncommitted=True).with_database_path(path) from error
 
 
-def open_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
+def verify_published_schema(path: Path) -> None:
+    """Verify the published schema without creating WAL sidecars."""
+
     try:
         with path.open("rb") as database_file:
             before_probe = os.fstat(database_file.fileno())
@@ -812,11 +483,6 @@ def open_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
             # Check the published schema before a normal WAL open can create sidecars.
             try:
                 _open_verified_database(path, OpenMode.READ_ONLY, configure_writes=False, immutable=wal_mode).close()
-            except SQLiteSchemaError as error:
-                # An interrupted supported migration can commit its schema to WAL before checkpointing.
-                if wal_mode and error.migration_supported and (wal := wal_file_with_data(path)) is not None:
-                    raise SQLiteWalRecoveryRequired(path, wal) from error
-                raise
             except StorageError as error:
                 if (
                     wal_mode
@@ -831,6 +497,10 @@ def open_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
                 raise
     except OSError as error:
         raise StorageError(StorageErrorCode.IO_ERROR, "SQLite could not read the work database header.") from error
+
+
+def open_database(path: Path, mode: OpenMode) -> sqlite3.Connection:
+    verify_published_schema(path)
     return _open_verified_database(path, mode, configure_writes=mode == OpenMode.READ_WRITE)
 
 

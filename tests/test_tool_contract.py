@@ -72,6 +72,18 @@ class ToolContractTest(unittest.TestCase):
                 {operation["operation_id"] for operation in payload["operations"]},
             )
             self.assertEqual(len(installed), len(payload["operations"]))
+            self.assertEqual(
+                {
+                    "migrate-schema": "read-only",
+                    "migrate-schema/apply": "read-only",
+                    "migrate-schema/reverse": "read-only",
+                },
+                {
+                    operation["operation_id"]: operation["mutation_class"]
+                    for operation in payload["operations"]
+                    if operation["operation_id"].startswith("migrate-schema")
+                },
+            )
             for operation in payload["operations"]:
                 with self.subTest(selector=operation["detail_selector"]):
                     detail = tool_contract.describe_operation(operation["operation_id"])

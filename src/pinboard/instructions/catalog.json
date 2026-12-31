@@ -111,8 +111,8 @@
     },
     "worker-codex": {
       "path": "worker-codex.md",
-      "sha256": "f8cbcbd42fc3e383e2bf7896d4244f0b6e7cbfb193d79e8bcbfa7db8e2f8c835",
-      "size_bytes": 33686,
+      "sha256": "320ed6e84ed1ab74b6290539ce9fc9ffe0f5abc2b751458cecfed719067c31ad",
+      "size_bytes": 33669,
       "owners": [
         "role.worker",
         "shared.decision-framing",
@@ -149,8 +149,8 @@
     },
     "worker-claude-code": {
       "path": "worker-claude-code.md",
-      "sha256": "681a53c14e4663e620dd3019d9c54f4fdc65ba33e35ec9181cc00a2a70993c2f",
-      "size_bytes": 35737,
+      "sha256": "890f711f69c74268b329f0fccfbbcb082405f9edb3444e060aabfdde276c7bff",
+      "size_bytes": 35720,
       "owners": [
         "role.worker",
         "shared.decision-framing",
@@ -188,8 +188,8 @@
     },
     "worker-antigravity": {
       "path": "worker-antigravity.md",
-      "sha256": "fc536815c31d4bf5a58838ed5ac31c1405ce98c54b7c5c8ea0af4c3f8d0e2ce0",
-      "size_bytes": 34808,
+      "sha256": "0e83377353687d5ffc56ce125ce47c136af9bb10c9d31e3cc161191c92dc9dfd",
+      "size_bytes": 34791,
       "owners": [
         "role.worker",
         "shared.decision-framing",
@@ -225,8 +225,8 @@
     },
     "reviewer-codex": {
       "path": "reviewer-codex.md",
-      "sha256": "269418c027a9ed78bc96e26b1889744f10d131e7552b9875e9ee779845b987ca",
-      "size_bytes": 15640,
+      "sha256": "dc365c534f9655b7638e59e6ab93463360efd849497b6acfef67aee92dfe1964",
+      "size_bytes": 15623,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",
@@ -248,8 +248,8 @@
     },
     "reviewer-claude-code": {
       "path": "reviewer-claude-code.md",
-      "sha256": "e54773c71b208a1f40428af79395b22b2078f900f6b7241aa43650eb0c13195d",
-      "size_bytes": 16531,
+      "sha256": "89a22f438b5e0949f85110ada2362fc31304c0f01b7947293bf3e7abb63ae1f3",
+      "size_bytes": 16514,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",
@@ -273,8 +273,8 @@
     },
     "reviewer-antigravity": {
       "path": "reviewer-antigravity.md",
-      "sha256": "2d5eac4e2aa01e259b1fc91d8619819dc248ade691b83fdbb867a337d83ad0ff",
-      "size_bytes": 17754,
+      "sha256": "bb8b608f8f0b547622c8965fb46662f908ca6a37d6ba5d422fd707bc4dcf9008",
+      "size_bytes": 17737,
       "owners": [
         "procedure.reviewer",
         "shared.decision-roles",

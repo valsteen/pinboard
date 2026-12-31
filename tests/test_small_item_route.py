@@ -553,7 +553,7 @@ class SmallBriefRecordTest(CheckpointPackageSupport):
                 assert isinstance(failure, work_brief_models.WorkBriefFailure)
                 self.assertEqual(work_brief_models.WorkBriefErrorCode.BRIEF_INVALID, failure.code)
 
-    def test_retained_v4_brief_bytes_are_unchanged_through_the_accepted_union(self) -> None:
+    def test_retired_v4_brief_is_refused_by_all_operational_reads(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             brief = work_a_brief(Path(directory))
         raw = self.json_object(msgspec.to_builtins(brief))
@@ -561,13 +561,15 @@ class SmallBriefRecordTest(CheckpointPackageSupport):
         raw["non_goals"] = ["No listener changes"]
         del raw["edit_boundaries"], raw["exclusions"]
         data = msgspec.json.encode(raw, order="sorted") + b"\n"
-        decoded = work_briefs.decode_canonical_accepted_brief(data)
-        assert isinstance(decoded, work_brief_models.CompatibilityWorkBriefV4)
-        self.assertEqual(data, work_briefs.canonical_work_brief_bytes(decoded))
-        self.assertEqual(decoded, work_briefs.decode_canonical_historical_work_brief(data))
-        self.assertIn(b"No listener changes", work_brief_views.render_work_brief_markdown(decoded))
-        self.assertIsInstance(work_briefs.decode_canonical_work_brief(data), work_brief_models.WorkBriefFailure)
-        self.assertIsInstance(work_briefs.decode_work_brief_identity(data), work_briefs.WorkBriefIdentity)
+        for decode in (
+            work_briefs.decode_canonical_accepted_brief,
+            work_briefs.decode_canonical_work_brief,
+            work_briefs.decode_work_brief_identity,
+        ):
+            with self.subTest(decoder=decode.__name__):
+                failure = decode(data)
+                assert isinstance(failure, work_brief_models.WorkBriefFailure)
+                self.assertIn("Unsupported work brief schema 'pinboard-work-brief/v4'", failure.message)
 
     def test_attempt_view_renders_outcome_scope_exclusions_and_check(self) -> None:
         brief = small_work_a_brief(SQLITE_DIGEST)

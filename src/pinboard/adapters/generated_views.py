@@ -14,7 +14,6 @@ from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh
 from pinboard.adapters.files.views import ViewInputs
 from pinboard.adapters.files.views import refresh_facts as refresh_file_views
 from pinboard.application import (
-    history_archives,
     hotspot_map,
     ports,
     queries,
@@ -22,6 +21,7 @@ from pinboard.application import (
     work_brief_models,
     work_brief_views,
 )
+from pinboard.application.artifacts import unsupported_available_archive
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.domain.identifiers import AttemptId
 
@@ -112,37 +112,25 @@ def refresh_effect(
     )
 
 
-def archive_attempt_views(
+def render_attempt_history_views(
     snapshot: query_models.GeneratedViewSnapshot,
     attempt_briefs: Mapping[AttemptId, bytes],
-) -> work_brief_models.BriefEvidenceResult[Mapping[AttemptId, bytes]]:
+) -> work_brief_models.ReviewEvidenceResult[Mapping[AttemptId, bytes]]:
+    purged = snapshot.payloads.purged
+    if (failure := unsupported_available_archive(snapshot.references, purged)) is not None:
+        return failure
     rendered = dict(attempt_briefs)
-    facts = snapshot.facts
-    payloads = snapshot.payloads
-    for selected in facts.attempts:
-        attempt = selected.attempt
-        archive: work_brief_views.AttemptArchiveView
-        if selected.archive is None:
-            archive = "absent"
-            receipts = selected.acceptance_receipts
-        else:
-            reference, original = selected.archive
-            receipts = original.transition_receipts
-            if reference.artifact_ref_id in payloads.purged:
-                archive = "purged"
-            else:
-                verified = history_archives.verify_archive(
-                    reference, payloads.available[reference.artifact_ref_id], original, payloads.available
-                )
-                if isinstance(verified, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
-                    return verified
-                archive = verified
+    for selected in snapshot.facts.attempts:
         if (
             view := work_brief_views.render_attempt_history(
-                attempt, selected.item_state, archive, payloads.purged, receipts
+                selected.attempt,
+                selected.item_state,
+                any(ref_id in purged for ref_id in selected.archive_reference_ids),
+                purged,
+                selected.acceptance_receipts,
             )
         ) is not None:
-            rendered[attempt.attempt_id] = view
+            rendered[selected.attempt.attempt_id] = view
     return rendered
 
 
@@ -153,10 +141,10 @@ def read_attempt_views(snapshot: query_models.GeneratedViewSnapshot) -> Mapping[
     briefs = work_brief_views.build_selected_attempt_brief_views(snapshot.facts.attempts, artifacts)
     if isinstance(briefs, work_brief_models.WorkBriefFailure):
         return ViewWarning(briefs.message, "Resolve the accepted work-brief problem and run 'pinboard views rebuild'.")
-    rendered = archive_attempt_views(snapshot, briefs)
-    if isinstance(rendered, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+    rendered = render_attempt_history_views(snapshot, briefs)
+    if isinstance(rendered, work_brief_models.ReviewEvidenceFailure):
         return ViewWarning(
-            rendered.message, "Resolve the historical archive mismatch and run 'pinboard views rebuild'."
+            rendered.message, "Report the available historical archive under this work root to the human."
         )
     return rendered
 

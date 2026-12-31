@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Annotated, Literal, Protocol, assert_never
+from typing import Annotated, Literal, assert_never
 
 import msgspec
 
@@ -315,18 +315,6 @@ class ContractRefObligationTarget(
     contract: PositiveInt
 
 
-class CompatibilityInvariantObligationTarget(
-    msgspec.Struct,
-    frozen=True,
-    forbid_unknown_fields=True,
-    tag="contract",
-    tag_field="kind",
-):
-    """Historical target that repeats the discharging contract's invariant text."""
-
-    invariant: NonEmptyText
-
-
 class CriterionObligationTarget(
     msgspec.Struct,
     frozen=True,
@@ -345,21 +333,6 @@ class DeferralObligationTarget(
     tag_field="kind",
 ):
     deferral_id: KebabId
-
-
-type ObligationTarget = (
-    ContractRefObligationTarget
-    | CriterionObligationTarget
-    | DeferralObligationTarget
-    | CompatibilityInvariantObligationTarget
-)
-
-
-class ObligationCorrespondence(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    """Correspondence for the released v3 through v5 briefs."""
-
-    obligation_id: KebabId
-    target: ObligationTarget
 
 
 class CheckpointPhasingObligationTarget(
@@ -469,7 +442,7 @@ type WorkBriefCheckpoint = LocalCheckpoint | CrossBoundaryCheckpoint
 
 def _validate_authorization(
     basis: AuthorizationBasis,
-    brief: ReadableWorkBrief,
+    brief: WorkBrief,
     authority_keys: frozenset[tuple[str, str]],
 ) -> None:
     match basis:
@@ -498,7 +471,7 @@ def _validate_architecture_impact(impact: ArchitectureImpact) -> None:
             assert_never(unreachable)
 
 
-def _validate_common_checkpoint(checkpoint: ReadableCheckpoint) -> tuple[frozenset[int], frozenset[str]]:
+def _validate_common_checkpoint(checkpoint: WorkBriefCheckpoint) -> tuple[frozenset[int], frozenset[str]]:
     _validate_architecture_impact(checkpoint.architecture_impact)
     criterion_numbers = tuple(value.number for value in checkpoint.acceptance_criteria)
     if len(set(criterion_numbers)) != len(criterion_numbers):
@@ -509,7 +482,7 @@ def _validate_common_checkpoint(checkpoint: ReadableCheckpoint) -> tuple[frozens
     return frozenset(criterion_numbers), frozenset(deferral_ids)
 
 
-def _reviewed_authority_keys(checkpoint: ReadableCrossBoundaryCheckpoint) -> frozenset[tuple[str, str]]:
+def _reviewed_authority_keys(checkpoint: CrossBoundaryCheckpoint) -> frozenset[tuple[str, str]]:
     authority_ids = tuple(value.authority_id for value in checkpoint.reviewed_authorities)
     if len(set(authority_ids)) != len(authority_ids):
         raise ValueError("Reviewed authority identities must be unique.")
@@ -541,7 +514,7 @@ def _repeated[T](values: Iterable[T]) -> tuple[T, ...]:
 
 
 def _validate_coverage(
-    checkpoint: ReadableCrossBoundaryCheckpoint,
+    checkpoint: CrossBoundaryCheckpoint,
     authority_keys: frozenset[tuple[str, str]],
     criteria: frozenset[int],
     deferrals: frozenset[str],
@@ -591,8 +564,8 @@ def _validate_coverage_owner(
 
 
 def _validate_cross_boundary_checkpoint(
-    brief: ReadableWorkBrief,
-    checkpoint: ReadableCrossBoundaryCheckpoint,
+    brief: WorkBrief,
+    checkpoint: CrossBoundaryCheckpoint,
     criteria: frozenset[int],
     deferrals: frozenset[str],
 ) -> None:
@@ -616,15 +589,11 @@ def _validate_cross_boundary_checkpoint(
             assert_never(unreachable)
 
 
-def validate_work_brief_relations(
-    brief: ReadableWorkBrief,
-    cross_boundary: ReadableCrossBoundaryCheckpoint | None,
-    correspondence: tuple[ObligationCorrespondence | CurrentObligationCorrespondence, ...],
-    disposition: CheckpointDisposition | None,
-) -> None:
-    """Validate shared original/current relations without constructing execution values."""
+def _validate_work_brief_relations(brief: WorkBrief) -> None:
     checkpoint = brief.checkpoint
     criteria, deferrals = _validate_common_checkpoint(checkpoint)
+    cross_boundary = checkpoint if isinstance(checkpoint, CrossBoundaryCheckpoint) else None
+    correspondence = brief.obligation_correspondence
     if cross_boundary is None:
         for record in checkpoint.verification:
             _validate_authorization(record.authorization_basis, brief, frozenset())
@@ -635,18 +604,16 @@ def validate_work_brief_relations(
             f"Obligation correspondence identities must be unique (duplicated: {', '.join(sorted(duplicated))})."
         )
     contracts = () if cross_boundary is None else cross_boundary.contracts
-    criteria = frozenset(record.number for record in checkpoint.acceptance_criteria)
-    deferrals = frozenset(record.deferral_id for record in checkpoint.deferrals)
     for row in correspondence:
-        _validate_obligation_target(row, contracts, criteria, deferrals, disposition)
+        _validate_obligation_target(row, contracts, criteria, deferrals, checkpoint.disposition)
 
 
 def _validate_obligation_target(
-    row: ObligationCorrespondence | CurrentObligationCorrespondence,
+    row: CurrentObligationCorrespondence,
     contracts: tuple[ContractRecord, ...],
     criteria: frozenset[int],
     deferrals: frozenset[str],
-    disposition: CheckpointDisposition | None,
+    disposition: CheckpointDisposition,
 ) -> None:
     match row.target:
         case ContractRefObligationTarget(contract=position):
@@ -655,9 +622,6 @@ def _validate_obligation_target(
                     f"Obligation correspondence '{row.obligation_id}' names contract {position}, but "
                     f"checkpoint.contracts ends at position {len(contracts)}."
                 )
-        case CompatibilityInvariantObligationTarget(invariant=invariant):
-            if invariant not in {contract.invariant for contract in contracts}:
-                raise ValueError(f"Obligation correspondence names unknown contract '{invariant}'.")
         case CriterionObligationTarget(number=number):
             if number not in criteria:
                 raise ValueError(f"Obligation correspondence names unknown criterion '{number}'.")
@@ -702,7 +666,7 @@ class EditBoundary(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     inspection: Literal["bounded-read-only"]
 
 
-class _StandardBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class WorkBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_revision: PositiveInt
     attempt_id: KebabId
     item_id: KebabId
@@ -720,52 +684,13 @@ class _StandardBrief(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     compatibility: tuple[NonEmptyText, ...]
     checkpoint: WorkBriefCheckpoint
     checkout_selection: work_models.CheckoutSelection
-
-
-class _CompatibilityStandardBrief(_StandardBrief, frozen=True):
-    obligation_correspondence: Annotated[tuple[ObligationCorrespondence, ...], msgspec.Meta(min_length=1)]
-
-    def __post_init__(self) -> None:
-        validate_work_brief_relations(
-            self,
-            self.checkpoint if isinstance(self.checkpoint, CrossBoundaryCheckpoint) else None,
-            self.obligation_correspondence,
-            self.checkpoint.disposition,
-        )
-
-
-class CompatibilityWorkBriefV4(_CompatibilityStandardBrief, frozen=True):
-    """Read-only stored brief with historical non-goals."""
-
-    schema: Literal["pinboard-work-brief/v4"]
-    non_goals: tuple[NonEmptyText, ...]
-
-
-class CompatibilityWorkBriefV5(_CompatibilityStandardBrief, frozen=True):
-    """Read-only stored brief with typed exclusions and the released correspondence."""
-
-    schema: Literal["pinboard-work-brief/v5"]
-    exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
-    edit_boundaries: tuple[EditBoundary, ...]
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        _validate_exclusions(self.item_id, self.checkpoint.disposition, self.exclusions)
-
-
-class WorkBrief(_StandardBrief, frozen=True):
     obligation_correspondence: Annotated[tuple[CurrentObligationCorrespondence, ...], msgspec.Meta(min_length=1)]
     schema: Literal["pinboard-work-brief/v6"]
     exclusions: tuple[ItemNonScope | CheckpointPhasing, ...]
     edit_boundaries: tuple[EditBoundary, ...]
 
     def __post_init__(self) -> None:
-        validate_work_brief_relations(
-            self,
-            self.checkpoint if isinstance(self.checkpoint, CrossBoundaryCheckpoint) else None,
-            self.obligation_correspondence,
-            self.checkpoint.disposition,
-        )
+        _validate_work_brief_relations(self)
         _validate_exclusions(self.item_id, self.checkpoint.disposition, self.exclusions)
 
 
@@ -831,97 +756,7 @@ def small_brief_obligation_ids(brief: SmallWorkBrief) -> tuple[str, ...]:
     return tuple(obligation for entry in brief.scope for obligation in entry.obligations)
 
 
-type CurrentBrief = WorkBrief | SmallWorkBrief
-ReadOnlyWorkBrief = CompatibilityWorkBriefV4 | CompatibilityWorkBriefV5
-type StandardWorkBrief = WorkBrief | ReadOnlyWorkBrief
-type AcceptedBrief = StandardWorkBrief | SmallWorkBrief
-
-
-class ReadableCheckpoint(Protocol):
-    @property
-    def checkpoint_id(self) -> str: ...
-
-    @property
-    def title(self) -> str: ...
-
-    @property
-    def architecture_impact(self) -> ArchitectureImpact: ...
-
-    @property
-    def outcome_description(self) -> str: ...
-
-    @property
-    def acceptance_criteria(self) -> tuple[AcceptanceCriterion, ...]: ...
-
-    @property
-    def verification(self) -> tuple[VerificationRecord, ...]: ...
-
-    @property
-    def deferrals(self) -> tuple[Deferral, ...]: ...
-
-
-class ReadableCrossBoundaryCheckpoint(ReadableCheckpoint, Protocol):
-    @property
-    def contracts(self) -> tuple[ContractRecord, ...]: ...
-
-    @property
-    def reviewed_authorities(self) -> tuple[ReviewedAuthority, ...]: ...
-
-    @property
-    def coverage(self) -> tuple[CoverageRecord, ...]: ...
-
-    @property
-    def lifecycle_partition(self) -> LifecyclePartition: ...
-
-
-class ReadableWorkBrief(Protocol):
-    @property
-    def artifact_revision(self) -> int: ...
-
-    @property
-    def attempt_id(self) -> str: ...
-
-    @property
-    def item_id(self) -> str: ...
-
-    @property
-    def branch(self) -> str: ...
-
-    @property
-    def base_revision(self) -> str: ...
-
-    @property
-    def owner_task_id(self) -> RuntimeIdentity: ...
-
-    @property
-    def accepted_scope(self) -> AcceptedScope: ...
-
-    @property
-    def title(self) -> str: ...
-
-    @property
-    def outcome(self) -> str: ...
-
-    @property
-    def supported_production_roots(self) -> tuple[str, ...]: ...
-
-    @property
-    def product_decision_and_provenance(self) -> str: ...
-
-    @property
-    def testing_strategy(self) -> str: ...
-
-    @property
-    def scope(self) -> tuple[str, ...]: ...
-
-    @property
-    def bootstrap(self) -> tuple[str, ...]: ...
-
-    @property
-    def compatibility(self) -> tuple[str, ...]: ...
-
-    @property
-    def checkpoint(self) -> ReadableCheckpoint: ...
+type AcceptedBrief = WorkBrief | SmallWorkBrief
 
 
 class ReviewCoverageResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -1004,7 +839,7 @@ class AcceptedWorkBrief:
     """The verified cross-boundary subject of a brief review."""
 
     reference: stored_state.BriefArtifactReference
-    brief: StandardWorkBrief
+    brief: WorkBrief
     checkpoint: CrossBoundaryCheckpoint
 
 

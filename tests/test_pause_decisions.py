@@ -17,12 +17,10 @@ from pinboard import hook_reminders, stop_hook
 from pinboard.adapters import review_status
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, views
-from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches
-from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
-from pinboard.adapters.sqlite.migration import schema_procedure
+from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import decision_batches, queries, query_models, stored_state
@@ -34,8 +32,6 @@ from tests.artifact_support import replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.native_support import call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import (
-    downgrade_to_v12,
-    downgrade_to_v18,
     inspect_state,
     use_v1_pause_receipt,
 )
@@ -294,191 +290,6 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             else:
                 self.assertNotIn("- Stop kind:", markdown)
                 self.assertNotIn("- Conflicting authorities:", markdown)
-
-    def test_v12_preview_apply_reload_export_validate_and_exact_reversal(self) -> None:  # noqa: PLR0915 - one persisted migration, refresh and reversal journey
-        fixture = self.checkpoint_fixture()
-        path = fixture.work / "state.sqlite3"
-        expected = inspect_state(fixture.store)
-        rebuilt, stdout, stderr = self.run_cli(*fixture.common, "views", "rebuild")
-        self.assertEqual(0, rebuilt, f"{stdout}\n{stderr}")
-        markdown_views = tuple(
-            view for view in (fixture.work / "views").rglob("*.md") if "authority: sqlite-v23" in view.read_text()
-        )
-        self.assertTrue(markdown_views)
-        for view in markdown_views:
-            current = view.read_text()
-            self.assertIn("authority: sqlite-v23", current)
-            stale = current.replace("authority: sqlite-v23", "authority: sqlite-v12")
-            view.write_text(stale)
-            self.assertEqual(stale, view.read_text())
-        downgrade_to_v12(path)
-        original = path.read_bytes()
-        with self.assertRaises(StorageError) as refused:
-            database.open_database(path, OpenMode.READ_ONLY)
-        self.assertEqual(StorageErrorCode.SCHEMA_UNSUPPORTED, refused.exception.code)
-        self.assertEqual(original, path.read_bytes())
-        preview = self.run_json_cli(*fixture.common, "migrate-schema")
-        plan_id = str(preview["plan_id"])
-        self.assertEqual("unblockers-advance", self.json_object(preview["plan"])["kind"])
-        self.assertEqual(original, path.read_bytes())
-        verify = database._verify_v13_schema
-
-        def fail_before_commit(connection: sqlite3.Connection) -> None:
-            verify(connection)
-            if connection.execute("PRAGMA database_list").fetchone()[2] == str(path):
-                raise StorageError(StorageErrorCode.INVALID_STATE, "Controlled pre-commit failure.")
-
-        with patch.object(database, "_verify_v13_schema", side_effect=fail_before_commit):
-            failed = schema_procedure.apply_schema(path, plan_id)
-        self.assertIsInstance(failed, schema_procedure.SchemaProcedureFailure)
-        self.assertEqual(original, path.read_bytes())
-        self.assertEqual(original, (fixture.work / "migration" / f"{plan_id}.v12").read_bytes())
-        migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self.assertEqual("sqlite-v13", migrated["authority"])
-        self.assertIsNone(migrated["warning"])
-        intermediate = path.read_bytes()
-        amendments = self.run_json_cli(*fixture.common, "migrate-schema")
-        self.assertEqual("amendments-advance", self.json_object(amendments["plan"])["kind"])
-        amendment_plan = str(amendments["plan_id"])
-        migrated_v14 = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", amendment_plan)
-        self.assertEqual("sqlite-v14", migrated_v14["authority"])
-        self.assertIsNone(migrated_v14["warning"])
-        intermediate_v14 = path.read_bytes()
-        holds = self.run_json_cli(*fixture.common, "migrate-schema")
-        self.assertEqual("hold-releases-advance", self.json_object(holds["plan"])["kind"])
-        holds_plan = str(holds["plan_id"])
-        migrated_v15 = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", holds_plan)
-        self.assertEqual("sqlite-v15", migrated_v15["authority"])
-        self.assertIsNone(migrated_v15["warning"])
-        intermediate_v15 = path.read_bytes()
-        lifetime = self.run_json_cli(*fixture.common, "migrate-schema")
-        lifetime_plan = str(lifetime["plan_id"])
-        migrated_v16 = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lifetime_plan)
-        self.assertEqual("sqlite-v16", migrated_v16["authority"])
-        self.assertIsNone(migrated_v16["warning"])
-        intermediate_v16 = path.read_bytes()
-        behavioral = self.run_json_cli(*fixture.common, "migrate-schema")
-        behavioral_plan = str(behavioral["plan_id"])
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", behavioral_plan)
-        intermediate_v17 = path.read_bytes()
-        checkpoint_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        migrated_v18 = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", checkpoint_plan)
-        self.assertEqual("sqlite-v18", migrated_v18["authority"])
-        self.assertIsNone(migrated_v18["warning"])
-        intermediate_v18 = path.read_bytes()
-        lineage_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        lineage = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
-        self.assertEqual("sqlite-v19", lineage["authority"])
-        intermediate_v19 = path.read_bytes()
-        queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        queue_migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
-        self.assertEqual("sqlite-v20", queue_migrated["authority"])
-        self.assertIsNone(queue_migrated["warning"])
-        intermediate_v20 = path.read_bytes()
-        design_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        design_migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
-        self.assertEqual("sqlite-v21", design_migrated["authority"])
-        self.assertIsNone(design_migrated["warning"])
-        intermediate_v21 = path.read_bytes()
-        review_pause_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", review_pause_plan)
-        intermediate_v22 = path.read_bytes()
-        artifact_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-        current = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", artifact_plan)
-        self.assertEqual("sqlite-v23", current["authority"])
-        self.assertIsNone(current["warning"])
-        for view in markdown_views:
-            self.assertIn("authority: sqlite-v23", view.read_text())
-            self.assertNotIn("authority: sqlite-v12", view.read_text())
-        self.assertEqual(expected, inspect_state(SQLiteWorkStore(path)))
-        exported = self.run_json_cli(*fixture.common, "export")
-        self.assertEqual(23, self.json_object(exported["project"])["schema_version"])
-        validated = self.run_json_cli(*fixture.common, "validate")
-        self.assertTrue(validated["valid"])
-        self.assertNotIn(
-            "VIEW_REFRESH_REQUIRED",
-            [self.json_object(value)["code"] for value in self.json_array(validated["diagnostics"])],
-        )
-        for forward, authority, restored in (
-            (artifact_plan, "sqlite-v22", intermediate_v22),
-            (review_pause_plan, "sqlite-v21", intermediate_v21),
-            (design_plan, "sqlite-v20", intermediate_v20),
-            (queue_plan, "sqlite-v19", intermediate_v19),
-            (lineage_plan, "sqlite-v18", intermediate_v18),
-            (checkpoint_plan, "sqlite-v17", intermediate_v17),
-            (behavioral_plan, "sqlite-v16", intermediate_v16),
-            (lifetime_plan, "sqlite-v15", intermediate_v15),
-            (holds_plan, "sqlite-v14", intermediate_v14),
-            (amendment_plan, "sqlite-v13", intermediate),
-            (plan_id, "sqlite-v12", original),
-        ):
-            reverse = self.run_json_cli(*fixture.common, "migrate-schema", "--reverse", forward)
-            reversed_result = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(reverse["plan_id"]))
-            self.assertEqual(authority, reversed_result["authority"])
-            self.assertIsNone(reversed_result["warning"])
-            self.assertEqual(restored, path.read_bytes())
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", amendment_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", holds_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lifetime_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", behavioral_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", checkpoint_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", review_pause_plan)
-        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", artifact_plan)
-        changed = self.transition_result(
-            fixture,
-            self.project_action(fixture, "return-for-correction:work-a-1"),
-            {"reason": "A later supported write."},
-        )
-        self.assertEqual("committed", changed["status"], changed)
-        later = path.read_bytes()
-        self.assertIsInstance(
-            schema_procedure.preview_schema(path, holds_plan), schema_procedure.SchemaProcedureFailure
-        )
-        self.assertIsInstance(
-            schema_procedure.preview_schema(path, amendment_plan), schema_procedure.SchemaProcedureFailure
-        )
-        self.assertEqual(later, path.read_bytes())
-
-    def test_committed_migration_to_current_reports_committed_when_the_view_refresh_after_it_fails(self) -> None:
-        for failure in (
-            StorageError(StorageErrorCode.IO_ERROR, "Controlled brief read failure."),
-            FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "Controlled view write failure."),
-        ):
-            with self.subTest(failure=type(failure).__name__):
-                fixture = self.checkpoint_fixture()
-                path = fixture.work / "state.sqlite3"
-                expected = inspect_state(fixture.store)
-                downgrade_to_v18(path)
-                lineage_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", lineage_plan)
-                queue_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", queue_plan)
-                design_plan = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", design_plan)
-                review_pause = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                self.run_json_cli(*fixture.common, "migrate-schema", "--apply", review_pause)
-                plan_id = str(self.run_json_cli(*fixture.common, "migrate-schema")["plan_id"])
-                with patch("pinboard.cli.migration.schema_migration.work_views.rebuild", side_effect=failure):
-                    migrated = self.run_json_cli(*fixture.common, "migrate-schema", "--apply", plan_id)
-                self.assertEqual(
-                    ("migrated", "committed", "do-not-retry", True, "sqlite-v23"),
-                    (
-                        migrated["status"],
-                        migrated["effect"],
-                        migrated["retry"],
-                        migrated["state_changed"],
-                        migrated["authority"],
-                    ),
-                )
-                warning = str(migrated["warning"])
-                self.assertIn("Schema migration committed", warning)
-                self.assertIn("pinboard views rebuild", warning)
-                self.assertIn("do not replay the migration", warning)
-                self.assertEqual(expected, inspect_state(SQLiteWorkStore(path)))
 
     def test_native_pause_reloads_and_resolves_mixed_versions_without_rewriting_evidence(self) -> None:  # noqa: PLR0915 - one persisted two-batch journey
         fixture = replace(self.active_fixture(), call_native_tool=call_advertised_tool)

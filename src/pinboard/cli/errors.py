@@ -10,7 +10,7 @@ from pinboard.adapters.files.errors import (
     ViewRefreshErrorCode,
 )
 from pinboard.adapters.files.file_io import DurableRoots
-from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, SQLiteWalRecoveryRequired, StorageError
+from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, SQLiteSchemaError, StorageError
 from pinboard.application.errors import (
     ReviewEvidenceFailure as ReviewEvidenceFailure,
 )
@@ -48,11 +48,13 @@ def storage_failure_details(
     prior_observations: tuple[FailureFact, ...],
 ) -> FailureDetails:
     observations = prior_observations
-    if isinstance(error, SQLiteWalRecoveryRequired):
+    if isinstance(error, SQLiteSchemaError):
         observations += (
             FailureFact("database_path", str(error.database_path)),
             FailureFact("operation", operation),
-            FailureFact("storage_recovery", error.recovery),
+            FailureFact("observed_schema", f"sqlite-v{error.observed}"),
+            FailureFact("required_schema", f"sqlite-v{error.required}"),
+            FailureFact("migration_supported", error.migration_supported),
         )
     elif roots is not None and not isinstance(error, SQLiteReadOnlyError):
         observations += (

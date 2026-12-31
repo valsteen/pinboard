@@ -462,9 +462,7 @@ def _attempt_records(
     requires_review = frozenset(
         binding.attempt_id
         for binding in review_bindings
-        if isinstance(
-            brief := briefs.get(binding.attempt_id), (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief)
-        )
+        if isinstance(brief := briefs.get(binding.attempt_id), work_brief_models.WorkBrief)
         and isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
     )
     batches = (

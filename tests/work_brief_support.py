@@ -202,7 +202,7 @@ def correction_dispatch_review(review: work_brief_models.CorrectionSourceReview)
 
 
 def ready_review(
-    value: work_brief_models.StandardWorkBrief,
+    value: work_brief_models.WorkBrief,
     *,
     reviewer: str = "brief-reviewer",
     result: str = "Counterexample rejected.",

@@ -13,13 +13,12 @@ from pinboard.application import (
     cancellation,
     candidate_snapshots,
     design_notes,
-    history_archives,
     lifecycle_packages,
     ports,
     project_export,
     work_brief_models,
 )
-from pinboard.application.artifacts import VerifiedArtifactContents
+from pinboard.application.artifacts import VerifiedArtifactContents, unsupported_available_archive
 from pinboard.cli import cli_commands
 from pinboard.cli.cli_output import write_json
 from pinboard.cli.errors import CliEffectFailure, ExportMediaFailure
@@ -109,13 +108,12 @@ def export_project(
     if invalid_notes:
         selector, message = invalid_notes[0]
         return CliEffectFailure(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, f"{selector}: {message}")
-    archived = history_archives.verify_archives(captured_state, verified_artifacts, payloads.purged)
-    if isinstance(archived, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
-        return archived
+    if (
+        archive_failure := unsupported_available_archive(captured_state.artifact_references, payloads.purged)
+    ) is not None:
+        return archive_failure
     try:
-        candidate_snapshots.validate_candidate_snapshot_history(
-            captured_state, verified_artifacts, archived, payloads.purged
-        )
+        candidate_snapshots.validate_candidate_snapshot_history(captured_state, verified_artifacts, payloads.purged)
     except ValueError as error:
         return work_brief_models.WorkBriefFailure(
             work_brief_models.WorkBriefErrorCode.BRIEF_INVALID,
@@ -126,7 +124,6 @@ def export_project(
         captured_state.artifact_references,
         captured_state.transition_receipts,
         verified_artifacts,
-        archived,
         payloads.purged,
     )
     if isinstance(checkpoint_packages, work_brief_models.ReviewEvidenceFailure):
@@ -137,7 +134,6 @@ def export_project(
         captured_state.transition_receipts,
         verified_artifacts,
         checkpoint_packages,
-        archived,
         payloads.purged,
     )
     if isinstance(completion_packages, work_brief_models.ReviewEvidenceFailure):

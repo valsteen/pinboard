@@ -526,8 +526,6 @@ def _candidate_review_record(
     brief = work_briefs.decode_canonical_accepted_brief(store.read(attempt.brief_reference))
     if isinstance(brief, work_brief_models.WorkBriefFailure):
         return _review_job_failure(brief.message)
-    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-        return _review_job_failure(work_briefs.READ_ONLY_BRIEF_RECOVERY)
     if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
         return failure
     candidate = candidate_evidence.read_candidate_evidence_from_context(
@@ -1131,11 +1129,10 @@ def review_for_landing(
     attempt = context.attempt
     brief_bytes = snapshot.read(attempt.brief_reference)
     brief = work_briefs.decode_canonical_accepted_brief(brief_bytes)
-    if (
-        isinstance(brief, work_brief_models.WorkBriefFailure)
-        or queries.validate_attempt_brief_identity(attempt, brief) is not None
-    ):
-        return _review_job_failure(f"Attempt '{attempt_id}' has no readable, current accepted brief.")
+    if isinstance(brief, work_brief_models.WorkBriefFailure):
+        return _review_job_failure(f"Attempt '{attempt_id}' could not read its accepted brief: {brief.message}.")
+    if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
+        return _review_job_failure(failure.message)
     reference = snapshot.read_artifact_reference_by_id(ready_review_id)
     if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
         return _review_job_failure(f"Reference {ready_review_id} is not accepted evidence for '{attempt_id}'.")
@@ -1509,13 +1506,9 @@ def _briefs_substantively_equivalent(
                     return False
                 case _ as unreachable:
                     assert_never(unreachable)
-        case (
-            (work_brief_models.CompatibilityWorkBriefV4(), _)
-            | (work_brief_models.CompatibilityWorkBriefV5(), _)
-            | (_, work_brief_models.CompatibilityWorkBriefV4())
-            | (_, work_brief_models.CompatibilityWorkBriefV5())
-            | (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief())
-            | (work_brief_models.WorkBrief(), work_brief_models.SmallWorkBrief())
+        case (work_brief_models.SmallWorkBrief(), work_brief_models.WorkBrief()) | (
+            work_brief_models.WorkBrief(),
+            work_brief_models.SmallWorkBrief(),
         ):
             return False
         case _ as unreachable:
@@ -1894,8 +1887,6 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
             brief := work_briefs.decode_canonical_accepted_brief(brief_bytes), work_brief_models.WorkBriefFailure
         ):
             return _review_job_failure(str(brief))
-        if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
-            return _review_job_failure(work_briefs.READ_ONLY_BRIEF_RECOVERY)
         if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
             return failure
         if (

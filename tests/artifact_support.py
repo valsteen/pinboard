@@ -19,7 +19,6 @@ from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import work_brief_models
 from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.application.project_export import ArtifactAvailability, ProjectExportV13
-from pinboard.application.work_brief_compatibility_models import HistoricalVerifiedCompletionReviewPackageV3
 from pinboard.application.work_briefs import canonical_completion_review_package_bytes
 from pinboard.domain.identifiers import ArtifactRefId
 from tests.support import JsonObject
@@ -31,9 +30,7 @@ def capture_completion_package_bytes() -> Generator[list[bytes]]:
     bodies: list[bytes] = []
 
     def encode(
-        package: work_brief_models.CompletionReviewPackage
-        | HistoricalVerifiedCompletionReviewPackageV3
-        | work_brief_models.VerifiedCompletionReviewPackage,
+        package: work_brief_models.CompletionReviewPackage | work_brief_models.VerifiedCompletionReviewPackage,
     ) -> bytes:
         body = canonical_completion_review_package_bytes(package)
         bodies.append(body)

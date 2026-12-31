@@ -8,7 +8,7 @@ Keep four facts true: agreed outcome and destination; current activity, next act
 
 Reuse authority. State outcome and destination, surfaces, scale and surprising exclusions for broad work. Apply the requirement hierarchy without expanding authority. Escalate consequential product, architecture, scope, compatibility, verification or effect choices. Honor agreements and waits. Saving cannot backdate authority or narrow history. Recover earlier effects. Verify invocation, source, evidence and external destinations. WorkItemDefinition governs intent and WorkBrief governs the checkpoint.
 
-Cite both conflict locators and recommend from the facts. One controlling locator suffices for a verified external ceiling. A product fork needs options that each serve a distinct accepted need or rule. For one clear approval path, ask approve / keep current. Drop strawman choices.
+Cite both locators (one for a verified external ceiling). Recommend from facts. Fork options serve distinct accepted needs or rules. Ask approve / skip or approve / keep current only when a decline lets work continue or end cleanly. For a blocked review, circuit breaker or unmet gate, offer only exits (fix, in-scope alternative, narrow/waive with approval, or stop/defer).
 
 
 Distinguish three decision roles: required product goals, hard constraints verified read-only at the owning boundary, and instrumental mechanisms or experiments.

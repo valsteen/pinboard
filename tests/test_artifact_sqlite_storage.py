@@ -17,7 +17,7 @@ from pinboard.adapters import artifact_repository, native_inputs
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
-from pinboard.adapters.sqlite import artifacts, database
+from pinboard.adapters.sqlite import artifact_blobs, artifacts, database
 from pinboard.adapters.sqlite import store as sqlite_store
 from pinboard.adapters.sqlite.decision_reads import SelectedBriefReader
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -260,6 +260,10 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         fixture = self.checkpoint_fixture(local=True)
         roots = self.roots(fixture)
         already_closed = self._publish_design_note(fixture, roots, "work-b")
+        previous_queue = fixture.store.read_overview_page(0, 1).queue_revision
+        self._create_proposal(fixture, "queue-only", (already_closed.selector,))
+        self.assertEqual(previous_queue + 1, fixture.store.read_overview_page(0, 1).queue_revision)
+        self.assertTrue(read_artifact_bytes(fixture.work, already_closed.selector))
         note = self._publish_design_note(fixture, roots, "work-c")
         action = self.project_action(fixture, "close:work-c")
         request: JsonObject = roots | {
@@ -524,7 +528,12 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual("purged", states[brief.artifact_ref_id])
         self.assertEqual("purged", states[shared_id])
         self.assertEqual(prompt.encode(), read_artifact_bytes(fixture.work, staged.reference.selector))
+        self.assert_purge_reads_available_candidates(path)
+        self.assert_purged_brief_reads_selected(fixture, brief)
 
+    def assert_purged_brief_reads_selected(
+        self, fixture: CheckpointFixture, brief: stored_state.ArtifactReference
+    ) -> None:
         statements: list[str] = []
         open_database = artifact_repository.open_database
 
@@ -564,6 +573,24 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             self.assertEqual(("ARTIFACT_PURGED", "do-not-retry"), (accepted_brief["code"], accepted_brief["retry"]))
         self.assertTrue(any("LEFT JOIN artifact_blobs" in statement for statement in statements))
         self.assertFalse(any("json_tree(" in statement for statement in statements))
+
+    def assert_purge_reads_available_candidates(self, path: Path) -> None:
+        with contextlib.closing(sqlite3.connect(path)) as connection:
+            purge_plan = tuple(
+                str(row[3])
+                for row in connection.execute("EXPLAIN QUERY PLAN " + artifact_blobs.PURGE_CLOSED_PAYLOADS_SQL)
+            )
+        self.assertTrue(any("USING COVERING INDEX artifact_blobs_available" in detail for detail in purge_plan))
+        self.assertEqual(
+            [],
+            [
+                detail
+                for detail in purge_plan
+                if detail.startswith(("SCAN", "MATERIALIZE", "USE TEMP B-TREE"))
+                and "USING COVERING INDEX artifact_blobs_available" not in detail
+            ],
+            purge_plan,
+        )
 
     def assert_live_note_projection(
         self, fixture: CheckpointFixture, reference: stored_state.ArtifactReference

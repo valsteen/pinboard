@@ -23,6 +23,7 @@ from pinboard.adapters.sqlite.database import (
 from pinboard.adapters.sqlite.decision_reads import read_selected_decision_facts
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.lifecycle import (
+    QueueEffect,
     move_item_state_count,
     persist_released_holds,
     read_current_definition,
@@ -586,24 +587,28 @@ def write(  # noqa: C901, PLR0912, PLR0915
                         "UPDATE work_items SET state = 'review', subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.BriefReview():
                     kind = decision_models.ActionKind.REVIEW_PR_BRIEF
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.HeadObservation():
                     kind = decision_models.ActionKind.OBSERVE_PR_HEAD
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.ReviewRound():
                     kind = decision_models.ActionKind.RECORD_PR_ROUND
                     connection.execute(
                         "UPDATE work_items SET subject_revision = ?, updated_at = ? WHERE item_id = ?",
                         (revision, now.isoformat(), item_id),
                     )
+                    effect = QueueEffect.UNCHANGED
                 case pr_reviews.ReviewClose():
                     kind = decision_models.ActionKind.CLOSE_PR_REVIEW
                     after = "done" if payload.outcome == "accepted" else "dropped"
@@ -679,6 +684,7 @@ def write(  # noqa: C901, PLR0912, PLR0915
                             "UPDATE work_items SET queue_position = ? WHERE item_id = ?",
                             (value.queue_position - 1, value.item_id),
                         )
+                    effect = QueueEffect.ITEMS_CLOSED
                 case _ as unreachable:
                     assert_never(unreachable)
             canonical = msgspec.json.encode(payload, order="sorted").decode("utf-8")
@@ -714,10 +720,10 @@ def write(  # noqa: C901, PLR0912, PLR0915
                 return failure
             connection.execute(
                 "UPDATE project_meta SET revision = ?, queue_revision = queue_revision + ?, updated_at = ? WHERE singleton = 1",
-                (revision, int(isinstance(payload, pr_reviews.ReviewClose)), now.isoformat()),
+                (revision, int(effect is not QueueEffect.UNCHANGED), now.isoformat()),
             )
             purged_items, purged_attempts = (
-                purge_closed_payloads(connection) if isinstance(payload, pr_reviews.ReviewClose) else ((), ())
+                purge_closed_payloads(connection) if effect is QueueEffect.ITEMS_CLOSED else ((), ())
             )
             updated = _load(connection, item_id)
             if updated is None:

@@ -42,6 +42,9 @@ CREATE TABLE artifact_blobs (
         OR (availability = 'purged' AND content_encoding IS NULL AND payload IS NULL))
 ) STRICT;
 
+CREATE INDEX artifact_blobs_available
+ON artifact_blobs(artifact_ref_id) WHERE availability = 'available';
+
 CREATE TABLE artifact_ownership (
     artifact_ref_id INTEGER NOT NULL REFERENCES artifact_refs(artifact_ref_id),
     attempt_id TEXT NOT NULL,
@@ -187,6 +190,12 @@ CREATE TABLE attempts (
 CREATE UNIQUE INDEX one_live_attempt_per_item
 ON attempts(item_id)
 WHERE state != 'done';
+
+CREATE INDEX attempts_by_brief_ref
+ON attempts(brief_artifact_ref_id, attempt_id);
+
+CREATE INDEX attempts_by_result_ref
+ON attempts(result_artifact_ref_id, attempt_id) WHERE result_artifact_ref_id IS NOT NULL;
 
 CREATE TABLE proposals (
     proposal_id TEXT PRIMARY KEY,
@@ -348,6 +357,9 @@ CREATE TABLE brief_derivations (
 CREATE INDEX brief_derivations_by_attempt
 ON brief_derivations(attempt_id, brief_artifact_ref_id);
 
+CREATE INDEX brief_derivations_by_parent_ref
+ON brief_derivations(parent_brief_artifact_ref_id, attempt_id);
+
 CREATE TABLE brief_review_bindings (
     brief_artifact_ref_id INTEGER PRIMARY KEY,
     brief_artifact_kind TEXT NOT NULL CHECK (brief_artifact_kind = 'brief'),
@@ -372,6 +384,12 @@ CREATE TABLE brief_review_bindings (
 
 CREATE INDEX brief_review_bindings_by_attempt
 ON brief_review_bindings(attempt_id, brief_artifact_ref_id);
+
+CREATE INDEX brief_review_bindings_by_review_ref
+ON brief_review_bindings(review_artifact_ref_id, attempt_id);
+
+CREATE INDEX brief_review_bindings_by_reviewed_brief_ref
+ON brief_review_bindings(reviewed_brief_artifact_ref_id, attempt_id);
 
 CREATE TABLE attempt_amendments (
     history_id INTEGER PRIMARY KEY REFERENCES transition_history(history_id),
@@ -415,6 +433,18 @@ CREATE TABLE attempt_amendments (
 ) STRICT;
 
 CREATE INDEX attempt_amendments_by_attempt ON attempt_amendments(attempt_id, history_id);
+
+CREATE INDEX attempt_amendments_by_brief_ref
+ON attempt_amendments(brief_artifact_ref_id, attempt_id);
+
+CREATE INDEX attempt_amendments_by_cleared_snapshot_ref
+ON attempt_amendments(cleared_snapshot_ref_id, attempt_id) WHERE cleared_snapshot_ref_id IS NOT NULL;
+
+CREATE INDEX attempt_amendments_by_base_snapshot_ref
+ON attempt_amendments(base_snapshot_ref_id, attempt_id) WHERE base_snapshot_ref_id IS NOT NULL;
+
+CREATE INDEX attempt_amendments_by_base_review_ref
+ON attempt_amendments(base_review_ref_id, attempt_id) WHERE base_review_ref_id IS NOT NULL;
 
 CREATE TABLE attempt_amendment_ends (
     history_id INTEGER PRIMARY KEY REFERENCES attempt_amendments(history_id),
@@ -545,18 +575,25 @@ UNION ALL SELECT result_artifact_ref_id, attempt_id FROM attempts WHERE result_a
 UNION ALL SELECT artifact_ref_id, attempt_id FROM artifact_attempt_child_bindings;
 
 CREATE VIEW artifact_owner_liveness(artifact_ref_id, is_live) AS
-SELECT artifact_ref_id, closed.attempt_id IS NULL
+SELECT artifact_ref_id, NOT EXISTS (
+    SELECT 1 FROM artifact_closed_attempts AS closed WHERE closed.attempt_id = bindings.attempt_id
+)
 FROM artifact_attempt_bindings AS bindings
-LEFT JOIN artifact_closed_attempts AS closed USING (attempt_id)
 UNION ALL
-SELECT artifact_ref_id, closed.item_id IS NULL
-FROM item_design_notes AS notes
-LEFT JOIN artifact_closed_items AS closed USING (item_id);
+SELECT artifact_ref_id, NOT EXISTS (
+    SELECT 1 FROM artifact_closed_items AS closed WHERE closed.item_id = notes.item_id
+)
+FROM item_design_notes AS notes;
 
+-- Keep both checks keyed by reference so closure and the guards can select
+-- direct owners without grouping unrelated history.
 CREATE VIEW artifact_closed_only AS
-SELECT artifact_ref_id FROM artifact_owner_liveness
-GROUP BY artifact_ref_id
-HAVING MAX(is_live) = 0;
+SELECT artifact_ref_id FROM artifact_refs AS refs
+WHERE EXISTS (SELECT 1 FROM artifact_owner_liveness AS owners WHERE owners.artifact_ref_id = refs.artifact_ref_id)
+    AND NOT EXISTS (
+        SELECT 1 FROM artifact_owner_liveness AS owners
+        WHERE owners.artifact_ref_id = refs.artifact_ref_id AND owners.is_live
+    );
 
 CREATE TRIGGER artifact_ownership_available_insert
 BEFORE INSERT ON artifact_ownership

@@ -31,6 +31,14 @@ type ArtifactIdentity = (
     | stored_state.EvidenceArtifactReference
 )
 
+PURGE_CLOSED_PAYLOADS_SQL = """
+    UPDATE artifact_blobs AS blobs INDEXED BY artifact_blobs_available
+    SET availability = 'purged', content_encoding = NULL, payload = NULL
+    WHERE availability = 'available'
+      AND EXISTS (SELECT 1 FROM artifact_closed_only WHERE artifact_ref_id = blobs.artifact_ref_id)
+    RETURNING artifact_ref_id
+"""
+
 
 class ArtifactPurgedError(ArtifactError):
     """The selected identity exists and its SQLite payload has an explicit purge marker."""
@@ -70,17 +78,7 @@ def insert_blob(
 
 def purge_closed_payloads(connection: sqlite3.Connection) -> tuple[tuple[WorkItemId, ...], tuple[AttemptId, ...]]:
     """Clear closed-only bytes after the closure writes and identify the views that used them."""
-    purged = tuple(
-        ArtifactRefId(row[0])
-        for row in connection.execute(
-            """
-            UPDATE artifact_blobs SET availability = 'purged', content_encoding = NULL, payload = NULL
-            WHERE availability = 'available'
-              AND artifact_ref_id IN (SELECT artifact_ref_id FROM artifact_closed_only)
-            RETURNING artifact_ref_id
-            """
-        )
-    )
+    purged = tuple(ArtifactRefId(row[0]) for row in connection.execute(PURGE_CLOSED_PAYLOADS_SQL))
     item_ids = {
         decode_row(row, ItemIdRow).item_id
         for row in select_by_ids(

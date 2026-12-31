@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from itertools import pairwise
 from typing import Annotated, Literal, NoReturn, assert_never, get_args
 
@@ -30,7 +31,7 @@ from pinboard.adapters.sqlite.models import AttemptIdRow
 from pinboard.application import queries, query_models, released_receipt_compatibility, stored_state, unblockers
 from pinboard.application.ports import StaleWriteCode
 from pinboard.domain import decision_models, history, work_models
-from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
+from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult
 from pinboard.domain.history import (
     accepted_definition_bytes,
 )
@@ -44,6 +45,15 @@ from pinboard.domain.identifiers import (
     TaskId,
     WorkItemId,
 )
+from pinboard.domain.ordering import OrderChange
+
+
+class QueueEffect(Enum):
+    """Queue revision and payload cleanup required by a successful lifecycle write."""
+
+    UNCHANGED = "unchanged"
+    QUEUE_ONLY = "queue-only"
+    ITEMS_CLOSED = "items-closed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1249,6 +1259,34 @@ def compact_queue(
         ) is not None:
             return failure
     return None
+
+
+def persist_order(connection: sqlite3.Connection, change: OrderChange) -> DecisionResult[QueueEffect, StaleWriteCode]:
+    moved = change.changed_positions
+    # Move changed entries above the live range before assigning unique final positions.
+    for position, item in moved:
+        if (
+            failure := require_one_changed_row(
+                connection.execute(
+                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position IS NOT NULL",
+                    (len(change.before) + position, item),
+                ),
+                "A reordered live item disappeared.",
+            )
+        ) is not None:
+            return failure
+    for position, item in moved:
+        if (
+            failure := require_one_changed_row(
+                connection.execute(
+                    "UPDATE work_items SET queue_position = ? WHERE item_id = ? AND queue_position = ?",
+                    (position, item, len(change.before) + position),
+                ),
+                "A reordered live item changed before final positioning.",
+            )
+        ) is not None:
+            return failure
+    return QueueEffect.QUEUE_ONLY if moved else QueueEffect.UNCHANGED
 
 
 def make_queue_space(

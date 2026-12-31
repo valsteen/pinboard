@@ -200,6 +200,7 @@ class McpSchemaProjectionTest(unittest.TestCase):
         for kind, definition, field in (
             (decision_models.ActionKind.PAUSE, "PlainPauseInputPayload", "reason"),
             (decision_models.ActionKind.PAUSE, "PauseDecisionsV2Input", "reason"),
+            (decision_models.ActionKind.PAUSE, "PauseDecisionsV3Input", "reason"),
             (decision_models.ActionKind.RETURN_FOR_CORRECTION, "ReturnForCorrectionInputPayload", "reason"),
             (decision_models.ActionKind.ACCEPT_CHECKPOINT, "AcceptCheckpointInputPayload", "evidence"),
             (decision_models.ActionKind.ACCEPT_REVIEW_AND_CONTINUE, "AcceptReviewAndContinueInputPayload", "evidence"),

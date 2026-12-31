@@ -750,6 +750,10 @@ def _preview_proposed_return(
             None,
         )
     assessment = context.assessment
+    pause_reason = assessment.pause_reason
+    observed = tuple(contracts.FailureObservation(fact.field, fact.value) for fact in assessment.observed)
+    if pause_reason is not None:
+        observed = (contracts.FailureObservation("pause_reason", pause_reason), *observed)
     return execution.TypedOperationResult(
         contracts.ProposedReturnContextReady(
             schema,
@@ -757,11 +761,8 @@ def _preview_proposed_return(
             request.attempt_id,
             selection.subject_revision,
             context.candidate,
-            bool(assessment.trigger_explanations),
-            tuple(
-                contracts.FailureObservation(fact.field, fact.value)
-                for fact in assessment.return_facts + assessment.loop_facts
-            ),
+            pause_reason is not None,
+            observed,
             False,
             "unchanged",
             "safe-to-repeat",

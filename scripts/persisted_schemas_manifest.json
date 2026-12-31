@@ -16161,6 +16161,119 @@
         }
       ]
     },
+    "pinboard-pause-decisions/v3": {
+      "$defs": {
+        "PauseDecisionV3": {
+          "additionalProperties": false,
+          "properties": {
+            "conflicting_authorities": {
+              "items": {
+                "pattern": "\\A\\S(?:[^\\r\\n]*\\S)?\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "decision_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "deferral_cost": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "question": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "recommendation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "stop_kind": {
+              "$ref": "#/$defs/PauseStopKind"
+            },
+            "unblocks": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision_id",
+            "question",
+            "options",
+            "recommendation",
+            "unblocks",
+            "deferral_cost",
+            "stop_kind",
+            "conflicting_authorities"
+          ],
+          "title": "PauseDecisionV3",
+          "type": "object"
+        },
+        "PauseDecisionsV3Input": {
+          "additionalProperties": false,
+          "properties": {
+            "decisions": {
+              "contains": {
+                "properties": {
+                  "stop_kind": {
+                    "const": "review-loop-circuit-breaker"
+                  }
+                }
+              },
+              "items": {
+                "$ref": "#/$defs/PauseDecisionV3"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-pause-decisions/v3"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "reason",
+            "decisions"
+          ],
+          "title": "PauseDecisionsV3Input",
+          "type": "object"
+        },
+        "PauseStopKind": {
+          "enum": [
+            "brief-or-contract-amendment",
+            "external-ceiling",
+            "product-tradeoff",
+            "review-loop-circuit-breaker",
+            "scope-expansion"
+          ],
+          "title": "PauseStopKind"
+        }
+      },
+      "models": [
+        "pinboard.application.decision_batches.PauseDecisionsV3Input"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/PauseDecisionsV3Input"
+        }
+      ]
+    },
     "pinboard-plain-pause/v1": {
       "$defs": {
         "HumanDecisionPayload": {

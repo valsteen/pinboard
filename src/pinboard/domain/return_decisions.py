@@ -23,9 +23,9 @@ ESCALATION_RETURN_NUMBER = 4
 @dataclass(frozen=True, slots=True)
 class CorrectionReturnAssessment:
     number: int
-    trigger_explanations: tuple[str, ...]
+    pause_reason: str | None
     return_facts: tuple[FailureFact, ...]
-    loop_facts: tuple[FailureFact, ...]
+    observed: tuple[FailureFact, ...]
 
 
 def prepare_review_return(
@@ -75,32 +75,30 @@ def _validate_return_decisions(
     history = value.return_history
     assessment = assess_correction_return(history, value.consolidation_decision)
     approval = value.human_continue
-    if assessment.trigger_explanations and approval is None:
+    if assessment.pause_reason is not None and approval is None:
         return _refuse(
             history,
-            "**Architect**\n\n"
-            "Before asking the human, commission one fresh read-only Architect Audit subagent as the "
-            "return-for-correction procedure describes, then present its result in this order. State the user or "
+            f"{assessment.pause_reason}\n\n"
+            f"Protected candidate `{candidate}`, subject revision `{review.subject_revision}`. "
+            "Link the current review and result. Before asking the human, commission one fresh read-only "
+            "Architect Audit subagent as the return-for-correction procedure describes. "
+            "Keep the trigger separate from the audit's technical findings. State the user or "
             "product consequence in 1 to 2 plain sentences. Give the exact file:line of the current finding and the "
-            "count of remaining matching siblings (0, or N with each location). Give three options, their "
-            "consequences and the audit's recommendation. Continue with this one bounded return, descope, bound or "
-            "waive the remaining finding, or redesign. Then give one line per round through the current review using "
+            "count of remaining matching siblings (0, or N with each location). Give the viable options, their "
+            "consequences and the audit's recommendation. Consider one bounded return, descope, bound or waive "
+            "the remaining finding, or redesign. Give one line per round through the current review using "
             "the recorded headlines, receipt IDs, current independent review and verified evidence. Identify "
             "unavailable historical reasons. Separate the current blocker from what already passed. If the audit "
             "could not be launched, say that it did not run and why, and give the options without a recommendation.\n\n"
-            "**Process metadata**\n\n"
-            f"Pinboard suspects a review loop at checkpoint return #{assessment.number}. "
-            f"Exact trigger evidence includes {', '.join(assessment.trigger_explanations)}. "
-            f"Protected candidate `{candidate}`, `subject_revision` `{review.subject_revision}`. "
-            "Link the current review and result. State this block once immediately before asking the human to decide. "
-            "State the triggers and governing rule only here. Keep process metadata out of the technical findings. "
-            "Leave the review protected pending the decision. Pause this review attempt with a structured "
-            "decision_batch so ledger state and hooks reflect the human wait. After the human answers, resume back to "
-            "review and rediscover the fresh post-resume return-for-correction action (subject_revision advances on "
-            "pause and resume) before supplying human_continue for approval of this exact protected review. If the "
-            "human chose descope or redesign, revise the item definition and use stale-definition rebind-attempt "
-            "instead. Follow existing scope authority for any scope change.",
-            assessment.return_facts + assessment.loop_facts,
+            "Lead the human handoff and recorded pause reason with the observed trigger above. Pause this project "
+            "review with a structured v3 decision_batch using stop_kind='review-loop-circuit-breaker'. "
+            "Keep the protected candidate and record the selected return evidence. After the human answers, "
+            "send brief_artifact_ref_id: null in structured resume to use the bound brief. To continue corrections, "
+            "rediscover the fresh return-for-correction action and supply human_continue for that subject revision "
+            "and the exact protected candidate. "
+            "If the answer changes the accepted definition, use stale-definition rebind-attempt after resume. "
+            "Follow existing scope authority for any scope change.",
+            assessment.observed,
         )
     if approval is not None and (
         approval.attempt_id != review.subject
@@ -154,17 +152,24 @@ def assess_correction_return(
         repeated_owner = proposed.target_owner
         explanations.append(f"consecutive consolidation decisions target {repeated_owner!r}")
         loop_facts.append(FailureFact("escalation_trigger", "same-consolidation-owner"))
+    pause_reason = (
+        f"Correction return #{number} requires human approval because " + " and ".join(explanations) + "."
+        if explanations
+        else None
+    )
+    return_facts = (
+        FailureFact("return_kind", "defect-return"),
+        FailureFact("checkpoint_return_number", number),
+        *(FailureFact("repeated_path", path) for path in history.repeated_paths),
+        *(() if repeated_owner is None else (FailureFact("repeated_consolidation_owner", repeated_owner),)),
+        FailureFact("candidate_ready_reviewed", history.ready_reviewed),
+    )
+    round_facts = tuple(fact for number, row in enumerate(history.rounds, 1) for fact in _round_facts(number, row))
     return CorrectionReturnAssessment(
         number,
-        tuple(explanations),
-        (
-            FailureFact("return_kind", "defect-return"),
-            FailureFact("checkpoint_return_number", number),
-            *(FailureFact("repeated_path", path) for path in history.repeated_paths),
-            *(() if repeated_owner is None else (FailureFact("repeated_consolidation_owner", repeated_owner),)),
-            FailureFact("candidate_ready_reviewed", history.ready_reviewed),
-        ),
-        (*loop_facts, *(fact for n, round_ in enumerate(history.rounds, 1) for fact in _round_facts(n, round_))),
+        pause_reason,
+        return_facts,
+        (*return_facts, *loop_facts, *round_facts),
     )
 
 

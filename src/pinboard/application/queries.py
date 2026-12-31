@@ -250,7 +250,7 @@ def project_terminal_attempt_continuation(
     )
 
 
-def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhaustive attempt-state partition
+def project_nonterminal_attempt_continuation(
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.AcceptedBrief,
     reconciliation: query_models.AttemptReconciliation | None,
@@ -261,7 +261,7 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
     query_models.NonterminalAttemptContinuation,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.ITEM_STATUS_INCONSISTENT],
 ]:
-    """Select a live continuation from the verified brief, lifecycle state and recorded pause conditions."""
+    """Select a legal continuation using the verified brief."""
     item = context.work_item
     requires_brief_review = (
         isinstance(brief, (work_brief_models.WorkBrief, work_brief_models.ReadOnlyWorkBrief))
@@ -318,9 +318,9 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
         False,
         False,
     )
-    match context.state:
-        case work_models.AttemptState.ACTIVE:
-            if not isinstance(groups, ActiveAttemptActionGroups):
+    match groups:
+        case ActiveAttemptActionGroups():
+            if context.state is not work_models.AttemptState.ACTIVE:
                 return _attempt_item_state_disagreement(context)
             active_actions = (*groups.attempt_actions, *groups.item_actions)
             active = active_continuation.select_active_operation(
@@ -331,8 +331,8 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
             return query_models.ActiveAttemptContinuation(
                 *identity, active, active_actions, query_models.FORBIDDEN_ROUTES, context.decision_batch
             )
-        case work_models.AttemptState.REVIEW:
-            if not isinstance(groups, ReviewAttemptActionGroups):
+        case ReviewAttemptActionGroups():
+            if context.state is not work_models.AttemptState.REVIEW:
                 return _attempt_item_state_disagreement(context)
             review_actions = (*groups.attempt_actions, *groups.item_actions)
             review = _select_review_operation(
@@ -343,40 +343,25 @@ def project_nonterminal_attempt_continuation(  # noqa: C901, PLR0912 - one exhau
             return query_models.ReviewAttemptContinuation(
                 *identity, review, review_actions, query_models.FORBIDDEN_ROUTES, context.decision_batch
             )
-        case work_models.AttemptState.PAUSED:
-            if not isinstance(groups, PausedAttemptActionGroups):
+        case PausedAttemptActionGroups() | BlockedAttemptActionGroups():
+            paused = isinstance(groups, PausedAttemptActionGroups)
+            state = work_models.AttemptState.PAUSED if paused else work_models.AttemptState.BLOCKED
+            if context.state is not state:
                 return _attempt_item_state_disagreement(context)
-            paused_actions = (*groups.attempt_actions, *groups.item_actions)
-            paused = _select_held_operation(context, paused_actions)
-            if isinstance(paused, DecisionFailure):
-                return paused
+            actions = (*groups.attempt_actions, *groups.item_actions)
+            held = _select_held_operation(context, actions, brief)
+            if isinstance(held, DecisionFailure):
+                return held
             if item.unblocker is None:
                 return _held_attempt_without_unblocker(context)
-            return query_models.PausedAttemptContinuation(
-                *identity,
-                paused,
-                paused_actions,
-                query_models.FORBIDDEN_ROUTES,
-                context.decision_batch,
-                context.pause_reason,
-                unblockers.unblocker_payload(item.unblocker),
-            )
-        case work_models.AttemptState.BLOCKED:
-            if not isinstance(groups, BlockedAttemptActionGroups):
-                return _attempt_item_state_disagreement(context)
-            blocked_actions = (*groups.attempt_actions, *groups.item_actions)
-            blocked = _select_held_operation(context, blocked_actions)
-            if isinstance(blocked, DecisionFailure):
-                return blocked
-            if item.unblocker is None:
-                return _held_attempt_without_unblocker(context)
+            unblocker = unblockers.unblocker_payload(item.unblocker)
+            details = (query_models.FORBIDDEN_ROUTES, context.decision_batch)
+            if isinstance(groups, PausedAttemptActionGroups):
+                return query_models.PausedAttemptContinuation(
+                    *identity, held, actions, *details, context.pause_reason, unblocker
+                )
             return query_models.BlockedAttemptContinuation(
-                *identity,
-                blocked,
-                blocked_actions,
-                query_models.FORBIDDEN_ROUTES,
-                context.decision_batch,
-                unblockers.unblocker_payload(item.unblocker),
+                *identity, held, (*groups.attempt_actions, *groups.item_actions), *details, unblocker
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -601,22 +586,27 @@ def select_resumed_review_operation(
             assert_never(unreachable)
 
 
+STALE_REVIEW_DEFINITION_REBIND = (
+    "Publish a brief matching the revised accepted definition and use stale-definition rebind-attempt "
+    "to clear the superseded protected candidate."
+)
+
+
+def review_definition_is_stale(context: query_models.NonterminalAttemptContextFacts) -> bool:
+    return (context.work_item.current_definition_revision, context.work_item.current_definition_digest) != (
+        context.accepted_scope_revision,
+        context.accepted_scope_digest,
+    )
+
+
 def _stale_definition_rebind_continuation(
     context: query_models.NonterminalAttemptContextFacts,
     actions: tuple[decision_models.ReviewAttemptLegalAction, ...],
 ) -> query_models.ReviewActionContinuation | None:
-    if (
-        context.work_item.current_definition_revision,
-        context.work_item.current_definition_digest,
-    ) == (context.accepted_scope_revision, context.accepted_scope_digest):
-        return None
-    for action in actions:
-        if isinstance(action, decision_models.RebindAttemptAction):
-            return query_models.ReviewActionContinuation(
-                action,
-                "Publish a brief matching the revised accepted definition and rebind this attempt to clear the "
-                "superseded protected candidate.",
-            )
+    if review_definition_is_stale(context):
+        for action in actions:
+            if isinstance(action, decision_models.RebindAttemptAction):
+                return query_models.ReviewActionContinuation(action, STALE_REVIEW_DEFINITION_REBIND)
     return None
 
 
@@ -630,12 +620,12 @@ def _select_review_operation(
 ) -> DecisionResult[query_models.ReviewContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     if context.candidate_revision is None:
         return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "Review has no protected candidate.", None)
+    if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
+        return stale_rebind
     if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
         for action in actions:
             if isinstance(action, decision_models.ReturnForCorrectionAction):
                 return query_models.ReviewActionContinuation(action, work_briefs.READ_ONLY_BRIEF_RECOVERY)
-    if (stale_rebind := _stale_definition_rebind_continuation(context, actions)) is not None:
-        return stale_rebind
     if reconciliation is not None:
         return select_resumed_review_operation(
             reconciliation,
@@ -667,10 +657,10 @@ def _select_review_operation(
 
 def _select_held_operation(
     context: query_models.NonterminalAttemptContextFacts,
-    actions: tuple[decision_models.PausedAttemptLegalAction, ...]
-    | tuple[decision_models.BlockedAttemptLegalAction, ...],
+    actions: tuple[decision_models.PausedAttemptLegalAction, ...],
+    brief: work_brief_models.AcceptedBrief,
 ) -> DecisionResult[query_models.HeldContinuationOperation, Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
-    """Recover a superseded dependency, resume, or wait for dependencies; a held attempt never completes."""
+    """Select close, resume, or dependency recovery for held work."""
 
     for action in actions:
         if isinstance(action, decision_models.CloseAction):
@@ -680,17 +670,30 @@ def _select_held_operation(
                 "use the human's explicit decision to close it as superseded.",
             )
         if isinstance(action, decision_models.ResumeAction):
+            pending = decision_batches.is_pending(context.decision_batch)
+            reference = "Send brief_artifact_ref_id: null" if pending else "Omit the brief reference"
             if context.candidate_revision is not None:
                 return query_models.HeldActionContinuation(
                     action,
-                    "Resolve the recorded pause condition and resume back to review with the protected candidate "
-                    "intact (do not supply a revised brief on resume; revise the item definition and rebind if scope "
-                    "changed).",
+                    f"{reference}. Resume with the bound brief and protected candidate. "
+                    "If scope changed, rebind from review with a matching revised brief.",
                 )
-            return query_models.HeldActionContinuation(
-                action,
-                "Resolve the recorded pause or dependency condition and provide the matching current accepted brief.",
-            )
+            required_match = f"the current definition, this branch and bound base {context.base_revision}"
+            match brief:
+                case work_brief_models.CompatibilityWorkBriefV4() | work_brief_models.CompatibilityWorkBriefV5():
+                    condition = (
+                        "Request a pinboard-work-brief/v6 starter from pinboard_brief_contract (small starter if eligible). "
+                        f"Publish a brief matching {required_match} and send its brief_artifact_ref_id with resume."
+                    )
+                case work_brief_models.WorkBrief() | work_brief_models.SmallWorkBrief():
+                    condition = f"{reference} to use the bound brief, or supply a brief matching {required_match}."
+                case _ as unreachable:
+                    assert_never(unreachable)
+            rebind_timing = "after resuming into active"
+            if any(isinstance(option, decision_models.RebindAttemptAction) for option in actions):
+                rebind_timing = "while paused or after resume"
+            condition += f" Use rebind-attempt for a moved base {rebind_timing}."
+            return query_models.HeldActionContinuation(action, condition)
     if context.work_item.unsatisfied_dependencies:
         return query_models.DependencyContinuation(
             tuple(history.dependency_payload(value) for value in context.work_item.unsatisfied_dependencies)
@@ -1774,12 +1777,25 @@ def presented_item_state(value: stored_state.StoredWorkItemState) -> stored_stat
 
 def _merge_readiness(
     attempt: query_models.ItemStatusAttemptFacts | None,
+    definition: query_models.ItemStatusDefinition,
     verdict: query_models.ReviewVerdict,
     disposition: work_brief_models.CheckpointDisposition | None,
     followup_preimage: str | None,
 ) -> query_models.MergeReadiness | None:
     if attempt is None:
         return None
+    match attempt.state:
+        case work_models.AttemptState.PAUSED | work_models.AttemptState.BLOCKED | work_models.AttemptState.DONE:
+            return None
+        case work_models.AttemptState.REVIEW if (
+            attempt.accepted_scope_revision,
+            attempt.accepted_scope_digest,
+        ) != (definition.revision, definition.digest):
+            return None
+        case work_models.AttemptState.ACTIVE | work_models.AttemptState.REVIEW:
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
     match verdict:
         case query_models.ReadyReviewVerdict(candidate_revision=candidate_revision) if disposition is not None:
             return merge_readiness.ready_reviewed_merge_readiness(
@@ -1835,7 +1851,7 @@ def project_item_status_facts(
     """Project a selected item observation so callers can qualify those same attempt facts first."""
     item = facts.work_item
     work_item_id = item.work_item_id
-    if facts.definition_title is None:
+    if (definition := facts.definition) is None:
         return DecisionFailure(
             DecisionFailureCode.ITEM_DEFINITION_INVALID, f"Item '{work_item_id}' has no definition.", None
         )
@@ -1910,7 +1926,7 @@ def project_item_status_facts(
         "sqlite-v22",
         str(facts.project_revision),
         str(item.work_item_id),
-        facts.definition_title,
+        definition.title,
         presented_item_state(item.state),
         item.timing,
         item.outcome_evidence,
@@ -1919,7 +1935,7 @@ def project_item_status_facts(
         query_models.IntakeContext("original-context", item.next_action, item.notes),
         tuple(attempts),
         verdict,
-        _merge_readiness(None if not facts.attempts else facts.attempts[-1], verdict, disposition, followup_preimage),
+        _merge_readiness(attempt, definition, verdict, disposition, followup_preimage),
         _project_closure(facts.closure),
         _project_selected_preparation_status(facts.preparation, now),
         board,

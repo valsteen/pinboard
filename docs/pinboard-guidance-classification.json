@@ -1914,7 +1914,9 @@
     },
     "core.recommendation-rubric": {
       "consumers": [
-        "coordinator"
+        "coordinator",
+        "worker",
+        "reviewer"
       ],
       "kind": "host-core",
       "includes": [],
@@ -1923,7 +1925,8 @@
     },
     "core.concerns": {
       "consumers": [
-        "coordinator"
+        "coordinator",
+        "worker"
       ],
       "kind": "host-core",
       "includes": [],

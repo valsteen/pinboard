@@ -307,6 +307,94 @@ class CheckpointPackageSupport(unittest.TestCase):
         kind, subject = action_id.split(":", 1)
         return self.native_actions(fixture, kind, subject)
 
+    def _revise_item(
+        self,
+        fixture: CheckpointFixture,
+        *,
+        objective: str,
+        dependencies: list[JsonValue] | None = None,
+    ) -> None:
+        snapshot = fixture.store.validated_snapshot()
+        definitions = tuple(
+            value for value in snapshot.lifecycle.definition_revisions if value.item_id == WorkItemId("work-a")
+        )
+        current = definitions[-1]
+        definition_bytes = stored_state.stored_definition_bytes(current.definition)
+        assert isinstance(definition_bytes, bytes)
+        definition = self.json_object(json.loads(definition_bytes))
+        definition["objective"] = objective
+        if dependencies is not None:
+            definition["dependencies"] = dependencies
+        revised = self.transition_result(
+            fixture,
+            self.project_action(fixture, "revise-item:work-a"),
+            {
+                "schema": "pinboard-item-revision/v1",
+                "expected_revision": current.revision,
+                "expected_digest": current.digest,
+                "source_task": "review-owner",
+                "reason": objective,
+                "definition": definition,
+            },
+        )
+        self.assertEqual("committed", revised["status"], revised)
+
+    def _publish_replacement_brief(self, fixture: CheckpointFixture, revision: int) -> int:
+        snapshot = fixture.store.validated_snapshot()
+        definitions = tuple(
+            value for value in snapshot.lifecycle.definition_revisions if value.item_id == WorkItemId("work-a")
+        )
+        current = definitions[-1]
+        new_scope = msgspec.structs.replace(
+            fixture.brief.accepted_scope, revision=current.revision, digest=current.digest
+        )
+        checkpoint = fixture.brief.checkpoint
+        if isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint):
+            checkpoint = msgspec.structs.replace(
+                checkpoint,
+                contracts=tuple(
+                    msgspec.structs.replace(
+                        contract,
+                        authorization_basis=msgspec.structs.replace(
+                            contract.authorization_basis, scope_revision=current.revision
+                        )
+                        if isinstance(contract.authorization_basis, work_brief_models.AcceptedScopeAuthorization)
+                        else contract.authorization_basis,
+                    )
+                    for contract in checkpoint.contracts
+                ),
+                verification=tuple(
+                    msgspec.structs.replace(
+                        record,
+                        authorization_basis=msgspec.structs.replace(
+                            record.authorization_basis, scope_revision=current.revision
+                        )
+                        if isinstance(record.authorization_basis, work_brief_models.AcceptedScopeAuthorization)
+                        else record.authorization_basis,
+                    )
+                    for record in checkpoint.verification
+                ),
+            )
+        brief = msgspec.structs.replace(
+            fixture.brief,
+            artifact_revision=revision,
+            accepted_scope=new_scope,
+            checkpoint=checkpoint,
+            testing_strategy=f"Verify revised scope brief {revision}.",
+        )
+        published = fixture.call_advertised_tool(
+            mcp_server.BRIEF_PUBLISH_TOOL,
+            {
+                "project_root": str(fixture.project),
+                "work_root": str(fixture.work),
+                "brief": self.json_object(msgspec.json.decode(msgspec.json.encode(brief))),
+            },
+        )
+        self.assertEqual("committed", published["status"], published)
+        reference = self.json_object(published["reference"])["artifact_ref_id"]
+        assert isinstance(reference, int)
+        return reference
+
     def correction_approval(
         self, fixture: CheckpointFixture, action: JsonObject, candidate: str, words: str
     ) -> JsonObject:

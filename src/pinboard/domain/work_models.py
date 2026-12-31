@@ -432,6 +432,7 @@ class PauseStopKind(Enum):
     BRIEF_OR_CONTRACT_AMENDMENT = "brief-or-contract-amendment"
     SCOPE_EXPANSION = "scope-expansion"
     EXTERNAL_CEILING = "external-ceiling"
+    REVIEW_LOOP_CIRCUIT_BREAKER = "review-loop-circuit-breaker"
 
 
 @dataclass(frozen=True, slots=True)

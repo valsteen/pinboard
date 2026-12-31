@@ -66,6 +66,22 @@ from tests.support import SQLITE_NOW, JsonObject, complete_sqlite_state
 from tests.work_brief_support import ready_review
 
 
+class _ReleasedProposedReturn(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """The proposed preview reader released at 7519ae37."""
+
+    schema: Literal["pinboard-proposed-return-context/v1"]
+    status: Literal["ready"]
+    attempt_id: contracts.PathComponent
+    subject_revision: contracts.NonEmptyText
+    candidate: contracts.NonEmptyText
+    requires_human_continue: bool
+    observed: tuple[contracts.FailureObservation, ...]
+    state_changed: Literal[False]
+    effect: Literal["unchanged"]
+    retry: Literal["safe-to-repeat"]
+    changed_surfaces: tuple[()]
+
+
 def _hunks(path: str, count: int) -> bytes:
     header = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
     body = "".join(f"@@ -{index} +{index} @@\n-old\n+new\n" for index in range(1, count * 5, 5))
@@ -585,14 +601,20 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         }
         rejected_4 = self._assert_return_rejected(fixture, action_4, payload)
         self.assertIn("decision_batch", str(rejected_4["message"]))
-        self.assertIn("post-resume return-for-correction", str(rejected_4["message"]))
+        self.assertIn("rediscover the fresh return-for-correction", str(rejected_4["message"]))
+        self.assertIn("brief_artifact_ref_id: null", str(rejected_4["message"]))
+        preview = self._preview_return(
+            fixture, action_4["subject_revision"], self.json_object(payload["consolidation_decision"])
+        )
+        cause = str(rejected_4["message"]).splitlines()[0]
+        self.assertEqual([cause], self._fact_values(preview, "pause_reason"))
 
         paused = self.transition_result(
             fixture,
             self.project_action(fixture, f"pause:{attempt_id}"),
             {
-                "schema": "pinboard-pause-decisions/v2",
-                "reason": "Escalating review loop to human.",
+                "schema": "pinboard-pause-decisions/v3",
+                "reason": cause,
                 "decisions": [
                     {
                         "decision_id": "loop-choice",
@@ -601,8 +623,10 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
                         "recommendation": "Continue",
                         "unblocks": "Review loop",
                         "deferral_cost": "Correction waits.",
-                        "stop_kind": "product-tradeoff",
-                        "conflicting_authorities": ["Brief Contract 1", "tests/test_input.py:81"],
+                        "stop_kind": "review-loop-circuit-breaker",
+                        "conflicting_authorities": [
+                            f"Return #4, candidate {candidate_4}, subject revision {action_4['subject_revision']}"
+                        ],
                     }
                 ],
             },
@@ -806,9 +830,12 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
     def _preview_return(
         self, fixture: CheckpointFixture, subject_revision: contracts.JsonValue, consolidation: JsonObject | None
     ) -> JsonObject:
-        return fixture.call_advertised_tool(
+        result = fixture.call_advertised_tool(
             server.RETURN_CONTEXT_TOOL, self._preview_request(fixture, subject_revision, consolidation)
         )
+        if result["status"] == "ready":
+            msgspec.json.decode(msgspec.json.encode(result), type=_ReleasedProposedReturn)
+        return result
 
     def test_exact_return_action_delivers_preemptive_pause_procedure(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -833,6 +860,22 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(procedure.size_bytes, len(body))
         shared = Path("skills/pinboard/sources/shared.consolidation-pause.md").read_bytes()
         self.assertIn(shared, body)
+
+    def test_ordinary_second_return_refusal_does_not_escalate(self) -> None:
+        fixture = self.checkpoint_fixture()
+        attempt = fixture.brief.attempt_id
+        self.return_for_correction(fixture, "First finding.", "first")
+        self.submit_review(fixture, "Round two candidate", "worker-two")
+        action = self.project_action(fixture, f"return-for-correction:{attempt}")
+        preview = self._preview_return(fixture, action["subject_revision"], None)
+        refusal = self._assert_return_rejected(fixture, action, {"reason": "Missing decision."})
+        self.assertIs(preview["requires_human_continue"], False)
+        for result in (preview, refusal):
+            self.assertEqual([], self._fact_values(result, "escalation_trigger"))
+            self.assertEqual([], self._fact_values(result, "pause_reason"))
+        self.assertIn("require an explicit consolidation_decision", str(refusal["message"]))
+        self.assertNotIn("Architect Audit", str(refusal["message"]))
+        self.assertNotIn("review-loop-circuit-breaker", str(refusal["message"]))
 
     def test_proposed_return_and_refusal_share_all_triggers_and_checkpoint_rounds(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -869,39 +912,23 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
         self.assertEqual(baseline, fixture.store.validated_snapshot())
         payload: JsonObject = {"reason": "Current finding.", "consolidation_decision": consolidation}
         refusal = self._assert_return_rejected(fixture, action, payload)
-        self.assertEqual(preview["observed"], refusal["observed"])
+        observations = self.json_array(preview["observed"])
+        self.assertEqual(observations[1:], refusal["observed"])
         message = str(refusal["message"])
-        self.assertTrue(message.startswith("**Architect**\n"))
-        architect, section, process = message.partition("\n**Process metadata**\n")
-        self.assertTrue(section)
-        self.assertNotIn(section, process)
-        ordered = (
-            "one fresh read-only Architect Audit subagent",
-            "user or product consequence in 1 to 2 plain sentences",
-            "exact file:line of the current finding",
-            "count of remaining matching siblings (0, or N with each location)",
-            "three options, their consequences and the audit's recommendation",
-            "one line per round",
-            "what already passed",
-        )
-        for requirement in ordered:
-            self.assertIn(requirement, architect)
-        positions = [architect.index(requirement) for requirement in ordered]
-        self.assertEqual(sorted(positions), positions)
-        for detail in (
+        lead, _, next_steps = message.partition("\n\n")
+        self.assertEqual({"field": "pause_reason", "value": lead}, observations[0])
+        self.assertTrue(lead.startswith("Correction return #4 requires human approval"))
+        for trigger in (
             "checkpoint ceiling starts at return #4",
-            "checkpoint return #4",
-            "tracked.txt",
-            "src/parser.py",
-            f"`{candidate}`",
-            f"`subject_revision` `{action['subject_revision']}`",
-            "immediately before asking the human to decide",
+            "both correction comparisons changed 'tracked.txt'",
+            "consecutive consolidation decisions target 'src/parser.py'",
         ):
-            with self.subTest(process_detail=detail):
-                self.assertNotIn(detail, architect)
-                self.assertEqual(1, process.count(detail))
-        for section in (architect, process):
-            self.assertNotIn("**Pending decisions**", section)
+            self.assertIn(trigger, lead)
+            self.assertNotIn(trigger, next_steps)
+        self.assertIn(f"`{candidate}`", next_steps)
+        self.assertIn(f"subject revision `{action['subject_revision']}`", next_steps)
+        self.assertIn("review-loop-circuit-breaker", next_steps)
+        self.assertIn("one fresh read-only Architect Audit subagent", next_steps)
         self.assertEqual(
             ["checkpoint-ceiling", "repeated-paths", "same-consolidation-owner"],
             self._fact_values(preview, "escalation_trigger"),

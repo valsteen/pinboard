@@ -4,6 +4,7 @@ import re
 import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from enum import Enum
 from itertools import chain
 from pathlib import Path
 from typing import assert_never
@@ -12,7 +13,8 @@ import msgspec
 
 from pinboard import hook_reminders
 from pinboard.adapters.files import root as git_root
-from pinboard.application import decision_batches, query_models
+from pinboard.adapters.files.artifacts import read_reference
+from pinboard.application import decision_batches, queries, query_models, work_brief_models, work_briefs
 from pinboard.domain import rebind_decisions, work_models
 from pinboard.domain.identifiers import AttemptId, TaskId
 
@@ -257,6 +259,39 @@ def _active_attempt_stop_reason(checkout_dir: Path, caller: TaskId | None, reply
     return hook_reminders.current_attempt_reminder(opened, observation, reason)
 
 
+class _ReviewRecovery(Enum):
+    CURRENT = "current"
+    STALE_DEFINITION = queries.STALE_REVIEW_DEFINITION_REBIND
+    PREDECESSOR_BRIEF = work_briefs.READ_ONLY_BRIEF_RECOVERY
+
+
+def _review_recovery(
+    opened: hook_reminders.CheckoutStore, selected: hook_reminders.OpenHookAttempt
+) -> _ReviewRecovery | None:
+    context = opened.store.read_attempt_context(selected.attempt.attempt_id)
+    if (
+        not isinstance(context, query_models.NonterminalAttemptContextFacts)
+        or context.project_revision != selected.facts.project_revision
+        or context.state is not work_models.AttemptState.REVIEW
+        or context.candidate_revision != selected.attempt.candidate_revision
+        or not context.work_item.replacement_resolved
+    ):
+        return None
+    brief = work_briefs.decode_canonical_accepted_brief(
+        read_reference(opened.durable.work_root, context.brief_reference)
+    )
+    if (
+        isinstance(brief, work_brief_models.WorkBriefFailure)
+        or queries.validate_attempt_brief_identity(context, brief) is not None
+    ):
+        return None
+    if queries.review_definition_is_stale(context):
+        return _ReviewRecovery.STALE_DEFINITION
+    if isinstance(brief, work_brief_models.ReadOnlyWorkBrief):
+        return _ReviewRecovery.PREDECESSOR_BRIEF
+    return _ReviewRecovery.CURRENT
+
+
 def _selected_attempt_stop_reason(
     opened: hook_reminders.CheckoutStore,
     bindings: tuple[query_models.BranchOwnerFacts, ...],
@@ -273,42 +308,54 @@ def _selected_attempt_stop_reason(
     else:
         return None
     for selected in selected_attempts:
-        item_id = selected.attempt.item_id
-        status = hook_reminders.project_hook_attempt(opened, selected, observed_at)
-        if status is None:
-            continue
-        attempt, checkpoint, review, readiness = status
-        is_attempt_checkout = attempt.branch == opened.branch
-        branch_tip = (
-            opened.head_revision
-            if is_attempt_checkout
-            else git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
-        )
-        if _reviewed_split_branch(opened, attempt, branch_tip, review, readiness):
-            continue
-        if caller is not None:
-            split = _split_branch_stop_reason(
-                opened,
-                item_id,
-                attempt,
-                branch_tip,
-                review,
-                readiness,
-                reply_requests_input,
-            )
-            if split is not None:
-                return split
-        reason = _attempt_stop_reason(
-            item_id,
-            checkpoint,
-            branch_tip,
-            opened.source_checkout,
-            attempt,
-            review,
-            readiness,
-            is_attempt_checkout,
-            reply_requests_input,
-        )
+        reason = _open_attempt_stop_reason(opened, selected, caller, observed_at, reply_requests_input)
         if reason is not None:
             return reason
     return None
+
+
+def _open_attempt_stop_reason(
+    opened: hook_reminders.CheckoutStore,
+    selected: hook_reminders.OpenHookAttempt,
+    caller: TaskId | None,
+    observed_at: datetime,
+    reply_requests_input: bool,
+) -> str | None:
+    status = hook_reminders.project_hook_attempt(opened, selected, observed_at)
+    if status is None:
+        return None
+    attempt, checkpoint, review, readiness = status
+    item_id = selected.attempt.item_id
+    if attempt.state is work_models.AttemptState.REVIEW:
+        match _review_recovery(opened, selected):
+            case None:
+                return None
+            case _ReviewRecovery.CURRENT:
+                pass
+            case (_ReviewRecovery.STALE_DEFINITION | _ReviewRecovery.PREDECESSOR_BRIEF) as recovery:
+                return None if reply_requests_input else f"Pinboard review for {item_id}. {recovery.value}"
+            case _ as unreachable:
+                assert_never(unreachable)
+    is_attempt_checkout = attempt.branch == opened.branch
+    branch_tip = (
+        opened.head_revision
+        if is_attempt_checkout
+        else git_root.resolve_local_ref_revision(opened.source_checkout, f"refs/heads/{attempt.branch}")
+    )
+    if _reviewed_split_branch(opened, attempt, branch_tip, review, readiness):
+        return None
+    if caller is not None:
+        split = _split_branch_stop_reason(opened, item_id, attempt, branch_tip, review, readiness, reply_requests_input)
+        if split is not None:
+            return split
+    return _attempt_stop_reason(
+        item_id,
+        checkpoint,
+        branch_tip,
+        opened.source_checkout,
+        attempt,
+        review,
+        readiness,
+        is_attempt_checkout,
+        reply_requests_input,
+    )

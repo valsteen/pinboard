@@ -525,7 +525,7 @@ type InputPayload = (
     | pr_reviews.ReviewRound
     | pr_reviews.ReviewClose
     | ResumeInputPayload
-    | decision_batches.PauseDecisionsV2Input
+    | decision_batches.CurrentPausePayload
     | decision_batches.ResolveDecisionsInput
     | RebindAttemptInputPayload
     | RefreshBaseInputPayload
@@ -622,19 +622,16 @@ def action_input_model(kind: decision_models.ActionKind) -> InputModel | None:  
 def action_payload_schema(kind: decision_models.ActionKind) -> JsonSchema | None:
     """Return the canonical strict payload schema for one action kind."""
 
-    if kind in {decision_models.ActionKind.PAUSE, decision_models.ActionKind.RESUME}:
-        plain = msgspec.json.schema(
-            PlainPauseInputPayload if kind == decision_models.ActionKind.PAUSE else ResumeInputPayload
+    if kind == decision_models.ActionKind.PAUSE:
+        schemas, definitions = msgspec.json.schema_components(
+            (PlainPauseInputPayload, decision_batches.PauseDecisionsV2Input, decision_batches.PauseDecisionsV3Input)
         )
-        batch = msgspec.json.schema(
-            decision_batches.PauseDecisionsV2Input
-            if kind == decision_models.ActionKind.PAUSE
-            else decision_batches.ResolveDecisionsInput
+        return {"oneOf": list(schemas), "$defs": definitions}
+    if kind == decision_models.ActionKind.RESUME:
+        schemas, definitions = msgspec.json.schema_components(
+            (ResumeInputPayload, decision_batches.ResolveDecisionsInput)
         )
-        return {
-            "oneOf": [{"$ref": plain["$ref"]}, {"$ref": batch["$ref"]}],
-            "$defs": {**plain["$defs"], **batch["$defs"]},
-        }
+        return {"oneOf": list(schemas), "$defs": definitions}
     if kind == decision_models.ActionKind.SUBMIT_REVIEW:
         legacy = msgspec.json.schema(SubmitReviewInputPayload)
         declared = msgspec.json.schema(DeclaredSubmitReviewInputPayload)

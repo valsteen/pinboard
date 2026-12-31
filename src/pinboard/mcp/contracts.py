@@ -1256,6 +1256,10 @@ type DecisionPauseTransitionRequest = ProjectTransitionRequest[Literal["pause"],
 type WorkerDecisionPauseTransitionRequest = WorkerTransitionRequest[
     Literal["pause"], decision_batches.PauseDecisionsV2Input
 ]
+type CircuitBreakerPauseRequest = ProjectTransitionRequest[Literal["pause"], decision_batches.PauseDecisionsV3Input]
+type WorkerCircuitBreakerPauseRequest = WorkerTransitionRequest[
+    Literal["pause"], decision_batches.PauseDecisionsV3Input
+]
 type RejectProposalTransitionRequest = ProjectTransitionRequest[
     Literal["reject-proposal"], action_models.RejectProposalInputPayload
 ]
@@ -1304,6 +1308,8 @@ type TransitionRequest = (
     | WorkerPauseTransitionRequest
     | DecisionPauseTransitionRequest
     | WorkerDecisionPauseTransitionRequest
+    | CircuitBreakerPauseRequest
+    | WorkerCircuitBreakerPauseRequest
     | RejectProposalTransitionRequest
     | RecordAmendmentTransitionRequest
     | RecordReplacementTransitionRequest
@@ -1405,21 +1411,29 @@ def decode_transition_request(raw: Mapping[str, JsonValue]) -> TransitionRequest
             payload = inner.get("payload")
             schema = payload.get("schema") if isinstance(payload, dict) else None
             role = inner.get("role")
-            if schema is not None:
-                if role == "worker":
+            match schema, role:
+                case decision_batches.CIRCUIT_BREAKER_PAUSE_SCHEMA, "worker":
+                    request = msgspec.convert(
+                        raw, type=TransitionEnvelope[WorkerCircuitBreakerPauseRequest], strict=True
+                    ).request
+                case decision_batches.CIRCUIT_BREAKER_PAUSE_SCHEMA, _:
+                    request = msgspec.convert(
+                        raw, type=TransitionEnvelope[CircuitBreakerPauseRequest], strict=True
+                    ).request
+                case None, "worker":
+                    request = msgspec.convert(
+                        raw, type=TransitionEnvelope[WorkerPauseTransitionRequest], strict=True
+                    ).request
+                case None, _:
+                    request = msgspec.convert(raw, type=TransitionEnvelope[PauseTransitionRequest], strict=True).request
+                case _, "worker":
                     request = msgspec.convert(
                         raw, type=TransitionEnvelope[WorkerDecisionPauseTransitionRequest], strict=True
                     ).request
-                else:
+                case _, _:
                     request = msgspec.convert(
                         raw, type=TransitionEnvelope[DecisionPauseTransitionRequest], strict=True
                     ).request
-            elif role == "worker":
-                request = msgspec.convert(
-                    raw, type=TransitionEnvelope[WorkerPauseTransitionRequest], strict=True
-                ).request
-            else:
-                request = msgspec.convert(raw, type=TransitionEnvelope[PauseTransitionRequest], strict=True).request
         case "reject-proposal":
             request = msgspec.convert(
                 raw, type=TransitionEnvelope[RejectProposalTransitionRequest], strict=True

@@ -456,7 +456,7 @@ class AutomaticCapture:
 
     def resolve(  # noqa: C901, PLR0912, PLR0915 - one preflight owns settings, destination and partial effects
         self, project_root: JsonValue, arguments: dict[str, JsonValue]
-    ) -> AutomaticCaptureResolution | AutomaticCaptureStorageFailure | contracts.TracePreflightResult:
+    ) -> AutomaticCaptureResolution | AutomaticCaptureStorageFailure | contracts.TracePreflightRejection:
         if not isinstance(project_root, str) or not project_root:
             return AutomaticCaptureResolution(None, SettingEffects("none", "none", "none"), False)
         request = arguments.get("request")
@@ -524,9 +524,36 @@ class AutomaticCapture:
             effect: Literal["unchanged", "committed", "unconfirmed"] = (
                 "unconfirmed" if unconfirmed else "committed" if confirmed else "unchanged"
             )
+            changed_surfaces: tuple[Literal["work-root"], ...] = ("work-root",) if confirmed else ()
+            directory_creation: Literal["confirmed", "none"] = "confirmed" if directory_created else "none"
+            effects = (
+                None if unconfirmed else confirmed,
+                effect,
+                changed_surfaces,
+                settings_effects.parent_creation,
+                settings_effects.file_creation,
+                settings_effects.key_write,
+                directory_creation,
+                probe_effect,
+            )
+            message = f"Automatic Pinboard trace preflight failed: {error}. The target callback did not run."
+            if isinstance(error, SQLiteSchemaError):
+                schema_mismatch, repair = _schema_mismatch(error)
+                return contracts.TracePreflightSchemaRefusal(
+                    "pinboard-mcp-execution-result/v1",
+                    "rejected",
+                    "TRACE_PREFLIGHT_FAILED",
+                    message,
+                    str(error.database_path),
+                    repair,
+                    False,
+                    *effects,
+                    schema_mismatch,
+                    "do-not-retry",
+                )
+
             resource_text = str(resource)
-            retry: Literal["correct-input", "retry-same-input", "do-not-retry"] = "correct-input"
-            schema_mismatch: contracts.SchemaMismatch | None = None
+            retry: Literal["correct-input", "retry-same-input"] = "correct-input"
             if isinstance(error, SettingResolutionError):
                 resource_text, repair, retry = settings_recovery(
                     error, "Contributor trace settings", f"Correct {error.path} and retry."
@@ -537,10 +564,6 @@ class AutomaticCapture:
                     "Restore access to the Git executable for the Pinboard MCP service, then retry the same request."
                 )
                 retry = "retry-same-input"
-            elif isinstance(error, SQLiteSchemaError):
-                schema_mismatch, repair = _schema_mismatch(error)
-                resource_text = str(error.database_path)
-                retry = "do-not-retry"
             elif isinstance(error, StorageError):
                 repair = f"Inspect Pinboard state under {resource} and resolve this read error before retrying."
             elif "Git status could not be verified" in str(error):
@@ -574,20 +597,13 @@ class AutomaticCapture:
                 "pinboard-mcp-execution-result/v1",
                 "rejected",
                 "TRACE_PREFLIGHT_FAILED",
-                f"Automatic Pinboard trace preflight failed: {error}. The target callback did not run.",
+                message,
                 resource_text,
                 repair,
-                schema_mismatch,
                 False,
-                None if unconfirmed else confirmed,
-                effect,
+                *effects,
+                None,
                 retry,
-                ("work-root",) if confirmed else (),
-                settings_effects.parent_creation,
-                settings_effects.file_creation,
-                settings_effects.key_write,
-                "confirmed" if directory_created else "none",
-                probe_effect,
             )
 
 
@@ -804,22 +820,23 @@ async def _run_request[Result: msgspec.Struct](  # noqa: C901, PLR0915 - one exe
         trace_directory_created = False
         token.checkpoint()
         if isinstance(selected_capture, AutomaticCapture):
-            resolved_capture = selected_capture.resolve(project_root, arguments)
-            if isinstance(resolved_capture, contracts.TracePreflightResult):
-                return wire_content(resolved_capture)
-            if isinstance(resolved_capture, AutomaticCaptureStorageFailure):
-                return wire_content(
-                    _storage_recovery(
-                        resolved_capture.error,
-                        operation,
-                        resolved_capture.effects,
-                        target_ran=False,
-                        target_read_only=target_read_only,
+            match selected_capture.resolve(project_root, arguments):
+                case contracts.TracePreflightResult() | contracts.TracePreflightSchemaRefusal() as rejection:
+                    return wire_content(rejection)
+                case AutomaticCaptureStorageFailure(error=error, effects=effects):
+                    return wire_content(
+                        _storage_recovery(
+                            error, operation, effects, target_ran=False, target_read_only=target_read_only
+                        )
                     )
-                )
-            selected_capture = resolved_capture.capture
-            settings_effects = resolved_capture.settings_effects
-            trace_directory_created = resolved_capture.directory_created
+                case AutomaticCaptureResolution(
+                    capture=selected_capture,
+                    settings_effects=settings_effects,
+                    directory_created=trace_directory_created,
+                ):
+                    pass
+                case _ as unreachable:
+                    assert_never(unreachable)
         captured_arguments = deepcopy(arguments) if selected_capture is not None else arguments
 
         def capture_effect(

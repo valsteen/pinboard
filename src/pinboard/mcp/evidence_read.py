@@ -6,7 +6,6 @@ from typing import assert_never
 
 import msgspec
 
-from pinboard import diagnostic_codes
 from pinboard.adapters.artifact_repository import read_selected_reference
 from pinboard.adapters.files import evidence_read as files
 from pinboard.adapters.files.errors import ArtifactError, RootError
@@ -21,13 +20,11 @@ def _rejected(
     budget: int | None,
     page_bytes: int,
     profile: host_profiles.HostProfile,
-    *,
-    code: diagnostic_codes.EvidenceReadRejectedCode,
 ) -> execution.TypedOperationResult[contracts.EvidenceReadResult]:
     result = contracts.EvidenceReadRejected(
         "pinboard-evidence-read-result/v1",
         "rejected",
-        code,
+        "EVIDENCE_READ_INVALID",
         resource,
         message,
         "Correct the named source or request using the producing response; restart with artifact-start or file-start. Do not acquire authority from incomplete text.",
@@ -96,7 +93,6 @@ def read(
             None,
             host_profiles.measured_page_bytes(profile),
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     page_bytes = host_profiles.measured_page_bytes(profile)
     budget = host_profiles.effective_budget(request.max_batch_bytes, page_bytes)
@@ -134,12 +130,11 @@ def _read_selected(
             budget,
             page_bytes,
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     # Recheck the exact selected file bytes before continuing a previous file read.
     selected = files.read(path)
     if isinstance(selected, files.TextUnavailable):
-        return _rejected(selected.resource, selected.message, budget, page_bytes, profile, code="EVIDENCE_READ_INVALID")
+        return _rejected(selected.resource, selected.message, budget, page_bytes, profile)
     if expected is not None and (selected.sha256 != expected.sha256 or selected.size_bytes != expected.size_bytes):
         return _rejected(
             str(path),
@@ -147,7 +142,6 @@ def _read_selected(
             budget,
             page_bytes,
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     if isinstance(request, contracts.EvidenceReadContinue) and start >= len(selected.text):
         return _rejected(
@@ -156,7 +150,6 @@ def _read_selected(
             budget,
             page_bytes,
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     source = (
         expected
@@ -192,13 +185,29 @@ def _read_artifact(
                 budget,
                 page_bytes,
                 profile,
-                code="EVIDENCE_READ_INVALID",
             )
         text = data.decode("utf-8")
     except ArtifactPurgedError as error:
-        return _rejected(expected.selector, str(error), budget, page_bytes, profile, code="ARTIFACT_PURGED")
+        result = contracts.EvidenceReadPurged(
+            "pinboard-evidence-read-result/v1",
+            "rejected",
+            "ARTIFACT_PURGED",
+            expected.selector,
+            str(error),
+            "The accepted identity remains recorded. Its bytes are permanently unavailable.",
+            False,
+            "unchanged",
+            "do-not-retry",
+            (),
+        )
+        representation = host_profiles.representation(profile)
+        if host_profiles.envelope_size(msgspec.to_builtins(result), representation) > budget:
+            result = msgspec.structs.replace(result, message="Accepted bytes were purged.")
+            if host_profiles.envelope_size(msgspec.to_builtins(result), representation) > budget:
+                result = msgspec.structs.replace(result, resource="accepted artifact")
+        return execution.TypedOperationResult(result, "rejected", None)
     except (ArtifactError, RootError, ValueError, OSError) as error:
-        return _rejected(expected.selector, str(error), budget, page_bytes, profile, code="EVIDENCE_READ_INVALID")
+        return _rejected(expected.selector, str(error), budget, page_bytes, profile)
     if isinstance(request, contracts.EvidenceReadContinue) and start >= len(text):
         return _rejected(
             expected.selector,
@@ -206,7 +215,6 @@ def _read_artifact(
             budget,
             page_bytes,
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     token.checkpoint()
     return _bounded_page(request, budget, page_bytes, profile, expected, text, start, token)
@@ -241,7 +249,6 @@ def _bounded_page(
             budget,
             page_bytes,
             profile,
-            code="EVIDENCE_READ_INVALID",
         )
     token.checkpoint()
     return execution.TypedOperationResult(_page(request, budget, source, text, start, low), "read", None)

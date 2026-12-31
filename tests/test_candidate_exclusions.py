@@ -425,7 +425,7 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                     "Repair candidate.",
                 )
                 assert isinstance(result, dispatch_operations.VerifiedReturnedCandidate)
-                self.assertEqual(evidence.snapshot, result.snapshot)
+                self.assertEqual(evidence.snapshot, result.evidence.snapshot)
                 arguments: JsonObject = {
                     "project_root": str(fixture.project),
                     "work_root": str(fixture.work),
@@ -458,9 +458,13 @@ class CandidateExclusionsTest(CheckpointPackageSupport):
                         )
                         self.assertEqual("commit" if committed else "working-tree", view["candidate_kind"])
                         self.assertEqual(["local.txt"] if declared else [], view["excluded_untracked_paths"])
-                        verification = self.json_object(evidence_view["starting_candidate_verification"])
-                        verified = call_advertised_tool(server.ARTIFACT_VERIFY_TOOL, verification)
-                        self.assertEqual(reference.artifact_ref_id, verified["artifact_ref_id"])
+                        verification = self.json_object(evidence_view["starting_candidate_read"])
+                        verified = call_advertised_tool(
+                            str(verification["tool"]), self.json_object(verification["arguments"])
+                        )
+                        self.assertEqual(
+                            reference.artifact_ref_id, self.json_object(verified["source"])["artifact_ref_id"]
+                        )
                 (fixture.project / "tracked.txt").write_text("wrong candidate\n", encoding="utf-8")
                 rejected = dispatch_operations._read_correction_snapshot(
                     store,

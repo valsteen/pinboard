@@ -16,8 +16,7 @@ from pinboard.adapters.files.root import read_working_tree_candidate
 from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity, candidate_snapshots, query_models, service, stored_state
-from pinboard.application.artifact_publication import ArtifactWriteFailure
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import execution as mcp_execution
@@ -129,7 +128,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
                     self.addCleanup(evidence.write_bytes, original)
                 with (
                     patch.object(
-                        ArtifactRepository, "publish", side_effect=AssertionError("Unverified checkpoint published.")
+                        ArtifactRepository, "prepare", side_effect=AssertionError("Unverified checkpoint published.")
                     ),
                     patch("pinboard.adapters.review_operations._commissioned_prompt_reference", return_value=None)
                     if case == "missing prompt"
@@ -241,7 +240,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
         with (
             patch.object(SQLiteWorkStore, "read_decision_facts", return_review),
-            patch.object(ArtifactRepository, "publish", side_effect=AssertionError("Stale review published evidence.")),
+            patch.object(ArtifactRepository, "prepare", side_effect=AssertionError("Stale review published evidence.")),
         ):
             failure = self.transition_result(fixture, action, payload)
         self.assertEqual(
@@ -348,9 +347,9 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         loser_results: list[JsonObject] = []
         loser_errors: list[BaseException] = []
         absence_observations: list[bool] = []
-        original_prepare = ArtifactRepository.publish
+        original_prepare = ArtifactRepository.prepare
 
-        def coordinate_creation(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactPublication:
+        def coordinate_creation(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             if threading.current_thread() is loser and not loser_reached_creation.is_set():
                 absence_observations.append(
                     len(fixture.store.validated_snapshot().artifact_references) == len(before.artifact_references)
@@ -370,7 +369,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
                 loser_errors.append(error)
 
         loser = threading.Thread(target=run_loser)
-        with patch.object(ArtifactRepository, "publish", coordinate_creation):
+        with patch.object(ArtifactRepository, "prepare", coordinate_creation):
             loser.start()
             try:
                 self.assertTrue(loser_reached_creation.wait(timeout=5))
@@ -414,12 +413,10 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
             "recorded_by": "review-owner",
         }
         replacement_request = self.native_transition_request(fixture, replacement_action, relation)
-        original_publish = ArtifactRepository.publish
+        original_publish = ArtifactRepository.prepare
         relation_state: list[stored_state.StoredWorkState] = []
 
-        def publish_then_record(
-            repository: ArtifactRepository, artifact: NewArtifact
-        ) -> ArtifactPublication | ArtifactWriteFailure:
+        def publish_then_record(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             publication = original_publish(repository, artifact)
             if artifact.key == fixture.checkpoint_key(artifact_identity.CheckpointRole.PACKAGE) and not relation_state:
                 recorded = replacement_client.call_native_tool(mcp_server.TRANSITION_TOOL, replacement_request)
@@ -429,7 +426,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
 
         with (
             native_tools(IsolationReason.CONCURRENT_EXECUTOR) as replacement_client,
-            patch.object(ArtifactRepository, "publish", publish_then_record),
+            patch.object(ArtifactRepository, "prepare", publish_then_record),
         ):
             failure = self.transition_result(fixture, checkpoint_action, payload)
         self.assertEqual("rejected", failure["status"])

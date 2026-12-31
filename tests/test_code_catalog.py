@@ -147,7 +147,7 @@ class CodeCatalogTest(unittest.TestCase):
             self.assertIsInstance(inspect_meaning, str)
             assert isinstance(inspect_meaning, str)
             self.assertIn("proposal intake", inspect_meaning.lower())
-            status, publication = self.run_json("code-catalog", "--json", "--code", "ARTIFACT_PUBLICATION_FAILED")
+            status, publication = self.run_json("code-catalog", "--json", "--code", "ARTIFACT_ACCEPTANCE_FAILED")
             self.assertEqual(0, status)
             publication_recovery = publication["recovery"]
             self.assertIsInstance(publication_recovery, str)

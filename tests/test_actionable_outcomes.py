@@ -101,14 +101,12 @@ class ActionableOutcomeTest(CheckpointPackageSupport):
         replace_artifact_payload(fixture.work, reference.selector, b"corrupt")
         before = fixture.store.validated_snapshot()
         before_db = (fixture.work / "state.sqlite3").read_bytes()
-        reply = read_operations._verify_artifact(
+        reply = read_operations._lookup_brief(
             {
                 "project_root": str(fixture.project),
                 "work_root": str(fixture.work),
-                "artifact_ref_id": int(context.brief_artifact_ref_id),
-                "selector": reference.selector,
-                "sha256": reference.content_sha256,
-                "size_bytes": reference.size_bytes,
+                "attempt_id": reference.key,
+                "artifact_revision": reference.revision,
             },
             execution.CancellationToken(),
         )

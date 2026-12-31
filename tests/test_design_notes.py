@@ -171,9 +171,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             self.assertEqual(("rejected", "unchanged"), (rejected["status"], rejected["effect"]))
             reread = self.review_result(fixture, job_request)
             self.assertEqual(("ready", "unchanged"), (reread["status"], reread["effect"]))
-            self.assertEqual(
-                prompt_reference | {"artifact_created": False, "ledger_changed": False}, reread["prompt_reference"]
-            )
+            self.assertEqual(prompt_reference | {"ledger_changed": False}, reread["prompt_reference"])
 
     def test_brief_review_selects_named_history_or_the_note_available_at_acceptance(self) -> None:
         fixture = self.checkpoint_fixture()
@@ -461,7 +459,7 @@ class DesignNoteTest(CheckpointPackageSupport):
             self.assertEqual("unconfirmed", response["effect"])
             self.assertEqual("do-not-retry", response["retry"])
             self.assertIsNone(response["state_changed"])
-        self.assertEqual(first["published_selector"], second["published_selector"])
+        self.assertEqual(first["selector"], second["selector"])
         self.assertEqual(before, SQLiteWorkStore(fixture.work / "state.sqlite3").validated_snapshot())
 
     def test_note_read_reports_wal_recovery_without_an_acceptance_effect(self) -> None:

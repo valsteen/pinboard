@@ -1,6 +1,5 @@
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -8,29 +7,16 @@ from types import MappingProxyType
 from pinboard.adapters.files.errors import (
     ArtifactError,
     ArtifactErrorCode,
-    FileIOError,
-    FileIOErrorCode,
-    ImmutableFilePublishedError,
-)
-from pinboard.adapters.files.file_io import (
-    DurableRoots,
-    create_immutable,
-    ensure_child_directory,
-    ensure_directory_chain,
 )
 from pinboard.application import stored_state
-from pinboard.application.artifact_publication import ArtifactWriteCause, ArtifactWriteFailure, PublishedFailureDetails
 from pinboard.application.artifacts import (
-    ArtifactPublication,
     ArtifactRef,
     BriefArtifactRef,
     EvidenceArtifactRef,
     NewArtifact,
     ResultArtifactRef,
 )
-from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import work_models
-from pinboard.domain.errors import ChangedSurface, FailureFact, RetryDisposition
 
 _DIRECTORIES: Mapping[work_models.ArtifactKind, str] = MappingProxyType(
     {
@@ -41,16 +27,6 @@ _DIRECTORIES: Mapping[work_models.ArtifactKind, str] = MappingProxyType(
         work_models.ArtifactKind.DESIGN: "designs",
     }
 )
-
-
-class OccupiedArtifactRevision(ArtifactError):
-    """The immutable revision already has different bytes. Publication changed nothing."""
-
-    def __init__(self, path: Path) -> None:
-        super().__init__(
-            ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,
-            f"Artifact revision at '{path}' already contains different bytes.",
-        )
 
 
 def _validate_identity_component(value: str, *, label: str) -> str:
@@ -132,13 +108,6 @@ def read_reference(
     return data
 
 
-def verify_reference(
-    work_root: Path,
-    reference: ArtifactRef | BriefArtifactRef | stored_state.ArtifactReference | stored_state.EvidenceArtifactReference,
-) -> None:
-    read_reference(work_root, reference)
-
-
 def prepare_reference(artifact: NewArtifact) -> ArtifactRef:
     """Derive the logical identity and its exact bytes before a SQLite acceptance."""
     selector = _build_selector(artifact.kind, artifact.key, artifact.revision, artifact.suffix)
@@ -151,55 +120,3 @@ def prepare_reference(artifact: NewArtifact) -> ArtifactRef:
         len(artifact.content),
         artifact.content,
     )
-
-
-def _publish_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
-    """Publish immutable bytes; raise OccupiedArtifactRevision on a different immutable preimage."""
-    reference = prepare_reference(artifact)
-    selector = reference.selector
-    try:
-        ensure_directory_chain(roots)
-        kind_root = ensure_child_directory(roots.artifacts_root, _DIRECTORIES[artifact.kind])
-        ensure_child_directory(kind_root, artifact.key)
-        path = roots.work_root / selector
-        try:
-            created = create_immutable(path, artifact.content)
-        except ImmutableFilePublishedError as error:
-            return ArtifactWriteFailure(
-                reference.selector,
-                ArtifactWriteCause(error.code, str(error)),
-                PublishedFailureDetails(
-                    (FailureFact("published_artifact_selector", reference.selector),),
-                    (),
-                    (ChangedSurface.IMMUTABLE_ARTIFACT,),
-                    (),
-                    AggregateViewScope.BOARD_ONLY,
-                    RetryDisposition.DO_NOT_RETRY,
-                ),
-            )
-        except FileIOError as error:
-            if error.code == FileIOErrorCode.FILE_ALREADY_EXISTS:
-                raise OccupiedArtifactRevision(path) from error
-            raise
-        return ArtifactPublication(reference, created)
-    except FileIOError as error:
-        raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, str(error)) from error
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactRepository:
-    """Concrete durable artifact access used by outer composition."""
-
-    roots: DurableRoots
-
-    @property
-    def work_root(self) -> Path:
-        return self.roots.work_root
-
-    def read(
-        self, reference: stored_state.ArtifactReference | stored_state.EvidenceArtifactReference | BriefArtifactRef
-    ) -> bytes:
-        return read_reference(self.work_root, reference)
-
-    def publish(self, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
-        return _publish_revision(self.roots, artifact)

@@ -6,6 +6,10 @@ from pinboard.domain.errors import CodeMeanings, DescribedCode
 
 
 class ProducerOnlyCode(DescribedCode):
+    NATIVE_PROJECTION_FAILED = (
+        "NATIVE_PROJECTION_FAILED",
+        "Accepted artifact bytes committed and the disposable native prompt copy could not be written.",
+    )
     CORRECTION_CONTEXT_INVALID = (
         "CORRECTION_CONTEXT_INVALID",
         "The correction context failed validation for this operation.",
@@ -37,17 +41,14 @@ type ItemStatusGitCode = Literal[
     "PROJECT_GIT_ROOT_UNAVAILABLE",
 ]
 
-ARTIFACT_PURGED_MEANING = "The accepted closed-only artifact was intentionally purged."
+ARTIFACT_PURGED_MEANING = (
+    "The accepted closed-only artifact was intentionally purged. Its bytes are permanently unavailable."
+)
 
 
-type EvidenceReadRejectedCode = Annotated[
-    Literal["EVIDENCE_READ_INVALID", "ARTIFACT_PURGED"],
-    CodeMeanings(
-        (
-            (0, "The selected evidence source, request or continuation could not be verified."),
-            (1, ARTIFACT_PURGED_MEANING),
-        )
-    ),
+type EvidenceReadInvalidCode = Annotated[
+    Literal["EVIDENCE_READ_INVALID"],
+    CodeMeanings(((0, "The selected evidence source, request or continuation could not be verified."),)),
 ]
 
 
@@ -172,11 +173,6 @@ type AttemptBriefInvalidCode = Annotated[
     CodeMeanings(((0, "The accepted brief, candidate snapshot, or related attempt evidence could not be verified."),)),
 ]
 
-type ArtifactVerificationInvalidCode = Annotated[
-    Literal["ARTIFACT_VERIFY_INVALID"],
-    CodeMeanings(((0, "The artifact-verification request could not be decoded or validated."),)),
-]
-
 type BriefLookupInvalidCode = Annotated[
     Literal["BRIEF_LOOKUP_INVALID"],
     CodeMeanings(((0, "The exact brief lookup request or roots could not be validated."),)),
@@ -185,11 +181,6 @@ type BriefLookupInvalidCode = Annotated[
 type BriefNotFoundCode = Annotated[
     Literal["BRIEF_NOT_FOUND"],
     CodeMeanings(((0, "No accepted brief reference matches the requested attempt and artifact revision."),)),
-]
-
-type ArtifactReferenceMismatchCode = Annotated[
-    Literal["ARTIFACT_REFERENCE_MISMATCH"],
-    CodeMeanings(((0, "The requested artifact identity differs from its accepted reference."),)),
 ]
 
 type ArtifactBytesInvalidCode = Annotated[
@@ -257,22 +248,11 @@ type BriefRejectedCode = (
 
 type BriefArchitectureImpactRejectedCode = Literal["WORK_BRIEF_INVALID"]
 
-type PublicationInfrastructureFailureResultCode = Annotated[
-    Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"],
-    CodeMeanings(
-        (
-            (0, "The published artifact could not be accepted as a ledger reference."),
-            (
-                1,
-                "Immutable artifact publication failed; inspect changed surfaces before deciding whether any bytes were committed.",
-            ),
-        )
-    ),
+type ArtifactAcceptanceFailedCode = Annotated[
+    Literal["ARTIFACT_ACCEPTANCE_FAILED"],
+    CodeMeanings(((0, "The SQLite transaction accepting the artifact bytes and reference failed."),)),
 ]
 
-type PublicationInfrastructureUnchangedFailureResultCode = Literal[
-    "ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"
-]
 
 type BriefDraftExportRejectedCode = (
     SelectedInputRejectedCode

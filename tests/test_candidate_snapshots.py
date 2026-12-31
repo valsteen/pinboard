@@ -158,7 +158,13 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         snapshot = decode_candidate_snapshot(canonical_candidate_snapshot_bytes(snapshot))
         _unused, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
+        evidence = CandidateSnapshotEvidence(
+            snapshot,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(snapshot),
+        )
         self.assertEqual(
             query_models.CandidateLineage.WORKING_TREE_CURRENT,
             candidate_evidence.observe_candidate_lineage(source, evidence),
@@ -361,7 +367,13 @@ class CandidateSnapshotTest(unittest.TestCase):
             SQLITE_NOW.isoformat(),
             observed.diff,
         )
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
+        evidence = CandidateSnapshotEvidence(
+            snapshot,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(snapshot),
+        )
 
         self.assertEqual(
             query_models.CandidateLineage.WORKING_TREE_CURRENT,
@@ -423,7 +435,13 @@ class CandidateSnapshotTest(unittest.TestCase):
             SQLITE_NOW.isoformat(),
             observed.diff,
         )
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
+        evidence = CandidateSnapshotEvidence(
+            snapshot,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(snapshot),
+        )
         self.git(source, "add", "tracked.txt")
         self.git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "reviewed change")
         self.assertEqual(
@@ -824,7 +842,13 @@ class CandidateSnapshotTest(unittest.TestCase):
         )
         self.assertEqual(snapshot, decode_candidate_snapshot(canonical_candidate_snapshot_bytes(snapshot)))
         _working_snapshot, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
+        evidence = CandidateSnapshotEvidence(
+            snapshot,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(snapshot),
+        )
         self.assertEqual(
             query_models.CandidateLineage.COMMIT_CURRENT,
             candidate_evidence.observe_candidate_lineage(source, evidence),
@@ -1069,7 +1093,13 @@ class CandidateSnapshotTest(unittest.TestCase):
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         work_root = checkout
         snapshot, context, _encoded = self.snapshot_context()
-        evidence = CandidateSnapshotEvidence(snapshot, _evidence_reference(context.reference), context.receipt, None)
+        evidence = CandidateSnapshotEvidence(
+            snapshot,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(snapshot),
+        )
 
         self.assertIsInstance(
             candidate_evidence.restore_candidate(checkout, work_root, store, AttemptId("work-a-1"), snapshot.candidate),
@@ -1121,7 +1151,11 @@ class CandidateSnapshotTest(unittest.TestCase):
             b"diff",
         )
         commit_evidence = CandidateSnapshotEvidence(
-            commit, _evidence_reference(context.reference), context.receipt, None
+            commit,
+            _evidence_reference(context.reference),
+            context.receipt,
+            None,
+            canonical_candidate_snapshot_bytes(commit),
         )
         with (
             patch.object(candidate_evidence, "read_candidate_evidence", return_value=commit_evidence),
@@ -1151,7 +1185,7 @@ class CandidateSnapshotTest(unittest.TestCase):
         failure = DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, "not available", None)
         with (
             patch.object(lifecycle_artifacts, "_observe_review_candidate", return_value=failure),
-            patch.object(ArtifactRepository, "publish") as prepare,
+            patch.object(ArtifactRepository, "prepare") as prepare,
         ):
             result = lifecycle_artifacts._submit_review(
                 checkout, store, artifacts, command, SQLITE_NOW, lambda: SQLITE_NOW

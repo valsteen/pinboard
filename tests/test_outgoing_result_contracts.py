@@ -20,14 +20,15 @@ import msgspec
 from pinboard.adapters import candidate_evidence, dispatch_operations
 from pinboard.adapters.files import contributor_traces, root
 from pinboard.adapters.files.models import ViewRefreshResult, ViewWarning
+from pinboard.adapters.native_inputs import NativeLaunchProjectionWarning
 from pinboard.adapters.sqlite.errors import SQLiteWriteUnconfirmed, StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import service
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     UnconfirmedWriteDetails,
+    UnpublishedFailureDetails,
 )
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.domain import initiatives, work_models
@@ -246,7 +247,6 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         )
         tool, commissioned = payload("LandingDifferenceCommissioned")
         prompt = self.json_object(commissioned["prompt_reference"])
-        self.assertFalse(prompt["artifact_created"], prompt)
         drifts["landing commission reports a created prompt without its artifact surface"] = (
             tool,
             commissioned | {"prompt_reference": prompt | {"artifact_created": True}},
@@ -263,7 +263,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         published = PublishedFailureDetails(
             (),
             (),
-            (ChangedSurface.IMMUTABLE_ARTIFACT, ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER),
+            (ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER),
             (),
             AggregateViewScope.BOARD_AND_MAP,
             RetryDisposition.DO_NOT_RETRY,
@@ -274,7 +274,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
         dispatch_rejection = dispatch_operations.DispatchFailure(
             dispatch_operations.DispatchErrorCode.DISPATCH_ACTION_INVALID, "The receipt is invalid.", None
         )
-        late = PublishedArtifactRejected("The reference lost its compare-and-set write.", published)
+        late = NativeLaunchProjectionWarning("The native projection could not be written.", published)
 
         def dispatch(value: mcp_jobs.JobFailure, record_type: type[msgspec.Struct]) -> Emitted:
             failure = mcp_jobs._dispatch_job_failure("/project", "/work", "work-a-1", value, None)
@@ -293,7 +293,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             UnconfirmedWriteDetails(
                 (),
                 (),
-                (ChangedSurface.IMMUTABLE_ARTIFACT,),
+                (),
                 (),
                 AggregateViewScope.BOARD_ONLY,
                 RetryDisposition.DO_NOT_RETRY,
@@ -306,7 +306,6 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             dataclasses.replace(
                 published,
                 observed=(FailureFact("published_artifact_selector", selector),),
-                changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
                 retry=RetryDisposition.RETRY_SAME_INPUT,
             ),
         )
@@ -321,8 +320,16 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             "DispatchBusyAfterPublication": dispatch(busy, contracts.DispatchBusyAfterPublication),
             "BriefPublicationBusy": (
                 mcp_server.BRIEF_PUBLISH_TOOL,
-                contracts.BriefPublicationBusyAfterPublication,
-                _content(mcp_mutations._brief_publication_failed(busy)),
+                contracts.BriefPublicationInfrastructureUnchangedFailure,
+                _content(
+                    mcp_mutations._brief_publication_failed(
+                        ArtifactAcceptanceFailure(
+                            selector,
+                            ACCEPTANCE_FAULT,
+                            UnpublishedFailureDetails((), (), RetryDisposition.RETRY_SAME_INPUT),
+                        )
+                    )
+                ),
             ),
         }
 
@@ -844,9 +851,8 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             mcp_server.RETURN_CONTEXT_TOOL,
             attempt | {"selection": {"kind": "current-candidate", "return_history_id": history_id}},
         )
-        verified = fixture.call_advertised_tool(
-            mcp_server.ARTIFACT_VERIFY_TOOL, self.json_object(reusable["starting_candidate_verification"])
-        )
+        read = self.json_object(reusable["starting_candidate_read"])
+        recovered = fixture.call_advertised_tool(str(read["tool"]), self.json_object(read["arguments"]))
         replacement = self.replacement_readiness(corrections, fixture, history_id)
         missing = corrections.correction_fixture(review_condition="missing")
         missing_history, _missing_choice = corrections.submit_and_return(missing, "contract-blocked", committed=True)
@@ -864,7 +870,7 @@ class OutgoingResultContractTest(CheckpointPackageSupport):
             "CorrectionContextReusable": (context, contracts.CorrectionContextReusable, reusable),
             "CorrectionContextNotReusable": (context, contracts.CorrectionContextNotReusable, blocked),
             "ReturnContextReady": (mcp_server.RETURN_CONTEXT_TOOL, contracts.ReturnContextReady, returned),
-            "ArtifactVerified": (mcp_server.ARTIFACT_VERIFY_TOOL, contracts.ArtifactVerified, verified),
+            "EvidenceReadPage": (mcp_server.EVIDENCE_READ_TOOL, contracts.EvidenceReadPage, recovered),
             "BriefPublicationAcceptanceUnconfirmed": (
                 mcp_server.BRIEF_PUBLISH_TOOL,
                 contracts.BriefPublicationAcceptanceUnconfirmed,

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Literal, Self, assert_never
 
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
+from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import cancellation
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
@@ -1639,11 +1639,4 @@ def accept_artifact_reference(
                 )
             return transaction._select(result)
         except ArtifactError as error:
-            match error.code:
-                case ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION | ArtifactErrorCode.ARTIFACT_PURGED:
-                    code = StorageErrorCode.INVARIANT_VIOLATION
-                case ArtifactErrorCode.STORAGE_IO_ERROR:
-                    code = StorageErrorCode.IO_ERROR
-                case _ as unreachable:
-                    assert_never(unreachable)
-            raise StorageError(code, str(error), retryable=False) from error
+            raise StorageError(StorageErrorCode.INVARIANT_VIOLATION, str(error), retryable=False) from error

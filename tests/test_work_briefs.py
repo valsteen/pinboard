@@ -15,8 +15,8 @@ import msgspec
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace
 
-from pinboard.adapters.artifact_repository import ArtifactRepository
-from pinboard.adapters.files.artifacts import ArtifactRepository as LegacyArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository, SnapshotArtifactReader
+from pinboard.adapters.files.artifacts import prepare_reference
 from pinboard.adapters.files.brief_sources import select_checkout_brief_source
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import resolve_durable_roots
@@ -24,8 +24,8 @@ from pinboard.adapters.sqlite.database import initialize_database, translate_dat
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import work_brief_compatibility_models, work_brief_models
-from pinboard.application.artifact_publication import ArtifactWriteFailure, validate_transition_work_brief
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifact_publication import validate_transition_work_brief
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.application.work_brief_views import render_historical_work_brief_markdown, render_work_brief_markdown
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
@@ -52,7 +52,7 @@ from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import server
-from tests.artifact_support import read_artifact_bytes, write_revision
+from tests.artifact_support import read_artifact_bytes
 from tests.native_support import call_native_tool
 from tests.support import (
     SQLITE_NOW,
@@ -908,7 +908,6 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         for name in ("activate", "resume"):
             with self.subTest(name=name):
                 project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-                roots = resolve_durable_roots(project)
                 if name == "activate":
                     value = work_c_brief()
                     preparation = work_models.PreparationCommandAuthority(
@@ -946,8 +945,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     command = decision_models.ResumeCommand(
                         decision_models.ResumeAction(capability), work_models.ResumeInput(ArtifactRefId(1), ())
                     )
-                published = write_revision(
-                    roots,
+                published = prepare_reference(
                     NewArtifact(
                         work_models.ArtifactKind.BRIEF, value.attempt_id, 1, ".json", canonical_work_brief_bytes(value)
                     ),
@@ -965,7 +963,9 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     state,
                     artifact_references=(reference, *state.artifact_references[1:]),
                 )
-                artifacts = LegacyArtifactRepository(roots)
+                artifacts = SnapshotArtifactReader.from_references(
+                    (reference,), {reference.artifact_ref_id: published.content}
+                )
 
                 identity = read_selected_work_brief_identity(reference, artifacts)
                 assert not isinstance(identity, DecisionFailure)
@@ -1004,11 +1004,11 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "accepted brief cannot be read"
                 )
                 with (
-                    patch.object(LegacyArtifactRepository, "read", side_effect=artifact_failure),
+                    patch.object(SnapshotArtifactReader, "read", side_effect=artifact_failure),
                     self.assertRaises(ArtifactError),
                 ):
                     read_selected_work_brief_identity(reference, artifacts)
-                with patch.object(LegacyArtifactRepository, "read", return_value=b"{}"):
+                with patch.object(SnapshotArtifactReader, "read", return_value=b"{}"):
                     invalid_identity = read_selected_work_brief_identity(reference, artifacts)
                 self.assertIsInstance(invalid_identity, DecisionFailure)
                 assert isinstance(invalid_identity, DecisionFailure)
@@ -1024,8 +1024,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     read_selected_work_brief_identity(reference, artifacts)
 
                 mismatched = replace(value, branch="codex/different")
-                mismatch = write_revision(
-                    roots,
+                mismatch = prepare_reference(
                     NewArtifact(
                         work_models.ArtifactKind.BRIEF,
                         f"{value.attempt_id}-mismatch",
@@ -1045,7 +1044,10 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                     state,
                     artifact_references=(mismatched_reference, *state.artifact_references[1:]),
                 )
-                mismatched_identity = read_selected_work_brief_identity(mismatched_reference, artifacts)
+                mismatched_artifacts = SnapshotArtifactReader.from_references(
+                    (mismatched_reference,), {mismatched_reference.artifact_ref_id: mismatch.content}
+                )
+                mismatched_identity = read_selected_work_brief_identity(mismatched_reference, mismatched_artifacts)
                 assert not isinstance(mismatched_identity, DecisionFailure)
                 failure = validate_transition_work_brief(
                     decision_facts(mismatched_state, SQLITE_NOW), command, mismatched_identity
@@ -1147,7 +1149,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                         failure["state_changed"],
                         failure["changed_surfaces"],
                         failure["retry"],
-                        failure["published_selector"],
+                        failure["selector"],
                     ),
                 )
                 self.assertFalse((work / selector).exists())
@@ -1206,10 +1208,10 @@ class WorkBriefBoundaryTest(unittest.TestCase):
             "work-c", work_brief_models.AcceptedScope(1, digest), obligation.obligation_id, obligation.statement
         )
         brief = replace(work_a_brief(project), exclusions=(work_brief_models.CheckpointPhasing(owner),))
-        publish = ArtifactRepository.publish
+        publish = ArtifactRepository.prepare
         path = work / "state.sqlite3"
 
-        def cancel(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
+        def cancel(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             value = publish(repository, artifact)
             with contextlib.closing(sqlite3.connect(path)) as db, db:
                 db.execute(
@@ -1217,7 +1219,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
                 )
             return value
 
-        with patch.object(ArtifactRepository, "publish", cancel):
+        with patch.object(ArtifactRepository, "prepare", cancel):
             failure = self.publish(project, work, brief)
         self.assertEqual("rejected", failure["status"], failure)
         self.assertEqual([], failure["changed_surfaces"])

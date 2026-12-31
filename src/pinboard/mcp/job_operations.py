@@ -31,6 +31,7 @@ from pinboard.adapters.files.artifact_projections import projection_path
 from pinboard.adapters.files.errors import RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.models import AffectedViews, ViewWarning
+from pinboard.adapters.native_inputs import NativeLaunchProjectionWarning
 from pinboard.application import (
     actions,
     artifact_identity,
@@ -45,9 +46,7 @@ from pinboard.application import (
 from pinboard.application.artifact_publication import (
     RETRY_PUBLICATION,
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
@@ -62,6 +61,7 @@ from pinboard.application.candidate_identity import (
 )
 from pinboard.application.hotspot_map import AggregateViewScope
 from pinboard.application.ports import WorkStore
+from pinboard.diagnostic_codes import ProducerOnlyCode
 from pinboard.domain import decision_models, routing, work_models
 from pinboard.domain.errors import (
     ChangedSurface,
@@ -94,14 +94,11 @@ type JobDecisionCode = Literal[
 ]
 type JobFailure = (
     DecisionFailure[JobDecisionCode]
-    | PublishedArtifactRejected
     | dispatch_operations.DispatchFailure
     | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
+    | NativeLaunchProjectionWarning
 )
-type ReviewJobFailure = (
-    DecisionFailure[JobDecisionCode] | PublishedArtifactRejected | ArtifactAcceptanceFailure | ArtifactWriteFailure
-)
+type ReviewJobFailure = DecisionFailure[JobDecisionCode] | ArtifactAcceptanceFailure | NativeLaunchProjectionWarning
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +119,7 @@ class _JobFailedAfterPublication:
 
 @dataclass(frozen=True, slots=True)
 class _JobInfrastructureFailure:
-    code: Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"]
+    code: Literal["ARTIFACT_ACCEPTANCE_FAILED"]
     message: str
     retry: Literal["retry-same-input", "do-not-retry"]
 
@@ -202,7 +199,7 @@ def _dispatch_job_failure(
         return execution.TypedOperationResult(record, "write-outcome-unconfirmed", None)
     outcome: _JobFailureOutcome[DecisionFailureCode | dispatch_operations.DispatchErrorCode]
     match failure:
-        case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
+        case ArtifactAcceptanceFailure() | NativeLaunchProjectionWarning():
             outcome = _artifact_failure_outcome(failure, evidence.suffix)
         case DecisionFailure() | dispatch_operations.DispatchFailure():
             outcome = _decision_failure_outcome(failure.code, failure.message + evidence.suffix, failure.details)
@@ -263,7 +260,7 @@ def _review_job_failure(
                 None,
                 "unconfirmed",
                 "do-not-retry",
-                ("immutable-artifact",) if failure.details.changed_surfaces else (),
+                (),
                 evidence.observed,
                 evidence.mismatches,
             ),
@@ -272,22 +269,20 @@ def _review_job_failure(
         )
     outcome: _JobFailureOutcome[JobDecisionCode]
     match failure:
-        case PublishedArtifactRejected() | ArtifactAcceptanceFailure() | ArtifactWriteFailure():
+        case NativeLaunchProjectionWarning():
             outcome = _artifact_failure_outcome(failure, evidence.suffix)
+        case ArtifactAcceptanceFailure():
+            outcome = _JobInfrastructureFailure(
+                "ARTIFACT_ACCEPTANCE_FAILED",
+                str(failure.cause) + evidence.suffix,
+                common.publication_retry(failure.details.retry),
+            )
         case DecisionFailure():
             outcome = _decision_failure_outcome(failure.code, failure.message + evidence.suffix, failure.details)
         case _ as unreachable:
             assert_never(unreachable)
     schema = "pinboard-mcp-review-job-result/v4"
     match outcome:
-        case _JobFailedAfterPublication(retry="retry-same-input"):
-            return execution.TypedOperationResult(
-                contracts.ReviewJobBusyAfterPublication(
-                    schema, *_published_failure_fields(evidence, outcome, _STORAGE_BUSY, "retry-same-input")
-                ),
-                "committed-failure",
-                None,
-            )
         case _JobFailedAfterPublication():
             return execution.TypedOperationResult(
                 contracts.ReviewJobFailedAfterPublication(
@@ -350,7 +345,7 @@ def _infrastructure_failure_fields(
 ) -> tuple[
     Literal["infrastructure-failure"],
     str,
-    Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"],
+    Literal["ARTIFACT_ACCEPTANCE_FAILED"],
     str,
     Literal[False],
     Literal["unchanged"],
@@ -426,7 +421,7 @@ def _job_failure_evidence(
     )
     warning = "" if refresh_warning is None else f" {refresh_warning.message} {refresh_warning.repair}"
     if details is not None and details.retry == RetryDisposition.RETRY_SAME_INPUT:
-        suffix = f" {RETRY_PUBLICATION}{warning}"
+        suffix = warning if isinstance(details, FailureDetails) else f" {RETRY_PUBLICATION}{warning}"
     else:
         suffix = (
             " Inspect this attempt with inspection_tool and inspection_input in observed before choosing another action. "
@@ -450,38 +445,28 @@ def _decision_failure_outcome[Code: DecisionFailureCode | dispatch_operations.Di
 
 
 def _artifact_failure_outcome(
-    failure: PublishedArtifactRejected | ArtifactAcceptanceFailure | ArtifactWriteFailure, suffix: str
+    failure: ArtifactAcceptanceFailure | NativeLaunchProjectionWarning, suffix: str
 ) -> _JobFailedAfterPublication | _JobInfrastructureFailure:
-    match failure:
-        case ArtifactAcceptanceFailure() | ArtifactWriteFailure():
-            code: Literal["ARTIFACT_ACCEPTANCE_FAILED", "ARTIFACT_PUBLICATION_FAILED"] = (
-                "ARTIFACT_ACCEPTANCE_FAILED"
-                if isinstance(failure, ArtifactAcceptanceFailure)
-                else "ARTIFACT_PUBLICATION_FAILED"
-            )
-            message = str(failure.cause) + suffix
-            match failure.details:
-                case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
-                    return _JobFailedAfterPublication(code, message, surfaces, common.publication_retry(retry))
-                case UnpublishedFailureDetails(retry=retry):
-                    return _JobInfrastructureFailure(code, message, common.publication_retry(retry))
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case PublishedArtifactRejected():
-            return _JobFailedAfterPublication(
-                DecisionFailureCode.ACTION_NOT_AVAILABLE.value,
-                failure.message + suffix,
-                failure.details.changed_surfaces,
-                "do-not-retry",
-            )
+    if isinstance(failure, NativeLaunchProjectionWarning):
+        return _JobFailedAfterPublication(
+            ProducerOnlyCode.NATIVE_PROJECTION_FAILED.value,
+            failure.message + suffix,
+            failure.details.changed_surfaces,
+            "do-not-retry",
+        )
+    code = "ARTIFACT_ACCEPTANCE_FAILED"
+    message = str(failure.cause) + suffix
+    match failure.details:
+        case PublishedFailureDetails(changed_surfaces=surfaces, retry=retry):
+            return _JobFailedAfterPublication(code, message, surfaces, common.publication_retry(retry))
+        case UnpublishedFailureDetails(retry=retry):
+            return _JobInfrastructureFailure(code, message, common.publication_retry(retry))
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def _job_publication_surface(surface: PublicationSurface) -> contracts.JobPublicationSurface:
     match surface:
-        case ChangedSurface.IMMUTABLE_ARTIFACT:
-            return "immutable-artifact"
         case ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE:
             return "accepted-artifact-reference"
         case ChangedSurface.LEDGER:
@@ -494,9 +479,7 @@ def _job_publication_surfaces(
     surfaces: tuple[PublicationSurface, ...],
 ) -> tuple[contracts.JobPublicationSurface, ...]:
     converted = tuple(_job_publication_surface(surface) for surface in surfaces)
-    return tuple(
-        surface for surface in ("immutable-artifact", "accepted-artifact-reference", "ledger") if surface in converted
-    )
+    return tuple(surface for surface in ("accepted-artifact-reference", "ledger") if surface in converted)
 
 
 def _record_ready_review(
@@ -538,7 +521,7 @@ def _record_ready_review(
         return _review_job_failure(
             project_root, str(durable.work_root), choice.attempt_id, replace(recorded, details=details), None
         )
-    if isinstance(recorded, (ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)):
+    if isinstance(recorded, ArtifactAcceptanceFailure):
         return _review_job_failure(project_root, str(durable.work_root), choice.attempt_id, recorded, None)
     reference = recorded.reference
     surfaces = _job_publication_surfaces(recorded.changed_surfaces)
@@ -777,7 +760,7 @@ def _dispatch_publication_failure(
     durable: DurableRoots,
     store: WorkStore,
     attempt_id: str,
-    failure: dispatch_operations.DispatchFailure | ArtifactAcceptanceFailure | ArtifactWriteFailure,
+    failure: dispatch_operations.DispatchFailure | ArtifactAcceptanceFailure,
 ) -> execution.TypedOperationResult[contracts.DispatchResult]:
     refresh_warning = common._refresh_published_ledger(durable, store, failure.details, datetime.now(UTC))
     return _dispatch_job_failure(project_root, str(durable.work_root), attempt_id, failure, refresh_warning)
@@ -850,9 +833,7 @@ def _dispatch_job(
             prepared.review_id,
             prepared.correction_history_id,
         )
-        if isinstance(
-            readiness, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)
-        ):
+        if isinstance(readiness, (dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure)):
             return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, readiness)
         surfaces = _job_publication_surfaces(readiness.changed_surfaces)
         readiness_facts = (
@@ -890,7 +871,7 @@ def _dispatch_job(
     )
     if isinstance(
         publication,
-        (DecisionFailure, dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure),
+        (DecisionFailure, dispatch_operations.DispatchFailure, ArtifactAcceptanceFailure),
     ):
         return _dispatch_publication_failure(request.project_root, durable, store, attempt_id, publication)
     return _worker_launch_result(source_checkout, durable, store, request.project_root, attempt_id, choice, publication)
@@ -917,7 +898,7 @@ def _worker_launch_result(
         choice.environment.runtime,
         choice.environment.background,
     )
-    if isinstance(native, (ArtifactWriteFailure, DecisionFailure)):
+    if isinstance(native, (NativeLaunchProjectionWarning, DecisionFailure)):
         warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
         return _dispatch_job_failure(project_root, str(durable.work_root), attempt_id, native, warning)
     launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))
@@ -1067,9 +1048,7 @@ def _landing_review_job(
                 now,
                 artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
             )
-            if isinstance(
-                accepted, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-            ):
+            if isinstance(accepted, (DecisionFailure, ArtifactAcceptanceFailure)):
                 return _review_job_failure(
                     str(source_checkout), str(durable.work_root), choice.attempt_id, accepted, None
                 )
@@ -1135,7 +1114,7 @@ def _commission_landing_difference(
     )
     if isinstance(
         publication,
-        (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected),
+        (DecisionFailure, ArtifactAcceptanceFailure),
     ):
         return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, publication, None)
     surfaces = _job_publication_surfaces(publication.changed_surfaces)
@@ -1149,7 +1128,7 @@ def _commission_landing_difference(
         choice.runtime,
         choice.background,
     )
-    if isinstance(launch, (ArtifactWriteFailure, DecisionFailure)):
+    if isinstance(launch, (NativeLaunchProjectionWarning, DecisionFailure)):
         warning = common._refresh_published_ledger(durable, store, launch.details, now)
         return _review_job_failure(str(source_checkout), str(durable.work_root), choice.attempt_id, launch, warning)
     commission = (
@@ -1257,15 +1236,11 @@ def _review_job(
         choice.candidate_revision,
         selection,
     )
-    if isinstance(
-        prepared, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    if isinstance(prepared, (DecisionFailure, ArtifactAcceptanceFailure)):
         refresh_warning = common._refresh_published_ledger(durable, store, prepared.details, datetime.now(UTC))
         return _review_job_failure(
             request.project_root, str(durable.work_root), choice.attempt_id, prepared, refresh_warning
         )
-    if isinstance(prepared, review_operations.ReviewPromptPublicationFailure):
-        raise prepared.cause
     publication = prepared.published_prompt
     recovery = common._candidate_recovery_view(durable, prepared.candidate_evidence)
     reference = prepared.brief_reference
@@ -1282,7 +1257,7 @@ def _review_job(
         choice.runtime,
         choice.background,
     )
-    if isinstance(native, (ArtifactWriteFailure, DecisionFailure)):
+    if isinstance(native, (NativeLaunchProjectionWarning, DecisionFailure)):
         warning = common._refresh_published_ledger(durable, store, native.details, datetime.now(UTC))
         return _review_job_failure(request.project_root, str(durable.work_root), choice.attempt_id, native, warning)
     launch = ("ready", publication.reference, native, instructions.native_document("recovery-launch"))

@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     artifact_identity,
     authority_operations,
+    candidate_snapshots,
     dispatch_models,
     hotspot_map,
     project_export,
@@ -38,6 +40,7 @@ from pinboard.mcp import tool_names
 from tests.artifact_support import read_artifact_bytes
 from tests.checkpoint_support import CheckpointFixture
 from tests.domain_support import expect_success
+from tests.native_support import artifact_read_arguments
 from tests.sqlite_support import downgrade_to_v21, downgrade_to_v22
 from tests.support import SQLITE_NOW, JsonObject, board_reader
 from tests.test_item_status_facts import ItemLifecycleSupport
@@ -48,7 +51,7 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
     def _accept(self, fixture: CheckpointFixture, key: str, data: bytes) -> ArtifactRefId:
         repository = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
         artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, key, 1, ".txt", data)
-        prepared = repository.publish(artifact).reference
+        prepared = repository.prepare(artifact)
         accepted = expect_success(
             fixture.store.accept_artifact_reference(
                 prepared,
@@ -408,18 +411,31 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             connection.set_trace_callback(statements.append)
             return connection
 
+        roots = self.roots(fixture)
+        reference: JsonObject = {
+            "artifact_ref_id": brief.artifact_ref_id,
+            "selector": brief.selector,
+            "sha256": brief.content_sha256,
+            "size_bytes": brief.size_bytes,
+        }
         with patch.object(artifact_repository, "open_database", traced_exact_open):
-            absent = fixture.call_advertised_tool(
-                tool_names.ARTIFACT_VERIFY_TOOL,
-                {
-                    **self.roots(fixture),
-                    "artifact_ref_id": brief.artifact_ref_id,
-                    "selector": brief.selector,
-                    "sha256": brief.content_sha256,
-                    "size_bytes": brief.size_bytes,
-                },
+            for budget in (8000, 420, 1):
+                with self.subTest(budget=budget):
+                    arguments = artifact_read_arguments(roots, reference)
+                    selected = self.json_object(arguments["request"])
+                    selected["max_batch_bytes"] = budget
+                    absent = fixture.call_advertised_tool(tool_names.EVIDENCE_READ_TOOL, {"request": selected})
+                    self.assertEqual(
+                        ("ARTIFACT_PURGED", "do-not-retry", "unchanged"),
+                        (absent["code"], absent["retry"], absent["effect"]),
+                    )
+                    self.assertIn("permanently unavailable", str(absent["recovery"]))
+                    self.assertNotIn("restart", str(absent["recovery"]))
+            accepted_brief = fixture.call_advertised_tool(
+                tool_names.BRIEF_LOOKUP_TOOL,
+                roots | {"attempt_id": brief.key, "artifact_revision": brief.revision},
             )
-        self.assertEqual("ARTIFACT_PURGED", absent["code"], absent)
+            self.assertEqual(("ARTIFACT_PURGED", "do-not-retry"), (accepted_brief["code"], accepted_brief["retry"]))
         self.assertTrue(any("LEFT JOIN artifact_blobs" in statement for statement in statements))
         self.assertFalse(any("json_tree(" in statement for statement in statements))
 
@@ -521,6 +537,48 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual(reference["selector"], self.json_object(repeated["prompt_reference"])["selector"])
         self.assertEqual(prompt, path.read_bytes())
 
+    def test_review_projects_exact_historical_return_and_reads_report_its_later_purge(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        history_id = self.return_for_review(fixture, "Correct the selected candidate.")
+        candidates = self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id}
+        selection: JsonObject = {"kind": "historical", "return_history_id": history_id}
+        request = candidates | {"selection": selection}
+        historical = fixture.call_advertised_tool(tool_names.RETURN_CONTEXT_TOOL, request)
+        self.assertEqual("ready", historical["status"], historical)
+        context = self.json_object(historical["context"])
+        reference = self.json_object(context["starting_candidate_reference"])
+        evidence = self.json_object(context["starting_candidate_read"])
+        accepted = read_artifact_bytes(fixture.work, str(reference["selector"]))
+        snapshot = candidate_snapshots.decode_candidate_snapshot(accepted)
+        current_candidate = self.submit_candidate(fixture, "corrected-candidate")
+        self.assertNotEqual(snapshot.candidate, current_candidate)
+        (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
+
+        job = self.review_result(
+            fixture,
+            {"kind": "correction", "candidate_revision": current_candidate, "correction_history_id": history_id},
+        )
+        self.assertEqual("ready", job["status"], job)
+        snapshot_path = fixture.work / "views" / "artifact-inputs" / f"{reference['sha256']}.json"
+        self.assertEqual(accepted, snapshot_path.read_bytes())
+        prompt = self.json_object(job["prompt_reference"])
+        prompt_bytes = read_artifact_bytes(fixture.work, str(prompt["selector"]))
+        self.assertIn(str(snapshot_path).encode(), prompt_bytes)
+        self.assertFalse((fixture.work / "artifacts").exists())
+
+        self.complete(replace(fixture, candidate_revision=current_candidate), "Completed the correction.")
+        downgrade_to_v22(fixture.work / "state.sqlite3")
+        preview = self.run_json_cli(*fixture.common, "migrate-schema")
+        self.run_json_cli(*fixture.common, "migrate-schema", "--apply", str(preview["plan_id"]))
+        before = fixture.store.validated_snapshot()
+        selected = fixture.call_advertised_tool(tool_names.RETURN_CONTEXT_TOOL, request)
+        paged = fixture.call_advertised_tool(str(evidence["tool"]), self.json_object(evidence["arguments"]))
+        for result in (selected, paged):
+            self.assertEqual(
+                ("ARTIFACT_PURGED", "do-not-retry", "unchanged"), (result["code"], result["retry"], result["effect"])
+            )
+        self.assertEqual(before, fixture.store.validated_snapshot())
+
     def test_attempt_inspection_reports_missing_brief_projection_with_a_read_only_recovery(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         (fixture.work / "artifacts").rename(fixture.work / "legacy-artifacts")
@@ -614,11 +672,30 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         with patch.object(native_inputs, "materialize", deny_prompt):
             failed = self.review_result(fixture, request)
         self.assertEqual("failed-after-publication", failed["status"], failed)
+        self.assertEqual("NATIVE_PROJECTION_FAILED", failed["code"], failed)
         self.assertEqual("do-not-retry", failed["retry"])
         self.assertEqual("committed", failed["effect"])
         self.assertEqual(["accepted-artifact-reference", "ledger"], failed["changed_surfaces"])
         after = fixture.store.validated_snapshot()
         self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
+        facts = {
+            str(fact["field"]): fact["value"]
+            for row in self.json_array(failed["observed"])
+            if (fact := self.json_object(row))
+        }
+        reference_from_warning: JsonObject = {
+            "artifact_ref_id": facts["artifact_ref_id"],
+            "selector": facts["artifact_selector"],
+            "sha256": facts["sha256"],
+            "size_bytes": facts["size_bytes"],
+        }
+        page = fixture.call_advertised_tool(
+            tool_names.EVIDENCE_READ_TOOL, artifact_read_arguments(self.roots(fixture), reference_from_warning)
+        )
+        self.assertEqual("ok", page["status"], page)
+        self.assertTrue(
+            read_artifact_bytes(fixture.work, str(facts["artifact_selector"])).decode().startswith(str(page["text"]))
+        )
         resumed = self.review_result(fixture, request)
         self.assertEqual(("ready", "unchanged"), (resumed["status"], resumed["effect"]), resumed)
         reference = self.json_object(resumed["prompt_reference"])
@@ -698,11 +775,11 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
             ),
         )
         repository = ArtifactRepository(resolve_durable_roots(fixture.project, fixture.work))
-        published = repository.publish(
+        published = repository.prepare(
             NewArtifact(
                 work_models.ArtifactKind.BRIEF, attempt_id, 1, ".json", work_briefs.canonical_work_brief_bytes(brief)
             )
-        ).reference
+        )
         accepted = expect_success(
             fixture.store.accept_artifact_reference(
                 published,

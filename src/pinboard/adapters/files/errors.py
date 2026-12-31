@@ -15,7 +15,6 @@ class ArtifactErrorCode(DescribedCode):
         "STORAGE_INVARIANT_VIOLATION",
         "Stored facts violate a ledger invariant; ordinary transition processing cannot continue.",
     )
-    STORAGE_IO_ERROR = ("STORAGE_IO_ERROR", "The ledger read or write encountered a filesystem I/O failure.")
 
 
 class ArtifactError(RuntimeError):

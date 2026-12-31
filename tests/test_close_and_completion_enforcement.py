@@ -654,7 +654,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
     ) -> JsonObject:
         before = fixture.store.validated_snapshot()
         with patch(
-            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
+            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
             side_effect=AssertionError("completion published evidence before its review gate"),
         ):
             refused = fixture.call_advertised_tool(
@@ -701,7 +701,7 @@ class CommissionedReviewCompletionTest(SubmittedCandidateSupport):
             with (
                 self.subTest(payload=rejected_payload),
                 patch(
-                    "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
+                    "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
                     side_effect=AssertionError("completion published without a current human decision"),
                 ),
             ):

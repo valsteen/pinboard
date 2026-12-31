@@ -277,7 +277,7 @@ class CompletionDiscoveryTest(CheckpointPackageSupport):
                 SQLiteWorkStore, "read_completion_context", side_effect=AssertionError("broad checkpoint enumeration")
             ),
             patch(
-                "pinboard.adapters.files.artifacts.ArtifactRepository.read",
+                "pinboard.adapters.artifact_repository.ArtifactRepository.read",
                 side_effect=AssertionError("broad brief read"),
             ),
         ):

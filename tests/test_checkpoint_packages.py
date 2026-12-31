@@ -1334,7 +1334,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         active_payload.write_text(json.dumps(covered_value), encoding="utf-8")
         before_active_rejection = fixture.store.validated_snapshot()
         with patch(
-            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
+            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
             side_effect=AssertionError("covered active-state cross-use published evidence"),
         ):
             active_result = self.transition_result(fixture, active_action, covered_value)
@@ -1373,7 +1373,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
             with (
                 self.subTest(prepublication_rejection=suffix),
                 patch(
-                    "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
+                    "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
                     side_effect=AssertionError("publisher called before covered preflight completed"),
                 ),
             ):
@@ -1389,7 +1389,7 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         wrong_value["review_sha256"] = "0" * 64
         wrong_digest.write_text(json.dumps(wrong_value), encoding="utf-8")
         with patch(
-            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
+            "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
             side_effect=AssertionError("publisher called before digest match"),
         ):
             wrong_result = self.transition_result(fixture, complete_action, wrong_value)
@@ -1398,8 +1398,10 @@ class CheckpointPackageTest(CheckpointPackageSupport):
         before_publication_failure = fixture.store.validated_snapshot()
         with (
             patch(
-                "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.publish",
-                side_effect=ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "injected first publication failure"),
+                "pinboard.adapters.lifecycle_artifacts.ArtifactRepository.prepare",
+                side_effect=ArtifactError(
+                    ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, "injected invalid artifact identity"
+                ),
             ),
             self.assertRaises(UnexpectedToolError) as raised,
         ):

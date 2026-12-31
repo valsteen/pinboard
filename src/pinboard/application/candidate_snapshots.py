@@ -156,6 +156,7 @@ class CandidateSnapshotEvidence:
     reference: stored_state.EvidenceArtifactReference
     receipt: stored_state.StoredTransitionReceipt
     base_context: base_advances.ReviewBaseContext | None
+    content: bytes
 
 
 class CandidateSnapshotState(Protocol):
@@ -352,6 +353,7 @@ def verify_candidate_snapshot_context(
         stored_state.evidence_reference(reference, reference.kind),
         receipt,
         _snapshot_base_context(receipt_input, snapshot, receipt.history_id),
+        artifact_bytes,
     )
 
 

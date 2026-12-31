@@ -46,7 +46,7 @@ from pinboard.mcp import server as mcp_server
 from tests import test_correction_source_review, test_dispatch
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
-from tests.native_support import NativeTools, call_advertised_tool, shared_native_tools
+from tests.native_support import NativeTools, artifact_read_arguments, call_advertised_tool, shared_native_tools
 from tests.support import JsonObject
 from tests.work_brief_support import (
     CHECKPOINT_ID,
@@ -1361,10 +1361,10 @@ class McpJobsTest(CheckpointPackageSupport):
         brief = self.json_object(inspected["accepted_brief"])
         for reference in (snapshot, brief):
             verified = native.call_advertised_tool(
-                "pinboard_artifact_verify",
-                roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
+                "pinboard_evidence_read",
+                artifact_read_arguments(roots, reference),
             )
-            self.assertTrue(verified["verified"])
+            self.assertEqual("ok", verified["status"], verified)
         invocation = self.json_object(self.json_object(inspected["review_launch"])["initial"])
         arguments = self.json_object(invocation["arguments"])
         choice = self.json_object(arguments["review"])
@@ -1409,10 +1409,10 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual(("recorded", "committed"), (recorded["status"], recorded["effect"]), recorded)
         reference = self.json_object(recorded["candidate_review"])
         verified = native.call_advertised_tool(
-            "pinboard_artifact_verify",
-            roots | {key: reference[key] for key in ("artifact_ref_id", "selector", "sha256", "size_bytes")},
+            "pinboard_evidence_read",
+            artifact_read_arguments(roots, reference),
         )
-        self.assertTrue(verified["verified"])
+        self.assertEqual("ok", verified["status"], verified)
         fresh = native.call_advertised_tool(
             "pinboard_attempt_inspect", roots | {"attempt_id": "work-a-1", "reconciliation": None}
         )
@@ -1453,18 +1453,12 @@ class McpJobsTest(CheckpointPackageSupport):
                     reference = result.structured_content["prompt_reference"]
                     assert isinstance(reference, dict)
                     verified = await session.call_tool(
-                        "pinboard_artifact_verify",
-                        roots
-                        | {
-                            "artifact_ref_id": reference["accepted_artifact_reference_id"],
-                            "selector": reference["selector"],
-                            "sha256": reference["sha256"],
-                            "size_bytes": reference["size_bytes"],
-                        },
+                        "pinboard_evidence_read",
+                        artifact_read_arguments(roots, reference),
                     )
                     self.assertFalse(verified.is_error)
                     assert isinstance(verified.structured_content, dict)
-                    self.assertTrue(verified.structured_content["verified"])
+                    self.assertEqual("ok", verified.structured_content["status"], verified.structured_content)
 
         asyncio.run(scenario())
 
@@ -1507,16 +1501,18 @@ class McpJobsTest(CheckpointPackageSupport):
         self.assertEqual(reference.size_bytes, len(review_bytes))
         self.assertEqual(reference.content_sha256, sha256(review_bytes).hexdigest())
         verified = call_advertised_tool(
-            "pinboard_artifact_verify",
-            roots
-            | {
-                "artifact_ref_id": reference.artifact_ref_id,
-                "selector": reference.selector,
-                "sha256": reference.content_sha256,
-                "size_bytes": reference.size_bytes,
-            },
+            "pinboard_evidence_read",
+            artifact_read_arguments(
+                roots,
+                {
+                    "artifact_ref_id": reference.artifact_ref_id,
+                    "selector": reference.selector,
+                    "sha256": reference.content_sha256,
+                    "size_bytes": reference.size_bytes,
+                },
+            ),
         )
-        self.assertTrue(verified["verified"])
+        self.assertEqual("ok", verified["status"], verified)
         review = msgspec.json.decode(review_bytes, type=work_brief_models.CorrectionSourceReview)
         context = call_advertised_tool(
             "pinboard_correction_context",
@@ -1678,18 +1674,20 @@ class McpJobsTest(CheckpointPackageSupport):
             async with stdio_client(parameters) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 verified = await session.call_tool(
-                    "pinboard_artifact_verify",
-                    roots
-                    | {
-                        "artifact_ref_id": int(reference.artifact_ref_id),
-                        "selector": reference.selector,
-                        "sha256": reference.content_sha256,
-                        "size_bytes": reference.size_bytes,
-                    },
+                    "pinboard_evidence_read",
+                    artifact_read_arguments(
+                        roots,
+                        {
+                            "artifact_ref_id": reference.artifact_ref_id,
+                            "selector": reference.selector,
+                            "sha256": reference.content_sha256,
+                            "size_bytes": reference.size_bytes,
+                        },
+                    ),
                 )
                 self.assertFalse(verified.is_error)
                 assert isinstance(verified.structured_content, dict)
-                self.assertTrue(verified.structured_content["verified"])
+                self.assertEqual("ok", verified.structured_content["status"], verified.structured_content)
             self.assertEqual(recovered, SQLiteWorkStore(work / "state.sqlite3").validated_snapshot())
 
         asyncio.run(scenario())

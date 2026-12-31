@@ -42,7 +42,6 @@ from pinboard.mcp import (
 from pinboard.mcp.contracts import JsonValue
 from pinboard.mcp.tool_names import (
     ACTIONS_TOOL,
-    ARTIFACT_VERIFY_TOOL,
     ATTEMPT_AUTHORITY_TOOL,
     ATTEMPT_INSPECT_TOOL,
     BRIEF_CONTRACT_TOOL,
@@ -111,7 +110,7 @@ PR_REVIEW: execution.ToolContract[contracts.PrReviewEnvelope, contracts.PrReview
 DISPATCH: execution.ToolContract[contracts.DispatchRequest, contracts.DispatchResult] = execution.ToolContract(
     name=DISPATCH_TOOL,
     description=(
-        "Publish worker launch instructions or replacement-brief readiness. Discover dispatch with pinboard_actions for the current dispatch.kind and recovery. Use this tool's schema for its exact fields.\nCopy action_id and subject_revision from the fresh project dispatch action into receipt. Use the accepted checkpoint_id and source checkout for project_root and environment.checkout, including the linked worktree for an isolated attempt. Set environment.branch and starting_revision to the recorded branch and trusted base. An early continuation reports the separate follow-up preimage in the worker prompt. Use the trusted host_id and declare only authorized permissions. Set prompt:null or supply the exact canonical prompt bytes.\nChoose the leaf by situation. ordinary: no new review evidence (including a rebound standard local checkpoint); a cross-boundary checkpoint reuses its exact accepted ready review. reviewed: a complete independent ready WorkBriefReview. correction: a fresh independent review for the current canonical return receipt named by correction_history_id, not an initial review. reuse-correction: only when the accepted brief and its accepted ready review are unchanged and every reviewed source is unchanged or changed only by the returned candidate itself (a checkout equal to the returned candidate whose sources still match the reviewed digests at the accepted base); pinboard_correction_context reuse_eligible reports this. Use local-correction for an exact local return. Use candidate-correction for cross-boundary current assessment or expressly assessed local drift on the returned lineage. First read pinboard_return_context current-candidate. The independent candidate-correction assessment binds the observed working-tree-state identity and sorted omitted untracked names. Historical selection supplies provenance only for replacement readiness, never current correction authority.\nEach -file leaf takes the same complete brief_review as verified bytes using brief_review_path and brief_review_sha256 (raw SHA-256). Other controls and independent checks stay the same. Cross-boundary candidate-correction and candidate-correction-file use pinboard-dispatch-current-correction-source-review/v1.\nWhen DISPATCH_BRIEF_REVIEW_STALE names a returned branch or HEAD mismatch, either use the expected original checkout or discover action_id.kind rebind-attempt in pinboard_actions to bind the intentional follow-up. Then rediscover dispatch. If only the candidate or omitted paths changed on the returned lineage, a fresh candidate-correction assessment uses pinboard_return_context with selection.kind current-candidate. To use the local-correction default, restore the exact returned snapshot first.\nChoose a review_id such as 'correction-review-1'. First publication and byte-identical reuse ignore it. Use the same label for an identical retry and a new label for distinct evidence. A review collision preserves differing evidence at the returned selector under that label, with no lifecycle effect. Honor do-not-retry.\nreplacement-readiness uses the latest historical return after rebind for a cross-boundary checkpoint. Read its receipt and snapshot via pinboard_return_context historical. Select the bound checkout or rebind before candidate observation. Independently assess the replacement brief and current_candidate. Isolated attempts require the full clean HEAD commit. A main checkout can use a working-tree identity on the verified comparison commit, which is the bound follow-up preimage for early continuation and the accepted base otherwise. When a commit is required, independently assess the clean HEAD before retrying. Success publishes proof and plain readiness only, with no worker launch, authority, lifecycle change or implementation verdict. Protect the current candidate and commission its complete review next.\nWorkBriefReview: copy the three digest bindings from pinboard_brief_review status for the exact accepted brief reference, bind the current checkpoint and ordered reviewed authority set, and use an independent reviewer; coverage must match the brief's complete coverage. Needs-correction evidence is not ready evidence. Correction reviews put reviewer_task_id directly in the review (inside source_review for candidate-correction). Fresh cross-boundary review uses pinboard-dispatch-correction-source-review/v1; contract_review carries the ready review's bindings, status, verdict and coverage. For recovered v1 evidence, move contract_review.reviewer_task_id to the review and omit contract_review.schema when forming this input. starting_candidate is the exact accepted candidate identity (role 'candidate', kind 'evidence'), correction_input.reason is the exact selected correction reason, and assessment is fresh independent candidate-bound prose. Changed or missing ready coverage requires kind 'correction' with a complete new contract review.\nDispatch publication can change immutable-artifact, accepted-artifact-reference and ledger surfaces. Lifecycle and worker authority require separate actions. Follow effect and retry facts. On ready, call native_launch.tool with the exact native_launch.arguments. The prompt_reference verifies the immutable input. Missing native launch capability stops execution. If a worker was launched with other arguments, stop it and recover the launch as the dispatch instructions direct.\n"
+        "Publish worker launch instructions or replacement-brief readiness. Discover dispatch with pinboard_actions for the current dispatch.kind and recovery. Use this tool's schema for its exact fields.\nCopy action_id and subject_revision from the fresh project dispatch action into receipt. Use the accepted checkpoint_id and source checkout for project_root and environment.checkout, including the linked worktree for an isolated attempt. Set environment.branch and starting_revision to the recorded branch and trusted base. An early continuation reports the separate follow-up preimage in the worker prompt. Use the trusted host_id and declare only authorized permissions. Set prompt:null or supply the exact canonical prompt bytes.\nChoose the leaf by situation. ordinary: no new review evidence (including a rebound standard local checkpoint); a cross-boundary checkpoint reuses its exact accepted ready review. reviewed: a complete independent ready WorkBriefReview. correction: a fresh independent review for the current canonical return receipt named by correction_history_id, not an initial review. reuse-correction: only when the accepted brief and its accepted ready review are unchanged and every reviewed source is unchanged or changed only by the returned candidate itself (a checkout equal to the returned candidate whose sources still match the reviewed digests at the accepted base); pinboard_correction_context reuse_eligible reports this. Use local-correction for an exact local return. Use candidate-correction for cross-boundary current assessment or expressly assessed local drift on the returned lineage. First read pinboard_return_context current-candidate. The independent candidate-correction assessment binds the observed working-tree-state identity and sorted omitted untracked names. Historical selection supplies provenance only for replacement readiness, never current correction authority.\nEach -file leaf takes the same complete brief_review as verified bytes using brief_review_path and brief_review_sha256 (raw SHA-256). Other controls and independent checks stay the same. Cross-boundary candidate-correction and candidate-correction-file use pinboard-dispatch-current-correction-source-review/v1.\nWhen DISPATCH_BRIEF_REVIEW_STALE names a returned branch or HEAD mismatch, either use the expected original checkout or discover action_id.kind rebind-attempt in pinboard_actions to bind the intentional follow-up. Then rediscover dispatch. If only the candidate or omitted paths changed on the returned lineage, a fresh candidate-correction assessment uses pinboard_return_context with selection.kind current-candidate. To use the local-correction default, restore the exact returned snapshot first.\nChoose a review_id such as 'correction-review-1'. First publication and byte-identical reuse ignore it. Use the same label for an identical retry and a new label for distinct evidence. A review collision preserves differing evidence at the returned selector under that label, with no lifecycle effect. Honor do-not-retry.\nreplacement-readiness uses the latest historical return after rebind for a cross-boundary checkpoint. Read its receipt and snapshot via pinboard_return_context historical. Select the bound checkout or rebind before candidate observation. Independently assess the replacement brief and current_candidate. Isolated attempts require the full clean HEAD commit. A main checkout can use a working-tree identity on the verified comparison commit, which is the bound follow-up preimage for early continuation and the accepted base otherwise. When a commit is required, independently assess the clean HEAD before retrying. Success publishes proof and plain readiness only, with no worker launch, authority, lifecycle change or implementation verdict. Protect the current candidate and commission its complete review next.\nWorkBriefReview: copy the three digest bindings from pinboard_brief_review status for the exact accepted brief reference, bind the current checkpoint and ordered reviewed authority set, and use an independent reviewer; coverage must match the brief's complete coverage. Needs-correction evidence is not ready evidence. Correction reviews put reviewer_task_id directly in the review (inside source_review for candidate-correction). Fresh cross-boundary review uses pinboard-dispatch-correction-source-review/v1; contract_review carries the ready review's bindings, status, verdict and coverage. For recovered v1 evidence, move contract_review.reviewer_task_id to the review and omit contract_review.schema when forming this input. starting_candidate is the exact accepted candidate identity (role 'candidate', kind 'evidence'), correction_input.reason is the exact selected correction reason, and assessment is fresh independent candidate-bound prose. Changed or missing ready coverage requires kind 'correction' with a complete new contract review.\nDispatch can commit accepted-artifact-reference and ledger surfaces. Lifecycle and worker authority require separate actions. Follow effect and retry facts. On ready, call native_launch.tool with the exact native_launch.arguments. The prompt reference identifies accepted SQLite bytes. Verify the native copy named by the recipe using its size and SHA-256. Missing native launch capability stops execution. If a worker was launched with other arguments, stop it and recover the launch as the dispatch instructions direct.\n"
     ),
     request=contracts.DispatchRequest,
     results=contracts.DispatchResult,
@@ -314,7 +313,7 @@ EVIDENCE_READ: execution.ToolContract[
 ] = execution.ToolContract(
     name=EVIDENCE_READ_TOOL,
     description=(
-        "Read one verified evidence record, an accepted artifact or a selected file, in bounded UTF-8 pages. Keep exact artifact/file identity, byte size, digest and contiguous character ranges and follow each returned continuation unchanged to null. Missing, changed or unreadable bytes reject with truthful unchanged effects and exact diagnosis. An evidence read grants no readiness, authority, permission or native launch."
+        "Read one verified evidence record, an accepted artifact or a selected file, in bounded UTF-8 pages. Keep exact artifact/file identity, byte size, digest and contiguous character ranges and follow each returned continuation unchanged to null. Missing, changed or unreadable bytes reject with unchanged effects. ARTIFACT_PURGED is permanent and do-not-retry. An evidence read grants no readiness, authority, permission or native launch."
     ),
     request=contracts.EvidenceReadEnvelope,
     results=contracts.EvidenceReadResult,
@@ -460,7 +459,7 @@ ATTEMPT_INSPECT: execution.ToolContract[contracts.AttemptInspectRequest, contrac
 RETURN_CONTEXT: execution.ToolContract[contracts.ReturnContextRequest, contracts.ReturnContextResult] = (
     execution.ToolContract(
         name=RETURN_CONTEXT_TOOL,
-        description="Read correction return context with top-level project_root, work_root, attempt_id and selection. Select historical with return_history_id for provenance after rebind or rebase without current correction authority. Select current-candidate with return_history_id for the current active return on its returned branch and HEAD. It adds correction context, the tracked candidate and omitted paths for independent assessment. Discover the dispatch leaf with pinboard_actions. Both include the accepted snapshot reference, pinboard_artifact_verify arguments and metadata. Before assessment, verify the full file digest and size, decode it and inspect the complete diff through bounded output. Select proposed with the fresh project return action's subject_revision and intended consolidation_decision (or null). It supplies the protected candidate and the same trigger and checkpoint round facts as a refusal. Refresh a stale action before retrying. This read leaves lifecycle, authority, artifacts and checkout unchanged.",
+        description="Read correction return context with top-level project_root, work_root, attempt_id and selection. Select historical with return_history_id for provenance after rebind or rebase without current correction authority. Select current-candidate with return_history_id for the current active return on its returned branch and HEAD. It adds correction context, the tracked candidate and omitted paths for independent assessment. Discover the dispatch leaf with pinboard_actions. Both include the accepted snapshot reference, a starting_candidate_read call for its exact SQLite bytes, and metadata. Follow the evidence pages to EOF, then decode the returned snapshot and inspect its complete diff before assessment. Select proposed with the fresh project return action's subject_revision and intended consolidation_decision (or null). It supplies the protected candidate and the same trigger and checkpoint round facts as a refusal. Refresh a stale action before retrying. This read leaves lifecycle, authority, artifacts and checkout unchanged.",
         request=contracts.ReturnContextRequest,
         results=contracts.ReturnContextResult,
         operate=read_operations._read_return_context,
@@ -472,7 +471,7 @@ RETURN_CONTEXT: execution.ToolContract[contracts.ReturnContextRequest, contracts
 CORRECTION_CONTEXT: execution.ToolContract[contracts.CorrectionContextRequest, contracts.CorrectionContextResult] = (
     execution.ToolContract(
         name=CORRECTION_CONTEXT_TOOL,
-        description="Read the exact effective correction brief and compact v2 starting evidence: accepted snapshot artifact reference, executable pinboard_artifact_verify arguments and typed metadata, without inline diff bytes. Arguments are top-level project_root, work_root, attempt_id and correction_history_id (no request wrapper). Verify the named file's complete raw digest and size, decode it and inspect the complete original diff through bounded output before assessment; metadata or byte verification alone is not review. Advisory coverage-reuse eligibility and blockers apply to a current return on its exact returned checkout; dispatch rechecks every fact and this read changes no state. It returns no review_id: correction dispatch takes a caller-chosen label described by pinboard_dispatch.",
+        description="Read the exact effective correction brief and compact v2 starting evidence: accepted snapshot artifact reference, a starting_candidate_read call for its exact SQLite bytes, and typed metadata, without inline diff bytes. Arguments are top-level project_root, work_root, attempt_id and correction_history_id (no request wrapper). Follow the evidence pages to EOF, then decode the returned snapshot and inspect its complete diff before assessment; metadata or byte verification alone is not review. Advisory coverage-reuse eligibility and blockers apply to a current return on its exact returned checkout; dispatch rechecks every fact and this read changes no state. It returns no review_id: correction dispatch takes a caller-chosen label described by pinboard_dispatch.",
         request=contracts.CorrectionContextRequest,
         results=contracts.CorrectionContextResult,
         operate=read_operations._read_correction_context,
@@ -490,18 +489,6 @@ BRIEF_LOOKUP: execution.ToolContract[contracts.BriefLookupRequest, contracts.Bri
         request=contracts.BriefLookupRequest,
         results=contracts.BriefLookupResult,
         operate=read_operations._lookup_brief,
-        meta=None,
-    )
-)
-
-
-ARTIFACT_VERIFY: execution.ToolContract[contracts.ArtifactVerifyRequest, contracts.ArtifactVerificationResult] = (
-    execution.ToolContract(
-        name=ARTIFACT_VERIFY_TOOL,
-        description="Verify an exact accepted Pinboard artifact reference and its immutable bytes. Arguments are top-level project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes (no request wrapper).",
-        request=contracts.ArtifactVerifyRequest,
-        results=contracts.ArtifactVerificationResult,
-        operate=read_operations._verify_artifact,
         meta=None,
     )
 )
@@ -1084,23 +1071,6 @@ def create_server(  # noqa: C901, PLR0915 - explicit installed SDK tool registra
         )
 
     @tool(
-        name=ARTIFACT_VERIFY.name,
-        description=ARTIFACT_VERIFY.description,
-    )
-    async def artifact_verify(arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        return await execution._run_request(
-            executor,
-            diagnostics,
-            next(request_ids),
-            ARTIFACT_VERIFY.name,
-            execution.outer_project_root(arguments, envelope=False),
-            partial(ARTIFACT_VERIFY.operate, arguments),
-            arguments=arguments,
-            capture=_preflight_capture(capture, arguments, envelope=False),
-            target_read_only=True,
-        )
-
-    @tool(
         name=PREPARATION_AUTHORITY.name,
         description=PREPARATION_AUTHORITY.description,
         annotations=LOCAL_AUTHORITY_ANNOTATIONS,
@@ -1508,11 +1478,6 @@ def _install_boundary_contracts(registrations: list[_ToolRegistration]) -> list[
             RETURN_CONTEXT.name,
             _projected_request_schema(RETURN_CONTEXT.request, projector),
             _projected_result_schema(RETURN_CONTEXT.results, projector),
-        ),
-        (
-            ARTIFACT_VERIFY.name,
-            _projected_request_schema(ARTIFACT_VERIFY.request, projector),
-            _projected_result_schema(ARTIFACT_VERIFY.results, projector),
         ),
         (
             BRIEF_LOOKUP.name,

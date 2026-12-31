@@ -15,10 +15,8 @@ from pinboard.application.artifact_publication import (
     AcceptedArtifactPublication,
     AcceptedEvidencePublication,
     ArtifactAcceptanceFailure,
-    ArtifactPublisher,
+    ArtifactPreparer,
     ArtifactReader,
-    ArtifactWriteFailure,
-    PublishedArtifactRejected,
     publish_accepted_artifact,
     publish_accepted_evidence,
 )
@@ -62,14 +60,12 @@ _SMALL_BRIEF_NOT_STANDARD = (
 
 def publish_work_brief(
     store: WorkStore,
-    publisher: ArtifactPublisher,
+    publisher: ArtifactPreparer,
     brief: work_brief_models.AcceptedBrief,
     accepted_at: datetime,
 ) -> (
     AcceptedArtifactPublication
     | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
-    | PublishedArtifactRejected
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):
@@ -990,15 +986,13 @@ def read_accepted_work_brief(
 def publish_brief_review_needs_correction(
     store: WorkStore,
     reader: ArtifactReader,
-    publisher: ArtifactPublisher,
+    publisher: ArtifactPreparer,
     brief_artifact_ref_id: ArtifactRefId,
     review: work_brief_models.WorkBriefReviewNeedsCorrection,
     accepted_at: datetime,
 ) -> (
     AcceptedEvidencePublication
     | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
-    | PublishedArtifactRejected
     | DecisionFailure[StaleWriteCode]
     | work_brief_models.WorkBriefFailure
 ):

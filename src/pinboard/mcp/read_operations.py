@@ -60,14 +60,8 @@ from pinboard.application import (
     work_briefs,
 )
 from pinboard.application.artifact_publication import (
-    RETRY_PUBLICATION,
     AcceptedEvidencePublication,
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
-    PublishedArtifactRejected,
-    PublishedFailureDetails,
-    UnconfirmedWriteDetails,
-    UnpublishedFailureDetails,
 )
 from pinboard.application.ports import StaleWriteCode, WorkStore
 from pinboard.diagnostic_codes import (
@@ -117,12 +111,14 @@ from pinboard.mcp.contracts import JsonValue
 _ITEM_STATUS_RESULT_SCHEMA = "pinboard-mcp-item-status-result/v3"
 
 
-def _read_retry(details: dispatch_operations.CorrectionReadDetails | None) -> Literal["correct-input"]:
+def _read_retry(details: dispatch_operations.CorrectionReadDetails | None) -> Literal["correct-input", "do-not-retry"]:
     if details is None:
         return "correct-input"
     match details.retry:
         case RetryDisposition.CORRECT_INPUT:
             return "correct-input"
+        case RetryDisposition.DO_NOT_RETRY:
+            return "do-not-retry"
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -530,17 +526,16 @@ def _correction_snapshot_metadata(
     )
 
 
-def _correction_snapshot_verification(
-    reference: stored_state.EvidenceArtifactReference, project_root: str, work_root: str
-) -> contracts.ArtifactVerifyRequest:
-    return contracts.ArtifactVerifyRequest(
-        project_root,
-        work_root,
-        reference.artifact_ref_id,
-        reference.selector,
-        reference.content_sha256,
-        reference.size_bytes,
+def _accepted_evidence_read(
+    reference: stored_state.ArtifactReference | stored_state.EvidenceArtifactReference,
+    project_root: str,
+    work_root: str,
+) -> contracts.EvidenceReadInvocation:
+    source = contracts.EvidenceReadArtifactSource(
+        reference.artifact_ref_id, reference.selector, reference.content_sha256, reference.size_bytes
     )
+    request = contracts.EvidenceReadArtifactStart(project_root, work_root, source, "host-profile")
+    return contracts.EvidenceReadInvocation(contracts.EvidenceReadEnvelope(request))
 
 
 def _correction_context_view(
@@ -557,7 +552,7 @@ def _correction_context_view(
         evidence.reviewed_authority_set_sha256,
         evidence.starting_candidate,
         evidence.starting_candidate_reference,
-        evidence.starting_candidate_verification,
+        evidence.starting_candidate_read,
         evidence.starting_snapshot_metadata,
     )
     ready = ("pinboard-correction-context/v2", "ready", False, "unchanged", "safe-to-repeat", ())
@@ -587,7 +582,7 @@ def _correction_review_evidence(
         reviewed_set_sha256,
         context.starting_candidate,
         common._review_evidence_reference(reference),
-        _correction_snapshot_verification(reference, project_root, work_root),
+        _accepted_evidence_read(reference, project_root, work_root),
         _correction_snapshot_metadata(context.starting_snapshot),
         context.reuse_eligible,
         context.reuse_blockers,
@@ -630,7 +625,7 @@ def _read_return_context(
                 evidence.reason,
                 evidence.identity,
                 common._review_evidence_reference(evidence.reference),
-                _correction_snapshot_verification(evidence.reference, request.project_root, request.work_root),
+                _accepted_evidence_read(evidence.reference, request.project_root, request.work_root),
                 _correction_snapshot_metadata(evidence.snapshot),
             )
         case contracts.CurrentCandidateReturnSelection():
@@ -1223,7 +1218,7 @@ def _brief_review_correction(
     )
 
 
-def _brief_review(  # noqa: PLR0912 - independent status, file input and publication outcomes
+def _brief_review(  # noqa: PLR0912 - select status or publish and classify the exact brief review
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
     token.checkpoint()
@@ -1308,12 +1303,6 @@ def _brief_review(  # noqa: PLR0912 - independent status, file input and publica
                 review,
                 datetime.now(UTC),
             )
-            if isinstance(publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
-                return _brief_review_publication_failure(
-                    publication,
-                    acceptance_recovery=f"Inspect the published selector under '{durable.work_root}' and pinboard_brief_review operation status with brief_artifact_ref_id:{request.brief_artifact_ref_id} and the same roots. Report the named storage condition; do not replay after a committed effect.",
-                    publication_recovery=f"Inspect the published selector under '{durable.work_root}' and resolve the named filesystem condition. After any committed publication, do not publish again merely to recover the response.",
-                )
             if isinstance(publication, work_brief_models.WorkBriefFailure):
                 return _brief_review_rejected(
                     _brief_review_failure_code(publication),
@@ -1322,8 +1311,12 @@ def _brief_review(  # noqa: PLR0912 - independent status, file input and publica
                     "correct-input",
                     None,
                 )
-            if isinstance(publication, (DecisionFailure, PublishedArtifactRejected)):
-                return _brief_review_decision_failure(publication)
+            if isinstance(publication, ArtifactAcceptanceFailure):
+                return _brief_review_publication_failure(publication)
+            if isinstance(publication, DecisionFailure):
+                return _brief_review_rejected(
+                    "ACTION_NOT_AVAILABLE", publication.message, "correct-input", publication.details
+                )
             return _brief_review_publication_result(publication, correction, durable, store)
         case _ as unreachable:
             assert_never(unreachable)
@@ -1425,7 +1418,6 @@ def _brief_review_publication_result(
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
     schema = "pinboard-mcp-brief-review-result/v2"
     surfaces: tuple[contracts.JobPublicationSurface, ...] = (
-        *(("immutable-artifact",) if publication.artifact_created else ()),
         *(("accepted-artifact-reference", "ledger") if publication.ledger_changed else ()),
     )
     view_warning = (
@@ -1510,117 +1502,17 @@ def _brief_review_failure_code(failure: work_brief_models.WorkBriefFailure) -> B
             assert_never(unreachable)
 
 
-def _brief_review_decision_failure(
-    failure: DecisionFailure[StaleWriteCode] | PublishedArtifactRejected,
-) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    match failure:
-        case PublishedArtifactRejected(details=details):
-            observed, mismatches = common._failure_evidence(details)
-            return execution.TypedOperationResult(
-                contracts.BriefReviewPublishedRejection(
-                    "pinboard-mcp-brief-review-result/v2",
-                    "rejected",
-                    "ACTION_NOT_AVAILABLE",
-                    failure.message,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    observed,
-                    mismatches,
-                ),
-                "rejected",
-                None,
-            )
-        case DecisionFailure():
-            return _brief_review_rejected("ACTION_NOT_AVAILABLE", failure.message, "correct-input", failure.details)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def _brief_review_publication_failure(
-    failure: ArtifactAcceptanceFailure | ArtifactWriteFailure, *, acceptance_recovery: str, publication_recovery: str
+    failure: ArtifactAcceptanceFailure,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v2"
-    if isinstance(failure, ArtifactAcceptanceFailure):
-        code = "ARTIFACT_ACCEPTANCE_FAILED"
-        message = f"The review's accepted reference could not be committed. {failure.cause}"
-        recovery = acceptance_recovery
-    else:
-        code = "ARTIFACT_PUBLICATION_FAILED"
-        message = f"The review's immutable publication could not be completed. {failure.cause}"
-        recovery = publication_recovery
-    record: (
-        contracts.BriefReviewInfrastructureFailure
-        | contracts.BriefReviewBusyAfterPublication
-        | contracts.BriefReviewInfrastructureUnchangedFailure
-        | contracts.BriefReviewAcceptanceUnconfirmed
+    record = common.brief_acceptance_failure(
+        failure,
+        "pinboard-mcp-brief-review-result/v2",
+        contracts.BriefReviewInfrastructureUnchangedFailure,
+        contracts.BriefReviewAcceptanceUnconfirmed,
+        "Read pinboard_brief_review status for the exact accepted brief and confirm the ledger outcome before continuing.",
     )
-    match failure.details:
-        case UnconfirmedWriteDetails(changed_surfaces=surfaces):
-            record = contracts.BriefReviewAcceptanceUnconfirmed(
-                schema,
-                "write-outcome-unconfirmed",
-                "ARTIFACT_ACCEPTANCE_FAILED",
-                str(failure.cause),
-                None,
-                "unconfirmed",
-                "do-not-retry",
-                ("immutable-artifact",) if surfaces else (),
-                (),
-                (),
-                failure.selector,
-                acceptance_recovery,
-            )
-        case PublishedFailureDetails(retry=retry):
-            if retry == RetryDisposition.RETRY_SAME_INPUT:
-                record = contracts.BriefReviewBusyAfterPublication(
-                    schema,
-                    "failed-after-publication",
-                    "STORAGE_BUSY",
-                    message,
-                    True,
-                    "committed",
-                    "retry-same-input",
-                    ("immutable-artifact",),
-                    (),
-                    (),
-                    failure.selector,
-                    RETRY_PUBLICATION,
-                )
-            else:
-                record = contracts.BriefReviewInfrastructureFailure(
-                    schema,
-                    "failed-after-publication",
-                    code,
-                    message,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    (),
-                    (),
-                    failure.selector,
-                    recovery,
-                )
-        case UnpublishedFailureDetails(retry=retry):
-            record = contracts.BriefReviewInfrastructureUnchangedFailure(
-                schema,
-                "infrastructure-failure",
-                code,
-                message,
-                False,
-                "unchanged",
-                common.publication_retry(retry),
-                (),
-                (),
-                (),
-                failure.selector,
-                RETRY_PUBLICATION if retry == RetryDisposition.RETRY_SAME_INPUT else recovery,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-    return execution.TypedOperationResult(record, "infrastructure-failure", failure.selector)
+    return execution.TypedOperationResult(record, record.status, failure.selector)
 
 
 def _draft_file_error_code(code: FileIOErrorCode) -> BriefDraftExportRejectedCode:
@@ -3192,21 +3084,7 @@ def _read_live_attempt_inspection_context(
         stored_reference.accepted_revision,
         context.accepted_scope_revision,
         context.accepted_scope_digest,
-        contracts.EvidenceReadInvocation(
-            contracts.EvidenceReadEnvelope(
-                contracts.EvidenceReadArtifactStart(
-                    str(source_checkout),
-                    str(durable.work_root),
-                    contracts.EvidenceReadArtifactSource(
-                        int(context.brief_artifact_ref_id),
-                        reference.selector,
-                        reference.content_sha256,
-                        reference.size_bytes,
-                    ),
-                    "host-profile",
-                )
-            ),
-        ),
+        _accepted_evidence_read(stored_reference, str(source_checkout), str(durable.work_root)),
     )
     return _LiveAttemptInspectionContext(context, brief, accepted_brief)
 
@@ -3425,116 +3303,6 @@ def _attempt_brief_invalid(message: str, details: FailureDetails) -> contracts.A
     )
 
 
-def _verify_artifact(
-    raw: Mapping[str, JsonValue], token: execution.CancellationToken
-) -> execution.TypedOperationResult[contracts.ArtifactVerificationResult]:
-    token.checkpoint()
-    decoding = True
-    try:
-        request = msgspec.convert(raw, type=contracts.ArtifactVerifyRequest, strict=True)
-        decoding = False
-        durable = common._resolve_durable(request.project_root, request.work_root)
-    except (msgspec.ValidationError, ValueError, OSError) as error:
-        detail = input_diagnostics.describe_decode_or_root_error(
-            error, tool_names.ARTIFACT_VERIFY_TOOL, raw, is_decode=decoding
-        )
-        return execution.TypedOperationResult(
-            contracts.ArtifactVerificationInvalid(
-                "pinboard-mcp-artifact-verification-result/v1",
-                "rejected",
-                "ARTIFACT_VERIFY_INVALID",
-                input_diagnostics.format_rejection_message(
-                    "Cannot verify artifact request",
-                    detail,
-                    "Compare supplied project_root, work_root, artifact_ref_id, selector, sha256 and size_bytes with the "
-                    "exact producing response in available conversation/tool history; copy returned values exactly, "
-                    "never guess or pad a digest. For a worker/reviewer prompt, stop this invalid native context and ask "
-                    "the coordinator for a fresh launch under its dispatch/review-job recovery instructions, with unchanged "
-                    "native arguments; verify before reading the prompt. Never bypass verification or read an "
-                    "unverified prompt. If original response history is inaccessible, supported recovery is unavailable, "
-                    "or exact returned values still fail, preserve the full original response when available and the "
-                    "complete structured error and report them to the human/coordinator for investigation.",
-                ),
-                False,
-                "unchanged",
-                "correct-input",
-                (),
-                (),
-                (),
-            ),
-            "rejected",
-            None,
-        )
-    store = common.compose_store(durable)
-    reference = store.read_artifact_reference_by_id(ArtifactRefId(request.artifact_ref_id))
-    if reference is None:
-        details = FailureDetails(
-            (FailureFact("artifact_ref_id", request.artifact_ref_id),),
-            (FailureMismatch("accepted_artifact_reference", "present", "absent"),),
-            RetryDisposition.CORRECT_INPUT,
-            EffectDisposition.UNCHANGED,
-            (),
-            (),
-        )
-        return _artifact_reference_mismatch(
-            f"Accepted artifact reference {request.artifact_ref_id} does not exist under '{request.work_root}'. Check the exact work_root and obtain the intended accepted tuple from its producing operation; do not create a reference to satisfy verification.",
-            details,
-        )
-    mismatches = tuple(
-        FailureMismatch(field, expected, observed)
-        for field, expected, observed in (
-            ("selector", reference.selector, request.selector),
-            ("sha256", reference.content_sha256, request.sha256),
-            ("size_bytes", reference.size_bytes, request.size_bytes),
-        )
-        if expected != observed
-    )
-    observations = (
-        FailureFact("artifact_ref_id", request.artifact_ref_id),
-        FailureFact("selector", reference.selector),
-        FailureFact("sha256", reference.content_sha256),
-        FailureFact("size_bytes", reference.size_bytes),
-    )
-    if mismatches:
-        return _artifact_reference_mismatch(
-            "The supplied facts do not match the accepted artifact reference. Confirm this is the intended accepted artifact, then correct the supplied selector, SHA-256 or size from the reported mismatches; never silently select different bytes.",
-            FailureDetails(
-                observations,
-                mismatches,
-                RetryDisposition.CORRECT_INPUT,
-                EffectDisposition.UNCHANGED,
-                (),
-                (),
-            ),
-        )
-    verification = _verify_artifact_reference(durable, reference, token)
-    if isinstance(verification, contracts.ArtifactVerified):
-        return execution.TypedOperationResult(verification, "ok", str(reference.artifact_ref_id))
-    return execution.TypedOperationResult(verification, "rejected", None)
-
-
-def _artifact_reference_mismatch(
-    message: str, details: FailureDetails
-) -> execution.TypedOperationResult[contracts.ArtifactVerificationResult]:
-    observed, mismatches = common._failure_evidence(details)
-    return execution.TypedOperationResult(
-        contracts.ArtifactReferenceMismatch(
-            "pinboard-mcp-artifact-verification-result/v1",
-            "rejected",
-            "ARTIFACT_REFERENCE_MISMATCH",
-            message,
-            False,
-            "unchanged",
-            "correct-input",
-            (),
-            observed,
-            mismatches,
-        ),
-        "rejected",
-        None,
-    )
-
-
 def _lookup_brief(
     raw: Mapping[str, JsonValue], token: execution.CancellationToken
 ) -> execution.TypedOperationResult[contracts.BriefLookupResult]:
@@ -3582,9 +3350,8 @@ def _lookup_brief(
                 "BRIEF_NOT_FOUND",
                 f"No accepted brief matches attempt '{request.attempt_id}' revision {request.artifact_revision} "
                 f"under project_root '{request.project_root}', work_root '{request.work_root}'. "
-                "Confirm these original request values. Absence does not prove the original publication had no "
-                "partial immutable-file effect; report the lost publication and these values to the human for "
-                "diagnosis. Do not reconstruct bytes or blindly replay publication.",
+                "Confirm these original request values and current publication authority before any new publication. "
+                "Do not blindly replay a write whose outcome was unconfirmed.",
                 False,
                 "unchanged",
                 "correct-input",
@@ -3600,13 +3367,13 @@ def _lookup_brief(
             "rejected",
             None,
         )
-    verification = _verify_artifact_reference(durable, reference, token)
+    verification = _verify_brief_reference(durable, reference, token)
     if isinstance(verification, contracts.ArtifactVerified):
         return execution.TypedOperationResult(verification, "ok", str(reference.artifact_ref_id))
     return execution.TypedOperationResult(verification, "rejected", None)
 
 
-def _verify_artifact_reference(
+def _verify_brief_reference(
     durable: DurableRoots,
     reference: stored_state.ArtifactReference,
     token: execution.CancellationToken,
@@ -3621,7 +3388,7 @@ def _verify_artifact_reference(
         read_reference(durable.work_root, reference)
     except ArtifactPurgedError as error:
         return contracts.ArtifactPayloadPurged(
-            "pinboard-mcp-artifact-verification-result/v1",
+            "pinboard-mcp-brief-lookup-result/v1",
             "rejected",
             "ARTIFACT_PURGED",
             str(error),
@@ -3634,7 +3401,7 @@ def _verify_artifact_reference(
         )
     except ArtifactError as error:
         return contracts.ArtifactBytesInvalid(
-            "pinboard-mcp-artifact-verification-result/v1",
+            "pinboard-mcp-brief-lookup-result/v1",
             "rejected",
             "ARTIFACT_BYTES_INVALID",
             f"Accepted artifact {reference.artifact_ref_id} with selector '{reference.selector}' could not be verified: {error}. Report this exact reference and defect to the human; do not retry unchanged, reconstruct or overwrite accepted bytes.",

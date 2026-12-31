@@ -17,7 +17,13 @@ from pinboard.application import (
     candidate_snapshots,
     stored_state,
 )
-from pinboard.application.artifact_publication import PublishedFailureDetails, UnpublishedFailureDetails
+from pinboard.application.artifact_publication import (
+    RETRY_PUBLICATION,
+    ArtifactAcceptanceFailure,
+    PublishedFailureDetails,
+    UnconfirmedWriteDetails,
+    UnpublishedFailureDetails,
+)
 from pinboard.application.ports import GeneratedViewReader
 from pinboard.domain.errors import (
     ChangedSurface,
@@ -155,6 +161,51 @@ def publication_retry(
             return "do-not-retry"
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def brief_acceptance_failure[
+    Unchanged: contracts._InfrastructureUnchangedFailure,
+    Unconfirmed: contracts._ArtifactAcceptanceUnconfirmed,
+](
+    failure: ArtifactAcceptanceFailure,
+    schema: str,
+    unchanged_result: type[Unchanged],
+    unconfirmed_result: type[Unconfirmed],
+    recovery: str,
+) -> Unchanged | Unconfirmed:
+    """Project a brief or review's single SQLite acceptance transaction."""
+    if isinstance(failure.details, UnconfirmedWriteDetails):
+        return unconfirmed_result(
+            schema,
+            "write-outcome-unconfirmed",
+            "ARTIFACT_ACCEPTANCE_FAILED",
+            str(failure.cause),
+            None,
+            "unconfirmed",
+            "do-not-retry",
+            (),
+            (),
+            (),
+            failure.selector,
+            recovery,
+        )
+    retry = failure.details.retry
+    return unchanged_result(
+        schema,
+        "infrastructure-failure",
+        "ARTIFACT_ACCEPTANCE_FAILED",
+        str(failure.cause),
+        False,
+        "unchanged",
+        publication_retry(retry),
+        (),
+        (),
+        (),
+        failure.selector,
+        RETRY_PUBLICATION
+        if retry == RetryDisposition.RETRY_SAME_INPUT
+        else "Inspect the named SQLite acceptance failure before continuing.",
+    )
 
 
 def _refresh_published_ledger(

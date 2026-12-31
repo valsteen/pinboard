@@ -6,8 +6,8 @@ from hashlib import sha256
 
 import msgspec
 
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.candidate_evidence import read_candidate_evidence
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.files.root import read_commit_patch
 from pinboard.adapters.sqlite.store import SQLiteWorkStore

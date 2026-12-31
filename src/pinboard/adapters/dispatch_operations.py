@@ -47,7 +47,8 @@ from pinboard.adapters.files.brief_sources import (
     select_base_brief_source,
 )
 from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
-from pinboard.adapters.native_inputs import project_native_prerequisite
+from pinboard.adapters.native_inputs import project_native_prerequisite, project_native_snapshot
+from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.application import (
     action_models,
     candidate_snapshots,
@@ -60,9 +61,7 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
@@ -144,10 +143,17 @@ class ReturnedEvidence:
     receipt: stored_state.StoredTransitionReceipt
     input_schema: action_models.ReturnReceiptInputSchema
     identity: work_brief_models.PortableArtifactIdentity
-    reference: stored_state.EvidenceArtifactReference
-    snapshot: candidate_snapshots.CandidateSnapshot
+    evidence: candidate_snapshots.CandidateSnapshotEvidence
     reason: str
     consolidation_decision: work_models.ReturnConsolidationDecision | None
+
+    @property
+    def reference(self) -> stored_state.EvidenceArtifactReference:
+        return self.evidence.reference
+
+    @property
+    def snapshot(self) -> candidate_snapshots.CandidateSnapshot:
+        return self.evidence.snapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,14 +194,14 @@ class CorrectionContext:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedReturnedCandidate:
-    snapshot: candidate_snapshots.CandidateSnapshot
+    evidence: candidate_snapshots.CandidateSnapshotEvidence
     consolidation_decision: work_models.ReturnConsolidationDecision | None
     observation: dispatch_recovery.TrackedReturnedCheckout
 
 
 @dataclass(frozen=True, slots=True)
 class UnverifiedCheckoutDrift:
-    snapshot: candidate_snapshots.CandidateSnapshot
+    evidence: candidate_snapshots.CandidateSnapshotEvidence
     consolidation_decision: work_models.ReturnConsolidationDecision | None
     observation: dispatch_recovery.ReturnedCheckoutDrift
 
@@ -257,7 +263,6 @@ def _merge_changed_surfaces(*groups: tuple[PublicationSurface, ...]) -> tuple[Pu
     return tuple(
         surface
         for surface in (
-            ChangedSurface.IMMUTABLE_ARTIFACT,
             ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE,
             ChangedSurface.LEDGER,
         )
@@ -324,11 +329,11 @@ def _after_publication_failure(
 
 
 def _artifact_failure_after_publication(
-    failure: ArtifactAcceptanceFailure | ArtifactWriteFailure,
+    failure: ArtifactAcceptanceFailure,
     changed_surfaces: tuple[PublicationSurface, ...],
     scope: AggregateViewScope,
     published_selectors: tuple[FailureFact, ...],
-) -> ArtifactAcceptanceFailure | ArtifactWriteFailure:
+) -> ArtifactAcceptanceFailure:
     """Report an artifact failure that followed this operation's earlier publications as published."""
     prior = failure.details
     details_type = UnconfirmedWriteDetails if isinstance(prior, UnconfirmedWriteDetails) else PublishedFailureDetails
@@ -340,13 +345,7 @@ def _artifact_failure_after_publication(
         _publication_scope(scope, _failed_publication_scope(prior)),
         prior.retry,
     )
-    match failure:
-        case ArtifactAcceptanceFailure():
-            return ArtifactAcceptanceFailure(failure.selector, failure.cause, published)
-        case ArtifactWriteFailure():
-            return ArtifactWriteFailure(failure.selector, failure.cause, published)
-        case _ as unreachable:
-            assert_never(unreachable)
+    return ArtifactAcceptanceFailure(failure.selector, failure.cause, published)
 
 
 def _after_infrastructure_failure(
@@ -1114,7 +1113,7 @@ def prepare_replacement_readiness(
     current_candidate: str,
     review_id: ReviewId,
     history_id: HistoryId,
-) -> DispatchResult[ReplacementReadiness] | ArtifactAcceptanceFailure | ArtifactWriteFailure:
+) -> DispatchResult[ReplacementReadiness] | ArtifactAcceptanceFailure:
     """Publish candidate proof then plain readiness; never publish a prompt or change lifecycle/authority."""
     context = _replacement_readiness_context(
         store, artifacts, source_checkout_root, action, checkpoint_id, review, current_candidate, history_id
@@ -1157,7 +1156,7 @@ def prepare_replacement_readiness(
                     failure.details,
                     selectors,
                 )
-            if isinstance(publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+            if isinstance(publication, ArtifactAcceptanceFailure):
                 if not surfaces:
                     return publication
                 return _artifact_failure_after_publication(publication, surfaces, scope, selectors)
@@ -1289,6 +1288,19 @@ def read_returned_evidence(
         verified = candidate_snapshots.verify_candidate_snapshot_context(
             context, outcome.candidate, artifacts.read(context.reference)
         )
+    except ArtifactPurgedError as error:
+        return CorrectionReadFailure(
+            DispatchErrorCode.ARTIFACT_PURGED,
+            f"{error} Its bytes are permanently unavailable.",
+            CorrectionReadDetails(
+                (
+                    FailureFact("selected_return_history_id", history_id),
+                    FailureFact("artifact_selector", context.reference.selector),
+                ),
+                (),
+                RetryDisposition.DO_NOT_RETRY,
+            ),
+        )
     except (ArtifactError, msgspec.DecodeError, ValueError) as error:
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_INVALID,
@@ -1302,8 +1314,7 @@ def read_returned_evidence(
         receipt,
         decoded.input_schema,
         identity,
-        reference,
-        verified.snapshot,
+        verified,
         outcome.evidence,
         decoded.consolidation_decision,
     )
@@ -1378,8 +1389,8 @@ def _observe_returned(
 ) -> CorrectionCheckoutWitness:
     observation = dispatch_recovery.observe_returned_checkout(checkout, brief, returned.snapshot)
     if isinstance(observation, dispatch_recovery.ReturnedCheckoutDrift):
-        return UnverifiedCheckoutDrift(returned.snapshot, returned.consolidation_decision, observation)
-    return VerifiedReturnedCandidate(returned.snapshot, returned.consolidation_decision, observation)
+        return UnverifiedCheckoutDrift(returned.evidence, returned.consolidation_decision, observation)
+    return VerifiedReturnedCandidate(returned.evidence, returned.consolidation_decision, observation)
 
 
 def _correction_route(
@@ -2089,6 +2100,7 @@ def _render_dispatch_prompt(
     requires_brief_review: bool,
     current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
     diff_shape_summary: diff_shape.DiffShapeSummary | None,
+    native_correction_snapshot: Path | None,
     consolidation_decision: work_models.ReturnConsolidationDecision | None,
     early: work_models.ObservedEarlyContinuation | None,
     review_source: _ReviewBindingSource,
@@ -2101,8 +2113,11 @@ def _render_dispatch_prompt(
         return failure
     correction: dispatch_prompts.CorrectionPromptContext | None = None
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
+        assert native_correction_snapshot is not None
         correction = dispatch_prompts.CorrectionPromptContext(
             choice.correction_history_id,
+            native_correction_snapshot,
+            choice.review.starting_candidate,
             choice.review.correction_input.reason,
             choice.binding if isinstance(choice, CurrentCandidateCorrectionDispatch) else None,
             diff_shape_summary,
@@ -2137,7 +2152,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     environment: DispatchEnvironment,
     supplied_prompt: bytes | None,
     choice: DispatchPreparationChoice,
-) -> DispatchResult[PublishedAgentPrompt] | ArtifactAcceptanceFailure | ArtifactWriteFailure:
+) -> DispatchResult[PublishedAgentPrompt] | ArtifactAcceptanceFailure:
     selected_dispatch = select_dispatch(store, action, datetime.now(UTC))
     if isinstance(selected_dispatch, ApplicationDispatchFailure):
         return _dispatch_failure(selected_dispatch)
@@ -2210,6 +2225,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     accepted_source_brief = validated_brief
     correction_sources: CorrectionSources | None = None
     correction_subject: str | None = None
+    native_correction_snapshot: Path | None = None
     review_source: _ReviewBindingSource = _BriefReviewBindingSource.STATUS
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
         if (
@@ -2237,7 +2253,12 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             if isinstance(reusable, DispatchFailure):
                 return reusable
             reusable_ready_bytes, reusable_reviewed_brief = reusable
-        correction_subject = _correction_review_subject(choice.review, starting_checkout.snapshot)
+        snapshot = starting_checkout.evidence
+        correction_subject = _correction_review_subject(choice.review, snapshot.snapshot)
+        projected = project_native_snapshot(artifacts.work_root, snapshot)
+        if isinstance(projected, DecisionFailure):
+            return DispatchFailure(DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE, projected.message, projected.details)
+        native_correction_snapshot = projected
         if isinstance(choice, CurrentCandidateCorrectionDispatch):
             correction_subject = hashlib.sha256(msgspec.json.encode((correction_subject, choice.binding))).hexdigest()
     else:
@@ -2294,7 +2315,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             )
             if isinstance(accepted_review, ApplicationDispatchFailure):
                 return _dispatch_failure(accepted_review)
-            if isinstance(accepted_review, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+            if isinstance(accepted_review, ArtifactAcceptanceFailure):
                 return accepted_review
             accepted_review_reference = accepted_review.reference
             review_publication_surfaces = accepted_review.changed_surfaces
@@ -2345,7 +2366,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                         failure.details,
                         review_selector_facts,
                     )
-                if isinstance(plain_publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+                if isinstance(plain_publication, ArtifactAcceptanceFailure):
                     return (
                         _artifact_failure_after_publication(
                             plain_publication, review_publication_surfaces, review_scope, review_selector_facts
@@ -2386,8 +2407,12 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                     )
             try:
                 accepted_review_bytes = artifacts.read(accepted_review_reference)
-            except ArtifactError as error:
-                if error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION or not review_publication_surfaces:
+            except (ArtifactError, WorkStoreError) as error:
+                if not review_publication_surfaces or (
+                    error.invariant_violation
+                    if isinstance(error, WorkStoreError)
+                    else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+                ):
                     raise
                 return _after_infrastructure_failure(
                     DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
@@ -2494,6 +2519,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         requires_brief_review,
         attempt.amendments.current,
         correction_diff_shape,
+        native_correction_snapshot,
         correction_consolidation,
         early,
         review_source,
@@ -2507,29 +2533,14 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             rendered_prompt.details,
             review_selector_facts,
         )
-    try:
-        published_prompt = publish_agent_prompt(
-            store,
-            artifacts,
-            subject=WorkerPromptSubject(str(attempt.attempt_id)),
-            prompt=rendered_prompt,
-            accepted_at=datetime.now(UTC),
-        )
-    except (ArtifactError, WorkStoreError) as error:
-        if (isinstance(error, ArtifactError) and error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION) or (
-            isinstance(error, WorkStoreError) and error.invariant_violation
-        ):
-            raise
-        if not review_publication_surfaces:
-            raise
-        return _after_infrastructure_failure(
-            DispatchErrorCode.DISPATCH_PROMPT_PUBLICATION_FAILED,
-            error,
-            review_publication_surfaces,
-            review_scope,
-            review_selector_facts,
-        )
-    if isinstance(published_prompt, (DecisionFailure, PublishedArtifactRejected)):
+    published_prompt = publish_agent_prompt(
+        store,
+        artifacts,
+        subject=WorkerPromptSubject(str(attempt.attempt_id)),
+        prompt=rendered_prompt,
+        accepted_at=datetime.now(UTC),
+    )
+    if isinstance(published_prompt, DecisionFailure):
         return _after_publication_failure(
             DispatchErrorCode.STALE_ACTION,
             published_prompt.message,
@@ -2538,7 +2549,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             published_prompt.details,
             review_selector_facts,
         )
-    if isinstance(published_prompt, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+    if isinstance(published_prompt, ArtifactAcceptanceFailure):
         if not review_publication_surfaces:
             return published_prompt
         return _artifact_failure_after_publication(
@@ -2582,7 +2593,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
     if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
         try:
             current_brief_bytes = artifacts.read(accepted_brief_reference)
-        except ArtifactError as error:
+        except (ArtifactError, WorkStoreError) as error:
             return _after_publication_failure(
                 DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED,
                 str(error),

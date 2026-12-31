@@ -24,7 +24,7 @@ from pinboard.application import (
     work_brief_models,
     work_briefs,
 )
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import NewArtifact
 from pinboard.application.work_briefs import (
     canonical_correction_source_review_bytes,
     canonical_work_brief_bytes,
@@ -112,7 +112,7 @@ def _rebind_to_disposition(
     )
     roots = resolve_durable_roots(fixture.project, fixture.work)
     repo = ArtifactRepository(roots)
-    brief_pub = repo.publish(
+    brief_pub = repo.prepare(
         NewArtifact(
             work_models.ArtifactKind.BRIEF,
             updated_brief.attempt_id,
@@ -121,9 +121,8 @@ def _rebind_to_disposition(
             canonical_work_brief_bytes(updated_brief),
         )
     )
-    assert isinstance(brief_pub, ArtifactPublication)
     accepted_brief = fixture.store.accept_artifact_reference(
-        brief_pub.reference,
+        brief_pub,
         datetime.now(UTC),
         ownership=artifact_identity.AttemptMembership(
             AttemptId(updated_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
@@ -131,7 +130,7 @@ def _rebind_to_disposition(
     )
     assert not isinstance(accepted_brief, DecisionFailure)
     if isinstance(updated_brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint):
-        review_pub = repo.publish(
+        review_pub = repo.prepare(
             NewArtifact(
                 work_models.ArtifactKind.EVIDENCE,
                 f"{updated_brief.attempt_id}-brief-review-{work_briefs.ready_review_key_sha256(updated_brief)}",
@@ -140,9 +139,8 @@ def _rebind_to_disposition(
                 ready_review(updated_brief),
             )
         )
-        assert isinstance(review_pub, ArtifactPublication)
         accepted_review = fixture.store.accept_artifact_reference(
-            review_pub.reference,
+            review_pub,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(
                 AttemptId(updated_brief.attempt_id), artifact_identity.AttemptRole.SOURCE
@@ -754,7 +752,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             _make_correction_source_review(brief_v2, snap_ctx.reference, "Fix issue.")
         )
         roots = resolve_durable_roots(fixture.project, fixture.work)
-        corr_pub = ArtifactRepository(roots).publish(
+        corr_pub = ArtifactRepository(roots).prepare(
             NewArtifact(
                 work_models.ArtifactKind.EVIDENCE,
                 f"{attempt.attempt_id}-brief-review-{'a' * 64}",
@@ -763,9 +761,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 corr_bytes,
             )
         )
-        assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            corr_pub.reference,
+            corr_pub,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt.attempt_id, artifact_identity.AttemptRole.SOURCE),
         )
@@ -1216,7 +1213,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             _make_correction_source_review(fixture.brief, snap_ctx.reference, "Fix issue on brief v1.")
         )
         roots = resolve_durable_roots(fixture.project, fixture.work)
-        corr_pub = ArtifactRepository(roots).publish(
+        corr_pub = ArtifactRepository(roots).prepare(
             NewArtifact(
                 work_models.ArtifactKind.EVIDENCE,
                 f"{attempt_id}-brief-review-{'b' * 64}",
@@ -1225,9 +1222,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 corr_bytes,
             )
         )
-        assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            corr_pub.reference,
+            corr_pub,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
         )
@@ -1303,7 +1299,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
             _make_correction_source_review(fixture.brief, snap_ctx.reference, "Fix issue before v19 refresh.")
         )
         roots = resolve_durable_roots(fixture.project, fixture.work)
-        corr_pub = ArtifactRepository(roots).publish(
+        corr_pub = ArtifactRepository(roots).prepare(
             NewArtifact(
                 work_models.ArtifactKind.EVIDENCE,
                 f"{attempt_id}-brief-review-{'c' * 64}",
@@ -1312,9 +1308,8 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 corr_bytes,
             )
         )
-        assert isinstance(corr_pub, ArtifactPublication)
         accepted_corr = fixture.store.accept_artifact_reference(
-            corr_pub.reference,
+            corr_pub,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
         )

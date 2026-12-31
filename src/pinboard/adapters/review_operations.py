@@ -7,9 +7,7 @@ selected board records with the files and keyed references they name.
 Does not validate the whole ledger, repair candidates, change lifecycle/authority,
 or launch a native reviewer; interfaces own verification presentation.
 
-Its declared exceptions sit at the artifact and SQLite effect boundaries: an artifact or SQLite invariant violation
-during reviewer prompt publication is corrupt storage and propagates, and any other publication error returns as
-`ReviewPromptPublicationFailure` for the review job to propagate unchanged.
+Prompt acceptance reports SQLite write failures and propagates invariant violations.
 """
 
 from collections.abc import Callable, Mapping
@@ -30,7 +28,7 @@ from pinboard.adapters import (
     review_prompts,
 )
 from pinboard.adapters.artifact_repository import ArtifactRepository, read_reference
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, RootError
+from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.adapters.files.file_io import DurableRoots
 from pinboard.adapters.files.root import (
     LandingRangeUnavailable,
@@ -41,7 +39,6 @@ from pinboard.adapters.files.root import (
     read_landing_range,
 )
 from pinboard.adapters.native_inputs import (
-    project_native_prerequisite,
     project_native_prerequisites,
 )
 from pinboard.adapters.ready_reviews import (
@@ -86,9 +83,7 @@ from pinboard.application import (
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
     ArtifactReader,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     accepted_publication_surfaces,
     publish_accepted_artifact,
 )
@@ -400,11 +395,6 @@ class CompletionReviewEvidence:
     early_continuation: work_models.ObservedEarlyContinuation | None
 
 
-@dataclass(frozen=True, slots=True)
-class ReviewPromptPublicationFailure:
-    cause: ArtifactError | ports.WorkStoreError
-
-
 def _review_job_failure(message: str) -> DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
     return DecisionFailure(DecisionFailureCode.ACTION_NOT_AVAILABLE, message, None)
 
@@ -615,7 +605,7 @@ def record_ready_candidate_review(
     artifacts: dispatch_models.DispatchArtifactPort,
     claim: ReadyReviewClaim,
 ) -> DecisionResult[
-    RecordedCandidateReview | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
+    RecordedCandidateReview | ArtifactAcceptanceFailure,
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.REVIEWER_PROMPT_NOT_COMMISSIONED,
@@ -654,9 +644,7 @@ def record_ready_candidate_review(
         datetime.now(UTC),
         artifact_identity.AttemptMembership(AttemptId(review.attempt_id), artifact_identity.AttemptRole.SOURCE),
     )
-    if isinstance(
-        publication, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    if isinstance(publication, (DecisionFailure, ArtifactAcceptanceFailure)):
         return publication
     return RecordedCandidateReview(
         publication.reference,
@@ -1901,15 +1889,36 @@ def _verified_returned_candidate(
     return None if isinstance(evidence, DecisionFailure) else evidence
 
 
-def _returned_snapshot_prompt(evidence: candidate_snapshots.CandidateSnapshotEvidence | None) -> str:
-    if evidence is None:
-        return ""
+def _returned_snapshot_prompt(evidence: candidate_snapshots.CandidateSnapshotEvidence, path: Path) -> str:
     reference = evidence.reference
     return (
-        f"Verified return snapshot: {reference.selector}, accepted artifact reference {reference.artifact_ref_id}, "
+        f"Verified return snapshot: {path} (selector {reference.selector}, accepted artifact reference {reference.artifact_ref_id}), "
         f"SHA-256 {reference.content_sha256} ({reference.size_bytes} bytes), recorded preimage "
         f"{evidence.snapshot.preimage_revision}. Use its exact patch for the receipt candidate comparison. "
+        "Verify the native copy before reading it. If the copy is absent or changed, recover the exact snapshot with "
+        "pinboard_return_context using the selected correction history and then starting_candidate_read. "
         "The correction delta is advisory.\n\n"
+    )
+
+
+def _project_review_inputs(
+    work_root: Path,
+    brief: BriefArtifactRef,
+    brief_bytes: bytes,
+    candidate: candidate_snapshots.CandidateSnapshotEvidence,
+    returned: candidate_snapshots.CandidateSnapshotEvidence | None,
+) -> DecisionResult[tuple[Path, Path, str], Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]:
+    inputs = ((brief.selector, brief_bytes), (candidate.reference.selector, candidate.content))
+    if returned is not None:
+        inputs += ((returned.reference.selector, returned.content),)
+    paths = project_native_prerequisites(work_root, inputs)
+    if isinstance(paths, DecisionFailure):
+        return paths
+    brief_path, candidate_path, *returned_paths = paths
+    return (
+        brief_path,
+        candidate_path,
+        "" if returned is None else _returned_snapshot_prompt(returned, returned_paths[0]),
     )
 
 
@@ -1923,11 +1932,7 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
     candidate_revision: str,
     selection: ReviewRoundSelection,
 ) -> DecisionResult[
-    PreparedReviewJob
-    | ArtifactAcceptanceFailure
-    | ArtifactWriteFailure
-    | PublishedArtifactRejected
-    | ReviewPromptPublicationFailure,
+    PreparedReviewJob | ArtifactAcceptanceFailure,
     Literal[
         DecisionFailureCode.ACTION_NOT_AVAILABLE,
         DecisionFailureCode.ITEM_STATUS_INCONSISTENT,
@@ -2067,17 +2072,22 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         checkout_matches_candidate,
     )
     if isinstance(
-        accepted_brief_path := project_native_prerequisite(work_root, reference.selector, brief_bytes),
-        DecisionFailure,
+        native_inputs := _project_review_inputs(work_root, reference, brief_bytes, candidate, returned), DecisionFailure
     ):
-        return accepted_brief_path
+        return native_inputs
+    accepted_brief_path, candidate_path, returned_prompt = native_inputs
     prompt = (
         f"{early_continuations.review_instructions(early)}"
         "Independently review this exact Pinboard candidate in a fresh context. The accepted immutable snapshot, "
         "not a mutable checkout, is authoritative.\n"
-        f"Candidate snapshot: {candidate.reference.selector}\n"
+        f"Candidate snapshot: {candidate_path}\n"
+        f"Snapshot selector: {candidate.reference.selector}\n"
+        f"Snapshot accepted artifact reference: {candidate.reference.artifact_ref_id}\n"
         f"Snapshot SHA-256: {candidate.reference.content_sha256}\n"
         f"Snapshot size: {candidate.reference.size_bytes}\n"
+        "Verify the native snapshot copy against this digest and size before reading its complete patch. "
+        "If the copy is unavailable, use pinboard_evidence_read artifact-start with this exact identity, "
+        "or ask the coordinator to repeat the producing review-job selection.\n"
         f"Recorded branch: {candidate.snapshot.branch}\n"
         f"Recorded preimage: {candidate.snapshot.preimage_revision}"
         f"{' (legacy label; immutable comparison unavailable)' if preimage is None else ''}\n"
@@ -2111,33 +2121,24 @@ def prepare_review_job(  # noqa: C901, PLR0912 - one ordered candidate-bound rev
         "needed. Report fresh checks, reused evidence and unknowns distinctly.\n\n"
         f"{_amendments_prompt(attempt.amendments.current)}\n\n{package_prompt}\n\n"
         f"{correction_prompt}\n\n"
-        f"{_returned_snapshot_prompt(returned)}"
+        f"{returned_prompt}"
         f"{_seam_sweep_prompt(review_round)}"
         f"{review_prompts.CANDIDATE_REVIEW_RETURN}"
     )
-    try:
-        publication = dispatch_models.publish_agent_prompt(
-            store,
-            artifacts,
-            subject=dispatch_models.ReviewerPromptSubject(
-                str(attempt_id),
-                candidate_revision,
-                candidate.reference.content_sha256,
-                reference.content_sha256,
-                digest,
-            ),
-            prompt=prompt,
-            accepted_at=datetime.now(UTC),
-        )
-    except (ArtifactError, ports.WorkStoreError) as error:
-        if (isinstance(error, ArtifactError) and error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION) or (
-            isinstance(error, ports.WorkStoreError) and error.invariant_violation
-        ):
-            raise
-        return ReviewPromptPublicationFailure(error)
-    if isinstance(
-        publication, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    publication = dispatch_models.publish_agent_prompt(
+        store,
+        artifacts,
+        subject=dispatch_models.ReviewerPromptSubject(
+            str(attempt_id),
+            candidate_revision,
+            candidate.reference.content_sha256,
+            reference.content_sha256,
+            digest,
+        ),
+        prompt=prompt,
+        accepted_at=datetime.now(UTC),
+    )
+    if isinstance(publication, (DecisionFailure, ArtifactAcceptanceFailure)):
         return publication
     return PreparedReviewJob(
         candidate,

@@ -72,7 +72,6 @@ class NoteSelection:
 class Publication:
     note: design_notes.DesignNoteMetadata
     committed_revision: int
-    artifact_created: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,19 +82,12 @@ class PublicationRefused:
 
 
 @dataclass(frozen=True, slots=True)
-class UnacceptedArtifact:
-    selector: str
-    message: str
-
-
-@dataclass(frozen=True, slots=True)
 class PublicationUnconfirmed:
     selector: str
     message: str
-    artifact_created: bool
 
 
-type PublicationResult = Publication | PublicationRefused | UnacceptedArtifact | PublicationUnconfirmed
+type PublicationResult = Publication | PublicationRefused | PublicationUnconfirmed
 
 
 class InvalidDesignNoteLink(StorageError):
@@ -355,10 +347,10 @@ class SQLiteDesignNotes:
                     raise StorageError(
                         StorageErrorCode.INVARIANT_VIOLATION, "The accepted design note did not reload exactly."
                     )
-                return Publication(design_notes.metadata(link, reference), reference.accepted_revision, False)
+                return Publication(design_notes.metadata(link, reference), reference.accepted_revision)
         except SQLiteSchemaError, SQLiteReadOnlyError, SQLiteWalRecoveryRequired:
             raise
         except (StorageError, ArtifactError, ValueError) as error:
             if published is not None and isinstance(error, SQLiteWriteUnconfirmed):
-                return PublicationUnconfirmed(published.selector, str(error), False)
+                return PublicationUnconfirmed(published.selector, str(error))
             return PublicationRefused("publication-failed", str(error), None)

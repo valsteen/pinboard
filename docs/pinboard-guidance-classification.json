@@ -854,18 +854,6 @@
         "tests/test_mcp_brief_preparation.py::McpBriefPreparationTest.test_prepublication_lookup_survives_lost_inline_and_file_responses"
       ]
     },
-    "tool-contract.ARTIFACT_VERIFY_TOOL": {
-      "kind": "tool-returns",
-      "consumers": [
-        "ARTIFACT_VERIFY_TOOL"
-      ],
-      "includes": [],
-      "source": "skills/pinboard/sources/tool-contract.ARTIFACT_VERIFY_TOOL.md",
-      "implementing_tests": [
-        "tests/test_artifacts.py::ArtifactPersistenceTest.test_reference_verification_rejects_escape_size_and_digest",
-        "tests/test_evidence_read.py::EvidenceReadTest.test_exact_accepted_artifact_tuple_and_bytes_are_required"
-      ]
-    },
     "tool-contract.PREPARATION_AUTHORITY_TOOL": {
       "kind": "tool-returns",
       "consumers": [

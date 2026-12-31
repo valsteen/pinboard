@@ -29,12 +29,6 @@ class ArtifactRef:
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactPublication:
-    reference: ArtifactRef
-    created: bool
-
-
-@dataclass(frozen=True, slots=True)
 class VerifiedArtifactContents:
     """Verified available contents and explicitly purged identities from one snapshot."""
 

@@ -1,23 +1,24 @@
-"""Fixture publication through the supported artifact repository."""
+"""Accepted SQLite evidence and legacy artifact fixture helpers."""
 
 from contextlib import closing
 from pathlib import Path
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.file_io import DurableRoots
+from pinboard.adapters.files.artifacts import prepare_reference
+from pinboard.adapters.files.file_io import DurableRoots, create_immutable
 from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import open_database, read_operation
 from pinboard.adapters.sqlite.models import OpenMode
-from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.domain.identifiers import ArtifactRefId
 
 
 def write_revision(roots: DurableRoots, artifact: NewArtifact) -> ArtifactRef:
-    publication = ArtifactRepository(roots).publish(artifact)
-    if not isinstance(publication, ArtifactPublication):
-        raise AssertionError(f"Fixture publication failed: {publication}")
-    return publication.reference
+    reference = prepare_reference(artifact)
+    path = roots.work_root / reference.selector
+    path.parent.mkdir(parents=True, exist_ok=True)
+    create_immutable(path, artifact.content)
+    return reference
 
 
 def read_artifact_bytes(work_root: Path, selector: str) -> bytes:

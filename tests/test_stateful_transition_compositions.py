@@ -3,10 +3,10 @@
 import hashlib
 from datetime import UTC, datetime
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import artifact_identity, query_models, work_brief_models
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import NewArtifact
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import work_models
 from pinboard.domain.errors import DecisionFailure
@@ -364,7 +364,7 @@ class StatefulTransitionCompositionTest(CheckpointPackageSupport):
                 {"reason": "Switch to small brief composition."},
             )["status"],
         )
-        small_pub = repo.publish(
+        small_pub = repo.prepare(
             NewArtifact(
                 work_models.ArtifactKind.BRIEF,
                 small_brief.attempt_id,
@@ -373,9 +373,8 @@ class StatefulTransitionCompositionTest(CheckpointPackageSupport):
                 canonical_work_brief_bytes(small_brief),
             )
         )
-        assert isinstance(small_pub, ArtifactPublication)
         accepted_small = fixture.store.accept_artifact_reference(
-            small_pub.reference,
+            small_pub,
             datetime.now(UTC),
             ownership=artifact_identity.AttemptMembership(
                 AttemptId(small_brief.attempt_id), artifact_identity.AttemptRole.SOURCE

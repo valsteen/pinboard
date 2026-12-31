@@ -10,14 +10,13 @@ from threading import Barrier
 from typing import Never, override
 from unittest.mock import patch
 
-from pinboard.adapters.files.artifacts import ArtifactRepository, verify_reference
+from pinboard.adapters.artifact_repository import ArtifactRepository
+from pinboard.adapters.files.artifacts import read_reference as read_legacy_reference
 from pinboard.adapters.files.errors import (
     ArtifactError,
     ArtifactErrorCode,
-    FileIOError,
-    FileIOErrorCode,
 )
-from pinboard.adapters.files.file_io import create_immutable, resolve_durable_roots
+from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database, open_database
 from pinboard.adapters.sqlite.errors import SQLiteReadOnlyError, StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.models import OpenMode
@@ -26,16 +25,13 @@ from pinboard.application import artifact_identity
 from pinboard.application.artifact_publication import (
     AcceptedArtifactPublication,
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
-    PublishedFailureDetails,
     UnconfirmedWriteDetails,
     UnpublishedFailureDetails,
     publish_accepted_artifact,
 )
-from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.domain import work_models
 from pinboard.domain.errors import (
-    ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
     RetryDisposition,
@@ -58,7 +54,7 @@ class _AlwaysReadOnlyArtifactStore(SQLiteWorkStore):
         raise SQLiteReadOnlyError(self._path)
 
 
-class _BarrierArtifactPublisher:
+class _BarrierArtifactPreparer:
     def __init__(self, repository: ArtifactRepository, barrier: Barrier) -> None:
         self.repository = repository
         self.barrier = barrier
@@ -67,14 +63,14 @@ class _BarrierArtifactPublisher:
     def work_root(self) -> Path:
         return self.repository.work_root
 
-    def publish(self, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure:
+    def prepare(self, artifact: NewArtifact) -> ArtifactRef:
         self.barrier.wait(timeout=5)
-        return self.repository.publish(artifact)
+        return self.repository.prepare(artifact)
 
 
 def _publish_to_readonly_store(
     store: _AlwaysReadOnlyArtifactStore,
-    publisher: _BarrierArtifactPublisher,
+    publisher: _BarrierArtifactPreparer,
     artifact: NewArtifact,
 ) -> ArtifactAcceptanceFailure:
     result = publish_accepted_artifact(store, publisher, artifact, SQLITE_NOW, ownership=None)
@@ -108,7 +104,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
         assert isinstance(outcome, ArtifactAcceptanceFailure)
         assert isinstance(outcome.details, UnconfirmedWriteDetails)
         self.assertEqual(RetryDisposition.DO_NOT_RETRY, outcome.details.retry)
-        self.assertEqual((ChangedSurface.IMMUTABLE_ARTIFACT,), outcome.details.changed_surfaces)
+        self.assertEqual((), outcome.details.changed_surfaces)
         persisted = SQLiteWorkStore(roots.database_path).read_artifact_reference(artifact.kind, artifact.key, 1)
         assert persisted is not None
         self.assertEqual(outcome.selector, persisted.selector)
@@ -128,21 +124,19 @@ class ArtifactPersistenceTest(unittest.TestCase):
             assert isinstance(failed.cause, StorageError)
             self.assertEqual(StorageErrorCode.BUSY, failed.cause.code)
             self.assertEqual(RetryDisposition.RETRY_SAME_INPUT, failed.details.retry)
-            assert isinstance(failed.details, PublishedFailureDetails)
-            self.assertEqual((ChangedSurface.IMMUTABLE_ARTIFACT,), failed.details.changed_surfaces)
-            self.assertEqual(artifact.content, (roots.work_root / failed.selector).read_bytes())
+            assert isinstance(failed.details, UnpublishedFailureDetails)
+            self.assertFalse((roots.work_root / failed.selector).exists())
             self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
 
         accepted = expect_success(publish_accepted_artifact(store, repository, artifact, SQLITE_NOW, None))
         assert isinstance(accepted, AcceptedArtifactPublication)
         self.assertEqual(failed.selector, accepted.reference.selector)
-        self.assertFalse(accepted.artifact_created)
         self.assertTrue(accepted.ledger_changed)
         persisted = SQLiteWorkStore(roots.database_path).validated_snapshot()
         self.assertEqual(before.lifecycle.project.revision + 1, persisted.lifecycle.project.revision)
         self.assertEqual((accepted.reference,), persisted.artifact_references)
 
-    def test_persisted_state_invariant_after_publication_retains_traceback(self) -> None:
+    def test_persisted_state_invariant_preserves_traceback(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
@@ -163,11 +157,9 @@ class ArtifactPersistenceTest(unittest.TestCase):
                     else:
                         self.fail("Persisted-state invariant became a publication result.")
                 self.assertEqual(before, store.validated_snapshot())
-                self.assertEqual(
-                    b"ready\n", (roots.work_root / "artifacts" / "evidence" / code.value / "1.md").read_bytes()
-                )
+                self.assertFalse((roots.work_root / "artifacts" / "evidence" / code.value / "1.md").exists())
 
-    def test_concurrent_reuse_is_not_attributed_to_the_losing_publisher(self) -> None:
+    def test_concurrent_readonly_acceptance_never_publishes_bytes(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
         initialize_database(roots, SQLITE_NOW)
@@ -176,29 +168,19 @@ class ArtifactPersistenceTest(unittest.TestCase):
         artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "concurrent", 1, ".md", b"ready\n")
         before = store.validated_snapshot()
         barrier = Barrier(2)
-        publishers = (_BarrierArtifactPublisher(repository, barrier), _BarrierArtifactPublisher(repository, barrier))
+        preparers = (_BarrierArtifactPreparer(repository, barrier), _BarrierArtifactPreparer(repository, barrier))
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = tuple(
-                executor.submit(_publish_to_readonly_store, store, publisher, artifact) for publisher in publishers
+                executor.submit(_publish_to_readonly_store, store, preparer, artifact) for preparer in preparers
             )
             failures = tuple(future.result() for future in futures)
 
-        self.assertEqual(1, sum(isinstance(failure.details, PublishedFailureDetails) for failure in failures))
-        self.assertEqual(1, sum(isinstance(failure.details, UnpublishedFailureDetails) for failure in failures))
-        created_failure = next(failure for failure in failures if isinstance(failure.details, PublishedFailureDetails))
-        reused_failure = next(failure for failure in failures if isinstance(failure.details, UnpublishedFailureDetails))
-        created_details = created_failure.details
-        reused_details = reused_failure.details
-        assert isinstance(created_details, PublishedFailureDetails)
-        assert isinstance(reused_details, UnpublishedFailureDetails)
-        self.assertEqual("artifacts/evidence/concurrent/1.md", created_failure.selector)
-        self.assertIsInstance(created_failure.cause, SQLiteReadOnlyError)
-        assert isinstance(reused_failure.cause, SQLiteReadOnlyError)
-        self.assertEqual(roots.database_path, reused_failure.cause.database_path)
-        self.assertEqual("do-not-retry", reused_details.retry.value)
-        self.assertEqual(("immutable-artifact",), tuple(value.value for value in created_details.changed_surfaces))
-        self.assertEqual(b"ready\n", (roots.work_root / created_failure.selector).read_bytes())
+        for failure in failures:
+            self.assertIsInstance(failure.details, UnpublishedFailureDetails)
+            self.assertIsInstance(failure.cause, SQLiteReadOnlyError)
+            self.assertEqual(RetryDisposition.DO_NOT_RETRY, failure.details.retry)
+            self.assertFalse((roots.work_root / failure.selector).exists())
         self.assertEqual(before, store.validated_snapshot())
 
     def test_accepting_transaction_verifies_bytes_and_fresh_reload_contains_reference(self) -> None:
@@ -244,74 +226,6 @@ class ArtifactPersistenceTest(unittest.TestCase):
         self.assertIsNone(store.read_latest_artifact_reference(work_models.ArtifactKind.RESULT, "blocking-review"))
         self.assertIsNone(store.read_latest_artifact_reference(work_models.ArtifactKind.EVIDENCE, "other"))
 
-    def test_revision_is_published_immutably_and_identical_retry_is_reused(self) -> None:
-        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        roots = resolve_durable_roots(project)
-        artifact = NewArtifact(work_models.ArtifactKind.BRIEF, "attempt-a", 1, ".json", b"{}\n")
-
-        reference = write_revision(roots, artifact)
-        path = roots.work_root / reference.selector
-        initial_metadata = path.stat()
-
-        self.assertEqual("artifacts/briefs/attempt-a/1.json", reference.selector)
-        self.assertEqual(reference, write_revision(roots, artifact))
-        reused_metadata = path.stat()
-        self.assertEqual(
-            (initial_metadata.st_ino, initial_metadata.st_mtime_ns),
-            (reused_metadata.st_ino, reused_metadata.st_mtime_ns),
-        )
-        verify_reference(roots.work_root, reference)
-        with self.assertRaises(ArtifactError) as collision:
-            write_revision(roots, NewArtifact(work_models.ArtifactKind.BRIEF, "attempt-a", 1, ".json", b"different\n"))
-        self.assertEqual(ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION, collision.exception.code)
-        self.assertEqual(b"{}\n", path.read_bytes())
-
-    def test_prelink_failure_does_not_claim_an_existing_artifact(self) -> None:
-        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        roots = resolve_durable_roots(project)
-        artifact = NewArtifact(work_models.ArtifactKind.BRIEF, "attempt-a", 1, ".json", b"{}\n")
-        repository = ArtifactRepository(roots)
-        publication = repository.publish(artifact)
-        assert isinstance(publication, ArtifactPublication)
-        artifact_directory = (roots.work_root / publication.reference.selector).parent
-        artifact_directory.chmod(0o500)
-        try:
-            with self.assertRaises(ArtifactError) as failure:
-                repository.publish(artifact)
-        finally:
-            artifact_directory.chmod(0o700)
-
-        self.assertEqual(ArtifactErrorCode.STORAGE_IO_ERROR, failure.exception.code)
-        self.assertEqual(b"{}\n", (roots.work_root / publication.reference.selector).read_bytes())
-
-    def test_post_publication_sync_failure_reports_the_created_artifact(self) -> None:
-        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        roots = resolve_durable_roots(project)
-        initialize_database(roots, SQLITE_NOW)
-        store = SQLiteWorkStore(roots.database_path)
-        before = store.validated_snapshot()
-        artifact = NewArtifact(work_models.ArtifactKind.RESULT, "attempt-a", 1, ".md", b"result\n")
-
-        def fail_after_publication(path: Path, content: bytes) -> bool:
-            with patch(
-                "pinboard.adapters.files.file_io._sync_directory",
-                side_effect=FileIOError(FileIOErrorCode.DIRECTORY_SYNC_FAILED, "injected directory sync failure"),
-            ):
-                return create_immutable(path, content)
-
-        with patch("pinboard.adapters.files.artifacts.create_immutable", side_effect=fail_after_publication):
-            publication_failure = publish_accepted_artifact(
-                store, ArtifactRepository(roots), artifact, SQLITE_NOW, ownership=None
-            )
-
-        assert isinstance(publication_failure, ArtifactWriteFailure)
-        path = roots.work_root / publication_failure.selector
-        self.assertEqual("artifacts/results/attempt-a/1.md", publication_failure.selector)
-        self.assertEqual((ChangedSurface.IMMUTABLE_ARTIFACT,), publication_failure.details.changed_surfaces)
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
-        self.assertEqual(b"result\n", path.read_bytes())
-        self.assertFalse(create_immutable(path, b"result\n"))
-
     def test_reference_verification_rejects_escape_size_and_digest(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         roots = resolve_durable_roots(project)
@@ -326,7 +240,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             replace(reference, content_sha256="0" * 64),
         ):
             with self.subTest(reference=changed), self.assertRaises(ArtifactError):
-                verify_reference(roots.work_root, changed)
+                read_legacy_reference(roots.work_root, changed)
 
     def test_artifact_identity_and_publication_failure_matrix_is_stable(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -348,19 +262,7 @@ class ArtifactPersistenceTest(unittest.TestCase):
             "artifacts/briefs/brief/1.json/extra",
         ):
             with self.subTest(selector=selector), self.assertRaises(ArtifactError):
-                verify_reference(roots.work_root, replace(published, selector=selector))
-
-        failing_project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        failing_roots = resolve_durable_roots(failing_project)
-        with (
-            patch(
-                "pinboard.adapters.files.artifacts.ensure_directory_chain",
-                side_effect=FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "unavailable"),
-            ),
-            self.assertRaises(ArtifactError) as io_error,
-        ):
-            write_revision(failing_roots, NewArtifact(work_models.ArtifactKind.RESULT, "result", 1, ".md", b"x"))
-        self.assertEqual(ArtifactErrorCode.STORAGE_IO_ERROR, io_error.exception.code)
+                read_legacy_reference(roots.work_root, replace(published, selector=selector))
 
     def test_artifact_acceptance_reuses_identical_reference_without_mutation(self) -> None:
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

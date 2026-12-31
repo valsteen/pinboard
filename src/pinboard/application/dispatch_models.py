@@ -10,11 +10,9 @@ from pinboard.application import artifact_identity
 from pinboard.application.artifact_publication import (
     AcceptedArtifactPublication,
     ArtifactAcceptanceFailure,
-    ArtifactPublisher,
+    ArtifactPreparer,
     ArtifactReader,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     accepted_publication_surfaces,
     publish_accepted_artifact,
@@ -102,7 +100,7 @@ class DispatchEnvironment(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
     permissions: tuple[DispatchPermission, ...]
 
 
-class DispatchArtifactPort(ArtifactPublisher, ArtifactReader, Protocol):
+class DispatchArtifactPort(ArtifactPreparer, ArtifactReader, Protocol):
     pass
 
 
@@ -116,7 +114,6 @@ class PromptReferenceView(msgspec.Struct, frozen=True, forbid_unknown_fields=Tru
     sha256: Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
     size_bytes: PositiveInt
     accepted_revision: PositiveInt
-    artifact_created: bool
     ledger_changed: bool
 
 
@@ -210,7 +207,6 @@ def _reference_view(publication: AcceptedArtifactPublication) -> PromptReference
         reference.content_sha256,
         reference.size_bytes,
         reference.accepted_revision,
-        publication.artifact_created,
         publication.ledger_changed,
     )
 
@@ -272,7 +268,7 @@ def publish_agent_prompt(
     prompt: str,
     accepted_at: datetime,
 ) -> DecisionResult[
-    PublishedAgentPrompt | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
+    PublishedAgentPrompt | ArtifactAcceptanceFailure,
     StaleWriteCode,
 ]:
     content = prompt.encode()
@@ -290,9 +286,7 @@ def publish_agent_prompt(
         accepted_at,
         artifact_identity.AttemptMembership(AttemptId(subject.attempt_id), artifact_identity.AttemptRole.SOURCE),
     )
-    if isinstance(
-        accepted, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure, PublishedArtifactRejected)
-    ):
+    if isinstance(accepted, (DecisionFailure, ArtifactAcceptanceFailure)):
         return accepted
     return PublishedAgentPrompt(
         prompt, _reference_view(accepted), accepted_publication_surfaces(accepted), accepted.aggregate_scope

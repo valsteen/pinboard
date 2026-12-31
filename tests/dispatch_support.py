@@ -41,6 +41,7 @@ def render_ordinary_prompt(
         None,
         None,
         None,
+        None,
         _BriefReviewBindingSource.STATUS,
     )
 

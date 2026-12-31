@@ -11,8 +11,8 @@ from unittest.mock import patch
 import msgspec
 
 from pinboard.adapters import dispatch_operations, dispatch_recovery
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import root
-from pinboard.adapters.files.artifacts import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.application import action_models, query_models, work_brief_models, work_briefs
 from pinboard.domain import work_models

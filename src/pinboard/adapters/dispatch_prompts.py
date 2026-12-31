@@ -17,6 +17,8 @@ from pinboard.domain.identifiers import HistoryId
 @dataclass(frozen=True, slots=True)
 class CorrectionPromptContext:
     history_id: HistoryId
+    snapshot_path: Path
+    snapshot_identity: work_brief_models.PortableArtifactIdentity
     return_reason: str
     current_candidate_binding: work_brief_models.CorrectionCandidateBinding | None
     diff_shape_summary: diff_shape.DiffShapeSummary | None
@@ -105,6 +107,10 @@ def canonical_prompt(
         correction_context = (
             "Correction context:\n"
             f"- Selected return history ID: {correction.history_id}\n"
+            f"- Selected returned snapshot: {correction.snapshot_path} "
+            f"(SHA-256 {correction.snapshot_identity.content_sha256}, {correction.snapshot_identity.size_bytes} bytes). "
+            "Verify the file before reading its complete original patch. If the copy is unavailable, use "
+            "pinboard_return_context with this history ID and historical selection, then follow starting_candidate_read.\n"
             f"- Canonical return reason (JSON string): {msgspec.json.encode(correction.return_reason).decode()}\n"
             f"- Read current review evidence before editing: {work_root / 'attempts' / attempt_id / 'review.md'}\n"
             f"{correction_diff_shape_lines(correction.diff_shape_summary)}"

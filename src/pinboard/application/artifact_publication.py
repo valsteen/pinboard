@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol, TypeIs, assert_never, override
+from typing import Literal, Protocol, TypeIs, assert_never
 
 from pinboard.application import artifact_identity, query_models, stored_state
 from pinboard.application.artifacts import (
-    ArtifactPublication,
+    ArtifactRef,
     BriefArtifactRef,
     CurrentAttemptWorkBriefIdentity,
     NewArtifact,
@@ -19,7 +19,6 @@ from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
     DecisionResult,
-    DescribedCode,
     EffectDisposition,
     FailureAction,
     FailureDetails,
@@ -29,11 +28,11 @@ from pinboard.domain.errors import (
 )
 
 
-class ArtifactPublisher(Protocol):
+class ArtifactPreparer(Protocol):
     @property
     def work_root(self) -> Path: ...
 
-    def publish(self, artifact: NewArtifact) -> ArtifactPublication | ArtifactWriteFailure: ...
+    def prepare(self, artifact: NewArtifact) -> ArtifactRef: ...
 
 
 class ArtifactReader(Protocol):
@@ -45,7 +44,6 @@ class ArtifactReader(Protocol):
 @dataclass(frozen=True, slots=True)
 class AcceptedArtifactPublication:
     reference: stored_state.ArtifactReference
-    artifact_created: bool
     ledger_changed: bool
     aggregate_scope: AggregateViewScope
 
@@ -53,15 +51,12 @@ class AcceptedArtifactPublication:
 @dataclass(frozen=True, slots=True)
 class AcceptedEvidencePublication:
     reference: stored_state.EvidenceArtifactReference
-    artifact_created: bool
     ledger_changed: bool
     aggregate_scope: AggregateViewScope
 
 
 # The durable surfaces an artifact publication can change; no other surface reaches a publication result.
-type PublicationSurface = Literal[
-    ChangedSurface.IMMUTABLE_ARTIFACT, ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER
-]
+type PublicationSurface = Literal[ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER]
 type PublicationRetry = Literal[RetryDisposition.RETRY_SAME_INPUT, RetryDisposition.DO_NOT_RETRY]
 RETRY_PUBLICATION = "SQLite did not commit this write. Retry the same request after contention clears."
 
@@ -99,115 +94,50 @@ class ArtifactAcceptanceFailure:
     details: PublishedFailureDetails | UnpublishedFailureDetails
 
 
-@dataclass(frozen=True, slots=True)
-class ArtifactWriteCause:
-    """The publisher's write failure: its stable code and the diagnostic it reported, which `str` presents."""
-
-    code: DescribedCode
-    diagnostic: str
-
-    @override
-    def __str__(self) -> str:
-        return self.diagnostic
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactWriteFailure:
-    selector: str
-    cause: ArtifactWriteCause
-    details: PublishedFailureDetails
-
-
-@dataclass(frozen=True, slots=True)
-class PublishedArtifactRejected:
-    """The artifact was published immutably, but its accepted reference lost a stale compare-and-set write."""
-
-    message: str
-    details: PublishedFailureDetails
-
-
 def accepted_publication_surfaces(
     publication: AcceptedArtifactPublication | AcceptedEvidencePublication,
 ) -> tuple[PublicationSurface, ...]:
-    return (
-        *((ChangedSurface.IMMUTABLE_ARTIFACT,) if publication.artifact_created else ()),
-        *((ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER) if publication.ledger_changed else ()),
-    )
+    return (ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE, ChangedSurface.LEDGER) if publication.ledger_changed else ()
 
 
 def publish_accepted_artifact(
     store: WorkStore,
-    publisher: ArtifactPublisher,
+    preparer: ArtifactPreparer,
     artifact: NewArtifact,
     accepted_at: datetime,
     ownership: artifact_identity.Ownership | None,
 ) -> DecisionResult[
-    AcceptedArtifactPublication | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
+    AcceptedArtifactPublication | ArtifactAcceptanceFailure,
     StaleWriteCode,
 ]:
-    """Prepare immutable bytes and accept them with their reference in SQLite.
-
-    The publisher reports an independent effect only for the predecessor file adapter. If that adapter wrote a file
-    before acceptance failed, report the confirmed publication. A SQLite invariant violation propagates from its owner.
-    """
-
-    publication = publisher.publish(artifact)
-    if isinstance(publication, ArtifactWriteFailure):
-        return publication
-    published_reference = publication.reference
-    artifact_created = publication.created
-    selector_facts = (FailureFact("published_artifact_selector", published_reference.selector),)
+    """Accept the prepared identity and verified bytes in the same SQLite write."""
+    reference = preparer.prepare(artifact)
+    selector_facts = (FailureFact("artifact_selector", reference.selector),)
     try:
-        accepted = store.accept_artifact_reference(published_reference, accepted_at, ownership)
+        accepted = store.accept_artifact_reference(reference, accepted_at, ownership)
     except WorkStoreError as error:
         if error.invariant_violation:
             raise
-        retry = RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY
-        surfaces: tuple[PublicationSurface, ...] = (ChangedSurface.IMMUTABLE_ARTIFACT,) if artifact_created else ()
         if error.write_unconfirmed:
             return ArtifactAcceptanceFailure(
-                published_reference.selector,
+                reference.selector,
                 error,
                 UnconfirmedWriteDetails(
-                    selector_facts, (), surfaces, (), AggregateViewScope.BOARD_ONLY, RetryDisposition.DO_NOT_RETRY
+                    selector_facts, (), (), (), AggregateViewScope.BOARD_ONLY, RetryDisposition.DO_NOT_RETRY
                 ),
             )
+        retry = RetryDisposition.RETRY_SAME_INPUT if error.retryable else RetryDisposition.DO_NOT_RETRY
         return ArtifactAcceptanceFailure(
-            published_reference.selector,
-            error,
-            PublishedFailureDetails(
-                selector_facts, (), (ChangedSurface.IMMUTABLE_ARTIFACT,), (), AggregateViewScope.BOARD_ONLY, retry
-            )
-            if artifact_created
-            else UnpublishedFailureDetails(
-                selector_facts,
-                (),
-                retry,
-            ),
+            reference.selector, error, UnpublishedFailureDetails(selector_facts, (), retry)
         )
     if isinstance(accepted, DecisionFailure):
-        if artifact_created:
-            prior = accepted.details
-            return PublishedArtifactRejected(
-                accepted.message,
-                PublishedFailureDetails(
-                    (*selector_facts, *(() if prior is None else prior.observed)),
-                    () if prior is None else prior.mismatches,
-                    (ChangedSurface.IMMUTABLE_ARTIFACT,),
-                    (),
-                    AggregateViewScope.BOARD_ONLY,
-                    RetryDisposition.DO_NOT_RETRY,
-                ),
-            )
         return accepted
-    return AcceptedArtifactPublication(
-        accepted.reference, artifact_created, accepted.ledger_changed, accepted.aggregate_scope
-    )
+    return AcceptedArtifactPublication(accepted.reference, accepted.ledger_changed, accepted.aggregate_scope)
 
 
 def publish_accepted_evidence(
     store: WorkStore,
-    publisher: ArtifactPublisher,
+    preparer: ArtifactPreparer,
     key: str,
     revision: int,
     suffix: str,
@@ -215,20 +145,19 @@ def publish_accepted_evidence(
     accepted_at: datetime,
     ownership: artifact_identity.Ownership | None,
 ) -> DecisionResult[
-    AcceptedEvidencePublication | ArtifactAcceptanceFailure | ArtifactWriteFailure | PublishedArtifactRejected,
+    AcceptedEvidencePublication | ArtifactAcceptanceFailure,
     StaleWriteCode,
 ]:
     """Publish and accept one evidence artifact, keeping the evidence kind its acceptance stored."""
     kind = work_models.ArtifactKind.EVIDENCE
     accepted = publish_accepted_artifact(
-        store, publisher, NewArtifact(kind, key, revision, suffix, content), accepted_at, ownership
+        store, preparer, NewArtifact(kind, key, revision, suffix, content), accepted_at, ownership
     )
     if not isinstance(accepted, AcceptedArtifactPublication):
         return accepted
     # Acceptance stores the published kind, or returns the row already accepted under that kind.
     return AcceptedEvidencePublication(
         stored_state.evidence_reference(accepted.reference, kind),
-        accepted.artifact_created,
         accepted.ledger_changed,
         accepted.aggregate_scope,
     )

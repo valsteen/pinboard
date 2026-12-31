@@ -327,8 +327,8 @@ class SQLiteEffectContractTest(unittest.TestCase):
         owner = artifact_identity.AttemptMembership(AttemptId("work-a-1"), artifact_identity.AttemptRole.SOURCE)
         repository = ArtifactRepository(resolve_durable_roots(path.parent.parent))
         artifact = NewArtifact(work_models.ArtifactKind.EVIDENCE, "checkpoint-identity", 1, ".json", b"{}")
-        publication = repository.publish(artifact)
-        accepted = store.accept_artifact_reference(publication.reference, SQLITE_NOW, owner)
+        publication = repository.prepare(artifact)
+        accepted = store.accept_artifact_reference(publication, SQLITE_NOW, owner)
         assert not isinstance(accepted, DecisionFailure), accepted
         existing = accepted.reference
         published = EvidenceArtifactRef(

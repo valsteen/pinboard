@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from msgspec.structs import replace
 
 from pinboard.adapters import dispatch_operations as dispatch_brief
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.artifact_repository import ArtifactRepository as SQLiteArtifactRepository
 from pinboard.adapters.dispatch_operations import (
     DispatchErrorCode,
@@ -23,8 +24,6 @@ from pinboard.adapters.dispatch_operations import (
     _render_dispatch_prompt,
     prepare_dispatch,
 )
-from pinboard.adapters.files.artifacts import ArtifactRepository
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.root import classify_checkout
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
@@ -34,10 +33,9 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import artifact_identity, diff_shape, stored_state, work_brief_models
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublishedFailureDetails,
 )
-from pinboard.application.artifacts import ArtifactPublication, ArtifactRef, BriefArtifactRef, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, BriefArtifactRef, NewArtifact
 from pinboard.application.dispatch_models import (
     FRESH_CONTEXT_REQUIRED,
     DispatchEnvironment,
@@ -55,13 +53,13 @@ from pinboard.domain import decision_models, history, work_models
 from pinboard.domain.errors import DecisionFailure, DecisionFailureCode, DecisionResult, FailureDetails
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HistoryId, HostId, ReviewId
 from pinboard.mcp import server as mcp_server
-from tests.artifact_support import read_artifact_bytes, replace_artifact_payload, write_revision
+from tests.artifact_support import read_artifact_bytes, write_revision
 from tests.checkpoint_support import seed_brief_review_binding
 from tests.decision_support import discover_actions
 from tests.dispatch_support import prepare_dispatch_from_artifact
 from tests.dispatch_support import render_ordinary_prompt as _render_ordinary
 from tests.domain_support import expect_success
-from tests.native_support import call_advertised_tool, call_native_tool
+from tests.native_support import artifact_read_arguments, call_advertised_tool, call_native_tool
 from tests.sqlite_support import block_sqlite_commit
 from tests.support import SQLITE_DIGEST, SQLITE_NOW, JsonObject, complete_sqlite_state, initialize_store
 from tests.work_brief_support import CHECKPOINT_ID, needs_correction_review, ready_review, work_a_brief
@@ -73,8 +71,8 @@ def dispatch_environment_enc_hook(value: FreshContextRequired) -> bool:
     raise TypeError(f"unsupported dispatch environment value: {value!r}")
 
 
-def expect_dispatch_success[T](result: DispatchResult[T] | ArtifactAcceptanceFailure | ArtifactWriteFailure) -> T:
-    if isinstance(result, (DispatchFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+def expect_dispatch_success[T](result: DispatchResult[T] | ArtifactAcceptanceFailure) -> T:
+    if isinstance(result, (DispatchFailure, ArtifactAcceptanceFailure)):
         raise AssertionError(str(result))
     return result
 
@@ -923,10 +921,7 @@ class DispatchTest(unittest.TestCase):
             any(isinstance(fact, dict) and fact.get("field") == "published_review_selector" for fact in prompt_observed)
         )
         self.assertTrue(
-            any(
-                isinstance(fact, dict) and fact.get("field") == "published_artifact_selector"
-                for fact in prompt_observed
-            )
+            any(isinstance(fact, dict) and fact.get("field") == "artifact_selector" for fact in prompt_observed)
         )
         self.assertEqual(
             ["accepted-artifact-reference", "ledger"],
@@ -1094,6 +1089,7 @@ class DispatchTest(unittest.TestCase):
             requires_brief_review: bool,
             current_amendments: tuple[stored_state.StoredAttemptAmendment, ...],
             diff_shape_summary: diff_shape.DiffShapeSummary | None,
+            native_correction_snapshot: Path | None,
             consolidation_decision: work_models.ReturnConsolidationDecision | None,
             early: work_models.ObservedEarlyContinuation | None,
             review_source: dispatch_brief._ReviewBindingSource,
@@ -1112,6 +1108,7 @@ class DispatchTest(unittest.TestCase):
                 requires_brief_review,
                 current_amendments,
                 diff_shape_summary,
+                native_correction_snapshot,
                 consolidation_decision,
                 early,
                 review_source,
@@ -1256,62 +1253,50 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(reference["selector"], verified_reference["selector"])
         self.assertEqual(reference["sha256"], verified_reference["sha256"])
         self.assertEqual(reference["size_bytes"], verified_reference["size_bytes"])
-        self.assertFalse(verified_reference["artifact_created"])
         self.assertFalse(verified_reference["ledger_changed"])
         self.assertEqual([], verified["changed_surfaces"])
 
-    def test_native_agent_verifies_exact_accepted_prompt_identity_and_bytes(self) -> None:
-        project, roots, _store, value, action, environment = self.initialized()
-        ready = self.native_dispatch(
-            project,
-            roots,
-            self.dispatch_choice(
-                action(),
-                environment,
-                ready_review(value),
-                "verified-prompt",
-                None,
-            ),
-        )
-        self.assertEqual("ready", ready["status"])
+    def test_worker_launch_and_exact_readback_recover_disposable_input(self) -> None:
+        project, roots, store, value, action, environment = self.initialized()
+        roots.artifacts_root.rename(roots.work_root / "legacy-artifacts")
+
+        def dispatch() -> JsonObject:
+            return self.native_dispatch(
+                project,
+                roots,
+                self.dispatch_choice(action(), environment, ready_review(value), "verified-prompt", None),
+            )
+
+        ready = dispatch()
+        self.assertEqual("ready", ready["status"], ready)
         reference = ready["prompt_reference"]
         assert isinstance(reference, dict)
-        verification: JsonObject = {
-            "project_root": str(project),
-            "work_root": str(roots.work_root),
-            "artifact_ref_id": reference["accepted_artifact_reference_id"],
-            "selector": reference["selector"],
-            "sha256": reference["sha256"],
-            "size_bytes": reference["size_bytes"],
-        }
-        before = SQLiteWorkStore(roots.database_path).validated_snapshot()
-        verified = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification)
-        self.assertEqual("pinboard-verified-artifact-reference/v1", verified["schema"])
-        self.assertEqual(reference["accepted_artifact_reference_id"], verified["artifact_ref_id"])
-        self.assertTrue(verified["verified"])
-        substitutions: JsonObject = {
-            "artifact_ref_id": int(str(reference["accepted_artifact_reference_id"])) + 1000,
-            "selector": str(reference["selector"]) + ".copy",
-            "sha256": "0" * 64,
-            "size_bytes": int(str(reference["size_bytes"])) + 1,
-        }
-        for field, replacement in substitutions.items():
-            with self.subTest(field=field):
-                rejected = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification | {field: replacement})
-                self.assertEqual("ARTIFACT_REFERENCE_MISMATCH", rejected["code"])
-                self.assertEqual("rejected", rejected["status"])
-                self.assertFalse(rejected["state_changed"])
-                self.assertEqual("correct-input", rejected["retry"])
-        replace_artifact_payload(
-            roots.work_root,
-            str(reference["selector"]),
-            b"altered" + read_artifact_bytes(roots.work_root, str(reference["selector"])),
+        path = roots.work_root / "views" / "artifact-inputs" / f"{reference['sha256']}.txt"
+        native = ready["native_launch"]
+        assert isinstance(native, dict) and isinstance(native["arguments"], dict)
+        recipe = str(native["arguments"]["message"])
+        self.assertIn(str(path), recipe)
+        self.assertIn(str(reference["sha256"]), recipe)
+        self.assertIn(str(reference["size_bytes"]), recipe)
+        self.assertNotIn("pinboard_artifact_verify", recipe)
+        expected = read_artifact_bytes(roots.work_root, str(reference["selector"]))
+        self.assertEqual(expected, path.read_bytes())
+        before = store.validated_snapshot()
+        path.write_text("changed projection")
+        arguments = artifact_read_arguments(
+            {"project_root": str(project), "work_root": str(roots.work_root)}, reference
         )
-        rejected = call_native_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification)
-        self.assertEqual("ARTIFACT_BYTES_INVALID", rejected["code"])
-        self.assertEqual("do-not-retry", rejected["retry"])
-        self.assertFalse(rejected["state_changed"])
-        self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
+        page = call_native_tool(mcp_server.EVIDENCE_READ_TOOL, arguments)
+        self.assertEqual("ok", page["status"], page)
+        self.assertTrue(expected.decode().startswith(str(page["text"])))
+        self.assertEqual("changed projection", path.read_text())
+        self.assertEqual("unchanged", dispatch()["effect"])
+        self.assertEqual(expected, path.read_bytes())
+        path.unlink()
+        self.assertEqual("unchanged", dispatch()["effect"])
+        self.assertEqual(expected, path.read_bytes())
+        self.assertEqual(before, store.validated_snapshot())
+        self.assertFalse(roots.artifacts_root.exists())
 
     def test_worker_prompt_carries_current_amendments_and_requires_a_fresh_read(self) -> None:
         _project, roots, store, value, _action, environment = self.initialized()
@@ -1507,41 +1492,6 @@ class DispatchTest(unittest.TestCase):
         project, roots, store, value, action, environment = self.initialized()
 
         review_bytes = ready_review(value)
-        publish = SQLiteArtifactRepository.publish
-
-        def fail_worker_prompt(
-            repository: SQLiteArtifactRepository, artifact: NewArtifact
-        ) -> ArtifactPublication | ArtifactWriteFailure:
-            if "-worker-prompt-" in artifact.key:
-                raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "prompt publication failed")
-            return publish(repository, artifact)
-
-        before = store.validated_snapshot()
-        with patch.object(SQLiteArtifactRepository, "publish", autospec=True, side_effect=fail_worker_prompt):
-            with_prior_effect = self.native_dispatch(
-                project, roots, choice(action(), publish_review=True, review_id="prompt-artifact-error-review")
-            )
-        self.assertEqual("failed-after-publication", with_prior_effect["status"])
-        self.assertEqual("DISPATCH_PROMPT_PUBLICATION_FAILED", with_prior_effect["code"])
-        self.assertEqual("do-not-retry", with_prior_effect["retry"])
-        self.assertEqual(
-            ["accepted-artifact-reference", "ledger"],
-            with_prior_effect["changed_surfaces"],
-        )
-        after = SQLiteWorkStore(roots.database_path).validated_snapshot()
-        self.assertEqual(before.lifecycle.project.revision + 1, after.lifecycle.project.revision)
-        self.assertEqual(len(before.artifact_references) + 1, len(after.artifact_references))
-
-        with patch.object(SQLiteArtifactRepository, "publish", autospec=True, side_effect=fail_worker_prompt):
-            before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
-            with self.assertRaises(UnexpectedToolError) as raised:
-                self.native_dispatch(project, roots, choice(action(), publish_review=False))
-        self.assertIsInstance(raised.exception.__cause__, ArtifactError)
-        self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
-
-        project, roots, store, value, action, environment = self.initialized()
-
-        review_bytes = ready_review(value)
 
         read_artifact = SQLiteArtifactRepository.read
 
@@ -1550,7 +1500,7 @@ class DispatchTest(unittest.TestCase):
             reference: stored_state.ArtifactReference | BriefArtifactRef,
         ) -> bytes:
             if "-brief-review-" in reference.key:
-                raise ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "review read failed")
+                raise StorageError(StorageErrorCode.IO_ERROR, "review read failed")
             return read_artifact(repository, reference)
 
         before = store.validated_snapshot()
@@ -1576,7 +1526,7 @@ class DispatchTest(unittest.TestCase):
             before_no_effect = SQLiteWorkStore(roots.database_path).validated_snapshot()
             with self.assertRaises(UnexpectedToolError) as raised:
                 self.native_dispatch(project, roots, choice(action(), publish_review=False))
-        self.assertIsInstance(raised.exception.__cause__, ArtifactError)
+        self.assertIsInstance(raised.exception.__cause__, StorageError)
         self.assertEqual(before_no_effect, SQLiteWorkStore(roots.database_path).validated_snapshot())
         self.assertEqual(after, SQLiteWorkStore(roots.database_path).validated_snapshot())
         self.assertEqual(
@@ -1632,29 +1582,26 @@ class DispatchTest(unittest.TestCase):
     def test_native_dispatch_preserves_traceback_for_immutable_prompt_conflict_after_review(self) -> None:
         project, roots, store, value, action, environment = self.initialized()
         before = store.validated_snapshot()
-        publish = SQLiteArtifactRepository.publish
+        publish = SQLiteArtifactRepository.prepare
         conflicting_selector: str | None = None
 
-        def collide_with_worker_prompt(
-            repository: SQLiteArtifactRepository, artifact: NewArtifact
-        ) -> ArtifactPublication | ArtifactWriteFailure:
+        def collide_with_worker_prompt(repository: SQLiteArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             nonlocal conflicting_selector
             if "-worker-prompt-" in artifact.key:
                 conflict = publish(repository, dataclass_replace(artifact, content=b"conflicting prompt"))
-                assert isinstance(conflict, ArtifactPublication)
                 accepted = store.accept_artifact_reference(
-                    conflict.reference,
+                    conflict,
                     SQLITE_NOW,
                     artifact_identity.AttemptMembership(
                         AttemptId(value.attempt_id), artifact_identity.AttemptRole.SOURCE
                     ),
                 )
                 assert not isinstance(accepted, DecisionFailure), accepted
-                conflicting_selector = conflict.reference.selector
+                conflicting_selector = conflict.selector
             return publish(repository, artifact)
 
         with (
-            patch.object(SQLiteArtifactRepository, "publish", autospec=True, side_effect=collide_with_worker_prompt),
+            patch.object(SQLiteArtifactRepository, "prepare", autospec=True, side_effect=collide_with_worker_prompt),
             self.assertRaises(UnexpectedToolError) as raised,
         ):
             self.native_dispatch(
@@ -1791,18 +1738,13 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual("ready", ready["status"], ready)
         prompt_reference = ready["prompt_reference"]
         assert isinstance(prompt_reference, dict)
-        verified = call_native_tool(
-            mcp_server.ARTIFACT_VERIFY_TOOL,
-            {
-                "project_root": str(project),
-                "work_root": str(roots.work_root),
-                "artifact_ref_id": prompt_reference["accepted_artifact_reference_id"],
-                "selector": prompt_reference["selector"],
-                "sha256": prompt_reference["sha256"],
-                "size_bytes": prompt_reference["size_bytes"],
-            },
+        readback = call_native_tool(
+            mcp_server.EVIDENCE_READ_TOOL,
+            artifact_read_arguments(
+                {"project_root": str(project), "work_root": str(roots.work_root)}, prompt_reference
+            ),
         )
-        self.assertTrue(verified["verified"], verified)
+        self.assertEqual("ok", readback["status"], readback)
         reused = self.native_dispatch(project, roots, self.dispatch_choice(action(), environment, None, "unused", None))
         self.assertEqual("ready", reused["status"], reused)
         reused_reference = reused["prompt_reference"]

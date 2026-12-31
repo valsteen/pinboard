@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.file_io import resolve_durable_roots
 from pinboard.adapters.sqlite.database import initialize_database, translate_database_error
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -250,7 +250,6 @@ class OperationFailureTest(unittest.TestCase):
         store = SQLiteWorkStore(roots.work / "state.sqlite3")
 
         publication_surfaces = (
-            ChangedSurface.IMMUTABLE_ARTIFACT,
             ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE,
             ChangedSurface.LEDGER,
         )
@@ -294,7 +293,6 @@ class OperationFailureTest(unittest.TestCase):
         assert isinstance(collision.details, PublishedFailureDetails)
         self.assertEqual(
             (
-                ChangedSurface.IMMUTABLE_ARTIFACT,
                 ChangedSurface.ACCEPTED_ARTIFACT_REFERENCE,
                 ChangedSurface.LEDGER,
             ),

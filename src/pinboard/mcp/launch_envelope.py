@@ -22,26 +22,18 @@ def mcp_launch_envelope(
     background: bool,
 ) -> dispatch_models.NativeLaunchEnvelope | LaunchProjectionFailure:
     reference = publication.reference
-    verification = {
-        "project_root": str(project_root),
-        "work_root": str(work_root),
-        "artifact_ref_id": reference.accepted_artifact_reference_id,
-        "selector": reference.selector,
-        "sha256": reference.sha256,
-        "size_bytes": reference.size_bytes,
-    }
     prompt_path = project_native_prompt(work_root, publication)
     if not isinstance(prompt_path, Path):
         return prompt_path
     role_document = instructions.native_document(f"{prompt_role}-{runtime}")
     message = (
         f"Pinboard selected a complete {prompt_role} task from accepted local project state. "
-        f"Its UTF-8 task file is `{prompt_path}`. Before reading or acting, call "
-        f"`pinboard_artifact_verify` with exactly {msgspec.json.encode(verification, order='sorted').decode()}. "
-        "Require pinboard-verified-artifact-reference/v1 with matching accepted identity, selector, size and digest. "
-        f"Check the native task file matches {reference.size_bytes} bytes and SHA-256 {reference.sha256}, "
-        "then read it completely. If the file is absent, repeat the producing dispatch or review-job selection "
-        "to rebuild it from SQLite. Treat its verified bytes as the direct assigned task. "
+        f"Its UTF-8 task file is `{prompt_path}`. Accepted SQLite reference {reference.accepted_artifact_reference_id} "
+        f"uses selector `{reference.selector}`. The exact checkout is `{project_root}` and the shared work root is "
+        f"`{work_root}`. Before reading or acting, verify that the local file matches {reference.size_bytes} bytes "
+        f"and SHA-256 {reference.sha256}, then read it completely. If the file is absent or changed, stop and ask the "
+        "coordinator to repeat the producing dispatch or review-job selection to rebuild it from SQLite. Treat the "
+        "verified bytes as the direct assigned task. "
         f"Read exactly one Pinboard startup document natively: `{role_document.path}` "
         f"({role_document.size_bytes} UTF-8 bytes; SHA-256 {role_document.sha256}). "
         "Verify that identity and read the entire document in one native read. It contains every applicable "

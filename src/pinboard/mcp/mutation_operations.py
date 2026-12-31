@@ -41,11 +41,6 @@ from pinboard.application.artifact_publication import (
     RETRY_PUBLICATION,
     AcceptedArtifactPublication,
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
-    PublishedArtifactRejected,
-    PublishedFailureDetails,
-    UnconfirmedWriteDetails,
-    UnpublishedFailureDetails,
 )
 from pinboard.application.mutation_models import (
     AttemptAuthorityMutationResult,
@@ -405,115 +400,17 @@ def _brief_published_file(
     return _publish_brief(durable, brief, token)
 
 
-def _brief_publication_rejected(
-    failure: DecisionFailure[ports.StaleWriteCode] | PublishedArtifactRejected,
-) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
-    match failure:
-        case PublishedArtifactRejected(details=details):
-            observed, mismatches = common._failure_evidence(details)
-            return execution.TypedOperationResult(
-                contracts.BriefPublishedRejection(
-                    "pinboard-mcp-brief-publication-result/v1",
-                    "rejected",
-                    "ACTION_NOT_AVAILABLE",
-                    failure.message,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    observed,
-                    mismatches,
-                ),
-                "rejected",
-                None,
-            )
-        case DecisionFailure():
-            return _brief_failure("ACTION_NOT_AVAILABLE", failure.message)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def _brief_publication_failed(
-    failure: ArtifactAcceptanceFailure | ArtifactWriteFailure,
+    failure: ArtifactAcceptanceFailure,
 ) -> execution.TypedOperationResult[contracts.BriefPublicationResult]:
-    acceptance_failed = isinstance(failure, ArtifactAcceptanceFailure)
-    code = "ARTIFACT_ACCEPTANCE_FAILED" if acceptance_failed else "ARTIFACT_PUBLICATION_FAILED"
-    message = (
-        f"The brief's accepted reference could not be committed. {failure.cause}"
-        if acceptance_failed
-        else f"The brief's immutable publication could not be completed. {failure.cause}"
+    record = common.brief_acceptance_failure(
+        failure,
+        "pinboard-mcp-brief-publication-result/v1",
+        contracts.BriefPublicationInfrastructureUnchangedFailure,
+        contracts.BriefPublicationAcceptanceUnconfirmed,
+        "Inspect the exact accepted reference with pinboard_brief_lookup and confirm the ledger outcome before continuing.",
     )
-    recovery = (
-        "Preserve the published selector and repair artifact-reference acceptance before continuing."
-        if acceptance_failed
-        else "Inspect the published selector and repair immutable publication before continuing."
-    )
-    schema = "pinboard-mcp-brief-publication-result/v1"
-    match failure.details:
-        case UnconfirmedWriteDetails(changed_surfaces=surfaces):
-            result = contracts.BriefPublicationAcceptanceUnconfirmed(
-                schema,
-                "write-outcome-unconfirmed",
-                "ARTIFACT_ACCEPTANCE_FAILED",
-                str(failure.cause),
-                None,
-                "unconfirmed",
-                "do-not-retry",
-                ("immutable-artifact",) if surfaces else (),
-                (),
-                (),
-                failure.selector,
-                "Inspect the accepted reference with pinboard_brief_lookup and confirm the ledger outcome before continuing.",
-            )
-        case PublishedFailureDetails(retry=retry):
-            if retry == RetryDisposition.RETRY_SAME_INPUT:
-                result = contracts.BriefPublicationBusyAfterPublication(
-                    schema,
-                    "failed-after-publication",
-                    "STORAGE_BUSY",
-                    message,
-                    True,
-                    "committed",
-                    "retry-same-input",
-                    ("immutable-artifact",),
-                    (),
-                    (),
-                    failure.selector,
-                    RETRY_PUBLICATION,
-                )
-            else:
-                result = contracts.BriefPublicationInfrastructureFailure(
-                    schema,
-                    "failed-after-publication",
-                    code,
-                    message,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    (),
-                    (),
-                    failure.selector,
-                    recovery,
-                )
-        case UnpublishedFailureDetails(retry=retry):
-            result = contracts.BriefPublicationInfrastructureUnchangedFailure(
-                schema,
-                "infrastructure-failure",
-                code,
-                message,
-                False,
-                "unchanged",
-                common.publication_retry(retry),
-                (),
-                (),
-                (),
-                failure.selector,
-                RETRY_PUBLICATION if retry == RetryDisposition.RETRY_SAME_INPUT else recovery,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
-    return execution.TypedOperationResult(result, "infrastructure-failure", failure.selector)
+    return execution.TypedOperationResult(record, record.status, failure.selector)
 
 
 def _publish_brief(
@@ -525,9 +422,9 @@ def _publish_brief(
     publication = work_briefs.publish_work_brief(store, ArtifactRepository(durable), decoded, now)
     if isinstance(publication, work_brief_models.WorkBriefFailure):
         return _brief_failure("WORK_BRIEF_INVALID", publication.message)
-    if isinstance(publication, (DecisionFailure, PublishedArtifactRejected)):
-        return _brief_publication_rejected(publication)
-    if isinstance(publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+    if isinstance(publication, DecisionFailure):
+        return _brief_failure("ACTION_NOT_AVAILABLE", publication.message)
+    if isinstance(publication, ArtifactAcceptanceFailure):
         return _brief_publication_failed(publication)
     warning = (
         common._refresh_affected_views(
@@ -555,114 +452,30 @@ def _brief_publication_success(
         accepted.accepted_revision,
     )
     continuation = "Use the verified reference when preparing or rebinding the matching attempt."
+    revision = str(accepted.artifact_ref_id)
+    if not publication.ledger_changed:
+        unchanged = contracts.BriefUnchanged(
+            schema, "unchanged", reference, False, "unchanged", "retry-same-input", (), continuation, None
+        )
+        return execution.TypedOperationResult(unchanged, unchanged.status, revision)
+    effects: contracts.ReferenceSurfaces = ("accepted-artifact-reference", "ledger")
     if warning is None:
-        match publication.artifact_created, publication.ledger_changed:
-            case True, True:
-                result = contracts.BriefCommitted(
-                    schema,
-                    "committed",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-                    continuation,
-                    None,
-                )
-            case False, True:
-                result = contracts.BriefReferenceCommitted(
-                    schema,
-                    "committed",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("accepted-artifact-reference", "ledger"),
-                    continuation,
-                    None,
-                )
-            case True, False:
-                result = contracts.BriefArtifactCommitted(
-                    schema,
-                    "committed",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    continuation,
-                    None,
-                )
-            case False, False:
-                result = contracts.BriefUnchanged(
-                    schema,
-                    "unchanged",
-                    reference,
-                    False,
-                    "unchanged",
-                    "retry-same-input",
-                    (),
-                    continuation,
-                    None,
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-        classification = "committed" if result.state_changed else "unchanged"
-    else:
-        rendered_warning = contracts.WarningResult(warning.message, warning.repair)
-        match publication.artifact_created, publication.ledger_changed:
-            case True, True:
-                result = contracts.BriefCommittedWithWarning(
-                    schema,
-                    "committed-with-warning",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact", "accepted-artifact-reference", "ledger"),
-                    continuation,
-                    rendered_warning,
-                )
-            case False, True:
-                result = contracts.BriefReferenceCommittedWithWarning(
-                    schema,
-                    "committed-with-warning",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("accepted-artifact-reference", "ledger"),
-                    continuation,
-                    rendered_warning,
-                )
-            case True, False:
-                result = contracts.BriefArtifactCommittedWithWarning(
-                    schema,
-                    "committed-with-warning",
-                    reference,
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                    continuation,
-                    rendered_warning,
-                )
-            case False, False:
-                result = contracts.BriefUnchangedWithWarning(
-                    schema,
-                    "unchanged-with-warning",
-                    reference,
-                    False,
-                    "unchanged",
-                    "retry-same-input",
-                    (),
-                    continuation,
-                    rendered_warning,
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-        classification = "committed-warning" if result.state_changed else "unchanged-warning"
-    return execution.TypedOperationResult(result, classification, str(accepted.artifact_ref_id))
+        committed = contracts.BriefCommitted(
+            schema, "committed", reference, True, "committed", "do-not-retry", effects, continuation, None
+        )
+        return execution.TypedOperationResult(committed, committed.status, revision)
+    committed_with_warning = contracts.BriefCommittedWithWarning(
+        schema,
+        "committed-with-warning",
+        reference,
+        True,
+        "committed",
+        "do-not-retry",
+        effects,
+        continuation,
+        contracts.WarningResult(warning.message, warning.repair),
+    )
+    return execution.TypedOperationResult(committed_with_warning, committed_with_warning.status, revision)
 
 
 def _observations(details: FailureDetails | None) -> tuple[contracts.FailureObservation, ...]:
@@ -1110,25 +923,18 @@ def _apply_transition(
         committed = lifecycle_operations.commit_direct_transition(
             store, artifacts, selected, operation_time, lambda: datetime.now(UTC)
         )
-    if isinstance(committed, lifecycle_artifacts.PublishedTransitionFailure):
+    if isinstance(committed, lifecycle_artifacts.ArtifactTransitionWriteFailure):
         return _artifact_transition_failure(identity, committed)
     if isinstance(committed, lifecycle_artifacts.LandingRejection):
         return _transition_rejected(identity, committed.failure, role=receipt.role, continuation=committed.continuation)
     if isinstance(committed, DecisionFailure):
-        if committed.details is not None and committed.details.effect == EffectDisposition.COMMITTED:
-            return _transition_failed_after_publication(
-                identity,
-                committed.code.value,
-                committed.message,
-                committed.details,
-            )
         return _transition_rejected(
             identity,
             _with_completion_reinspection(committed, identity, project_root, work_root),
             role=receipt.role,
             continuation=None,
         )
-    changed_surfaces: contracts.PublicationSurfaces | contracts.ReferenceSurfaces | contracts.LedgerSurface
+    changed_surfaces: contracts.ReferenceSurfaces | contracts.LedgerSurface
     cleanup: contracts.LocalCleanupPlanView | msgspec.UnsetType = msgspec.UNSET
     cleanup_continuation = ""
     if isinstance(committed, lifecycle_artifacts.ArtifactTransitionSuccess):
@@ -1139,11 +945,7 @@ def _apply_transition(
                 "retain" if committed.local_cleanup.retain_local_resources else "remove",
             )
             cleanup_continuation = local_cleanup_steps(cleanup)
-        changed_surfaces = (
-            ("immutable-artifact", "accepted-artifact-reference", "ledger")
-            if committed.published_selectors
-            else ("accepted-artifact-reference", "ledger")
-        )
+        changed_surfaces = ("accepted-artifact-reference", "ledger")
     else:
         committed_effect = committed
         changed_surfaces = ("ledger",)
@@ -1362,97 +1164,41 @@ def _brief_replacement_notice(command: decision_models.TransitionCommand) -> str
 
 
 def _artifact_transition_failure(
-    identity: contracts.ActionIdentity, failure: lifecycle_artifacts.PublishedTransitionFailure
+    identity: contracts.ActionIdentity, failure: lifecycle_artifacts.ArtifactTransitionWriteFailure
 ) -> execution.TypedOperationResult[contracts.TransitionResult]:
-    if failure.storage_error is not None and failure.storage_error.write_unconfirmed:
-        return execution.TypedOperationResult(
-            contracts.TransitionWriteUnconfirmed(
-                "pinboard-mcp-transition-result/v1",
-                "write-outcome-unconfirmed",
-                identity,
-                failure.code,
-                failure.message,
-                None,
-                "unconfirmed",
-                "do-not-retry",
-                ("immutable-artifact",) if failure.details.changed_surfaces else (),
-                _observations(failure.details),
-                (),
-                _transition_current_state_route(identity.kind, item_status_returned=False),
-            ),
+    error = failure.cause
+    schema = "pinboard-mcp-transition-result/v1"
+    if error.write_unconfirmed:
+        result = contracts.TransitionWriteUnconfirmed(
+            schema,
             "write-outcome-unconfirmed",
-            None,
-        )
-    return _transition_failed_after_publication(identity, failure.code, failure.message, failure.details)
-
-
-def _transition_failed_after_publication(
-    identity: contracts.ActionIdentity,
-    code: str,
-    message: str,
-    details: FailureDetails,
-) -> execution.TypedOperationResult[contracts.TransitionResult]:
-    retrying = details.retry == RetryDisposition.RETRY_SAME_INPUT
-    retry_instruction = (
-        f"{RETRY_PUBLICATION} Pinboard rechecks the supplied action and any candidate evidence. "
-        "A new invocation can publish a new timestamped snapshot."
-    )
-    if details.effect == EffectDisposition.UNCHANGED:
-        return execution.TypedOperationResult(
-            contracts.TransitionStorageBusy(
-                "pinboard-mcp-transition-result/v1",
-                "infrastructure-failure",
-                identity,
-                "STORAGE_BUSY",
-                message,
-                False,
-                "unchanged",
-                "retry-same-input",
-                (),
-                _observations(details),
-                (),
-                retry_instruction,
-            ),
-            "infrastructure-failure",
-            None,
-        )
-    if retrying:
-        return execution.TypedOperationResult(
-            contracts.TransitionBusyAfterPublication(
-                "pinboard-mcp-transition-result/v1",
-                "failed-after-publication",
-                identity,
-                "STORAGE_BUSY",
-                message,
-                True,
-                "committed",
-                "retry-same-input",
-                ("immutable-artifact",),
-                _observations(details),
-                (),
-                retry_instruction,
-            ),
-            "failed-after-publication",
-            None,
-        )
-    return execution.TypedOperationResult(
-        contracts.TransitionFailedAfterPublication(
-            "pinboard-mcp-transition-result/v1",
-            "failed-after-publication",
             identity,
-            code,
-            message,
-            True,
-            "committed",
+            error.code.value,
+            str(error),
+            None,
+            "unconfirmed",
             "do-not-retry",
-            ("immutable-artifact",),
-            _observations(details),
-            _mismatches(details),
+            (),
+            (),
+            (),
             _transition_current_state_route(identity.kind, item_status_returned=False),
-        ),
-        "failed-after-publication",
-        None,
+        )
+        return execution.TypedOperationResult(result, result.status, None)
+    busy = contracts.TransitionStorageBusy(
+        schema,
+        "infrastructure-failure",
+        identity,
+        "STORAGE_BUSY",
+        str(error),
+        False,
+        "unchanged",
+        "retry-same-input",
+        (),
+        (),
+        (),
+        f"{RETRY_PUBLICATION} Pinboard rechecks the supplied action and any candidate evidence.",
     )
+    return execution.TypedOperationResult(busy, busy.status, None)
 
 
 def _committed_item_status(

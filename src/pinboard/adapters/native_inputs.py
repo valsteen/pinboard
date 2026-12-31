@@ -7,7 +7,8 @@ from typing import Literal
 
 from pinboard.adapters.files.artifact_projections import materialize, projection_path
 from pinboard.adapters.files.errors import FileIOError
-from pinboard.application.artifact_publication import ArtifactWriteCause, ArtifactWriteFailure, PublishedFailureDetails
+from pinboard.application.artifact_publication import PublishedFailureDetails
+from pinboard.application.candidate_snapshots import CandidateSnapshotEvidence
 from pinboard.application.dispatch_models import PublishedAgentPrompt
 from pinboard.domain.errors import (
     DecisionFailure,
@@ -19,7 +20,15 @@ from pinboard.domain.errors import (
 )
 
 type NativeInputUnavailable = DecisionFailure[Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]]
-type LaunchProjectionFailure = ArtifactWriteFailure | NativeInputUnavailable
+
+
+@dataclass(frozen=True, slots=True)
+class NativeLaunchProjectionWarning:
+    message: str
+    details: PublishedFailureDetails
+
+
+type LaunchProjectionFailure = NativeLaunchProjectionWarning | NativeInputUnavailable
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +70,11 @@ def project_native_prerequisite(work_root: Path, selector: str, content: bytes) 
     return path.unchanged() if isinstance(path, _ProjectionFailure) else path
 
 
+def project_native_snapshot(work_root: Path, evidence: CandidateSnapshotEvidence) -> Path | NativeInputUnavailable:
+    """Materialize the verified original snapshot, including its whole patch."""
+    return project_native_prerequisite(work_root, evidence.reference.selector, evidence.content)
+
+
 def project_native_prerequisites(
     work_root: Path, inputs: tuple[tuple[str, bytes], ...]
 ) -> tuple[Path, ...] | NativeInputUnavailable:
@@ -76,6 +90,7 @@ def project_native_prerequisites(
 
 
 def project_native_prompt(work_root: Path, publication: PublishedAgentPrompt) -> Path | LaunchProjectionFailure:
+    # Publication has verified these same bytes against the accepted row in the write or exact retry.
     path = _project(work_root, publication.reference.selector, publication.encode(), ".txt")
     if not isinstance(path, _ProjectionFailure):
         return path
@@ -83,13 +98,18 @@ def project_native_prompt(work_root: Path, publication: PublishedAgentPrompt) ->
         return path.unchanged()
     message = (
         f"{path.diagnostic()} Restore access to the named views path, inspect the attempt, "
-        "and repeat the fresh producing selection."
+        "and repeat the fresh producing selection. Use pinboard_evidence_read with the accepted identity to recover the prompt bytes."
     )
-    return ArtifactWriteFailure(
-        path.selector,
-        ArtifactWriteCause(path.cause.code, message),
+    accepted = publication.reference
+    return NativeLaunchProjectionWarning(
+        message,
         PublishedFailureDetails(
-            path.observed(),
+            (
+                *path.observed(),
+                FailureFact("artifact_ref_id", accepted.accepted_artifact_reference_id),
+                FailureFact("sha256", accepted.sha256),
+                FailureFact("size_bytes", accepted.size_bytes),
+            ),
             (),
             publication.changed_surfaces,
             (),

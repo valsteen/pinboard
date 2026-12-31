@@ -123,13 +123,10 @@ class ViewWarning(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     repair: str
 
 
-type NewArtifactSurfaces = tuple[
-    Literal["immutable-artifact"], Literal["accepted-artifact-reference"], Literal["ledger"]
-]
-type ExistingArtifactSurfaces = tuple[Literal["accepted-artifact-reference"], Literal["ledger"]]
+type ReferenceSurfaces = tuple[Literal["accepted-artifact-reference"], Literal["ledger"]]
 
 
-class _Published[Status, Warning, Surfaces](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class _Published[Status, Warning](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     schema: Schema
     metadata: design_notes.DesignNoteMetadata
     committed_revision: int
@@ -138,49 +135,15 @@ class _Published[Status, Warning, Surfaces](msgspec.Struct, frozen=True, forbid_
     retry: Literal["do-not-retry"]
     status: Status
     warning: Warning
-    changed_surfaces: Surfaces
+    changed_surfaces: ReferenceSurfaces
 
 
-class Published(_Published[Literal["published"], None, NewArtifactSurfaces], frozen=True):
+class Published(_Published[Literal["published"], None], frozen=True):
     pass
 
 
-class PublishedWithWarning(
-    _Published[Literal["published-with-warning"], ViewWarning, NewArtifactSurfaces], frozen=True
-):
+class PublishedWithWarning(_Published[Literal["published-with-warning"], ViewWarning], frozen=True):
     pass
 
 
-class PublishedFromExistingBytes(_Published[Literal["published"], None, ExistingArtifactSurfaces], frozen=True):
-    pass
-
-
-class PublishedFromExistingBytesWithWarning(
-    _Published[Literal["published-with-warning"], ViewWarning, ExistingArtifactSurfaces], frozen=True
-):
-    pass
-
-
-class ArtifactUnaccepted(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Schema
-    status: Literal["artifact-unaccepted"]
-    selector: str
-    message: str
-    recovery: str
-    state_changed: Literal[True]
-    effect: Literal["committed"]
-    retry: Literal["do-not-retry"]
-    changed_surfaces: tuple[Literal["immutable-artifact"]]
-
-
-type Result = (
-    Published
-    | PublishedWithWarning
-    | PublishedFromExistingBytes
-    | PublishedFromExistingBytesWithWarning
-    | ArtifactUnaccepted
-    | DesignNoteAcceptanceUnconfirmed
-    | Rejected
-    | ReadResult
-    | HistoryResult
-)
+type Result = Published | PublishedWithWarning | DesignNoteAcceptanceUnconfirmed | Rejected | ReadResult | HistoryResult

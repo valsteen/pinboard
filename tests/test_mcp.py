@@ -34,6 +34,7 @@ from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode, RootErr
 from pinboard.adapters.files.file_io import DurableRoots, resolve_durable_roots
 from pinboard.adapters.files.models import AffectedViews, UnavailableViewRefresh, ViewRefreshResult, ViewWarning
 from pinboard.adapters.files.views import board_pages
+from pinboard.adapters.sqlite import errors as sqlite_errors
 from pinboard.adapters.sqlite import hotspot_map as sqlite_map
 from pinboard.adapters.sqlite.database import initialize_database
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
@@ -51,23 +52,16 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
-    PublishedArtifactRejected,
 )
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.application.mutation_models import CommittedEffect
 from pinboard.application.ports import WorkStore, WorkStoreError
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.domain import authority_models, decision_models, ordering, work_models
 from pinboard.domain.errors import (
-    ChangedSurface,
     DecisionFailure,
     DecisionFailureCode,
     DecisionResult,
-    EffectDisposition,
-    FailureDetails,
-    FailureFact,
-    RetryDisposition,
 )
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId, HostId, LeaseId, TaskId, WorkItemId
 from pinboard.mcp import common as mcp_common
@@ -81,12 +75,20 @@ from tests.checkpoint_support import CheckpointPackageSupport
 from tests.domain_support import action
 from tests.native_support import (
     NativeTools,
+    artifact_read_arguments,
     call_advertised_tool,
     call_native_tool,
     shared_native_tools,
     validate_advertised_result,
 )
-from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, complete_sqlite_state, initialize_store, status_artifacts
+from tests.support import (
+    HOLD_UNBLOCKER,
+    SQLITE_NOW,
+    JsonObject,
+    complete_sqlite_state,
+    initialize_store,
+    status_artifacts,
+)
 from tests.test_proposals import proposal as proposal_input
 from tests.work_brief_support import example_work_brief, needs_correction_review, work_a_brief, work_c_brief
 
@@ -1381,8 +1383,6 @@ class McpTransportTest(unittest.TestCase):
             )
             assert not isinstance(accepted_corrected, DecisionFailure)
             assert not isinstance(accepted_corrected, ArtifactAcceptanceFailure)
-            assert not isinstance(accepted_corrected, ArtifactWriteFailure)
-            assert not isinstance(accepted_corrected, PublishedArtifactRejected)
             assert not isinstance(accepted_corrected, work_brief_models.WorkBriefFailure)
             corrected_status = await call(
                 mcp_server.BRIEF_REVIEW_TOOL,
@@ -1518,8 +1518,6 @@ class McpTransportTest(unittest.TestCase):
         published_local = work_briefs.publish_work_brief(store, ArtifactRepository(roots), local, SQLITE_NOW)
         assert not isinstance(published_local, DecisionFailure)
         assert not isinstance(published_local, ArtifactAcceptanceFailure)
-        assert not isinstance(published_local, ArtifactWriteFailure)
-        assert not isinstance(published_local, PublishedArtifactRejected)
         assert not isinstance(published_local, work_brief_models.WorkBriefFailure)
         for operation in ("status", "publish"):
             request: dict[str, contracts.JsonValue] = {
@@ -1577,7 +1575,7 @@ class McpTransportTest(unittest.TestCase):
             {"request": {**base, "operation": "status"}}, mcp_execution.CancellationToken()
         )
         self.assertEqual("needs-correction", mcp_execution.wire_content(status.record)["status"])
-        selector = mcp_execution.wire_content(failed.record)["published_selector"]
+        selector = mcp_execution.wire_content(failed.record)["selector"]
         assert isinstance(selector, str)
         replace_artifact_payload(roots.work_root, selector, b"{}\n")
         damaged = mcp_reads._brief_review(
@@ -1607,8 +1605,6 @@ class McpTransportTest(unittest.TestCase):
         )
         assert not isinstance(published, DecisionFailure)
         assert not isinstance(published, ArtifactAcceptanceFailure)
-        assert not isinstance(published, ArtifactWriteFailure)
-        assert not isinstance(published, PublishedArtifactRejected)
         assert not isinstance(published, work_brief_models.WorkBriefFailure)
         reference = published.reference
         review = msgspec.json.decode(
@@ -2053,14 +2049,13 @@ class McpTransportTest(unittest.TestCase):
         candidate = lifecycle_artifacts.read_working_tree_candidate(project).identity
         store = SQLiteWorkStore(roots.database_path)
         before = store.validated_snapshot()
-        original_publish = ArtifactRepository.publish
-        publication: ArtifactPublication | None = None
+        original_publish = ArtifactRepository.prepare
+        publication: ArtifactRef | None = None
         decision_time = SQLITE_NOW
 
-        def publish_then_expire(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactPublication:
+        def publish_then_expire(repository: ArtifactRepository, artifact: NewArtifact) -> ArtifactRef:
             nonlocal publication, decision_time
             published = original_publish(repository, artifact)
-            assert isinstance(published, ArtifactPublication)
             publication = published
             decision_time = SQLITE_NOW + timedelta(minutes=5, seconds=1)
             return published
@@ -2070,7 +2065,7 @@ class McpTransportTest(unittest.TestCase):
 
         with (
             patch.object(mcp_mutations, "datetime") as clock,
-            patch.object(ArtifactRepository, "publish", publish_then_expire),
+            patch.object(ArtifactRepository, "prepare", publish_then_expire),
             patch.object(
                 mcp_mutations,
                 "resolve_checkout_roots",
@@ -2102,7 +2097,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual([], content["changed_surfaces"])
         self.assertEqual(before, SQLiteWorkStore(roots.database_path).validated_snapshot())
         assert publication is not None
-        self.assertFalse((roots.work_root / publication.reference.selector).exists())
+        self.assertFalse((roots.work_root / publication.selector).exists())
 
     def test_stdio_ordinary_lifecycle_reloads_proposal_activation_submission_and_correction(self) -> None:  # noqa: PLR0915 - one installed lifecycle journey
         temporary, project, roots = self._project()
@@ -2271,13 +2266,8 @@ class McpTransportTest(unittest.TestCase):
                 reference = publication["reference"]
                 assert isinstance(reference, dict)
                 await call(
-                    mcp_server.ARTIFACT_VERIFY_TOOL,
-                    {
-                        "artifact_ref_id": reference["artifact_ref_id"],
-                        "selector": reference["selector"],
-                        "sha256": reference["sha256"],
-                        "size_bytes": reference["size_bytes"],
-                    },
+                    mcp_server.BRIEF_LOOKUP_TOOL,
+                    {"attempt_id": brief.attempt_id, "artifact_revision": brief.artifact_revision},
                 )
                 await transition(
                     "activate",
@@ -2792,19 +2782,13 @@ class McpTransportTest(unittest.TestCase):
                 "lease_id": held["lease_id"],
                 "generation": held["generation"],
             }
-            publication_details = FailureDetails(
-                observed=(FailureFact("published_artifact_selector", "artifacts/evidence/candidate/1.json"),),
-                mismatches=(),
-                retry=RetryDisposition.DO_NOT_RETRY,
-                effect=EffectDisposition.COMMITTED,
-                changed_surfaces=(ChangedSurface.IMMUTABLE_ARTIFACT,),
-                alternatives=(),
-            )
             with patch.object(
                 lifecycle_artifacts,
                 "execute_artifact_transition",
-                return_value=lifecycle_artifacts.PublishedTransitionFailure(
-                    "FILE_PUBLISH_FAILED", "publication failed", publication_details, None
+                return_value=lifecycle_artifacts.ArtifactTransitionWriteFailure(
+                    sqlite_errors.SQLiteWriteUnconfirmed(
+                        sqlite_errors.StorageErrorCode.OPERATION_FAILED, "unknown commit"
+                    )
                 ),
             ):
                 publication_failed = await call(mcp_server.TRANSITION_TOOL, submit_arguments)
@@ -2812,9 +2796,7 @@ class McpTransportTest(unittest.TestCase):
                 lifecycle_artifacts,
                 "execute_artifact_transition",
                 return_value=DecisionFailure(
-                    DecisionFailureCode.ACTION_NOT_AVAILABLE,
-                    "candidate changed after publication",
-                    publication_details,
+                    DecisionFailureCode.ACTION_NOT_AVAILABLE, "candidate changed before acceptance", None
                 ),
             ):
                 decision_failed = await call(mcp_server.TRANSITION_TOOL, submit_arguments)
@@ -2960,10 +2942,10 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual("absent", contents[12]["status"])
         self.assertEqual("TRANSITION_INPUT_INVALID", contents[13]["code"])
         self.assertIsNotNone(contents[14]["conflict"])
-        self.assertEqual("failed-after-publication", contents[16]["status"])
-        self.assertEqual("failed-after-publication", contents[17]["status"])
+        self.assertEqual("write-outcome-unconfirmed", contents[16]["status"])
+        self.assertEqual("rejected", contents[17]["status"])
         self.assertIn("pinboard_attempt_inspect", contents[16]["continuation"])
-        self.assertIn("pinboard_attempt_inspect", contents[17]["continuation"])
+        self.assertEqual([], contents[17]["changed_surfaces"])
         self.assertEqual("released", contents[19]["authority_status"])
         self.assertEqual("active", contents[20]["authority_status"])
         self.assertEqual("revoked", contents[21]["authority_status"])
@@ -3643,14 +3625,12 @@ class McpTransportTest(unittest.TestCase):
 
         ledger = ["ledger"]
         references = ["accepted-artifact-reference", "ledger"]
-        publication = ["immutable-artifact", *references]
         valid = (
             committed("pause", ledger),
             committed("submit-review", references),
-            committed("accept-checkpoint", publication),
+            committed("accept-checkpoint", references),
             committed("complete", ledger),
             committed("complete", references),
-            committed("complete", publication),
         )
         unavailable: dict[str, contracts.JsonValue] = {
             **valid[0],
@@ -3669,7 +3649,7 @@ class McpTransportTest(unittest.TestCase):
         invalid: tuple[dict[str, contracts.JsonValue], ...] = (
             *(committed(kind, ledger) for kind in ("continue", "dispatch", "inspect", "report-blocker")),
             committed("pause", ["immutable-artifact"]),
-            committed("pause", publication),
+            committed("pause", references),
             committed("pause", ["ledger", "ledger"]),
             committed("submit-review", ledger),
             committed("accept-checkpoint", ledger),
@@ -3751,31 +3731,33 @@ class McpTransportTest(unittest.TestCase):
                     ),
                     (
                         await session.call_tool(
-                            mcp_server.ARTIFACT_VERIFY_TOOL,
-                            common | artifact | {"artifact_ref_id": str(brief_reference.artifact_ref_id)},
+                            mcp_server.EVIDENCE_READ_TOOL,
+                            artifact_read_arguments(
+                                common, artifact | {"artifact_ref_id": str(brief_reference.artifact_ref_id)}
+                            ),
                         ),
-                        "ARTIFACT_VERIFY_INVALID",
+                        "EVIDENCE_READ_INVALID",
                     ),
                     (
                         await session.call_tool(
-                            mcp_server.ARTIFACT_VERIFY_TOOL,
-                            common | artifact | {"artifact_ref_id": True},
+                            mcp_server.EVIDENCE_READ_TOOL,
+                            artifact_read_arguments(common, artifact | {"artifact_ref_id": True}),
                         ),
-                        "ARTIFACT_VERIFY_INVALID",
+                        "EVIDENCE_READ_INVALID",
                     ),
                     (
                         await session.call_tool(
-                            mcp_server.ARTIFACT_VERIFY_TOOL,
-                            common | artifact | {"size_bytes": str(brief_reference.size_bytes)},
+                            mcp_server.EVIDENCE_READ_TOOL,
+                            artifact_read_arguments(common, artifact | {"size_bytes": str(brief_reference.size_bytes)}),
                         ),
-                        "ARTIFACT_VERIFY_INVALID",
+                        "EVIDENCE_READ_INVALID",
                     ),
                     (
                         await session.call_tool(
-                            mcp_server.ARTIFACT_VERIFY_TOOL,
-                            common | artifact | {"size_bytes": True},
+                            mcp_server.EVIDENCE_READ_TOOL,
+                            artifact_read_arguments(common, artifact | {"size_bytes": True}),
                         ),
-                        "ARTIFACT_VERIFY_INVALID",
+                        "EVIDENCE_READ_INVALID",
                     ),
                 )
 
@@ -4015,24 +3997,12 @@ class McpTransportTest(unittest.TestCase):
                         common | {"attempt_id": "work-a-1", "reconciliation": None},
                     ),
                     await session.call_tool(
-                        mcp_server.ARTIFACT_VERIFY_TOOL,
-                        common
-                        | {
-                            "artifact_ref_id": int(brief_reference.artifact_ref_id),
-                            "selector": brief_reference.selector,
-                            "sha256": brief_reference.content_sha256,
-                            "size_bytes": brief_reference.size_bytes,
-                        },
+                        mcp_server.BRIEF_LOOKUP_TOOL,
+                        common | {"attempt_id": brief_reference.key, "artifact_revision": brief_reference.revision},
                     ),
                     await session.call_tool(
-                        mcp_server.ARTIFACT_VERIFY_TOOL,
-                        common
-                        | {
-                            "artifact_ref_id": int(brief_reference.artifact_ref_id),
-                            "selector": brief_reference.selector,
-                            "sha256": "0" * 64,
-                            "size_bytes": brief_reference.size_bytes,
-                        },
+                        mcp_server.BRIEF_LOOKUP_TOOL,
+                        common | {"attempt_id": brief_reference.key, "artifact_revision": 999},
                     ),
                 )
 
@@ -4077,7 +4047,7 @@ class McpTransportTest(unittest.TestCase):
         for failure, code in (
             (preparer, "ACTION_NOT_AVAILABLE"),
             (invalid_worker, "ACTIONS_INVALID"),
-            (mismatch, "ARTIFACT_REFERENCE_MISMATCH"),
+            (mismatch, "BRIEF_NOT_FOUND"),
         ):
             self.assertFalse(failure.is_error)
             failure_content = failure.structured_content
@@ -4243,57 +4213,49 @@ class McpTransportTest(unittest.TestCase):
                 ),
             ),
             (
-                mcp_server.ARTIFACT_VERIFY_TOOL,
-                mcp_reads._verify_artifact(
+                mcp_server.BRIEF_LOOKUP_TOOL,
+                mcp_reads._lookup_brief(
                     {
                         "project_root": common[0],
                         "work_root": common[1],
-                        "artifact_ref_id": int(reference.artifact_ref_id),
-                        "selector": reference.selector,
-                        "sha256": reference.content_sha256,
-                        "size_bytes": reference.size_bytes,
+                        "attempt_id": reference.key,
+                        "artifact_revision": reference.revision,
                     },
                     token,
                 ),
             ),
             (
-                mcp_server.ARTIFACT_VERIFY_TOOL,
-                mcp_reads._verify_artifact(
+                mcp_server.BRIEF_LOOKUP_TOOL,
+                mcp_reads._lookup_brief(
                     {
                         "project_root": common[0],
                         "work_root": common[1],
-                        "artifact_ref_id": 999,
-                        "selector": reference.selector,
-                        "sha256": reference.content_sha256,
-                        "size_bytes": reference.size_bytes,
+                        "attempt_id": reference.key,
+                        "artifact_revision": 999,
                     },
                     token,
                 ),
             ),
             (
-                mcp_server.ARTIFACT_VERIFY_TOOL,
-                mcp_reads._verify_artifact(
+                mcp_server.BRIEF_LOOKUP_TOOL,
+                mcp_reads._lookup_brief(
                     {
                         "project_root": common[0],
                         "work_root": common[1],
-                        "artifact_ref_id": int(reference.artifact_ref_id),
-                        "selector": reference.selector,
-                        "sha256": "0" * 64,
-                        "size_bytes": reference.size_bytes,
+                        "attempt_id": reference.key,
+                        "artifact_revision": 999,
                     },
                     token,
                 ),
             ),
             (
-                mcp_server.ARTIFACT_VERIFY_TOOL,
-                mcp_reads._verify_artifact(
+                mcp_server.BRIEF_LOOKUP_TOOL,
+                mcp_reads._lookup_brief(
                     {
                         "project_root": common[0],
                         "work_root": common[1],
-                        "artifact_ref_id": int(reference.artifact_ref_id),
-                        "selector": "",
-                        "sha256": reference.content_sha256,
-                        "size_bytes": reference.size_bytes,
+                        "attempt_id": "",
+                        "artifact_revision": reference.revision,
                     },
                     token,
                 ),
@@ -4305,14 +4267,12 @@ class McpTransportTest(unittest.TestCase):
                 validate_advertised_result(tool_name, mcp_execution.wire_content(result.record))
 
         replace_artifact_payload(roots.work_root, reference.selector, b"corrupt")
-        corrupted = mcp_reads._verify_artifact(
+        corrupted = mcp_reads._lookup_brief(
             {
                 "project_root": common[0],
                 "work_root": common[1],
-                "artifact_ref_id": int(reference.artifact_ref_id),
-                "selector": reference.selector,
-                "sha256": reference.content_sha256,
-                "size_bytes": reference.size_bytes,
+                "attempt_id": reference.key,
+                "artifact_revision": reference.revision,
             },
             token,
         )
@@ -5199,7 +5159,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual("unchanged", content["effect"])
         self.assertEqual("do-not-retry", content["retry"])
         self.assertEqual([], content["changed_surfaces"])
-        selector = content["published_selector"]
+        selector = content["selector"]
         self.assertIsInstance(selector, str)
         self.assertFalse((roots.work_root / selector).exists())
         self.assertEqual(
@@ -5528,7 +5488,6 @@ class McpTransportTest(unittest.TestCase):
                 mcp_server.ROOT_DISCOVERY_TOOL,
                 mcp_server.ACTIONS_TOOL,
                 mcp_server.ATTEMPT_INSPECT_TOOL,
-                mcp_server.ARTIFACT_VERIFY_TOOL,
                 mcp_server.PREPARATION_AUTHORITY_TOOL,
                 mcp_server.ATTEMPT_AUTHORITY_TOOL,
                 mcp_server.TRANSITION_TOOL,
@@ -5654,7 +5613,7 @@ class McpTransportTest(unittest.TestCase):
         self.assertEqual(0, unchanged_schema["properties"]["changed_surfaces"]["maxItems"])
         committed_schema = brief_output_schema["$defs"]["BriefCommitted"]
         self.assertEqual([True], committed_schema["properties"]["state_changed"]["enum"])
-        self.assertEqual(3, committed_schema["properties"]["changed_surfaces"]["minItems"])
+        self.assertEqual(2, committed_schema["properties"]["changed_surfaces"]["minItems"])
         self.assertEqual({"type": "null"}, committed_schema["properties"]["warning"])
         observation_schema = tools_by_name[mcp_server.CANDIDATE_OBSERVE_TOOL].output_schema
         assert observation_schema is not None
@@ -5699,7 +5658,7 @@ class McpTransportTest(unittest.TestCase):
         published = work_briefs.publish_work_brief(
             SQLiteWorkStore(roots.database_path), ArtifactRepository(roots), corrected, SQLITE_NOW
         )
-        self.assertNotIsInstance(published, (DecisionFailure, ArtifactAcceptanceFailure, ArtifactWriteFailure))
+        self.assertNotIsInstance(published, (DecisionFailure, ArtifactAcceptanceFailure))
         reopened = SQLiteWorkStore(roots.database_path)
         reference = reopened.read_artifact_reference(work_models.ArtifactKind.BRIEF, corrected.attempt_id, 2)
         assert reference is not None
@@ -6019,50 +5978,30 @@ class McpTransportTest(unittest.TestCase):
 
 
 class ResumedReviewReconciliationTest(CheckpointPackageSupport):
-    def test_malformed_verifier_digest_recovers_from_original_review_response(self) -> None:
+    def test_malformed_evidence_digest_recovers_from_original_review_response(self) -> None:
         fixture = self.checkpoint_fixture(review_condition="missing")
         job = self.review_result(fixture, {"kind": "initial", "candidate_revision": fixture.candidate_revision})
         self.assertEqual("ready", job["status"], job)
         reference = self.json_object(job["prompt_reference"])
-        verification: dict[str, contracts.JsonValue] = {
-            "project_root": str(fixture.project),
-            "work_root": str(fixture.work),
-            "artifact_ref_id": reference["accepted_artifact_reference_id"],
-            "selector": reference["selector"],
-            "sha256": reference["sha256"],
-            "size_bytes": reference["size_bytes"],
-        }
-        digest = reference["sha256"]
-        assert isinstance(digest, str)
+        roots: JsonObject = {"project_root": str(fixture.project), "work_root": str(fixture.work)}
+        digest = str(reference["sha256"])
         before = fixture.store.validated_snapshot()
         prompt_bytes = read_artifact_bytes(fixture.work, str(reference["selector"]))
-        rejected = fixture.call_advertised_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification | {"sha256": digest[:-1]})
-        self.assertEqual("ARTIFACT_VERIFY_INVALID", rejected["code"])
+        rejected = fixture.call_advertised_tool(
+            mcp_server.EVIDENCE_READ_TOOL, artifact_read_arguments(roots, reference | {"sha256": digest[:-1]})
+        )
+        self.assertEqual("EVIDENCE_READ_INVALID", rejected["code"])
         self.assertEqual(
             (False, "unchanged", "correct-input", []),
             (rejected["state_changed"], rejected["effect"], rejected["retry"], rejected["changed_surfaces"]),
         )
-        message = rejected["message"]
-        assert isinstance(message, str)
-        for required in (
-            "sha256",
-            "producing response",
-            "conversation/tool history",
-            "fresh",
-            "dispatch",
-            "review-job",
-            "unchanged native arguments",
-            "full original response",
-            "complete structured error",
-            "human/coordinator",
-        ):
-            self.assertIn(required, message)
-        recovered = fixture.call_advertised_tool(mcp_server.ARTIFACT_VERIFY_TOOL, verification)
-        self.assertEqual("pinboard-verified-artifact-reference/v1", recovered["schema"])
-        self.assertTrue(recovered["verified"])
-        self.assertEqual(reference["sha256"], recovered["sha256"])
+        recovered = fixture.call_advertised_tool(
+            mcp_server.EVIDENCE_READ_TOOL, artifact_read_arguments(roots, reference)
+        )
+        self.assertEqual("pinboard-evidence-read-page/v1", recovered["schema"])
+        self.assertEqual(digest, self.json_object(recovered["source"])["sha256"])
+        self.assertTrue(prompt_bytes.decode().startswith(str(recovered["text"])))
         self.assertEqual(before, fixture.store.validated_snapshot())
-        self.assertEqual(prompt_bytes, read_artifact_bytes(fixture.work, str(reference["selector"])))
 
     def test_equivalent_commit_reuses_review_only_while_review_identity_is_current(self) -> None:
         fixture = self.checkpoint_fixture(candidate_form="working-tree", committed_context=True)

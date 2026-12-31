@@ -115,7 +115,6 @@ _FIELD_NAME_EXAMPLES: dict[str, str] = {
 
 _REQUEST_CONTRACTS: dict[str, type[msgspec.Struct]] = {
     tool_names.ACTIONS_TOOL: contracts.ActionsEnvelope,
-    tool_names.ARTIFACT_VERIFY_TOOL: contracts.ArtifactVerifyRequest,
     tool_names.ATTEMPT_AUTHORITY_TOOL: contracts.AttemptAuthorityEnvelope,
     tool_names.ATTEMPT_INSPECT_TOOL: contracts.AttemptInspectRequest,
     tool_names.BRIEF_CONTRACT_TOOL: contracts.BriefContractEnvelope,

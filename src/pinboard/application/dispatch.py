@@ -5,9 +5,7 @@ from pinboard.application import artifact_identity, query_models, stored_state
 from pinboard.application.actions import discover_current_actions
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactWriteFailure,
     PublicationSurface,
-    PublishedArtifactRejected,
     PublishedFailureDetails,
     accepted_publication_surfaces,
     publish_accepted_evidence,
@@ -160,7 +158,7 @@ def publish_dispatch_review(
     candidate: bytes,
     review_id: ReviewId,
     accepted_at: datetime,
-) -> DispatchResult[AcceptedDispatchReview] | ArtifactAcceptanceFailure | ArtifactWriteFailure:
+) -> DispatchResult[AcceptedDispatchReview] | ArtifactAcceptanceFailure:
     key = f"{attempt_id}-brief-review-{review_key_sha256}"
     existing = _find_ready_review_reference(store, attempt_id, review_key_sha256)
     if existing is not None:
@@ -176,9 +174,9 @@ def publish_dispatch_review(
             accepted_at,
             artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
         )
-        if isinstance(rejected_acceptance, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+        if isinstance(rejected_acceptance, ArtifactAcceptanceFailure):
             return rejected_acceptance
-        if isinstance(rejected_acceptance, (DecisionFailure, PublishedArtifactRejected)):
+        if isinstance(rejected_acceptance, DecisionFailure):
             return DispatchFailure(
                 DispatchRejectionCode.STALE_ACTION,
                 rejected_acceptance.message,
@@ -216,9 +214,9 @@ def publish_dispatch_review(
         accepted_at,
         artifact_identity.AttemptMembership(attempt_id, artifact_identity.AttemptRole.SOURCE),
     )
-    if isinstance(accepted_publication, (ArtifactAcceptanceFailure, ArtifactWriteFailure)):
+    if isinstance(accepted_publication, ArtifactAcceptanceFailure):
         return accepted_publication
-    if isinstance(accepted_publication, (DecisionFailure, PublishedArtifactRejected)):
+    if isinstance(accepted_publication, DecisionFailure):
         return DispatchFailure(
             DispatchRejectionCode.STALE_ACTION,
             accepted_publication.message,

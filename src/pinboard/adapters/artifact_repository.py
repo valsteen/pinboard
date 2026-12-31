@@ -15,7 +15,7 @@ from pinboard.adapters.sqlite.artifacts import read_artifact_reference_by_id
 from pinboard.adapters.sqlite.database import open_database, read_operation
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.application import stored_state
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import ArtifactRef, NewArtifact
 from pinboard.domain.identifiers import ArtifactRefId
 
 
@@ -55,9 +55,9 @@ class ArtifactRepository:
     def read(self, reference: ArtifactIdentity) -> bytes:
         return read_reference(self.work_root, reference)
 
-    def publish(self, artifact: NewArtifact) -> ArtifactPublication:
+    def prepare(self, artifact: NewArtifact) -> ArtifactRef:
         """Prepare exact bytes for acceptance without performing an independent write."""
-        return ArtifactPublication(prepare_reference(artifact), False)
+        return prepare_reference(artifact)
 
 
 @dataclass(frozen=True, slots=True)

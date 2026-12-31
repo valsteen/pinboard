@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import UnexpectedToolError
 from pinboard import hook_reminders, stop_hook
 from pinboard.adapters import review_operations
 from pinboard.adapters.files import file_io, views
-from pinboard.adapters.files.errors import ArtifactError, ArtifactErrorCode, FileIOError, FileIOErrorCode
+from pinboard.adapters.files.errors import FileIOError, FileIOErrorCode
 from pinboard.adapters.sqlite import database
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches
@@ -431,7 +431,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
 
     def test_committed_migration_to_current_reports_committed_when_the_view_refresh_after_it_fails(self) -> None:
         for failure in (
-            ArtifactError(ArtifactErrorCode.STORAGE_IO_ERROR, "Controlled brief read failure."),
+            StorageError(StorageErrorCode.IO_ERROR, "Controlled brief read failure."),
             FileIOError(FileIOErrorCode.FILE_PUBLISH_FAILED, "Controlled view write failure."),
         ):
             with self.subTest(failure=type(failure).__name__):

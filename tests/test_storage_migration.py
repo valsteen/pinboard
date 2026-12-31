@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import msgspec
 
-from pinboard.adapters.files.artifacts import ArtifactRepository
+from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files.errors import (
     FileIOError,
     FileIOErrorCode,
@@ -25,7 +25,7 @@ from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
 from pinboard.adapters.sqlite.migration import schema_holds_v14, schema_unblockers_v12
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import stored_state
-from pinboard.application.artifacts import ArtifactPublication, NewArtifact
+from pinboard.application.artifacts import NewArtifact
 from pinboard.application.work_briefs import canonical_work_brief_bytes
 from pinboard.cli.entrypoint import main
 from pinboard.domain import work_models
@@ -228,13 +228,10 @@ class StorageMigrationTests(unittest.TestCase):
                 self.assertEqual(0, self.run_cli(project, "migrate-schema", "--apply", current)[0])
             self.assertEqual(23, SQLiteWorkStore(path).validated_snapshot().lifecycle.project.schema_version)
             roots = resolve_durable_roots(project)
-            publication = ArtifactRepository(roots).publish(
+            publication = ArtifactRepository(roots).prepare(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "later", 1, ".txt", b"later")
             )
-            assert isinstance(publication, ArtifactPublication)
-            expect_success(
-                SQLiteWorkStore(path).accept_artifact_reference(publication.reference, SQLITE_NOW, ownership=None)
-            )
+            expect_success(SQLiteWorkStore(path).accept_artifact_reference(publication, SQLITE_NOW, ownership=None))
             later = path.read_bytes()
             self.assertEqual(11, self.run_cli(project, "migrate-schema", "--reverse", plan_id)[0])
             self.assertEqual(later, path.read_bytes())
@@ -789,13 +786,12 @@ class StorageMigrationTests(unittest.TestCase):
                     self.assertEqual(0, code, created)
                     self.assertEqual(str(selected), created["work_root"])
                     roots = resolve_durable_roots(project, selected)
-                    publication = ArtifactRepository(roots).publish(
+                    publication = ArtifactRepository(roots).prepare(
                         NewArtifact(work_models.ArtifactKind.EVIDENCE, "kept", 1, ".txt", b"immutable")
                     )
-                    assert isinstance(publication, ArtifactPublication)
                     expect_success(
                         SQLiteWorkStore(roots.database_path).accept_artifact_reference(
-                            publication.reference, SQLITE_NOW, ownership=None
+                            publication, SQLITE_NOW, ownership=None
                         )
                     )
                     fresh = SQLiteWorkStore(roots.database_path).validated_snapshot()
@@ -809,13 +805,12 @@ class StorageMigrationTests(unittest.TestCase):
             subprocess.run(["git", "init", "-b", "main", str(project)], check=True, capture_output=True)
             self.assertEqual(0, self.run_cli(project, "init")[0])
             current = resolve_durable_roots(project)
-            publication = ArtifactRepository(current).publish(
+            publication = ArtifactRepository(current).prepare(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "kept", 1, ".txt", b"immutable")
             )
-            assert isinstance(publication, ArtifactPublication)
             expect_success(
                 SQLiteWorkStore(current.database_path).accept_artifact_reference(
-                    publication.reference, SQLITE_NOW, ownership=None
+                    publication, SQLITE_NOW, ownership=None
                 )
             )
             reference = SQLiteWorkStore(current.database_path).validated_snapshot().artifact_references[0]
@@ -827,11 +822,14 @@ class StorageMigrationTests(unittest.TestCase):
             self.assertEqual(0, self.run_cli(project, "--work-root", str(alias), "status")[0])
             self.assertEqual(0, self.run_cli(project, "--work-root", str(alias), "validate")[0])
             self.assertEqual(b"immutable", ArtifactRepository(selected).read(reference))
-            second = ArtifactRepository(selected).publish(
+            second = ArtifactRepository(selected).prepare(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "new", 1, ".txt", b"new")
             )
-            assert isinstance(second, ArtifactPublication)
-            self.assertTrue((current.work_root / second.reference.selector).is_file())
+            new = expect_success(
+                SQLiteWorkStore(selected.database_path).accept_artifact_reference(second, SQLITE_NOW, ownership=None)
+            )
+            self.assertEqual(b"new", ArtifactRepository(current).read(new.reference))
+            self.assertFalse((current.work_root / second.selector).exists())
 
             linked_parent = project / "linked-parent"
             linked_parent.symlink_to(alias.parent, target_is_directory=True)
@@ -1312,13 +1310,10 @@ class StorageMigrationTests(unittest.TestCase):
                 ("pinboard-project-export/v13", "sqlite-v23", [], []),
                 (exported["schema"], exported["authority"], exported["amendments"], exported["released_holds"]),
             )
-            publication = ArtifactRepository(roots).publish(
+            publication = ArtifactRepository(roots).prepare(
                 NewArtifact(work_models.ArtifactKind.EVIDENCE, "after-v15", 1, ".txt", b"after")
             )
-            assert isinstance(publication, ArtifactPublication)
-            expect_success(
-                SQLiteWorkStore(path).accept_artifact_reference(publication.reference, SQLITE_NOW, ownership=None)
-            )
+            expect_success(SQLiteWorkStore(path).accept_artifact_reference(publication, SQLITE_NOW, ownership=None))
             later = path.read_bytes()
             code, refused_reverse = self.run_cli(project, "migrate-schema", "--reverse", plan_id)
             self.assertNotEqual(0, code)

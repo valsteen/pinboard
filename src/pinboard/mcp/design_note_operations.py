@@ -89,30 +89,13 @@ def _publish(
                     None,
                     "unconfirmed",
                     "do-not-retry",
-                    ("immutable-artifact",) if result.artifact_created else (),
+                    (),
                     (),
                     (),
                     result.selector,
                     "Read the note history for this item to verify whether this exact note was accepted before retrying.",
                 ),
                 "write-outcome-unconfirmed",
-                result.selector,
-            )
-        case storage.UnacceptedArtifact():
-            return execution.TypedOperationResult(
-                contracts.ArtifactUnaccepted(
-                    _SCHEMA,
-                    "artifact-unaccepted",
-                    result.selector,
-                    result.message,
-                    "Check note history and report the exact immutable file and ledger error. Once the storage "
-                    "condition is resolved, publish a note pinned to the current definition. Preserve the file.",
-                    True,
-                    "committed",
-                    "do-not-retry",
-                    ("immutable-artifact",),
-                ),
-                "artifact-unaccepted",
                 result.selector,
             )
         case storage.Publication():
@@ -123,52 +106,22 @@ def _publish(
                 now,
             ).warning
             publication = (result.note, result.committed_revision)
-            new_surfaces: contracts.NewArtifactSurfaces = (
-                "immutable-artifact",
-                "accepted-artifact-reference",
-                "ledger",
-            )
-            existing_surfaces: contracts.ExistingArtifactSurfaces = ("accepted-artifact-reference", "ledger")
-            outcome: (
-                contracts.Published
-                | contracts.PublishedWithWarning
-                | contracts.PublishedFromExistingBytes
-                | contracts.PublishedFromExistingBytesWithWarning
-            )
+            surfaces: contracts.ReferenceSurfaces = ("accepted-artifact-reference", "ledger")
+            outcome: contracts.Published | contracts.PublishedWithWarning
             if warning is None:
-                outcome = (
-                    contracts.Published(
-                        _SCHEMA, *publication, True, "committed", "do-not-retry", "published", None, new_surfaces
-                    )
-                    if result.artifact_created
-                    else contracts.PublishedFromExistingBytes(
-                        _SCHEMA, *publication, True, "committed", "do-not-retry", "published", None, existing_surfaces
-                    )
+                outcome = contracts.Published(
+                    _SCHEMA, *publication, True, "committed", "do-not-retry", "published", None, surfaces
                 )
             else:
-                warning_value = contracts.ViewWarning(warning.message, warning.repair)
-                outcome = (
-                    contracts.PublishedWithWarning(
-                        _SCHEMA,
-                        *publication,
-                        True,
-                        "committed",
-                        "do-not-retry",
-                        "published-with-warning",
-                        warning_value,
-                        new_surfaces,
-                    )
-                    if result.artifact_created
-                    else contracts.PublishedFromExistingBytesWithWarning(
-                        _SCHEMA,
-                        *publication,
-                        True,
-                        "committed",
-                        "do-not-retry",
-                        "published-with-warning",
-                        warning_value,
-                        existing_surfaces,
-                    )
+                outcome = contracts.PublishedWithWarning(
+                    _SCHEMA,
+                    *publication,
+                    True,
+                    "committed",
+                    "do-not-retry",
+                    "published-with-warning",
+                    contracts.ViewWarning(warning.message, warning.repair),
+                    surfaces,
                 )
             return execution.TypedOperationResult(outcome, outcome.status, result.note.selector)
         case _ as unreachable:

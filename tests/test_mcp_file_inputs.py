@@ -480,12 +480,12 @@ class McpFileInputsTest(CheckpointPackageSupport):
             {
                 key: value
                 for key, value in self.json_object(published["prompt_reference"]).items()
-                if key not in {"artifact_created", "ledger_changed"}
+                if key not in {"ledger_changed"}
             },
             {
                 key: value
                 for key, value in self.json_object(reused["prompt_reference"]).items()
-                if key not in {"artifact_created", "ledger_changed"}
+                if key not in {"ledger_changed"}
             },
         )
         self.assertEqual([], reused["changed_surfaces"])

@@ -170,6 +170,29 @@ def read_brief_derivation_chain(
     return tuple(ordered)
 
 
+def has_review_ancestor(
+    connection: sqlite3.Connection, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId
+) -> bool:
+    """Follow refresh parents by key until the exact reviewed brief is found."""
+    row = connection.execute(
+        """
+        WITH RECURSIVE chain(ref_id) AS (
+            SELECT ?
+            UNION
+            SELECT d.parent_brief_artifact_ref_id
+            FROM brief_derivations AS d
+            JOIN chain ON chain.ref_id = d.brief_artifact_ref_id
+            JOIN artifact_refs AS newer ON newer.artifact_ref_id = d.brief_artifact_ref_id
+            JOIN artifact_refs AS earlier ON earlier.artifact_ref_id = d.parent_brief_artifact_ref_id
+            WHERE earlier.accepted_revision < newer.accepted_revision AND earlier.artifact_key = newer.artifact_key
+        )
+        SELECT 1 FROM chain WHERE ref_id = ? LIMIT 1
+        """,
+        (brief_ref_id, ancestor_ref_id),
+    ).fetchone()
+    return row is not None
+
+
 def read_all_brief_derivations(connection: sqlite3.Connection) -> tuple[work_models.BriefDerivation, ...]:
     return tuple(
         _derivation(row)

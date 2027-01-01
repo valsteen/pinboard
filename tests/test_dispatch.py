@@ -144,7 +144,7 @@ class DispatchTest(unittest.TestCase):
                 }
             },
         )
-        self.assertEqual("pinboard-mcp-brief-review-result/v2", review_status["schema"])
+        self.assertEqual("pinboard-mcp-brief-review-result/v3", review_status["schema"])
         self.assertEqual("no-needs-correction-evidence", review_status["status"], review_status)
         self.assertNotIn("brief", review_status)
         self.assertNotIn("current_definition", review_status)

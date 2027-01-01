@@ -9,6 +9,7 @@ from pinboard.application import (
     action_models,
     artifact_identity,
     base_advances,
+    brief_review_lineage,
     candidate_snapshots,
     checkpoint_packages,
     dispatch_models,
@@ -43,7 +44,7 @@ def _validate_one_checkpoint_package(
     definition_digests: Mapping[tuple[str, int], str],
     references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
+    lineage: brief_review_lineage.LineageSnapshot,
     brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceResult[project_export.ProjectExportCheckpointPackageV3]:
     selected = checkpoint_packages.validate_selected_checkpoint_review_package(
@@ -69,7 +70,7 @@ def _validate_one_checkpoint_package(
             package,
             tuple(references.values()),
             artifact_bytes,
-            brief_derivations=brief_derivations,
+            lineage=lineage,
             brief_review_bindings=brief_review_bindings,
         )
     ) is not None:
@@ -92,6 +93,13 @@ def validate_checkpoint_review_packages(
     """Validate historical package provenance from one loaded state and verified bytes."""
 
     references_by_id = {value.artifact_ref_id: value for value in artifact_references}
+    lineage = brief_review_lineage.LoadedLineage.from_snapshot(
+        artifact_references, transition_receipts, lifecycle.brief_derivations, artifact_bytes
+    )
+    if (
+        failure := brief_review_lineage.validate_stored_reviews(lineage, lifecycle.brief_review_bindings, purged)
+    ) is not None:
+        return failure
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
     attempts = {str(value.attempt_id): value for value in lifecycle.attempts}
     item_ids = frozenset(str(value.item_id) for value in lifecycle.work_items)
@@ -131,7 +139,7 @@ def validate_checkpoint_review_packages(
             definition_digests,
             references,
             artifact_bytes,
-            lifecycle.brief_derivations,
+            lineage,
             lifecycle.brief_review_bindings,
         )
         if isinstance(validated, work_brief_models.ReviewEvidenceFailure):

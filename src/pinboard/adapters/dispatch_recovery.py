@@ -11,10 +11,12 @@ import msgspec
 from pinboard.adapters.files import root
 from pinboard.application import (
     action_models,
+    brief_review_lineage,
     candidate_identity,
     candidate_snapshots,
     ports,
     query_models,
+    stored_state,
     work_brief_models,
 )
 from pinboard.application.candidate_identity import candidate_diffs_match
@@ -123,7 +125,13 @@ type ReturnedCheckout = TrackedReturnedCheckout | ReturnedCheckoutDrift
 @dataclass(frozen=True, slots=True)
 class DispatchAvailable:
     kind: Literal[
-        "ordinary", "reviewed", "correction", "local-correction", "candidate-correction", "replacement-readiness"
+        "ordinary",
+        "reviewed",
+        "reviewed-file",
+        "correction",
+        "local-correction",
+        "candidate-correction",
+        "replacement-readiness",
     ]
     guidance: str
 
@@ -168,11 +176,6 @@ def cross_boundary_checkpoint(
 
 
 @dataclass(frozen=True, slots=True)
-class InitialDispatch:
-    readiness: BriefReviewReadiness
-
-
-@dataclass(frozen=True, slots=True)
 class CorrectionDispatch:
     checkout: ReturnedCheckout
 
@@ -182,7 +185,7 @@ class ReboundDispatch:
     pass
 
 
-type SelectedDispatch = InitialDispatch | CorrectionDispatch | ReboundDispatch
+type SelectedDispatch = CorrectionDispatch | ReboundDispatch
 
 
 def select_dispatch_route(
@@ -190,17 +193,6 @@ def select_dispatch_route(
 ) -> DispatchRoute:
     """Select the leaf, or the prerequisite that must be met before choosing one."""
     match selected:
-        case InitialDispatch(readiness=readiness):
-            match readiness:
-                case BriefReviewReadiness.NOT_REQUIRED | BriefReviewReadiness.BOUND:
-                    return _ordinary()
-                case BriefReviewReadiness.MISSING:
-                    return DispatchAvailable(
-                        "reviewed",
-                        "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'.",
-                    )
-                case _ as unreachable:
-                    assert_never(unreachable)
         case CorrectionDispatch(checkout=checkout):
             return _correction_route(cross_boundary, checkout, exact_refusal=False)
         case ReboundDispatch():
@@ -225,6 +217,75 @@ def brief_review_readiness(
     if cross_boundary is None or (route is not None and not route.size_class.requires_cross_boundary_brief_review):
         return BriefReviewReadiness.NOT_REQUIRED
     return BriefReviewReadiness.MISSING if attempt.brief_review_binding is None else BriefReviewReadiness.BOUND
+
+
+def initial_review_route(scope: brief_review_lineage.ReviewScope) -> DispatchAvailable:
+    match scope:
+        case brief_review_lineage.DeltaReviewScope():
+            return DispatchAvailable(
+                "reviewed-file",
+                "Read pinboard_brief_review operation 'status' for the changed and carried scope and pinned predecessor. "
+                "Use pinboard_dispatch dispatch.kind 'reviewed-file' with a complete pinboard-work-brief-review/v4 JSON "
+                "file, its brief_review_path and raw brief_review_sha256.",
+            )
+        case brief_review_lineage.FullReviewScope():
+            return DispatchAvailable(
+                "reviewed",
+                "Use pinboard_brief_review operation 'status', then pinboard_dispatch dispatch.kind 'reviewed'.",
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def initial_review_scope(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+) -> brief_review_lineage.ReviewScope:
+    reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+    if reference is None:
+        return brief_review_lineage.FullReviewScope()
+    return brief_review_lineage.current_review_scope(store, store.read, attempt, reference, brief)
+
+
+def validate_initial_review(
+    store: ports.EvidenceSelectionSnapshot,
+    reference: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+    review: work_brief_models.ReadyWorkBriefReview,
+    scope: brief_review_lineage.ReviewScope,
+) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
+    if isinstance(scope, brief_review_lineage.DeltaReviewScope) != isinstance(
+        review, work_brief_models.WorkBriefDeltaReview
+    ):
+        return work_brief_models.WorkBriefFailure(
+            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, initial_review_route(scope).guidance
+        )
+    return brief_review_lineage.validate_ready_review(store, store.read, review, reference, brief)
+
+
+def observe_initial_dispatch(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+) -> DispatchRoute:
+    checkpoint = cross_boundary_checkpoint(brief.checkpoint)
+    readiness = brief_review_readiness(attempt, checkpoint)
+    match readiness:
+        case BriefReviewReadiness.NOT_REQUIRED:
+            return _ordinary()
+        case BriefReviewReadiness.MISSING:
+            return initial_review_route(initial_review_scope(store, attempt, brief))
+        case BriefReviewReadiness.BOUND:
+            reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+            binding = attempt.brief_review_binding
+            assert reference is not None and binding is not None
+            bound = brief_review_lineage.verify_bound_review(store, store.read, reference, brief, binding)
+            if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
+                return DispatchPrerequisite(bound.message, (), ())
+            return _ordinary()
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _ordinary() -> DispatchAvailable:

@@ -30,6 +30,7 @@ from pinboard.adapters.sqlite.errors import StorageError
 from pinboard.application import (
     action_models,
     artifact_identity,
+    brief_review_lineage,
     candidate_snapshots,
     checkpoint_packages,
     ports,
@@ -67,9 +68,7 @@ from pinboard.application.work_briefs import (
     canonical_reviewed_authority_set_bytes,
     canonical_work_brief_bytes,
     current_attempt_work_brief_identity,
-    decode_bound_work_brief_review,
     decode_canonical_accepted_brief,
-    validate_bound_work_brief_review,
     validate_current_brief_definition,
     validate_reviewed_authority_digests,
 )
@@ -438,29 +437,13 @@ def _verify_bound_cross_boundary_review(
     binding = context.brief_review_binding
     if binding is None:
         return _unchanged(missing_message, candidate=candidate)
-    stored_review = store.read_artifact_reference_by_id(binding.review_artifact_ref_id)
-    if stored_review is None or stored_review.kind != work_models.ArtifactKind.EVIDENCE:
+    reference = store.read_artifact_reference_by_id(context.brief_artifact_ref_id)
+    if reference is None:
         return _unchanged(missing_message, candidate=candidate)
-    if binding.reviewed_brief_artifact_ref_id == context.brief_artifact_ref_id:
-        reviewed_brief: work_brief_models.WorkBrief = brief
-    else:
-        reviewed_brief_ref = store.read_artifact_reference_by_id(binding.reviewed_brief_artifact_ref_id)
-        if reviewed_brief_ref is None or reviewed_brief_ref.kind != work_models.ArtifactKind.BRIEF:
-            return _unchanged(
-                "The reviewed ancestor brief for this carried brief review is missing.", candidate=candidate
-            )
-        decoded_ancestor = decode_canonical_accepted_brief(artifacts.read(reviewed_brief_ref))
-        if isinstance(decoded_ancestor, (work_brief_models.WorkBriefFailure, work_brief_models.SmallWorkBrief)):
-            return _unchanged(
-                "The reviewed ancestor brief for this carried brief review is invalid.", candidate=candidate
-            )
-        reviewed_brief = decoded_ancestor
-    review = decode_bound_work_brief_review(artifacts.read(stored_review), binding.binding_kind)
-    if isinstance(review, work_brief_models.WorkBriefFailure):
-        return _unchanged(f"{invalid_prefix}: {review.message}", candidate=candidate)
-    if (failure := validate_bound_work_brief_review(review, brief, reviewed_brief)) is not None:
-        return _unchanged(f"{invalid_prefix}: {failure.message}", candidate=candidate)
-    return stored_review
+    verified = brief_review_lineage.verify_bound_review(store, artifacts.read, reference, brief, binding)
+    if not isinstance(verified, brief_review_lineage.VerifiedBoundReview):
+        return _unchanged(f"{invalid_prefix}: {verified.message}", candidate=candidate)
+    return verified.reference
 
 
 def _checkpoint_context(
@@ -823,8 +806,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
         return _unchanged("The completion reviewer must be independent from the attempt owner.", candidate=None)
     if len(selected.checkpoints) != len(command.value.packages):
         return _unchanged("Covered completion must name the complete authoritative checkpoint set.", candidate=None)
-    brief_derivations, brief_review_bindings = store.read_brief_lineage_for_attempt(attempt.attempt_id)
-    bindings_by_brief = {value.brief_artifact_ref_id: value for value in brief_review_bindings}
+    _, brief_review_bindings = store.read_brief_lineage_for_attempt(attempt.attempt_id)
     coverage: list[work_brief_models.CompletionCheckpointCoverage] = []
     for facts, supplied in zip(selected.checkpoints, command.value.packages, strict=True):
         reference = facts.package_reference
@@ -859,19 +841,12 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
                 return _unchanged("A covered checkpoint artifact identity is no longer accepted.", candidate=None)
             references.append(accepted)
             artifact_bytes[accepted.artifact_ref_id] = store.read(accepted)
-        package_brief_ref = references[0]
-        package_binding = bindings_by_brief.get(package_brief_ref.artifact_ref_id)
-        if package_binding is not None and package_binding.reviewed_brief_artifact_ref_id not in artifact_bytes:
-            reviewed_brief_ref = store.read_artifact_reference_by_id(package_binding.reviewed_brief_artifact_ref_id)
-            if reviewed_brief_ref is not None:
-                references.append(reviewed_brief_ref)
-                artifact_bytes[reviewed_brief_ref.artifact_ref_id] = store.read(reviewed_brief_ref)
         if (
             failure := checkpoint_packages.validate_checkpoint_package_closure(
                 package,
                 tuple(references),
                 artifact_bytes,
-                brief_derivations=brief_derivations,
+                lineage=store,
                 brief_review_bindings=brief_review_bindings,
             )
         ) is not None:

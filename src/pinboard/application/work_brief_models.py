@@ -23,7 +23,7 @@ from pinboard.application.errors import (
 )
 from pinboard.domain import history, work_models
 from pinboard.domain.history import RecordText
-from pinboard.domain.identifiers import RuntimeIdentity
+from pinboard.domain.identifiers import ArtifactRefId, RuntimeIdentity
 
 type WorkBriefResult[T] = T | WorkBriefFailure
 
@@ -787,6 +787,35 @@ class WorkBriefReview(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     def __post_init__(self) -> None:
         validate_review_coverage(self.coverage)
+
+
+class ReviewArtifactPin(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    artifact_ref_id: Annotated[ArtifactRefId, msgspec.Meta(ge=1)]
+    sha256: Sha256
+
+
+class WorkBriefDeltaReview(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    schema: Literal["pinboard-work-brief-review/v4"]
+    attempt_id: KebabId
+    checkpoint_id: KebabId
+    accepted_brief_sha256: Sha256
+    checkpoint_sha256: Sha256
+    reviewed_authority_set_sha256: Sha256
+    prior_brief: ReviewArtifactPin
+    prior_review: ReviewArtifactPin
+    carried_authority_ids: Annotated[tuple[KebabId, ...], msgspec.Meta(min_length=1)]
+    reviewer_task_id: NonEmptyLine
+    status: Literal["complete"]
+    verdict: Literal["ready"]
+    coverage: Annotated[tuple[ReviewCoverageResult, ...], msgspec.Meta(min_length=1)]
+
+    def __post_init__(self) -> None:
+        validate_review_coverage(self.coverage)
+        if len(set(self.carried_authority_ids)) != len(self.carried_authority_ids):
+            raise ValueError("Carried brief-review authorities must be unique.")
+
+
+type ReadyWorkBriefReview = WorkBriefReview | WorkBriefDeltaReview
 
 
 class BlockingReviewFinding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

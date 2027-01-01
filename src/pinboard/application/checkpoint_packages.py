@@ -10,6 +10,7 @@ import msgspec
 from pinboard.application import (
     action_models,
     artifact_identity,
+    brief_review_lineage,
     candidate_snapshots,
     stored_state,
     work_brief_models,
@@ -17,12 +18,10 @@ from pinboard.application import (
 from pinboard.application.work_briefs import (
     canonical_checkpoint_bytes,
     canonical_reviewed_authority_set_bytes,
-    decode_bound_work_brief_review,
     decode_canonical_accepted_brief,
     decode_canonical_checkpoint_review_package,
     decode_canonical_work_brief_review,
     ready_review_key_sha256,
-    validate_bound_work_brief_review,
     validate_work_brief_review,
 )
 from pinboard.domain import decision_models, history, work_models
@@ -159,53 +158,19 @@ def _brief(
     return brief
 
 
-def _derives_from(
-    brief_ref_id: ArtifactRefId,
-    ancestor_ref_id: ArtifactRefId,
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
-) -> bool:
-    if brief_ref_id == ancestor_ref_id:
-        return True
-    parents = {value.brief_artifact_ref_id: value.parent_brief_artifact_ref_id for value in brief_derivations}
-    seen: set[ArtifactRefId] = set()
-    current: ArtifactRefId | None = brief_ref_id
-    while current is not None and current not in seen:
-        if current == ancestor_ref_id:
-            return True
-        seen.add(current)
-        current = parents.get(current)
-    return False
-
-
 def _validate_bound_package_review(
     package: work_brief_models.CheckpointReviewPackageV3,
     accepted_brief: stored_state.ArtifactReference,
     brief: work_brief_models.WorkBrief,
     review_reference: stored_state.ArtifactReference,
     binding: work_models.BriefReviewBinding,
-    references_by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
-    artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
+    lineage: brief_review_lineage.LineageSnapshot,
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     if binding.attempt_id != package.attempt_id or binding.review_artifact_ref_id != review_reference.artifact_ref_id:
         return _invalid("The cross-boundary review basis does not match its explicit brief-review binding.")
-    if binding.reviewed_brief_artifact_ref_id == accepted_brief.artifact_ref_id:
-        reviewed_brief = brief
-    else:
-        if not _derives_from(accepted_brief.artifact_ref_id, binding.reviewed_brief_artifact_ref_id, brief_derivations):
-            return _invalid("The carried brief-review binding lacks valid refresh-base derivation lineage.")
-        reviewed_brief_ref = references_by_id.get(binding.reviewed_brief_artifact_ref_id)
-        if reviewed_brief_ref is None or reviewed_brief_ref.artifact_ref_id not in artifact_bytes:
-            return _invalid("The reviewed ancestor brief for this carried brief review is missing.")
-        decoded_ancestor = decode_canonical_accepted_brief(artifact_bytes[reviewed_brief_ref.artifact_ref_id])
-        if not isinstance(decoded_ancestor, work_brief_models.WorkBrief):
-            return _invalid("The reviewed ancestor brief for this carried brief review is invalid.")
-        reviewed_brief = decoded_ancestor
-    review = decode_bound_work_brief_review(artifact_bytes[review_reference.artifact_ref_id], binding.binding_kind)
-    if isinstance(review, work_brief_models.WorkBriefFailure):
-        return _invalid(f"The package brief review is invalid: {review.message}")
-    if (failure := validate_bound_work_brief_review(review, brief, reviewed_brief)) is not None:
-        return _invalid(f"The package brief review is not ready: {failure.message}")
+    selected = brief_review_lineage.verify_bound_review(lineage, lineage.read, accepted_brief, brief, binding)
+    if not isinstance(selected, brief_review_lineage.VerifiedBoundReview):
+        return _invalid(f"The package brief review is not ready: {selected.message}")
     return None
 
 
@@ -214,9 +179,8 @@ def _review_basis(
     accepted_brief: stored_state.ArtifactReference,
     brief: work_brief_models.WorkBrief,
     references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
-    references_by_id: Mapping[ArtifactRefId, stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
+    lineage: brief_review_lineage.LineageSnapshot,
     brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     match brief.checkpoint, package.review_basis:
@@ -259,9 +223,7 @@ def _review_basis(
                     brief,
                     review_reference,
                     binding,
-                    references_by_id,
-                    artifact_bytes,
-                    brief_derivations,
+                    lineage,
                 )
             if (review_identity.kind, review_identity.key) != (
                 work_models.ArtifactKind.EVIDENCE.value,
@@ -271,6 +233,8 @@ def _review_basis(
             review = decode_canonical_work_brief_review(artifact_bytes[review_reference.artifact_ref_id])
             if isinstance(review, work_brief_models.WorkBriefFailure):
                 return _invalid(f"The package brief review is invalid: {review.message}")
+            if isinstance(review, work_brief_models.WorkBriefDeltaReview):
+                return _invalid("A delta brief review requires its explicit brief-review binding.")
             if (failure := validate_work_brief_review(review, brief)) is not None:
                 return _invalid(f"The package brief review is not ready: {failure.message}")
             return None
@@ -336,11 +300,10 @@ def validate_checkpoint_package_closure(
     artifact_references: tuple[stored_state.ArtifactReference, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     *,
-    brief_derivations: tuple[work_models.BriefDerivation, ...],
+    lineage: brief_review_lineage.LineageSnapshot,
     brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
-    references_by_id = {value.artifact_ref_id: value for value in artifact_references}
     accepted_brief = _artifact_identities(package, references, artifact_bytes)
     if isinstance(accepted_brief, work_brief_models.ReviewEvidenceFailure):
         return accepted_brief
@@ -367,9 +330,8 @@ def validate_checkpoint_package_closure(
         accepted_brief,
         brief,
         references,
-        references_by_id,
         artifact_bytes,
-        brief_derivations,
+        lineage,
         brief_review_bindings,
     )
 

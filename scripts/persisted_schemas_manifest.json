@@ -58,6 +58,166 @@
         }
       ]
     },
+    "pinboard-base-sync-brief-review-evidence/v1": {
+      "$defs": {
+        "BaseSyncReviewCorrection": {
+          "additionalProperties": false,
+          "properties": {
+            "base_commit": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "corrected_brief": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "kind": {
+              "enum": [
+                "same-base-correction"
+              ]
+            },
+            "negative_review": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "prior_witness": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            }
+          },
+          "required": [
+            "kind",
+            "prior_witness",
+            "corrected_brief",
+            "negative_review",
+            "base_commit"
+          ],
+          "title": "BaseSyncReviewCorrection",
+          "type": "object"
+        },
+        "BaseSyncReviewEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "binding_kind": {
+              "$ref": "#/$defs/BriefReviewBindingKind"
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BaseSyncReviewMove"
+                },
+                {
+                  "$ref": "#/$defs/BaseSyncReviewCorrection"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "base-move": "#/$defs/BaseSyncReviewMove",
+                  "same-base-correction": "#/$defs/BaseSyncReviewCorrection"
+                },
+                "propertyName": "kind"
+              }
+            },
+            "prior_brief": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "prior_review": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "replacement_brief": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "reviewed_brief": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-base-sync-brief-review-evidence/v1"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "attempt_id",
+            "replacement_brief",
+            "prior_brief",
+            "prior_review",
+            "reviewed_brief",
+            "binding_kind",
+            "origin"
+          ],
+          "title": "BaseSyncReviewEvidence",
+          "type": "object"
+        },
+        "BaseSyncReviewMove": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_commit": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "base-move"
+              ]
+            },
+            "previous_base_revision": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "previous_commit": {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "previous_base_revision",
+            "previous_commit",
+            "accepted_commit"
+          ],
+          "title": "BaseSyncReviewMove",
+          "type": "object"
+        },
+        "BriefReviewBindingKind": {
+          "enum": [
+            "carried",
+            "direct",
+            "migrated-correction"
+          ],
+          "title": "BriefReviewBindingKind"
+        },
+        "ReviewArtifactPin": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_ref_id",
+            "sha256"
+          ],
+          "title": "ReviewArtifactPin",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.brief_review_lineage.BaseSyncReviewEvidence"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/BaseSyncReviewEvidence"
+        }
+      ]
+    },
     "pinboard-brief-source-plan/v1": {
       "$defs": {
         "BriefSourceBatchView": {
@@ -19830,6 +19990,280 @@
       "schemas": [
         {
           "$ref": "#/$defs/WorkBriefReview"
+        }
+      ]
+    },
+    "pinboard-work-brief-review/v4": {
+      "$defs": {
+        "AcceptanceCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "criterion": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "disposition": {
+              "enum": [
+                "acceptance"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "criterion"
+          ],
+          "title": "AcceptanceCoverageOwner",
+          "type": "object"
+        },
+        "CompatibilityInvariantCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "contract_invariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "disposition": {
+              "enum": [
+                "contract"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "contract_invariant"
+          ],
+          "title": "CompatibilityInvariantCoverageOwner",
+          "type": "object"
+        },
+        "ContractRefCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "contract": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "disposition": {
+              "enum": [
+                "contract-ref"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "contract"
+          ],
+          "title": "ContractRefCoverageOwner",
+          "type": "object"
+        },
+        "DeferredCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "deferral_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "disposition": {
+              "enum": [
+                "deferred"
+              ]
+            }
+          },
+          "required": [
+            "disposition",
+            "deferral_id"
+          ],
+          "title": "DeferredCoverageOwner",
+          "type": "object"
+        },
+        "NotApplicableCoverageOwner": {
+          "additionalProperties": false,
+          "properties": {
+            "disposition": {
+              "enum": [
+                "not-applicable"
+              ]
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "disposition",
+            "reason"
+          ],
+          "title": "NotApplicableCoverageOwner",
+          "type": "object"
+        },
+        "ReviewArtifactPin": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_ref_id": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_ref_id",
+            "sha256"
+          ],
+          "title": "ReviewArtifactPin",
+          "type": "object"
+        },
+        "ReviewCoverageResult": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "counterexample_result": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "family": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContractRefCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/AcceptanceCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/DeferredCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/NotApplicableCoverageOwner"
+                },
+                {
+                  "$ref": "#/$defs/CompatibilityInvariantCoverageOwner"
+                }
+              ],
+              "discriminator": {
+                "mapping": {
+                  "acceptance": "#/$defs/AcceptanceCoverageOwner",
+                  "contract": "#/$defs/CompatibilityInvariantCoverageOwner",
+                  "contract-ref": "#/$defs/ContractRefCoverageOwner",
+                  "deferred": "#/$defs/DeferredCoverageOwner",
+                  "not-applicable": "#/$defs/NotApplicableCoverageOwner"
+                },
+                "propertyName": "disposition"
+              }
+            },
+            "verdict": {
+              "enum": [
+                "covered"
+              ]
+            }
+          },
+          "required": [
+            "authority_id",
+            "family",
+            "owner",
+            "verdict",
+            "counterexample_result"
+          ],
+          "title": "ReviewCoverageResult",
+          "type": "object"
+        },
+        "WorkBriefDeltaReview": {
+          "additionalProperties": false,
+          "properties": {
+            "accepted_brief_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "attempt_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "carried_authority_ids": {
+              "items": {
+                "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "checkpoint_id": {
+              "pattern": "\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z",
+              "type": "string"
+            },
+            "checkpoint_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "coverage": {
+              "items": {
+                "$ref": "#/$defs/ReviewCoverageResult"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "prior_brief": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "prior_review": {
+              "$ref": "#/$defs/ReviewArtifactPin"
+            },
+            "reviewed_authority_set_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "reviewer_task_id": {
+              "minLength": 1,
+              "pattern": "\\A\\S(?:[^\\n]*\\S)?\\z",
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-work-brief-review/v4"
+              ]
+            },
+            "status": {
+              "enum": [
+                "complete"
+              ]
+            },
+            "verdict": {
+              "enum": [
+                "ready"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "attempt_id",
+            "checkpoint_id",
+            "accepted_brief_sha256",
+            "checkpoint_sha256",
+            "reviewed_authority_set_sha256",
+            "prior_brief",
+            "prior_review",
+            "carried_authority_ids",
+            "reviewer_task_id",
+            "status",
+            "verdict",
+            "coverage"
+          ],
+          "title": "WorkBriefDeltaReview",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.work_brief_models.WorkBriefDeltaReview"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/WorkBriefDeltaReview"
         }
       ]
     },

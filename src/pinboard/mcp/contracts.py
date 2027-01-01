@@ -2834,7 +2834,7 @@ def _committed_transition_surfaces(kind: decision_models.ActionKind) -> tuple[tu
             | decision_models.ActionKind.SUBMIT_REVIEW
         ):
             return (("accepted-artifact-reference", "ledger"),)
-        case decision_models.ActionKind.COMPLETE:
+        case decision_models.ActionKind.COMPLETE | decision_models.ActionKind.REBIND_ATTEMPT:
             return (
                 ("ledger",),
                 ("accepted-artifact-reference", "ledger"),
@@ -2852,7 +2852,6 @@ def _committed_transition_surfaces(kind: decision_models.ActionKind) -> tuple[tu
             | decision_models.ActionKind.REJECT_PROPOSAL
             | decision_models.ActionKind.RECORD_AMENDMENT
             | decision_models.ActionKind.RECORD_REPLACEMENT
-            | decision_models.ActionKind.REBIND_ATTEMPT
             | decision_models.ActionKind.RESUME
             | decision_models.ActionKind.RETURN_FOR_CORRECTION
             | decision_models.ActionKind.RETAIN_TEMPORARILY
@@ -3453,8 +3452,32 @@ class BriefDraftExportPublishedFailure(msgspec.Struct, frozen=True, forbid_unkno
     changed_surfaces: tuple[Literal["selected-output"]]
 
 
+class FullBriefReviewScope(msgspec.Struct, tag="full", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    review_schema: Literal["pinboard-work-brief-review/v3"]
+    dispatch_kind: Literal["reviewed"]
+
+
+class DeltaBriefReviewScope(msgspec.Struct, tag="delta", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    review_schema: Literal["pinboard-work-brief-review/v4"]
+    dispatch_kind: Literal["reviewed-file"]
+    prior_brief: work_brief_models.ReviewArtifactPin
+    prior_review: work_brief_models.ReviewArtifactPin
+    carried_authority_ids: Annotated[tuple[work_brief_models.KebabId, ...], msgspec.Meta(min_length=1)]
+    changed_authorities: Annotated[tuple[work_brief_models.ReviewedAuthority, ...], msgspec.Meta(min_length=1)]
+    input_guidance: NonEmptyText
+
+
+class BoundBriefReviewScope(msgspec.Struct, tag="bound", tag_field="kind", frozen=True, forbid_unknown_fields=True):
+    review_schema: Literal["pinboard-work-brief-review/v3", "pinboard-work-brief-review/v4"]
+    dispatch_kind: Literal["ordinary"]
+    review_reference: ReviewEvidenceReference
+
+
+type BriefReviewScope = FullBriefReviewScope | DeltaBriefReviewScope | BoundBriefReviewScope
+
+
 class BriefReviewStatusResult(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
     accepted_brief: ArtifactReferenceResult
     accepted_brief_sha256: Sha256
     checkpoint_sha256: Sha256
@@ -3463,6 +3486,7 @@ class BriefReviewStatusResult(msgspec.Struct, frozen=True, forbid_unknown_fields
     definition_revision: PositiveInt
     definition_digest: Sha256
     correction: BriefReviewCorrection
+    review_scope: BriefReviewScope
     state_changed: Literal[False]
     effect: Literal["unchanged"]
     retry: Literal["safe-to-repeat"]
@@ -3488,7 +3512,7 @@ class BriefReviewNeedsCorrectionWithDesignNote(BriefReviewNeedsCorrection, froze
 
 
 class _BriefReviewCommitted[StatusT, WarningT](msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
     status: StatusT
     warning: WarningT
     reference: ReviewEvidenceReference
@@ -3510,7 +3534,7 @@ class BriefReviewCommittedWithWarning(
 
 
 class BriefReviewUnchanged(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
     status: Literal["unchanged"]
     warning: WarningResult | None
     reference: ReviewEvidenceReference
@@ -3522,17 +3546,17 @@ class BriefReviewUnchanged(msgspec.Struct, frozen=True, forbid_unknown_fields=Tr
 
 
 class BriefReviewRejected(_UnchangedReadRejection, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
     code: diagnostic_codes.BriefReviewRejectedCode
     retry: Literal["correct-input", "do-not-retry"]
 
 
 class BriefReviewInfrastructureUnchangedFailure(_InfrastructureUnchangedFailure, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
 
 
 class BriefReviewAcceptanceUnconfirmed(_ArtifactAcceptanceUnconfirmed, frozen=True):
-    schema: Literal["pinboard-mcp-brief-review-result/v2"]
+    schema: Literal["pinboard-mcp-brief-review-result/v3"]
     evidence_read: EvidenceReadInvocation
 
 

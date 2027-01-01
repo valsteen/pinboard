@@ -130,6 +130,22 @@ def read_history_receipt(
     return None if row is None else stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
 
 
+def read_rebind_evidence_receipt(
+    connection: sqlite3.Connection, reference: stored_state.ArtifactReference
+) -> stored_state.StoredTransitionReceipt | None:
+    row = connection.execute(
+        """
+        SELECT history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
+               authorization_kind AS authorization, actor_task_id, actor_host_id, input_schema,
+               input_json, outcome_schema, outcome_json, committed_at
+        FROM transition_history
+        WHERE project_revision = ? AND action_kind = 'rebind-attempt' AND artifact_ref_id = ?
+        """,
+        (reference.accepted_revision, reference.artifact_ref_id),
+    ).fetchone()
+    return None if row is None else stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
+
+
 def read_checkpoint_receipts(
     connection: sqlite3.Connection, attempt_ids: tuple[AttemptId, ...]
 ) -> dict[AttemptId, tuple[stored_state.StoredTransitionReceipt, ...]]:

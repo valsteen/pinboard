@@ -26,6 +26,7 @@ from pinboard.application.mutation_models import (
     PreparationAuthorityMutation,
     PreparationAuthorityMutationResult,
     PreparationStart,
+    PreparedRebindReviewEvidence,
     ProposalCreationMutation,
     ProposalCreationResult,
 )
@@ -35,6 +36,7 @@ from pinboard.application.mutations import (
     project_refresh_base_mutation,
     project_review_submission_mutation,
     project_transition_mutation,
+    with_rebind_review_evidence,
 )
 from pinboard.application.ports import StaleWriteCode, WorkStore, WorkTransaction
 from pinboard.domain import authority_models, decision_models, work_models
@@ -870,7 +872,45 @@ def decide_and_commit_transition(
     transition_brief_identity: WorkBriefIdentity | None = None,
 ) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
     """Authorize with the supplied clock under lock; retain request-time receipt provenance."""
+    return _commit_direct_transition(
+        store, command, now, read_authorization_time, actor_task_id, actor_host_id, transition_brief_identity, None
+    )
 
+
+def decide_and_commit_rebind_with_review_evidence(
+    store: WorkStore,
+    command: decision_models.RebindAttemptCommand,
+    now: datetime,
+    *,
+    read_authorization_time: Callable[[], datetime],
+    actor_task_id: TaskId | None,
+    actor_host_id: HostId | None,
+    transition_brief_identity: WorkBriefIdentity | None,
+    rebind_review_evidence: PreparedRebindReviewEvidence,
+) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
+    """Commit a rebind and its receipt-linked evidence under the same authorization and write lock."""
+    return _commit_direct_transition(
+        store,
+        command,
+        now,
+        read_authorization_time,
+        actor_task_id,
+        actor_host_id,
+        transition_brief_identity,
+        rebind_review_evidence,
+    )
+
+
+def _commit_direct_transition(
+    store: WorkStore,
+    command: decision_models.NonCheckpointTransitionCommand,
+    now: datetime,
+    read_authorization_time: Callable[[], datetime],
+    actor_task_id: TaskId | None,
+    actor_host_id: HostId | None,
+    transition_brief_identity: WorkBriefIdentity | None,
+    rebind_review_evidence: PreparedRebindReviewEvidence | None,
+) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
     with store.write() as transaction:
         decision_result = _read_authorize_and_decide(
             transaction,
@@ -884,8 +924,17 @@ def decide_and_commit_transition(
         if isinstance(decision_result, DecisionFailure):
             return decision_result
         accepted_decision = decision_result
-        allocation = transaction.read_mutation_allocation()
-        mutation = project_transition_mutation(allocation, accepted_decision, actor_task_id, actor_host_id)
+        if rebind_review_evidence is None:
+            mutation = project_transition_mutation(
+                transaction.read_mutation_allocation(), accepted_decision, actor_task_id, actor_host_id
+            )
+        else:
+            allocation = transaction.read_checkpoint_mutation_allocation((rebind_review_evidence.artifact,))
+            mutation = with_rebind_review_evidence(
+                allocation,
+                project_transition_mutation(allocation, accepted_decision, actor_task_id, actor_host_id),
+                rebind_review_evidence,
+            )
         return transaction.commit(mutation)
 
 

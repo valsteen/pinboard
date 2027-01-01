@@ -10,7 +10,7 @@ Cite exact `non_scope` by 1-based position or phase exact continue `remaining_wo
 
 Map each obligation once to a criterion, cross-boundary contract, allowed out-of-item deferral or within-item phasing. Only a continue disposition can phase obligations within the item. Copy its `remaining_work` verbatim, even for obligations that forbid deferral. Give out-of-item deferrals a reason and observable reopening condition.
 
-Trace changed commands or state flows from entry to effect. Record required local checks with their authority and state what hosted CI covers.
+Trace changed commands or state flows from entry to effect. Record the authority for each required local check and state what hosted CI covers.
 
 Test affected consumers of a changed persisted or protocol invariant at the owning boundary. Exemptions need a stated domain difference or approved limitation row.
 

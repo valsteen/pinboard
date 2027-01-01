@@ -713,6 +713,30 @@ class ArtifactSQLiteStorageTest(ItemLifecycleSupport):
         self.assertEqual([], inspection["changed_surfaces"])
         self.assertEqual(before, inspect_state(fixture.store))
 
+    def test_attempt_inspection_reports_absent_recovery_for_closed_presnapshot_candidate(self) -> None:
+        fixture = self.checkpoint_fixture(local=True)
+        self.complete(fixture, "Completed with an independently reviewed candidate.")
+        snapshot = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
+        assert snapshot is not None and snapshot.candidate_recorded_at is not None
+        # Select a recorded candidate timestamp that has no accepted snapshot artifact.
+        with contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3")) as connection, connection:
+            connection.execute(
+                "UPDATE attempts SET candidate_recorded_at = ? WHERE attempt_id = ?",
+                ((snapshot.candidate_recorded_at - timedelta(seconds=1)).isoformat(), fixture.brief.attempt_id),
+            )
+
+        before = inspect_state(fixture.store)
+        inspection = fixture.call_advertised_tool(
+            tool_names.ATTEMPT_INSPECT_TOOL,
+            self.roots(fixture) | {"attempt_id": fixture.brief.attempt_id, "reconciliation": None},
+        )
+        self.assertEqual(
+            ("pinboard-mcp-attempt-inspection-result/v3", "ok"), (inspection["schema"], inspection["status"])
+        )
+        self.assertEqual("done", self.json_object(inspection["continuation"])["state"])
+        self.assertEqual({"kind": "absent"}, inspection["candidate_recovery"])
+        self.assertEqual(before, inspect_state(fixture.store))
+
     def test_advertised_review_job_recovers_after_a_prerequisite_projection_fails(self) -> None:
         fixture = self.checkpoint_fixture(local=True)
         request: JsonObject = {"kind": "initial", "candidate_revision": fixture.candidate_revision}

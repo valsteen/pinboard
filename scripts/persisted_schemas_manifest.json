@@ -4923,6 +4923,43 @@
         }
       ]
     },
+    "pinboard-consolidation-binding/v1": {
+      "$defs": {
+        "CompatibilityBindingV1": {
+          "additionalProperties": false,
+          "properties": {
+            "preview_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-consolidation-binding/v1"
+              ]
+            },
+            "work_root": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "work_root",
+            "schema",
+            "preview_sha256"
+          ],
+          "title": "CompatibilityBindingV1",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.consolidation_models.CompatibilityBindingV1"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/CompatibilityBindingV1"
+        }
+      ]
+    },
     "pinboard-consolidation-binding/v3": {
       "$defs": {
         "Binding": {
@@ -4957,6 +4994,86 @@
       "schemas": [
         {
           "$ref": "#/$defs/Binding"
+        }
+      ]
+    },
+    "pinboard-consolidation-preview/v1": {
+      "$defs": {
+        "CompatibilityCampaignV1": {
+          "additionalProperties": false,
+          "properties": {
+            "definition": {},
+            "digest": {
+              "type": "string"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "item_id",
+            "revision",
+            "digest",
+            "definition"
+          ],
+          "title": "CompatibilityCampaignV1",
+          "type": "object"
+        },
+        "CompatibilityPreviewV1": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_authorities": {},
+            "campaign": {
+              "$ref": "#/$defs/CompatibilityCampaignV1"
+            },
+            "checkpoint_effect": {
+              "type": "string"
+            },
+            "dependents": {},
+            "lifecycle_effect": {
+              "type": "string"
+            },
+            "live_attempt_authorities": {},
+            "live_preparation_authorities": {},
+            "preparation_authorities": {},
+            "queue_changes": {},
+            "replacements": {},
+            "schema": {
+              "enum": [
+                "pinboard-consolidation-preview/v1"
+              ]
+            },
+            "selected_items": {},
+            "selection": {}
+          },
+          "required": [
+            "schema",
+            "selection",
+            "selected_items",
+            "campaign",
+            "dependents",
+            "replacements",
+            "attempt_authorities",
+            "preparation_authorities",
+            "live_attempt_authorities",
+            "live_preparation_authorities",
+            "queue_changes",
+            "lifecycle_effect",
+            "checkpoint_effect"
+          ],
+          "title": "CompatibilityPreviewV1",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.consolidation_models.CompatibilityPreviewV1"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/CompatibilityPreviewV1"
         }
       ]
     },
@@ -6436,6 +6553,139 @@
       "schemas": [
         {
           "$ref": "#/$defs/Preview"
+        }
+      ]
+    },
+    "pinboard-consolidation/v1": {
+      "$defs": {
+        "CompatibilityBindingV1": {
+          "additionalProperties": false,
+          "properties": {
+            "preview_sha256": {
+              "pattern": "\\A[0-9a-f]{64}\\z",
+              "type": "string"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-consolidation-binding/v1"
+              ]
+            },
+            "work_root": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "work_root",
+            "schema",
+            "preview_sha256"
+          ],
+          "title": "CompatibilityBindingV1",
+          "type": "object"
+        },
+        "CompatibilityCampaignV1": {
+          "additionalProperties": false,
+          "properties": {
+            "definition": {},
+            "digest": {
+              "type": "string"
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "item_id",
+            "revision",
+            "digest",
+            "definition"
+          ],
+          "title": "CompatibilityCampaignV1",
+          "type": "object"
+        },
+        "CompatibilityPreviewV1": {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_authorities": {},
+            "campaign": {
+              "$ref": "#/$defs/CompatibilityCampaignV1"
+            },
+            "checkpoint_effect": {
+              "type": "string"
+            },
+            "dependents": {},
+            "lifecycle_effect": {
+              "type": "string"
+            },
+            "live_attempt_authorities": {},
+            "live_preparation_authorities": {},
+            "preparation_authorities": {},
+            "queue_changes": {},
+            "replacements": {},
+            "schema": {
+              "enum": [
+                "pinboard-consolidation-preview/v1"
+              ]
+            },
+            "selected_items": {},
+            "selection": {}
+          },
+          "required": [
+            "schema",
+            "selection",
+            "selected_items",
+            "campaign",
+            "dependents",
+            "replacements",
+            "attempt_authorities",
+            "preparation_authorities",
+            "live_attempt_authorities",
+            "live_preparation_authorities",
+            "queue_changes",
+            "lifecycle_effect",
+            "checkpoint_effect"
+          ],
+          "title": "CompatibilityPreviewV1",
+          "type": "object"
+        },
+        "CompatibilityRecordV1": {
+          "additionalProperties": false,
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/CompatibilityBindingV1"
+            },
+            "human_confirmation": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "preview": {
+              "$ref": "#/$defs/CompatibilityPreviewV1"
+            },
+            "schema": {
+              "enum": [
+                "pinboard-consolidation/v1"
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "binding",
+            "preview",
+            "human_confirmation"
+          ],
+          "title": "CompatibilityRecordV1",
+          "type": "object"
+        }
+      },
+      "models": [
+        "pinboard.application.consolidation_models.CompatibilityRecordV1"
+      ],
+      "schemas": [
+        {
+          "$ref": "#/$defs/CompatibilityRecordV1"
         }
       ]
     },

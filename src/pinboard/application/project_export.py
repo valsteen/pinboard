@@ -80,7 +80,7 @@ class ProjectExportReviewBase(msgspec.Struct, frozen=True, forbid_unknown_fields
 class ProjectExportMigratedAmendmentEnd(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="historical-at-v15-migration", tag_field="kind"
 ):
-    """Published v13 wire alternative without a current producer."""
+    """Historical amendment end read from a v23 ledger."""
 
 
 class ProjectExportSupersededAmendment(
@@ -736,6 +736,8 @@ def _project_amendment(value: stored_state.StoredAttemptAmendment) -> ProjectExp
     match value.end:
         case None:
             end = None
+        case stored_state.MigratedAmendmentEnd():
+            end = ProjectExportMigratedAmendmentEnd()
         case stored_state.SupersededAmendment(history_id=history_id, human_decision=words):
             end = ProjectExportSupersededAmendment(int(history_id), words)
     return ProjectExportAmendment(

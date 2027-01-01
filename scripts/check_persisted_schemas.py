@@ -128,8 +128,11 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-cancellation-preview/v2": (cancellation_models.CancellationPreview,),
     "pinboard-cancellation/v1": (cancellation_models.CompatibilityCancellationRecordV1,),
     "pinboard-cancellation/v2": (cancellation_models.CurrentCancellationRecord,),
+    "pinboard-consolidation-binding/v1": (consolidation_models.CompatibilityBindingV1,),
     "pinboard-consolidation-binding/v3": (consolidation_models.Binding,),
+    "pinboard-consolidation-preview/v1": (consolidation_models.CompatibilityPreviewV1,),
     "pinboard-consolidation-preview/v3": (consolidation_models.Preview,),
+    "pinboard-consolidation/v1": (consolidation_models.CompatibilityRecordV1,),
     "pinboard-consolidation/v3": (consolidation_models.Record,),
     # Saved source plans and PR review records
     "pinboard-brief-source-plan/v1": (brief_source_models.CheckoutPlanView,),

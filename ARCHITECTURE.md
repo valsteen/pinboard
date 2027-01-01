@@ -228,6 +228,8 @@ Runtime opens first check the published schema without creating WAL sidecars, th
 
 A schema refusal during MCP trace preflight carries the same mismatch and `do-not-retry` disposition as a refusal from the target callback. The preflight result also accounts for settings, directory and probe effects before the callback. Ordinary trace preflight failures carry a null mismatch and report `correct-input` or `retry-same-input`.
 
+Current v23 ledgers can contain historical amendment ends with no superseding receipt and `pinboard-consolidation/v1` receipts. SQLite reads the amendment ends so export can preserve their historical marker and landing decisions can exclude them from current approvals. Consolidation validation checks v1 receipts against their original canonical bytes. These readers are read-only and can be removed once supported v23 ledgers no longer contain those records.
+
 ### Immutable artifacts
 
 Accepted requirements, briefs, reviews, snapshots, packages, prompts and certificates use the existing logical `artifacts/…` selectors. `artifact_refs` records identity, size and digest. `artifact_blobs` records one availability state per reference. Available rows have a raw or zlib `content_encoding` and payload. Purged rows have neither. Payload storage stays separate from reference and ownership scans. SQLite readers verify accepted size and SHA-256 after decoding. The SQLite write owner accepts the reference, bytes and any coupled ownership, note link or lifecycle receipt in one transaction. Exact retries compare the bytes already accepted. A refused or rolled-back transaction leaves its prior state intact.

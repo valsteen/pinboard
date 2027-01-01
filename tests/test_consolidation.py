@@ -3,8 +3,11 @@
 import io
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from threading import Barrier
+from unittest import TestCase
 from unittest.mock import patch
 
 import msgspec
@@ -15,9 +18,9 @@ from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import consolidation, consolidation_models, stored_state
-from pinboard.domain import work_models
+from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
-from pinboard.domain.identifiers import AttemptId, HostId, TaskId, WorkItemId
+from pinboard.domain.identifiers import ActionId, AttemptId, HistoryId, HistorySubjectId, HostId, TaskId, WorkItemId
 from pinboard.mcp import common as mcp_common
 from pinboard.mcp import execution
 from pinboard.mcp import server as mcp_server
@@ -30,6 +33,62 @@ from tests.sqlite_support import (
 )
 from tests.support import HOLD_UNBLOCKER, JsonObject, JsonValue
 from tests.test_proposals import proposal
+
+
+class ConsolidationReceiptCompatibilityTest(TestCase):
+    def test_v1_receipt_validates_original_bytes_and_v2_is_unsupported(self) -> None:
+        preview = {
+            "schema": "pinboard-consolidation-preview/v1",
+            "selection": {"sources": ["source-a", "source-b"]},
+            "selected_items": [],
+            "campaign": {"item_id": "campaign", "revision": 1, "digest": "a" * 64, "definition": {"title": "Campaign"}},
+            "dependents": [],
+            "replacements": [],
+            "attempt_authorities": [],
+            "preparation_authorities": [],
+            "live_attempt_authorities": [],
+            "live_preparation_authorities": [],
+            "queue_changes": [],
+            "lifecycle_effect": "Supersede the selected sources.",
+            "checkpoint_effect": "Consumers wait for the campaign.",
+        }
+        confirmation = "Yes, consolidate the selected sources."
+        input_record = {
+            "schema": "pinboard-consolidation/v1",
+            "preview": preview,
+            "binding": {
+                "schema": "pinboard-consolidation-binding/v1",
+                "work_root": "/example/.pinboard",
+                "preview_sha256": sha256(msgspec.json.encode(preview, order="sorted")).hexdigest(),
+            },
+            "human_confirmation": confirmation,
+        }
+        outcome = {"outcome": "consolidated", "evidence": confirmation}
+        receipt = stored_state.StoredTransitionReceipt(
+            HistoryId(1),
+            1,
+            ActionId("consolidate:campaign"),
+            decision_models.ActionKind.CONSOLIDATE,
+            HistorySubjectId("campaign"),
+            None,
+            decision_models.AuthorizationKind.PROJECT,
+            TaskId("human"),
+            HostId("local"),
+            "pinboard-consolidation/v1",
+            work_models.CanonicalJson(msgspec.json.encode(input_record, order="sorted")),
+            "transition-receipt/v1",
+            work_models.CanonicalJson(msgspec.json.encode(outcome, order="sorted")),
+            datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        self.assertIsNone(consolidation.receipt_failure(receipt))
+        self.assertEqual(
+            "Consolidation receipt does not name its campaign.",
+            consolidation.receipt_failure(replace(receipt, subject_id=HistorySubjectId("another-campaign"))),
+        )
+        self.assertEqual(
+            "Consolidation input schema 'pinboard-consolidation/v2' is unsupported.",
+            consolidation.receipt_failure(replace(receipt, input_schema="pinboard-consolidation/v2")),
+        )
 
 
 class ConsolidationTest(CheckpointPackageSupport):

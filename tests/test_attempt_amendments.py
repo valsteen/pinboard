@@ -526,7 +526,7 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
             inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")).lifecycle.amendments,
         )
 
-    def test_fresh_reload_rejects_migration_only_amendment_end(self) -> None:
+    def test_fresh_reload_exports_migrated_amendment_end_as_historical(self) -> None:
         fixture = self.active_fixture()
         approval = self.amend(fixture)["history_id"]
         path = fixture.work / "state.sqlite3"
@@ -536,10 +536,17 @@ class AttemptAmendmentJourneyTest(ItemLifecycleSupport):
                 (approval,),
             )
         reopened = SQLiteWorkStore(path)
-        with self.assertRaisesRegex(StorageError, "unsupported migration-only end"):
-            inspect_state(reopened)
-        with self.assertRaisesRegex(StorageError, "unsupported migration-only end"):
-            reopened.read_project_export_snapshot()
+        (historical,) = inspect_state(reopened).lifecycle.amendments
+        self.assertEqual(approval, historical.history_id)
+        self.assertIsInstance(historical.end, stored_state.MigratedAmendmentEnd)
+        self.assertEqual([], self.current_amendments(fixture))
+        exported = self.run_json_cli(*fixture.common, "export")
+        (amendment,) = self.json_array(exported["amendments"])
+        self.assertEqual({"kind": "historical-at-v15-migration"}, self.json_object(amendment)["end"])
+        self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
+        attempt_view = (fixture.work / "views" / "attempts" / "work-a-1.md").read_text(encoding="utf-8")
+        self.assertIn("Ended before the ledger advanced from sqlite-v15.", attempt_view)
+        self.assert_valid(fixture)
 
     def test_in_scope_behavioral_amendment_round_trips_views_export_and_delta_review(self) -> None:
         fixture, reviewed = self.reviewed_fixture()

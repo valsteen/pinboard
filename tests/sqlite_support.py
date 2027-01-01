@@ -20,9 +20,10 @@ from pinboard.adapters.sqlite.artifact_blobs import insert_blob
 from pinboard.adapters.sqlite.artifact_ownership import accept_ownership
 from pinboard.adapters.sqlite.database import APPLICATION, SCHEMA_VERSION
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
+from pinboard.adapters.sqlite.lifecycle import append_history
 from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.proposals import _encode_proposal_disposition_columns
-from pinboard.adapters.sqlite.state import _validate_current_state, append_history
+from pinboard.adapters.sqlite.state import _validate_current_state
 from pinboard.application import (
     artifact_identity,
     decision_batches,

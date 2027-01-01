@@ -726,7 +726,7 @@ class ConsolidationTest(CheckpointPackageSupport):
         binding = consolidation.binding(preview, fixture.work)
         before = inspect_state(fixture.store)
         with (
-            patch.object(sqlite_state, "append_history", side_effect=RuntimeError("late write failed")),
+            patch.object(lifecycle, "append_history", side_effect=RuntimeError("late write failed")),
             self.assertRaisesRegex(RuntimeError, "late write failed"),
         ):
             consolidation.confirm(

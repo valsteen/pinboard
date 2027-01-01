@@ -446,7 +446,7 @@ class CancellationTest(CheckpointPackageSupport):
         before = inspect_state(fixture.store)
         with (
             patch(
-                "pinboard.adapters.sqlite.persistence.sqlite_state.append_history",
+                "pinboard.adapters.sqlite.lifecycle.append_history",
                 side_effect=RuntimeError("injected receipt failure"),
             ),
             self.assertRaisesRegex(RuntimeError, "injected receipt failure"),

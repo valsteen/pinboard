@@ -668,7 +668,7 @@ class ServiceTest(unittest.TestCase):
 
         with (
             patch(
-                "pinboard.adapters.sqlite.state.append_history",
+                "pinboard.adapters.sqlite.lifecycle.append_history",
                 side_effect=StorageError(StorageErrorCode.IO_ERROR, "injected checkpoint write failure"),
             ),
             self.assertRaises(StorageError),

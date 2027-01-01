@@ -259,7 +259,7 @@ class NativeCheckpointEffectsTest(CheckpointPackageSupport):
         payload = self.json_object(json.loads(fixture.payload.read_bytes()))
         before = inspect_state(fixture.store)
         error = SQLiteReadOnlyError(fixture.work / "state.sqlite3")
-        with patch("pinboard.adapters.sqlite.state.append_history", side_effect=error):
+        with patch("pinboard.adapters.sqlite.lifecycle.append_history", side_effect=error):
             failure = self.transition_result(fixture, action, payload)
         self.assertEqual(
             ("rejected", "SQLITE_READONLY", "do-not-retry", None, []),

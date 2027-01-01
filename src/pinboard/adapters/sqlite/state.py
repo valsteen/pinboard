@@ -1,9 +1,6 @@
 """Compose and validate complete state on a supplied connection.
 
-This module reads and writes SQLite but never commits, rolls back, closes the
-connection, calls callbacks, reads the filesystem, or obtains time. SQLite and
-persisted-invariant failures remain exceptional; the transaction owner stays in
-``persistence``.
+SQLite failures and invalid persisted state remain exceptional.
 """
 
 import hashlib
@@ -831,74 +828,3 @@ def read_project_export_state(connection: sqlite3.Connection) -> project_export.
         off_roadmap,
         notes,
     )
-
-
-def _json_text(value: work_models.CanonicalJson | None) -> str | None:
-    return None if value is None else bytes(value).decode("utf-8")
-
-
-def append_history(
-    connection: sqlite3.Connection,
-    records: tuple[stored_state.StoredTransitionReceipt, ...],
-) -> None:
-    connection.executemany(
-        """
-        INSERT INTO transition_history (
-            history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
-            artifact_kind, authorization_kind, actor_task_id, actor_host_id, input_schema,
-            input_json, outcome_schema, outcome_json, committed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        tuple(
-            (
-                value.history_id,
-                value.project_revision,
-                value.action_id,
-                value.action_kind.value,
-                value.subject_id,
-                value.artifact_ref_id,
-                None if value.artifact_ref_id is None else "evidence",
-                value.authorization.value,
-                value.actor_task_id,
-                value.actor_host_id,
-                value.input_schema,
-                _json_text(value.input_payload),
-                value.outcome_schema,
-                _json_text(value.outcome_payload),
-                value.committed_at.isoformat(),
-            )
-            for value in records
-        ),
-    )
-    for receipt in records:
-        if decision_batches.read_pause_receipt(receipt) is not None:
-            connection.execute(
-                """INSERT INTO attempt_decision_batches(attempt_id, pause_history_id, resume_history_id)
-                   VALUES (?, ?, NULL) ON CONFLICT(attempt_id) DO UPDATE
-                   SET pause_history_id = excluded.pause_history_id, resume_history_id = NULL""",
-                (receipt.subject_id, receipt.history_id),
-            )
-        elif (resolved := decision_batches.read_resume_resolution(receipt)) is not None:
-            cursor = connection.execute(
-                """UPDATE attempt_decision_batches SET resume_history_id = ?
-                   WHERE pause_history_id = ? AND resume_history_id IS NULL
-                   AND attempt_id IN (SELECT attempt_id FROM attempts WHERE item_id = ?)""",
-                (receipt.history_id, resolved.pause_history_id, receipt.subject_id),
-            )
-            if cursor.rowcount != 1:
-                raise StorageError(
-                    StorageErrorCode.INVALID_STATE, "The resolving resume has no pending decision batch."
-                )
-        if receipt.outcome_schema != "checkpoint-acceptance/v2":
-            continue
-        outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.CheckpointAcceptanceOutcome)
-        cursor = connection.execute(
-            """INSERT INTO checkpoint_acceptances(history_id, item_id, checkpoint_id)
-               SELECT ?, item_id, ? FROM attempts WHERE attempt_id = ?""",
-            (receipt.history_id, outcome.checkpoint, receipt.subject_id),
-        )
-        if cursor.rowcount != 1:
-            raise StorageError(
-                StorageErrorCode.INVALID_STATE,
-                f"Checkpoint acceptance receipt {receipt.history_id} has no producer attempt.",
-            )

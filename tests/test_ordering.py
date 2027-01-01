@@ -213,7 +213,7 @@ class OrderingTest(unittest.TestCase):
     def test_effect_failure_rolls_back_partial_position_updates(self) -> None:
         with (
             patch(
-                "pinboard.adapters.sqlite.state.append_history",
+                "pinboard.adapters.sqlite.lifecycle.append_history",
                 side_effect=StorageError(StorageErrorCode.IO_ERROR, "injected receipt failure"),
             ),
             self.assertRaises(StorageError),

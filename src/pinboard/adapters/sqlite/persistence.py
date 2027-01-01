@@ -18,8 +18,8 @@ from pinboard.adapters.files.errors import ArtifactError
 from pinboard.adapters.sqlite import cancellation
 from pinboard.adapters.sqlite import consolidation as consolidation_storage
 from pinboard.adapters.sqlite import initiatives as initiative_storage
+from pinboard.adapters.sqlite import lifecycle as sqlite_lifecycle
 from pinboard.adapters.sqlite import obligation_coverage as obligation_storage
-from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.amendments import insert_amendment, insert_supersessions
 from pinboard.adapters.sqlite.artifact_blobs import read_blob
 from pinboard.adapters.sqlite.artifacts import (
@@ -1278,7 +1278,7 @@ def _persist[Code: DecisionFailureCode](
         )
     ) is not None:
         return failure
-    sqlite_state.append_history(connection, (receipt,))
+    sqlite_lifecycle.append_history(connection, (receipt,))
     if (
         failure := persist_released_holds(
             connection,

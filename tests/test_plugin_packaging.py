@@ -167,6 +167,15 @@ def tree_fingerprint(root: Path) -> tuple[tuple[str, str, int, str, str], ...]:
 
 
 class PluginPackagingTests(unittest.TestCase):
+    def test_installed_transaction_imports_in_a_cold_process(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", "from pinboard.adapters.sqlite.persistence import SQLiteWorkTransaction"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_owned_hook_output_rejects_undeclared_fields_and_event_kinds(self) -> None:
         context: JsonObject = {"hookEventName": "SessionStart", "additionalContext": "parent-context"}
         for value in (

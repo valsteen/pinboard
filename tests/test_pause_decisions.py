@@ -18,6 +18,7 @@ from pinboard.adapters import review_status
 from pinboard.adapters.artifact_repository import ArtifactRepository
 from pinboard.adapters.files import file_io, views
 from pinboard.adapters.sqlite import database
+from pinboard.adapters.sqlite import lifecycle as sqlite_lifecycle
 from pinboard.adapters.sqlite import state as sqlite_state
 from pinboard.adapters.sqlite.decision_batches import read_decision_batches
 from pinboard.adapters.sqlite.errors import StorageError
@@ -159,7 +160,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
         fixture = self.active_fixture()
         action = self.project_action(fixture, "pause:work-a-1")
         before = inspect_state(fixture.store)
-        append = sqlite_state.append_history
+        append = sqlite_lifecycle.append_history
 
         def append_then_fail(
             connection: sqlite3.Connection, records: tuple[stored_state.StoredTransitionReceipt, ...]
@@ -168,7 +169,7 @@ class PauseDecisionsTest(CheckpointPackageSupport):
             raise RuntimeError("Controlled failure after receipt and reference writes.")
 
         with (
-            patch.object(sqlite_state, "append_history", side_effect=append_then_fail),
+            patch.object(sqlite_lifecycle, "append_history", side_effect=append_then_fail),
             self.assertRaises(UnexpectedToolError),
         ):
             self.transition_result(fixture, action, pause_payload())

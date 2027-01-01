@@ -73,8 +73,8 @@ def _stored(row: sqlite3.Row) -> stored_state.StoredAttemptAmendment:
         value.superseding_human_decision,
     )
     if end_id is not None and superseding_history_id is None and decision is None:
-        raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment has an unsupported migration-only end.")
-    if end_id is not None and superseding_history_id is not None and decision is not None:
+        end = stored_state.MigratedAmendmentEnd()
+    elif end_id is not None and superseding_history_id is not None and decision is not None:
         end = stored_state.SupersededAmendment(superseding_history_id, decision)
     elif end_id is not None or superseding_history_id is not None or decision is not None:
         raise StorageError(StorageErrorCode.INVALID_STATE, "A stored amendment end is incomplete.")

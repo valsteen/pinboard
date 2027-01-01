@@ -440,6 +440,11 @@ class StoredUnblocker:
 
 
 @dataclass(frozen=True, slots=True)
+class MigratedAmendmentEnd:
+    """The approval was already historical when its ledger advanced from v15."""
+
+
+@dataclass(frozen=True, slots=True)
 class SupersededAmendment:
     history_id: HistoryId
     human_decision: str
@@ -458,7 +463,7 @@ class StoredAttemptAmendment:
     prior_attempt_revision: int
     recorded_at: datetime
     amendment: work_models.AttemptAmendment
-    end: SupersededAmendment | None
+    end: MigratedAmendmentEnd | SupersededAmendment | None
 
 
 @dataclass(frozen=True, slots=True)

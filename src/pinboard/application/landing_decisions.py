@@ -154,7 +154,10 @@ class HistoricalLandingDecisions:
                 if self.receipts_by_id[approval.history_id].project_revision < completion.project_revision
                 and (
                     approval.end is None
-                    or self.receipts_by_id[approval.end.history_id].project_revision >= completion.project_revision
+                    or (
+                        isinstance(approval.end, stored_state.SupersededAmendment)
+                        and self.receipts_by_id[approval.end.history_id].project_revision >= completion.project_revision
+                    )
                 )
             ),
         )

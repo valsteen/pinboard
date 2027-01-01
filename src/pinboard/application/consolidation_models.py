@@ -164,6 +164,47 @@ class Binding(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     preview_sha256: Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
 
 
+class CompatibilityBindingV1(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    work_root: Annotated[str, msgspec.Meta(min_length=1)]
+    schema: Literal["pinboard-consolidation-binding/v1"]
+    preview_sha256: Annotated[str, msgspec.Meta(pattern=r"\A[0-9a-f]{64}\z")]
+
+
+class CompatibilityCampaignV1(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    item_id: WorkItemId
+    revision: int
+    digest: str
+    definition: msgspec.Raw
+
+
+class CompatibilityPreviewV1(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="pinboard-consolidation-preview/v1", tag_field="schema"
+):
+    selection: msgspec.Raw
+    selected_items: msgspec.Raw
+    campaign: CompatibilityCampaignV1
+    dependents: msgspec.Raw
+    replacements: msgspec.Raw
+    attempt_authorities: msgspec.Raw
+    preparation_authorities: msgspec.Raw
+    live_attempt_authorities: msgspec.Raw
+    live_preparation_authorities: msgspec.Raw
+    queue_changes: msgspec.Raw
+    lifecycle_effect: str
+    checkpoint_effect: str
+
+
+def _validate_record(
+    human_confirmation: str,
+    preview_sha256: str,
+    preview: Preview | CompatibilityPreviewV1,
+) -> None:
+    if not human_confirmation.strip():
+        raise ValueError("consolidation requires the human's separate confirmation")
+    if preview_sha256 != sha256(msgspec.json.encode(preview, order="sorted")).hexdigest():
+        raise ValueError("consolidation binding differs from its recorded preview")
+
+
 class Record(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="pinboard-consolidation/v3", tag_field="schema"
 ):
@@ -172,10 +213,20 @@ class Record(
     human_confirmation: history.RecordText
 
     def __post_init__(self) -> None:
-        if not self.human_confirmation.strip():
-            raise ValueError("consolidation requires the human's separate confirmation")
-        if self.binding.preview_sha256 != sha256(msgspec.json.encode(self.preview, order="sorted")).hexdigest():
-            raise ValueError("consolidation binding differs from its recorded preview")
+        _validate_record(self.human_confirmation, self.binding.preview_sha256, self.preview)
+
+
+class CompatibilityRecordV1(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag="pinboard-consolidation/v1", tag_field="schema"
+):
+    """Read-only receipt format preserved in existing v23 ledgers."""
+
+    binding: CompatibilityBindingV1
+    preview: CompatibilityPreviewV1
+    human_confirmation: history.RecordText
+
+    def __post_init__(self) -> None:
+        _validate_record(self.human_confirmation, self.binding.preview_sha256, self.preview)
 
 
 def plan(selection: Selection) -> consolidation.Plan:

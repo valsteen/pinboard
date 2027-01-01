@@ -251,10 +251,14 @@ def confirm(
 
 
 def receipt_failure(receipt: stored_state.StoredTransitionReceipt) -> str | None:
-    if receipt.input_schema != "pinboard-consolidation/v3":
-        return f"Consolidation input schema {receipt.input_schema!r} is unsupported."
     try:
-        record = msgspec.json.decode(bytes(receipt.input_payload), type=models.Record)
+        record: models.Record | models.CompatibilityRecordV1
+        if receipt.input_schema == "pinboard-consolidation/v1":
+            record = msgspec.json.decode(bytes(receipt.input_payload), type=models.CompatibilityRecordV1)
+        elif receipt.input_schema == "pinboard-consolidation/v3":
+            record = msgspec.json.decode(bytes(receipt.input_payload), type=models.Record)
+        else:
+            return f"Consolidation input schema {receipt.input_schema!r} is unsupported."
         outcome = msgspec.json.decode(bytes(receipt.outcome_payload), type=history.TransitionReceiptOutcome)
     except (msgspec.DecodeError, ValueError) as error:
         return f"Consolidation receipt cannot be decoded: {error}"

@@ -420,7 +420,7 @@ def _read_candidate_snapshot_context_facts(
         artifact_key,
     )
     if reference is None:
-        if closing_candidate_revision is not None:
+        if closing_candidate_revision is not None or attempt.state is work_models.AttemptState.DONE:
             return None
         raise StorageError(
             StorageErrorCode.INVALID_STATE,

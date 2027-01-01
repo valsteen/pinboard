@@ -657,10 +657,6 @@ def read_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
     return _read_state(connection, notes)
 
 
-def read_compatibility_state(connection: sqlite3.Connection) -> stored_state.StoredWorkState:
-    return _read_state(connection, ())
-
-
 def _read_state(
     connection: sqlite3.Connection, notes: tuple[note_models.DesignNoteLink, ...]
 ) -> stored_state.StoredWorkState:

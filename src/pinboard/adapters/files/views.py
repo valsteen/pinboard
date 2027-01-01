@@ -271,6 +271,8 @@ def _render_amendments(
     for value in amendments:
         state = ""
         match value.end:
+            case stored_state.MigratedAmendmentEnd():
+                state = "- Ended before the ledger advanced from sqlite-v15.\n"
             case stored_state.SupersededAmendment(history_id=history_id, human_decision=words):
                 state = (
                     f"- Superseded in [history {history_id}](../history/{history_id}.md)\n"

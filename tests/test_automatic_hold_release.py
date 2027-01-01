@@ -1121,7 +1121,7 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
         )
         self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
 
-    def test_consolidate_v3_releases_unstarted_holds_and_older_receipts_fail_validation(
+    def test_consolidate_v3_releases_holds_and_historical_receipts_follow_their_schema(
         self,
     ) -> None:
         fixture = self.checkpoint_fixture(local=True)
@@ -1210,6 +1210,11 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
 
         receipt = fresh.transition_receipts[-1]
         v3_record = msgspec.json.decode(bytes(receipt.input_payload), type=consolidation_models.Record)
+        self.assert_consolidation_receipt_compatibility(fixture, history_id, v3_record)
+
+    def assert_consolidation_receipt_compatibility(
+        self, fixture: CheckpointFixture, history_id: int, v3_record: consolidation_models.Record
+    ) -> None:
         released_preview = msgspec.to_builtins(v3_record.preview)
         assert isinstance(released_preview, dict)
         released_preview.pop("released_holds")
@@ -1244,12 +1249,23 @@ class AutomaticHoldReleasePersistenceTest(_HoldReleaseSupport):
                         (schema, msgspec.json.encode(record, order="sorted").decode(), history_id),
                     )
                 before = path.read_bytes()
-                message = f"Consolidation input schema '{schema}' is unsupported"
-                code, stdout, stderr = self.run_cli(*fixture.common, "validate", "--json")
-                self.assertEqual(10, code, (stdout, stderr))
-                self.assertIn(message, stdout)
-                with self.assertRaisesRegex(StorageError, message):
-                    self.run_cli(*fixture.common, "export", "--json")
+                if version == 1:
+                    self.assertEqual(0, self.run_cli(*fixture.common, "views", "rebuild")[0])
+                    self.assertEqual([], self.run_json_cli(*fixture.common, "validate")["diagnostics"])
+                    exported = self.run_json_cli(*fixture.common, "export")
+                    exported_receipt = self.json_object(self.json_array(exported["transitions"])[-1])
+                    self.assertEqual(schema, exported_receipt["input_schema"])
+                    self.assertEqual(
+                        msgspec.json.encode(record, order="sorted"),
+                        msgspec.json.encode(exported_receipt["input"], order="sorted"),
+                    )
+                else:
+                    message = f"Consolidation input schema '{schema}' is unsupported"
+                    code, stdout, stderr = self.run_cli(*fixture.common, "validate", "--json")
+                    self.assertEqual(10, code, (stdout, stderr))
+                    self.assertIn(message, stdout)
+                    with self.assertRaisesRegex(StorageError, message):
+                        self.run_cli(*fixture.common, "export", "--json")
                 self.assertEqual(before, path.read_bytes())
 
 

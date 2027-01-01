@@ -79,7 +79,8 @@ def dispatch_guidance(store: WorkStore, attempt_id: AttemptId, source_checkout: 
             return "The small brief is delivered inline under attempt authority."
         if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
             return failure.message
-        return _selected_dispatch_guidance(snapshot, source_checkout, attempt, brief)
+        round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(snapshot, attempt))
+        return _selected_dispatch_guidance(snapshot, source_checkout, attempt, brief, round_)
 
 
 def _selected_dispatch_guidance(
@@ -87,8 +88,8 @@ def _selected_dispatch_guidance(
     source_checkout: Path,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
+    round_: dispatch_recovery.ReturnRound,
 ) -> str:
-    round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(snapshot, attempt))
     match round_:
         case dispatch_recovery.CurrentReturn(history_id=history_id):
             prefix = f"Return {history_id} is current. "
@@ -124,11 +125,13 @@ def with_dispatch_guidance(
         and isinstance(continuation.next_operation.action, decision_models.DispatchAction)
         and isinstance(brief, work_brief_models.WorkBrief)
     ):
-        return replace(
-            continuation,
-            next_operation=replace(
-                continuation.next_operation,
-                condition=_selected_dispatch_guidance(snapshot, source_checkout, attempt, brief),
-            ),
-        )
+        round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(snapshot, attempt))
+        if isinstance(round_, dispatch_recovery.NoReturn):
+            return replace(
+                continuation,
+                next_operation=replace(
+                    continuation.next_operation,
+                    condition=_selected_dispatch_guidance(snapshot, source_checkout, attempt, brief, round_),
+                ),
+            )
     return continuation

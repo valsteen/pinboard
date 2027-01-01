@@ -45,7 +45,9 @@
         "merge-proposal"
       ],
       "kind": "action-attached",
-      "includes": [],
+      "includes": [
+        "shared.amendment-findings"
+      ],
       "source": "skills/pinboard/sources/procedure.intake.md",
       "implementing_tests": []
     },

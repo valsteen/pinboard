@@ -72,7 +72,15 @@ SHARED_RULE_ROUTES = {
         ("coordinator-{runtime}", "worker-{runtime}", *PREPARE_PROCEDURE_ROUTES),
     ),
     "shared.claim-basis": (ALL_RUNTIMES, ("worker-{runtime}", "reviewer-{runtime}", *BRIEF_ROUTES)),
-    "shared.amendment-findings": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "record-amendment-{runtime}-*")),
+    "shared.amendment-findings": (
+        ALL_RUNTIMES,
+        (
+            "create-proposal-{runtime}-*",
+            "merge-proposal-{runtime}-*",
+            *REVIEW_COORDINATOR_ROUTES,
+            "record-amendment-{runtime}-*",
+        ),
+    ),
     "shared.base-refresh": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, *INTEGRATE_ROUTES)),
     "shared.consolidation-pause": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "dispatch-{runtime}-*")),
     "shared.checkpoint-advancement": (ALL_RUNTIMES, (*REVIEW_COORDINATOR_ROUTES, "inspect-codex-*")),
@@ -724,7 +732,7 @@ class GuidanceMetadataTest(unittest.TestCase):
                     text = compiled[route][0].decode()
                     self.assertIn("non-contract tidy-ups that preserve behavior inside already-edited files", text)
                     self.assertIn("Hold the stop boundary for untouched files' pre-existing defects", text)
-                    self.assertIn("rather than proposing a standalone micro-item", text)
+                    self.assertIn("Apply the fold-in rule", text)
 
     def test_decision_layer_precedence_fallbacks_and_exposed_ceilings_reach_target_routes(self) -> None:
         compiled = instruction_catalog.compile_documents(instruction_catalog.source())

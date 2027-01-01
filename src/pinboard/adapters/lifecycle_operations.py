@@ -23,15 +23,17 @@ from pinboard.application import (
     action_models,
     actions,
     artifact_publication,
+    brief_review_lineage,
     checkpoint_packages,
     diff_shape,
     ports,
     query_models,
     service,
+    stored_state,
     work_brief_models,
 )
-from pinboard.application.artifacts import WorkBriefIdentity
-from pinboard.application.mutation_models import CommittedEffect
+from pinboard.application.artifacts import NewArtifact, WorkBriefIdentity
+from pinboard.application.mutation_models import CommittedEffect, PreparedRebindReviewEvidence
 from pinboard.application.service import TransitionFailureCode
 from pinboard.application.work_briefs import (
     decode_attempt_brief,
@@ -76,6 +78,13 @@ class SelectedDirectTransition:
     command: decision_models.DirectTransitionCommand
     actor_task_id: TaskId | None
     actor_host_id: HostId | None
+    rebind_review_evidence: PreparedRebindReviewEvidence | None
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundRebind:
+    command: decision_models.RebindAttemptCommand
+    witness: brief_review_lineage.BaseSyncReviewEvidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,7 +452,7 @@ def _bind_transition_brief(
     store: ports.EvidenceSelectionSnapshot,
     command: decision_models.TransitionCommand,
 ) -> DecisionResult[
-    decision_models.TransitionCommand,
+    decision_models.TransitionCommand | _BoundRebind,
     Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE, DecisionFailureCode.TRANSITION_INPUT_INVALID],
 ]:
     match command:
@@ -500,6 +509,20 @@ def _bind_transition_brief(
     checkout, command = observed
     if (failure := validate_executable_work_brief(store, brief, checkout)) is not None:
         return _input_failure(f"The selected brief cannot authorize {operation}: {failure.message}", ())
+    return _with_rebind_review_evidence(store, command, reference, brief)
+
+
+def _with_rebind_review_evidence(
+    store: ports.EvidenceSelectionSnapshot,
+    command: decision_models.TransitionCommand,
+    reference: stored_state.ArtifactReference,
+    brief: work_brief_models.AcceptedBrief,
+) -> decision_models.TransitionCommand | _BoundRebind:
+    if (
+        isinstance(command, decision_models.RebindAttemptCommand)
+        and (witness := base_sync.observe_rebind_review_evidence(store, command, reference, brief)) is not None
+    ):
+        return _BoundRebind(command, witness)
     return command
 
 
@@ -584,9 +607,32 @@ def select_transition(
     if isinstance(command, DecisionFailure):
         return command
     with store.evidence_snapshot() as snapshot:
-        command = _bind_transition_brief(source_checkout, artifacts.work_root, snapshot, command)
-    if isinstance(command, DecisionFailure):
-        return command
+        bound = _bind_transition_brief(source_checkout, artifacts.work_root, snapshot, command)
+    if isinstance(bound, DecisionFailure):
+        return bound
+    return _selected_bound_transition(bound, receipt, artifacts)
+
+
+def _selected_bound_transition(
+    bound: decision_models.TransitionCommand | _BoundRebind,
+    receipt: TransitionReceipt,
+    artifacts: ArtifactRepository,
+) -> SelectedDirectTransition | SelectedArtifactTransition:
+    if isinstance(bound, _BoundRebind):
+        witness = bound.witness
+        prepared = artifacts.prepare(
+            NewArtifact(
+                work_models.ArtifactKind.EVIDENCE,
+                brief_review_lineage.evidence_key(witness.replacement_brief.artifact_ref_id),
+                1,
+                ".json",
+                brief_review_lineage.encode_witness(witness),
+            )
+        )
+        return SelectedDirectTransition(
+            bound.command, receipt.actor_task_id, receipt.actor_host_id, PreparedRebindReviewEvidence(witness, prepared)
+        )
+    command = bound
     if isinstance(
         command,
         (
@@ -597,7 +643,7 @@ def select_transition(
         ),
     ):
         return SelectedArtifactTransition(command, receipt.actor_task_id, receipt.actor_host_id)
-    return SelectedDirectTransition(command, receipt.actor_task_id, receipt.actor_host_id)
+    return SelectedDirectTransition(command, receipt.actor_task_id, receipt.actor_host_id, None)
 
 
 def transition_brief_identity(
@@ -623,12 +669,24 @@ def commit_direct_transition(
     operation_time: datetime,
     read_authorization_time: Callable[[], datetime],
 ) -> DecisionResult[CommittedEffect, TransitionFailureCode]:
-    """Commit a transition whose contract has no candidate or evidence publication phase."""
+    """Commit a direct transition and its optional atomic rebind evidence."""
 
     command = selected.command
     brief_identity = transition_brief_identity(store, command)
     if isinstance(brief_identity, DecisionFailure):
         return brief_identity
+    if selected.rebind_review_evidence is not None:
+        assert isinstance(command, decision_models.RebindAttemptCommand)
+        return service.decide_and_commit_rebind_with_review_evidence(
+            store,
+            command,
+            operation_time,
+            read_authorization_time=read_authorization_time,
+            actor_task_id=selected.actor_task_id,
+            actor_host_id=selected.actor_host_id,
+            transition_brief_identity=brief_identity,
+            rebind_review_evidence=selected.rebind_review_evidence,
+        )
     return service.decide_and_commit_transition(
         store,
         command,

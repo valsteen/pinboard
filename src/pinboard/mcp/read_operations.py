@@ -17,6 +17,7 @@ from pinboard import diagnostic_codes
 from pinboard.adapters import (
     candidate_evidence,
     dispatch_operations,
+    dispatch_recovery,
     lifecycle_operations,
     review_design_notes,
     review_operations,
@@ -43,6 +44,7 @@ from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.application import (
     action_models,
     actions,
+    brief_review_lineage,
     brief_source_codec,
     brief_source_models,
     brief_sources,
@@ -1249,6 +1251,9 @@ def _brief_review(  # noqa: PLR0912 - select status or publish and classify the 
                     selected = work_briefs.read_brief_review_status(
                         snapshot, snapshot, ArtifactRefId(request.brief_artifact_ref_id)
                     )
+                    if not isinstance(selected, work_brief_models.WorkBriefFailure):
+                        token.checkpoint()
+                        return _brief_review_status(selected, correction, snapshot)
                 except ArtifactError as error:
                     return _brief_review_rejected(
                         "ARTIFACT_BYTES_INVALID",
@@ -1270,16 +1275,13 @@ def _brief_review(  # noqa: PLR0912 - select status or publish and classify the 
                             alternatives=(),
                         ),
                     )
-                if isinstance(selected, work_brief_models.WorkBriefFailure):
-                    return _brief_review_rejected(
-                        _brief_review_failure_code(selected),
-                        selected.message
-                        + f" Check accepted brief reference {request.brief_artifact_ref_id} at work_root '{request.work_root}'. Correct a mistaken selection; report damaged accepted bytes to the human without rewriting them.",
-                        "correct-input",
-                        None,
-                    )
-                token.checkpoint()
-                return _brief_review_status(selected, correction, snapshot)
+                return _brief_review_rejected(
+                    _brief_review_failure_code(selected),
+                    selected.message
+                    + f" Check accepted brief reference {request.brief_artifact_ref_id} at work_root '{request.work_root}'. Correct a mistaken selection; report damaged accepted bytes to the human without rewriting them.",
+                    "correct-input",
+                    None,
+                )
         case contracts.BriefReviewPublishRequest() | contracts.BriefReviewPublishFileRequest():
             if isinstance(request, contracts.BriefReviewPublishFileRequest):
                 review_bytes = file_io.read_verified_input(Path(request.review_path), request.review_sha256)
@@ -1329,7 +1331,7 @@ def _brief_review_status(
     correction: contracts.BriefReviewCorrection,
     store: review_operations.ReviewJobSnapshotReader,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema: Literal["pinboard-mcp-brief-review-result/v2"] = "pinboard-mcp-brief-review-result/v2"
+    schema: Literal["pinboard-mcp-brief-review-result/v3"] = "pinboard-mcp-brief-review-result/v3"
     checkpoint = selected.accepted_brief.checkpoint
     item_id = selected.accepted_brief.brief.item_id
     current_definition = queries.select_item_definition(store, WorkItemId(item_id))
@@ -1374,6 +1376,9 @@ def _brief_review_status(
     design_note = review_design_notes.read_review_design_note(
         store, selected.accepted_brief.brief, reference.artifact_ref_id
     )
+    review_scope = _brief_review_scope(store, selected.accepted_brief)
+    if isinstance(review_scope, (work_brief_models.WorkBriefFailure, work_brief_models.ReviewEvidenceFailure)):
+        return _brief_review_rejected("WORK_BRIEF_INVALID", review_scope.message, "do-not-retry", None)
     fields = (
         schema,
         brief_reference,
@@ -1384,6 +1389,7 @@ def _brief_review_status(
         current_definition.definition_revision,
         current_definition.definition_digest,
         correction,
+        review_scope,
     )
     status: contracts.BriefReviewResult
     match selected:
@@ -1411,13 +1417,55 @@ def _brief_review_status(
     return execution.TypedOperationResult(status, "ok", None)
 
 
+def _brief_review_scope(
+    store: ports.EvidenceSelectionSnapshot,
+    accepted: work_brief_models.AcceptedWorkBrief,
+) -> contracts.BriefReviewScope | work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure:
+    attempt = store.read_attempt_context(AttemptId(accepted.brief.attempt_id))
+    reference = store.read_artifact_reference_by_id(accepted.reference.artifact_ref_id)
+    if (
+        not isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+        or reference is None
+        or reference.artifact_ref_id != attempt.brief_artifact_ref_id
+        or (attempt.work_item.current_definition_revision, attempt.work_item.current_definition_digest)
+        != (attempt.accepted_scope_revision, attempt.accepted_scope_digest)
+    ):
+        return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3", "reviewed")
+    if attempt.brief_review_binding is not None:
+        bound = brief_review_lineage.verify_bound_review(
+            store, store.read, reference, accepted.brief, attempt.brief_review_binding
+        )
+        if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
+            return bound
+        evidence = stored_state.evidence_reference(bound.reference, work_models.ArtifactKind.EVIDENCE)
+        return contracts.BoundBriefReviewScope(
+            bound.review.schema, "ordinary", common._review_evidence_reference(evidence)
+        )
+    scope = brief_review_lineage.current_review_scope(store, store.read, attempt, reference, accepted.brief)
+    match scope:
+        case brief_review_lineage.FullReviewScope():
+            return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3", "reviewed")
+        case brief_review_lineage.DeltaReviewScope():
+            return contracts.DeltaBriefReviewScope(
+                "pinboard-work-brief-review/v4",
+                "reviewed-file",
+                scope.prior_brief,
+                scope.prior_review,
+                scope.carried_authority_ids,
+                scope.changed_authorities,
+                dispatch_recovery.initial_review_route(scope).guidance,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _brief_review_publication_result(
     publication: AcceptedEvidencePublication,
     correction: contracts.BriefReviewCorrection,
     durable: DurableRoots,
     store: WorkStore,
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
-    schema = "pinboard-mcp-brief-review-result/v2"
+    schema = "pinboard-mcp-brief-review-result/v3"
     surfaces: tuple[contracts.JobPublicationSurface, ...] = (
         *(("accepted-artifact-reference", "ledger") if publication.ledger_changed else ()),
     )
@@ -1469,7 +1517,7 @@ def _brief_review_rejected(
     observed, mismatches = common._failure_evidence(details)
     return execution.TypedOperationResult(
         contracts.BriefReviewRejected(
-            "pinboard-mcp-brief-review-result/v2",
+            "pinboard-mcp-brief-review-result/v3",
             "rejected",
             code,
             message,
@@ -1507,7 +1555,7 @@ def _brief_review_publication_failure(
     failure: ArtifactAcceptanceFailure, project_root: str, work_root: str
 ) -> execution.TypedOperationResult[contracts.BriefReviewResult]:
     record: contracts.BriefReviewAcceptanceUnconfirmed | contracts.BriefReviewInfrastructureUnchangedFailure
-    schema = "pinboard-mcp-brief-review-result/v2"
+    schema = "pinboard-mcp-brief-review-result/v3"
     if isinstance(failure.details, UnconfirmedWriteDetails):
         record = contracts.BriefReviewAcceptanceUnconfirmed(
             schema,
@@ -3251,6 +3299,9 @@ def _read_selected_attempt_inspection(
             "rejected",
             None,
         )
+    continuation = attempt_review.with_dispatch_guidance(
+        continuation, store, source_checkout, context, inspection.brief
+    )
     inspected = contracts.NonterminalAttemptInspectionSuccess(
         "pinboard-mcp-attempt-inspection-result/v3",
         "ok",

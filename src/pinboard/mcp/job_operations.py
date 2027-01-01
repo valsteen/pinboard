@@ -683,7 +683,7 @@ def _dispatch_preparation(  # noqa: C901, PLR0912 - exact inline and verified-fi
         try:
             match choice:
                 case contracts.ReviewedFileDispatchChoice():
-                    reviewed_review = msgspec.json.decode(review_bytes, type=work_brief_models.WorkBriefReview)
+                    reviewed_review = work_briefs.decode_ready_review_payload(review_bytes)
                     preparation_choice = dispatch_operations.ReviewedDispatch(
                         reviewed_review, ReviewId(choice.review_id)
                     )

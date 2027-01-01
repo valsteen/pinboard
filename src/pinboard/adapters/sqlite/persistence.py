@@ -78,7 +78,7 @@ from pinboard.adapters.sqlite.proposals import (
     set_proposal_disposition,
 )
 from pinboard.adapters.sqlite.queue import QueueEffect, QueueWrite, persist_order
-from pinboard.adapters.sqlite.rebind import persist_rebind, reopen_reviewed_item
+from pinboard.adapters.sqlite.rebind import accept_rebind_review_evidence, persist_rebind, reopen_reviewed_item
 from pinboard.application import (
     artifact_identity,
     cancellation_models,
@@ -659,6 +659,9 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
                 return failure
             return QueueEffect.UNCHANGED
         case decision_models.RebindAttemptChange(work_item_id=item, attempt=attempt):
+            current = facts.attempt(attempt)
+            if (failure := accept_rebind_review_evidence(connection, current, change, mutation)) is not None:
+                return failure
             failure = (
                 reopen_reviewed_item(connection, facts.work_item(item), revision, now)
                 if change.attempt_before == work_models.AttemptState.REVIEW
@@ -667,9 +670,7 @@ def _persist_transition(  # noqa: C901, PLR0912, PLR0915
             if failure is not None:
                 return failure
             if (
-                failure := persist_rebind(
-                    connection, facts.attempt(attempt), change, mutation.receipt.history_id, revision, now
-                )
+                failure := persist_rebind(connection, current, change, mutation.receipt.history_id, revision, now)
             ) is not None:
                 return failure
             return QueueEffect.UNCHANGED
@@ -1177,7 +1178,7 @@ def _persist_state_change(  # noqa: C901, PLR0912 - exhaustive closed mutation p
             return _persist_transition(
                 connection,
                 facts,
-                TransitionMutation(mutation.decision, mutation.receipt),
+                TransitionMutation(mutation.decision, mutation.receipt, None),
                 refreshed_brief_id=refreshed_brief_id,
             )
         case CheckpointAcceptanceMutation():

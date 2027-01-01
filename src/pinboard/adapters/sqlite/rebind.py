@@ -2,16 +2,99 @@
 
 import sqlite3
 from datetime import datetime
+from typing import assert_never
 
 from pinboard.adapters.sqlite.amendments import insert_supersessions
+from pinboard.adapters.sqlite.artifacts import (
+    accept_checkpoint_artifact,
+    read_artifact_reference_by_id,
+    read_latest_evidence_reference,
+)
 from pinboard.adapters.sqlite.authority import fence_attempt_authority
-from pinboard.adapters.sqlite.database import require_one_changed_row
+from pinboard.adapters.sqlite.brief_lineage import read_brief_review_binding
+from pinboard.adapters.sqlite.database import require_one_changed_row, stale_write
 from pinboard.adapters.sqlite.lifecycle import set_item_state, write_item_unblocker
-from pinboard.application import stored_state
+from pinboard.application import artifact_identity, brief_review_lineage, stored_state
+from pinboard.application.mutation_models import TransitionMutation
 from pinboard.application.ports import StaleWriteCode
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import DecisionFailure
 from pinboard.domain.identifiers import HistoryId
+
+
+def _revalidate_review_evidence(
+    connection: sqlite3.Connection,
+    current: stored_state.StoredAttempt,
+    change: decision_models.RebindAttemptChange,
+    witness: brief_review_lineage.BaseSyncReviewEvidence,
+) -> DecisionFailure[StaleWriteCode] | None:
+    """Recheck the observed mutable binding or exact negative review inside the rebind write."""
+    commits = change.base_commits
+    if commits is None or (witness.attempt_id, witness.replacement_brief.artifact_ref_id) != (
+        change.attempt,
+        change.brief_artifact_ref_id,
+    ):
+        return stale_write("The observed rebind evidence no longer names the selected brief and commits.")
+    binding = read_brief_review_binding(connection, current.brief_artifact_ref_id)
+    match witness.origin:
+        case brief_review_lineage.BaseSyncReviewMove(previous_commit=previous, accepted_commit=accepted):
+            if (
+                change.attempt_before != work_models.AttemptState.REVIEW
+                or change.cleared_candidate is None
+                or (commits.previous_commit_id, commits.accepted_commit_id) != (previous, accepted)
+                or binding
+                != work_models.BriefReviewBinding(
+                    witness.prior_brief.artifact_ref_id,
+                    change.attempt,
+                    witness.prior_review.artifact_ref_id,
+                    witness.reviewed_brief.artifact_ref_id,
+                    witness.binding_kind,
+                )
+            ):
+                return stale_write("The ready predecessor review binding changed before the base-sync rebind.")
+        case brief_review_lineage.BaseSyncReviewCorrection(
+            corrected_brief=brief, negative_review=negative, base_commit=base
+        ):
+            reference = read_artifact_reference_by_id(connection, negative.artifact_ref_id)
+            latest = None if reference is None else read_latest_evidence_reference(connection, reference.key)
+            if (
+                change.attempt_before != work_models.AttemptState.ACTIVE
+                or (commits.previous_commit_id, commits.accepted_commit_id) != (base, base)
+                or current.brief_artifact_ref_id != brief.artifact_ref_id
+                or binding is not None
+                or latest is None
+                or brief_review_lineage.pin(latest) != negative
+            ):
+                return stale_write("The selected negative brief review changed before the corrected rebind.")
+        case _ as unreachable:
+            assert_never(unreachable)
+    return None
+
+
+def accept_rebind_review_evidence(
+    connection: sqlite3.Connection,
+    current: stored_state.StoredAttempt,
+    change: decision_models.RebindAttemptChange,
+    mutation: TransitionMutation,
+) -> DecisionFailure[StaleWriteCode] | None:
+    prepared = mutation.rebind_review_evidence
+    if prepared is None:
+        return None
+    artifact_id = mutation.receipt.artifact_ref_id
+    assert artifact_id is not None
+    if (failure := _revalidate_review_evidence(connection, current, change, prepared.witness)) is not None:
+        return failure
+    if read_artifact_reference_by_id(connection, artifact_id) is not None:
+        return stale_write("The replacement brief already has base-sync review evidence.")
+    accept_checkpoint_artifact(
+        connection,
+        prepared.artifact,
+        artifact_id,
+        mutation.receipt.project_revision,
+        mutation.receipt.transition.decided_at,
+        artifact_identity.source_artifact_owner(current.item_id, change.attempt),
+    )
+    return None
 
 
 def reopen_reviewed_item(

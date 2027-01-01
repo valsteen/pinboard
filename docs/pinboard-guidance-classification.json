@@ -134,7 +134,8 @@
       ],
       "source": "skills/pinboard/sources/procedure.review-coordinator.md",
       "implementing_tests": [
-        "tests/test_return_consolidation_gate.py::ReturnConsolidationGateTest.test_exact_return_action_delivers_preemptive_pause_procedure"
+        "tests/test_return_consolidation_gate.py::ReturnConsolidationGateTest.test_exact_return_action_delivers_preemptive_pause_procedure",
+        "tests/test_delta_brief_review.py::DeltaBriefReviewTest.test_negative_review_and_same_base_correction_keep_the_original_predecessor"
       ]
     },
     "procedure.reviewer": {
@@ -708,7 +709,8 @@
       "source": "skills/pinboard/sources/tool-contract.BRIEF_REVIEW_TOOL.md",
       "implementing_tests": [
         "tests/test_mcp_jobs.py::McpJobsTest.test_public_brief_status_supplies_review_bindings_for_ready_and_negative_consumers",
-        "tests/test_dispatch.py::DispatchTest.test_small_cross_boundary_dispatch_publishes_only_the_worker_prompt"
+        "tests/test_dispatch.py::DispatchTest.test_small_cross_boundary_dispatch_publishes_only_the_worker_prompt",
+        "tests/test_delta_brief_review.py::DeltaBriefReviewTest.test_ready_delta_dispatch_waits_for_exact_scope_then_reuses_the_binding"
       ]
     },
     "tool-contract.ITEM_STATUS_TOOL": {

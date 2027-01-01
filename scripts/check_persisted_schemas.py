@@ -25,6 +25,7 @@ from pinboard.adapters import dispatch_operations
 from pinboard.application import (
     action_models,
     base_advances,
+    brief_review_lineage,
     brief_source_models,
     cancellation_models,
     candidate_snapshots,
@@ -67,6 +68,8 @@ PERSISTED_SCHEMA_MODELS: Mapping[str, StructTuple] = {
     "pinboard-work-brief/v6": (work_brief_models.WorkBrief,),
     "pinboard-small-work-brief/v1": (work_brief_models.SmallWorkBrief,),
     "pinboard-work-brief-review/v3": (work_brief_models.WorkBriefReview,),
+    "pinboard-work-brief-review/v4": (work_brief_models.WorkBriefDeltaReview,),
+    "pinboard-base-sync-brief-review-evidence/v1": (brief_review_lineage.BaseSyncReviewEvidence,),
     "pinboard-work-brief-review-needs-correction/v1": (work_brief_models.WorkBriefReviewNeedsCorrection,),
     # Candidate snapshots and reviews
     "pinboard-candidate-snapshot/v1": (

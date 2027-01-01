@@ -104,7 +104,7 @@ def close(
         return CommandFailure(decoded.code, decoded.message, decoded.details)
     committed = lifecycle_operations.commit_direct_transition(
         store,
-        lifecycle_operations.SelectedDirectTransition(decoded, command.task_id, command.host_id),
+        lifecycle_operations.SelectedDirectTransition(decoded, command.task_id, command.host_id, None),
         datetime.now(UTC),
         lambda: datetime.now(UTC),
     )

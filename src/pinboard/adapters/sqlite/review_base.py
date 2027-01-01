@@ -32,6 +32,26 @@ class _ResumeHistoryRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True)
     history_id: HistoryId
 
 
+class _RebindEvidenceRow(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    artifact_ref_id: ArtifactRefId | None
+
+
+def read_current_rebind_evidence(
+    connection: sqlite3.Connection, attempt_id: AttemptId, subject_revision: int
+) -> ArtifactRefId | None:
+    row = connection.execute(
+        f"""
+        SELECT artifact_ref_id
+        FROM transition_history INDEXED BY review_basis_history_by_subject
+        WHERE subject_id = ? AND (action_kind = 'resume') = 0 AND project_revision <= ?
+          AND action_kind IN ('rebind-attempt', 'refresh-base') AND {REVIEW_BASIS_PREDICATE_SQL}
+        ORDER BY history_id DESC LIMIT 1
+        """,
+        (attempt_id, subject_revision),
+    ).fetchone()
+    return None if row is None else decode_row(row, _RebindEvidenceRow).artifact_ref_id
+
+
 type _RebindReceipt = base_advances.RebindReceipt | base_advances.EarlyRebindReceipt
 type _BaseReceipt = _RebindReceipt | base_advances.RefreshBaseReceipt
 

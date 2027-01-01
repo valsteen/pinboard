@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pinboard.application import cancellation_models, consolidation_models, hotspot_map, query_models, stored_state
 from pinboard.application.artifacts import ArtifactRef, EvidenceArtifactRef, ResultArtifactRef
@@ -15,6 +18,9 @@ from pinboard.domain.identifiers import (
 )
 from pinboard.domain.ordering import OrderChange
 from pinboard.domain.proposal_models import ProposalCreationDecision
+
+if TYPE_CHECKING:
+    from pinboard.application.brief_review_lineage import BaseSyncReviewEvidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +145,13 @@ class TransitionMutation:
 
     decision: decision_models.TransitionDecision
     receipt: MutationReceipt
+    rebind_review_evidence: PreparedRebindReviewEvidence | None
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRebindReviewEvidence:
+    witness: BaseSyncReviewEvidence
+    artifact: ArtifactRef
 
 
 @dataclass(frozen=True, slots=True)

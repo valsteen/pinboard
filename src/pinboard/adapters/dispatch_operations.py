@@ -51,6 +51,7 @@ from pinboard.adapters.native_inputs import project_native_prerequisite, project
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactPurgedError
 from pinboard.application import (
     action_models,
+    brief_review_lineage,
     candidate_snapshots,
     checkpoint_packages,
     diff_shape,
@@ -96,12 +97,12 @@ from pinboard.application.work_briefs import (
     canonical_reviewed_authority_set_bytes,
     canonical_work_brief_bytes,
     canonical_work_brief_review_bytes,
-    decode_bound_work_brief_review,
     decode_canonical_accepted_brief,
     decode_canonical_work_brief,
     decode_canonical_work_brief_review,
     ready_review_key_sha256,
     validate_bound_work_brief_review,
+    validate_carried_brief_review_subject,
     validate_executable_work_brief,
     validate_local_correction_source_review,
     validate_reused_coverage_correction_review,
@@ -130,7 +131,7 @@ def _correction_read_details(
 
 @dataclass(frozen=True, slots=True)
 class ReviewedDispatch:
-    review: work_brief_models.WorkBriefReview
+    review: work_brief_models.ReadyWorkBriefReview
     review_id: ReviewId
 
 
@@ -436,6 +437,11 @@ class _BriefReviewBindingSource(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class _DeltaBriefReviewBindingSource:
+    scope: brief_review_lineage.DeltaReviewScope
+
+
+@dataclass(frozen=True, slots=True)
 class _CorrectionReviewBindingSource:
     checkout: dispatch_recovery.ReturnedCheckout
 
@@ -445,12 +451,17 @@ class _ReplacementReviewBindingSource:
     route: dispatch_recovery.DispatchAvailable
 
 
-type _ReviewBindingSource = _BriefReviewBindingSource | _CorrectionReviewBindingSource | _ReplacementReviewBindingSource
+type _ReviewBindingSource = (
+    _BriefReviewBindingSource
+    | _DeltaBriefReviewBindingSource
+    | _CorrectionReviewBindingSource
+    | _ReplacementReviewBindingSource
+)
 
 
 @dataclass(frozen=True, slots=True)
 class _CrossBoundaryReviewBinding:
-    review: work_brief_models.WorkBriefReview
+    review: work_brief_models.ReadyWorkBriefReview
     checkpoint: work_brief_models.CrossBoundaryCheckpoint
 
 
@@ -465,16 +476,19 @@ def _stale_review_failure(
 ) -> DispatchFailure:
     current_accepted_brief_sha256 = hashlib.sha256(canonical_work_brief_bytes(brief)).hexdigest()
     match binding_source:
-        case _BriefReviewBindingSource.STATUS:
+        case (_BriefReviewBindingSource.STATUS | _DeltaBriefReviewBindingSource()) as source:
+            scope = (
+                source.scope
+                if isinstance(source, _DeltaBriefReviewBindingSource)
+                else brief_review_lineage.FullReviewScope()
+            )
+            route = dispatch_recovery.initial_review_route(scope)
             source_facts = (
                 FailureFact("binding_source_tool", "pinboard_brief_review"),
                 FailureFact("binding_source_operation", "status"),
-                FailureFact("next_dispatch_kind", "reviewed"),
+                FailureFact("next_dispatch_kind", route.kind),
             )
-            source_hint = (
-                "Read pinboard_brief_review with operation 'status' for the current accepted brief and copy its "
-                "digest bindings into pinboard_dispatch dispatch.kind 'reviewed'."
-            )
+            source_hint = "Copy the current digest bindings before retrying. " + route.guidance
         case _ReplacementReviewBindingSource(route=route):
             source_facts = (
                 FailureFact("binding_source_tool", "pinboard_brief_review"),
@@ -925,9 +939,7 @@ def observe_dispatch_route(
                     )
                 ) is not None:
                     return problem
-            checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
-            readiness = dispatch_recovery.brief_review_readiness(attempt, checkpoint)
-            return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.InitialDispatch(readiness))
+            return dispatch_recovery.observe_initial_dispatch(store, attempt, brief)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1906,36 +1918,17 @@ def _read_bound_ready_review(
             "The exact ready brief review is absent.",
             None,
         )
-    reference = store.read_artifact_reference_by_id(binding.review_artifact_ref_id)
-    if reference is None or reference.kind != work_models.ArtifactKind.EVIDENCE:
+    reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+    if reference is None:
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_REVIEW_MISSING,
-            "The bound ready brief review artifact is absent.",
+            "The accepted brief artifact is absent.",
             None,
         )
-    if binding.reviewed_brief_artifact_ref_id == attempt.brief_artifact_ref_id:
-        reviewed_brief: work_brief_models.WorkBrief = accepted_brief
-    else:
-        reviewed_brief_ref = store.read_artifact_reference_by_id(binding.reviewed_brief_artifact_ref_id)
-        if reviewed_brief_ref is None or reviewed_brief_ref.kind != work_models.ArtifactKind.BRIEF:
-            return DispatchFailure(
-                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_MISSING,
-                "The reviewed ancestor brief for this carried brief review is absent.",
-                None,
-            )
-        decoded_ancestor = decode_canonical_accepted_brief(artifacts.read(reviewed_brief_ref))
-        if isinstance(decoded_ancestor, (work_brief_models.WorkBriefFailure, work_brief_models.SmallWorkBrief)):
-            return DispatchFailure(
-                DispatchErrorCode.DISPATCH_BRIEF_INVALID,
-                "The reviewed ancestor brief for this carried brief review is invalid.",
-                None,
-            )
-        reviewed_brief = decoded_ancestor
-    raw_bytes = artifacts.read(reference)
-    decoded_review = decode_bound_work_brief_review(raw_bytes, binding.binding_kind)
-    if isinstance(decoded_review, work_brief_models.WorkBriefFailure):
-        return review_failure(decoded_review)
-    return canonical_work_brief_review_bytes(decoded_review), reviewed_brief
+    verified = brief_review_lineage.verify_bound_review(store, artifacts.read, reference, accepted_brief, binding)
+    if not isinstance(verified, brief_review_lineage.VerifiedBoundReview):
+        return review_failure(verified)
+    return canonical_work_brief_review_bytes(verified.review), verified.reviewed_brief
 
 
 def _read_reusable_ready_review(
@@ -2039,6 +2032,8 @@ def _recheck_correction_sources(
 
 
 def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and dispatch-family choices
+    selection: EvidenceSelectionSnapshot,
+    brief_ref: stored_state.ArtifactReference,
     brief: work_brief_models.WorkBrief,
     choice: ReviewedDispatch | CorrectionDispatch | CurrentCandidateCorrectionDispatch,
     review_source: _ReviewBindingSource,
@@ -2089,7 +2084,14 @@ def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and di
                     review = choice.review.contract_review
                 case _ as unreachable:
                     assert_never(unreachable)
-            if (failure := validate_work_brief_review(review, brief)) is not None:
+            scope = (
+                review_source.scope
+                if isinstance(review_source, _DeltaBriefReviewBindingSource)
+                else brief_review_lineage.FullReviewScope()
+            )
+            if (
+                failure := dispatch_recovery.validate_initial_review(selection, brief_ref, brief, review, scope)
+            ) is not None:
                 return _review_validation_failure(
                     failure, _CrossBoundaryReviewBinding(review, checkpoint), brief, review_source
                 )
@@ -2130,7 +2132,13 @@ def _validate_accepted_review(
             review = decode_canonical_work_brief_review(accepted_review)
             if isinstance(review, work_brief_models.WorkBriefFailure):
                 return review_failure(review)
-            if (failure := validate_bound_work_brief_review(review, brief, reviewed_brief)) is not None:
+            # Scoped review lineage was verified against accepted evidence before this byte readback.
+            failure = (
+                validate_bound_work_brief_review(review, brief, reviewed_brief)
+                if isinstance(review, work_brief_models.WorkBriefReview)
+                else validate_carried_brief_review_subject(brief, reviewed_brief)
+            )
+            if failure is not None:
                 return _review_validation_failure(
                     failure, _CrossBoundaryReviewBinding(review, checkpoint), brief, binding_source
                 )
@@ -2283,6 +2291,11 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         correction_subject: str | None = None
         native_correction_snapshot: Path | None = None
         review_source: _ReviewBindingSource = _BriefReviewBindingSource.STATUS
+        if isinstance(choice, ReviewedDispatch) and isinstance(
+            scope := dispatch_recovery.initial_review_scope(selection, attempt, validated_brief),
+            brief_review_lineage.DeltaReviewScope,
+        ):
+            review_source = _DeltaBriefReviewBindingSource(scope)
         if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):
             if (
                 failure := _validate_correction_history(
@@ -2327,7 +2340,9 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 ReuseAcceptedDispatchReview(attempt.brief_artifact_ref_id) if requires_brief_review else None
             )
         else:
-            supplied = _select_supplied_dispatch_review(validated_brief, choice, review_source)
+            brief_ref = selection.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+            assert brief_ref is not None
+            supplied = _select_supplied_dispatch_review(selection, brief_ref, validated_brief, choice, review_source)
             if isinstance(supplied, DispatchFailure):
                 return supplied
             if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)):

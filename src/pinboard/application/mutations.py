@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import assert_never
 
 import msgspec
@@ -24,6 +25,7 @@ from pinboard.application.mutation_models import (
     MutationReceipt,
     OrderMutation,
     PreparationAuthorityMutation,
+    PreparedRebindReviewEvidence,
     ProposalCreationMutation,
     RefreshBaseMutation,
     ReviewSubmissionMutation,
@@ -356,6 +358,19 @@ def project_transition_mutation(
             input_schema,
             input_payload,
         ),
+        None,
+    )
+
+
+def with_rebind_review_evidence(
+    allocation: CheckpointMutationAllocation,
+    mutation: TransitionMutation,
+    evidence: PreparedRebindReviewEvidence,
+) -> TransitionMutation:
+    """Use one transaction allocation for the rebind and its receipt-linked witness."""
+    (artifact_id,) = _artifact_ids(allocation, (evidence.artifact,))
+    return replace(
+        mutation, receipt=replace(mutation.receipt, artifact_ref_id=artifact_id), rebind_review_evidence=evidence
     )
 
 

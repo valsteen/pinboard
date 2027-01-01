@@ -473,9 +473,18 @@ def validate_reviewed_authority_digests(
     return None
 
 
-def decode_work_brief_review(data: bytes) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBriefReview]:
+def decode_ready_review_payload(data: bytes) -> work_brief_models.ReadyWorkBriefReview:
+    """Decode a strict ready review at a named input boundary that classifies decoder errors."""
+    fields = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
+    schema = fields.get("schema")
+    if schema is not None and msgspec.json.decode(schema, type=str) == "pinboard-work-brief-review/v4":
+        return msgspec.json.decode(data, type=work_brief_models.WorkBriefDeltaReview)
+    return msgspec.json.decode(data, type=work_brief_models.WorkBriefReview)
+
+
+def decode_work_brief_review(data: bytes) -> work_brief_models.WorkBriefResult[work_brief_models.ReadyWorkBriefReview]:
     try:
-        return msgspec.json.decode(data, type=work_brief_models.WorkBriefReview)
+        return decode_ready_review_payload(data)
     except (msgspec.DecodeError, ValueError) as error:
         return work_brief_models.WorkBriefFailure(
             work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
@@ -483,7 +492,7 @@ def decode_work_brief_review(data: bytes) -> work_brief_models.WorkBriefResult[w
         )
 
 
-def canonical_work_brief_review_bytes(review: work_brief_models.WorkBriefReview) -> bytes:
+def canonical_work_brief_review_bytes(review: work_brief_models.ReadyWorkBriefReview) -> bytes:
     return _canonical_bytes(review) + b"\n"
 
 
@@ -651,7 +660,7 @@ def validate_candidate_review(
 
 def decode_canonical_work_brief_review(
     data: bytes,
-) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBriefReview]:
+) -> work_brief_models.WorkBriefResult[work_brief_models.ReadyWorkBriefReview]:
     review = decode_work_brief_review(data)
     if isinstance(review, work_brief_models.WorkBriefFailure):
         return review
@@ -1145,6 +1154,17 @@ def validate_work_brief_review(
     brief: work_brief_models.WorkBrief,
 ) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
     """Check exact ready-review facts; current callers separately require current briefs."""
+    if (failure := validate_ready_review_identity(review, brief)) is not None:
+        return failure
+    assert isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+    return validate_ready_review_coverage(review.coverage, brief.checkpoint.coverage)
+
+
+def validate_ready_review_identity(
+    review: work_brief_models.ReadyWorkBriefReview,
+    brief: work_brief_models.WorkBrief,
+) -> work_brief_models.WorkBriefFailure | None:
+    """Verify a ready review's common subject pins and independence from the attempt owner."""
     checkpoint = brief.checkpoint
     if not isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint):
         return work_brief_models.WorkBriefFailure(
@@ -1172,11 +1192,16 @@ def validate_work_brief_review(
             work_brief_models.WorkBriefErrorCode.REVIEW_STALE,
             "Brief review is not bound to the exact accepted brief, checkpoint, and reviewed authorities.",
         )
-    expected = {
-        (record.authority_id, record.family, coverage_owner_key(record.owner)) for record in checkpoint.coverage
-    }
-    observed = {(record.authority_id, record.family, coverage_owner_key(record.owner)) for record in review.coverage}
-    if len(observed) != len(review.coverage) or observed != expected:
+    return None
+
+
+def validate_ready_review_coverage(
+    coverage: tuple[work_brief_models.ReviewCoverageResult, ...],
+    required: tuple[work_brief_models.CoverageRecord, ...],
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    expected = {(record.authority_id, record.family, coverage_owner_key(record.owner)) for record in required}
+    observed = {(record.authority_id, record.family, coverage_owner_key(record.owner)) for record in coverage}
+    if len(observed) != len(coverage) or observed != expected:
         return work_brief_models.ReviewEvidenceFailure(
             work_brief_models.ReviewEvidenceErrorCode.REVIEW_NOT_READY,
             "Brief review must contain exactly one covered result for every coverage owner.",
@@ -1309,8 +1334,8 @@ def decode_attempt_brief(
 def decode_bound_work_brief_review(
     review_bytes: bytes,
     binding_kind: work_models.BriefReviewBindingKind,
-) -> work_brief_models.WorkBriefResult[work_brief_models.WorkBriefReview]:
-    """Decode the WorkBriefReview carried by a direct, carried, or migrated-correction binding."""
+) -> work_brief_models.WorkBriefResult[work_brief_models.ReadyWorkBriefReview]:
+    """Decode ready evidence carried by a direct, carried, or migrated-correction binding."""
     match binding_kind:
         case work_models.BriefReviewBindingKind.DIRECT | work_models.BriefReviewBindingKind.CARRIED:
             return decode_canonical_work_brief_review(review_bytes)
@@ -1355,14 +1380,11 @@ def decode_bound_work_brief_review(
             assert_never(unreachable)
 
 
-def validate_bound_work_brief_review(
-    review: work_brief_models.WorkBriefReview,
+def validate_carried_brief_review_subject(
     brief: work_brief_models.WorkBrief,
     reviewed_brief: work_brief_models.WorkBrief,
-) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
-    """Validate a bound WorkBriefReview against its reviewed_brief and require checkpoint/authority equivalence."""
-    if (failure := validate_work_brief_review(review, reviewed_brief)) is not None:
-        return failure
+) -> work_brief_models.WorkBriefFailure | None:
+    """Require refresh-base to leave the reviewed checkpoint and sources equal."""
     if brief == reviewed_brief:
         return None
     if not isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint) or not isinstance(
@@ -1385,3 +1407,14 @@ def validate_bound_work_brief_review(
             "Carried brief review no longer matches the refreshed brief's checkpoint or reviewed authorities.",
         )
     return None
+
+
+def validate_bound_work_brief_review(
+    review: work_brief_models.WorkBriefReview,
+    brief: work_brief_models.WorkBrief,
+    reviewed_brief: work_brief_models.WorkBrief,
+) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
+    """Verify historical full review coverage and any refreshed subject."""
+    return validate_work_brief_review(review, reviewed_brief) or validate_carried_brief_review_subject(
+        brief, reviewed_brief
+    )

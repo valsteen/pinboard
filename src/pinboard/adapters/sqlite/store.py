@@ -55,6 +55,7 @@ from pinboard.adapters.sqlite.authority import (
     read_preparation_authority_statuses,
 )
 from pinboard.adapters.sqlite.brief_lineage import (
+    has_review_ancestor,
     read_brief_derivation_chain,
     read_brief_derivations_for_attempts,
     read_brief_review_binding,
@@ -777,6 +778,17 @@ class SQLiteEvidenceSnapshot:
         connection = self.connection
         return read_brief_derivation_chain(connection, brief_artifact_ref_id)
 
+    def has_review_ancestor(self, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId) -> bool:
+        return has_review_ancestor(self.connection, brief_ref_id, ancestor_ref_id)
+
+    def read_rebind_evidence_receipt(
+        self, reference: stored_state.ArtifactReference
+    ) -> stored_state.StoredTransitionReceipt | None:
+        return sqlite_state.read_rebind_evidence_receipt(self.connection, reference)
+
+    def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None:
+        return review_base.read_current_rebind_evidence(self.connection, attempt_id, subject_revision)
+
     def read_brief_lineage_for_attempt(
         self, attempt_id: AttemptId
     ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]:
@@ -1435,6 +1447,20 @@ class SQLiteWorkStore:
     def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
         with self.evidence_snapshot() as snapshot:
             return snapshot.read_brief_derivation_chain(brief_artifact_ref_id)
+
+    def has_review_ancestor(self, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId) -> bool:
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.has_review_ancestor(brief_ref_id, ancestor_ref_id)
+
+    def read_rebind_evidence_receipt(
+        self, reference: stored_state.ArtifactReference
+    ) -> stored_state.StoredTransitionReceipt | None:
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_rebind_evidence_receipt(reference)
+
+    def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None:
+        with self.evidence_snapshot() as snapshot:
+            return snapshot.read_current_rebind_evidence(attempt_id, subject_revision)
 
     def read_brief_lineage_for_attempt(
         self, attempt_id: AttemptId

@@ -15,6 +15,7 @@ from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
     artifact_identity,
+    brief_review_lineage,
     checkpoint_packages,
     landing_decisions,
     query_models,
@@ -316,7 +317,7 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         self.assertRegex(
             _as_str(rejected["message"]),
             r"without a correction return.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
-            r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
+            r".*pinboard_brief_publish_file.*rebind-attempt.*pinboard_brief_review.*submit-review.*candidate review",
         )
         mismatches = rejected["mismatches"]
         assert isinstance(mismatches, list) and len(mismatches) == 1
@@ -498,7 +499,12 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 pkg,
                 state.artifact_references,
                 data,
-                brief_derivations=state.lifecycle.brief_derivations,
+                lineage=brief_review_lineage.LoadedLineage.from_snapshot(
+                    state.artifact_references,
+                    state.transition_receipts,
+                    state.lifecycle.brief_derivations,
+                    data,
+                ),
                 brief_review_bindings=state.lifecycle.brief_review_bindings,
             )
         )
@@ -508,7 +514,12 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 pkg,
                 state.artifact_references,
                 data,
-                brief_derivations=(),
+                lineage=brief_review_lineage.LoadedLineage.from_snapshot(
+                    state.artifact_references,
+                    state.transition_receipts,
+                    (),
+                    data,
+                ),
                 brief_review_bindings=state.lifecycle.brief_review_bindings,
             ),
             work_brief_models.ReviewEvidenceFailure,

@@ -372,6 +372,7 @@ class WorkBriefBoundaryTest(unittest.TestCase):
         )
 
         decoded = expect_work_brief_success(decode_work_brief_review(msgspec.json.encode(review)))
+        assert isinstance(decoded, work_brief_models.WorkBriefReview)
         self.assertIsNone(validate_work_brief_review(decoded, value))
         payload = msgspec.json.decode(msgspec.json.encode(review))
         if not isinstance(payload, dict):

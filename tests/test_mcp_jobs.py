@@ -555,7 +555,7 @@ class McpJobsTest(CheckpointPackageSupport):
         request = roots | {"operation": "status", "brief_artifact_ref_id": reference["artifact_ref_id"]}
         before = inspect_state(store)
         status = native.call_advertised_tool(mcp_server.BRIEF_REVIEW_TOOL, {"request": request})
-        self.assertEqual("pinboard-mcp-brief-review-result/v2", status["schema"])
+        self.assertEqual("pinboard-mcp-brief-review-result/v3", status["schema"])
         self.assertEqual("no-needs-correction-evidence", status["status"])
         self.assertNotIn("brief", status)
         self.assertNotIn("current_definition", status)

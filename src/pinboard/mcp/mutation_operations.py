@@ -944,7 +944,9 @@ def _apply_transition(
         changed_surfaces = ("accepted-artifact-reference", "ledger")
     else:
         committed_effect = committed
-        changed_surfaces = ("ledger",)
+        changed_surfaces = (
+            ("ledger",) if committed.receipt.artifact_ref_id is None else ("accepted-artifact-reference", "ledger")
+        )
     persisted = committed_effect.receipt
     base_evidence = base_advances.committed_base_evidence(
         persisted.input_schema, persisted.input_payload, persisted.history_id

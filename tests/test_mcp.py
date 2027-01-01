@@ -1350,7 +1350,7 @@ class McpTransportTest(unittest.TestCase):
             )
             status_request: dict[str, contracts.JsonValue] = {"operation": "status", "brief_artifact_ref_id": 1}
             absent = await call(mcp_server.BRIEF_REVIEW_TOOL, status_request)
-            self.assertEqual("pinboard-mcp-brief-review-result/v2", absent["schema"])
+            self.assertEqual("pinboard-mcp-brief-review-result/v3", absent["schema"])
             self.assertEqual("no-needs-correction-evidence", absent["status"])
             self.assertNotIn("brief", absent)
             self.assertNotIn("current_definition", absent)
@@ -1376,7 +1376,7 @@ class McpTransportTest(unittest.TestCase):
             self.assertEqual("committed", published["status"])
             self.assertEqual(["accepted-artifact-reference", "ledger"], published["changed_surfaces"])
             found = await call(mcp_server.BRIEF_REVIEW_TOOL, status_request)
-            self.assertEqual("pinboard-mcp-brief-review-result/v2", found["schema"])
+            self.assertEqual("pinboard-mcp-brief-review-result/v3", found["schema"])
             self.assertEqual("needs-correction", found["status"])
             self.assertNotIn("brief", found)
             self.assertNotIn("current_definition", found)

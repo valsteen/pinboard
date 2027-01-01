@@ -1355,7 +1355,7 @@ class MergeDeltaAndRefreshBaseTest(CheckpointPackageSupport):
         self.assertRegex(
             message,
             r"without a correction return.*pinboard_brief_draft_export.*base_revision.*reviewed_authorities"
-            r".*pinboard_brief_publish_file.*independent brief review.*rebind-attempt.*submit-review.*candidate review",
+            r".*pinboard_brief_publish_file.*rebind-attempt.*pinboard_brief_review.*submit-review.*candidate review",
         )
         self.assertEqual(before, inspect_state(fixture.store))
 

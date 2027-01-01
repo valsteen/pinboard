@@ -1,5 +1,6 @@
 """Read the review evidence that selects an MCP attempt continuation."""
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import assert_never
@@ -8,7 +9,7 @@ from pinboard.adapters import dispatch_operations, dispatch_recovery, review_ope
 from pinboard.adapters.files.errors import ArtifactError, RootError
 from pinboard.application import queries, query_models, work_brief_models, work_briefs
 from pinboard.application.ports import EvidenceSelectionSnapshot, WorkStore
-from pinboard.domain import authority_models, work_models
+from pinboard.domain import authority_models, decision_models, work_models
 from pinboard.domain.identifiers import AttemptId
 from pinboard.mcp import contracts
 
@@ -78,23 +79,56 @@ def dispatch_guidance(store: WorkStore, attempt_id: AttemptId, source_checkout: 
             return "The small brief is delivered inline under attempt authority."
         if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
             return failure.message
-        round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(snapshot, attempt))
-        match round_:
-            case dispatch_recovery.CurrentReturn(history_id=history_id):
-                prefix = f"Return {history_id} is current. "
-            case dispatch_recovery.HistoricalReturn(history_id=history_id):
-                prefix = f"Return {history_id} is historical after rebind. "
-            case dispatch_recovery.NoReturn():
-                prefix = ""
-            case _ as unreachable:
-                assert_never(unreachable)
-        try:
-            route = dispatch_operations.observe_dispatch_route(snapshot, source_checkout, attempt, brief, round_)
-        except (OSError, ValueError, RootError) as error:
-            return f"{prefix}Select a readable Git checkout on the bound branch '{brief.branch}'. {error}"
-        if isinstance(route, dispatch_recovery.DispatchPrerequisite):
-            prefix += "".join(
-                f"{mismatch.field} expected '{mismatch.expected}', observed '{mismatch.observed}'. "
-                for mismatch in route.mismatches
-            )
-        return prefix + route.guidance
+        return _selected_dispatch_guidance(snapshot, source_checkout, attempt, brief)
+
+
+def _selected_dispatch_guidance(
+    snapshot: EvidenceSelectionSnapshot,
+    source_checkout: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+) -> str:
+    round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(snapshot, attempt))
+    match round_:
+        case dispatch_recovery.CurrentReturn(history_id=history_id):
+            prefix = f"Return {history_id} is current. "
+        case dispatch_recovery.HistoricalReturn(history_id=history_id):
+            prefix = f"Return {history_id} is historical after rebind. "
+        case dispatch_recovery.NoReturn():
+            prefix = ""
+        case _ as unreachable:
+            assert_never(unreachable)
+    try:
+        route = dispatch_operations.observe_dispatch_route(snapshot, source_checkout, attempt, brief, round_)
+    except ArtifactError as error:
+        return f"{prefix}Verify the accepted brief review evidence before dispatch. {error}"
+    except (OSError, ValueError, RootError) as error:
+        return f"{prefix}Select a readable Git checkout on the bound branch '{brief.branch}'. {error}"
+    if isinstance(route, dispatch_recovery.DispatchPrerequisite):
+        prefix += "".join(
+            f"{mismatch.field} expected '{mismatch.expected}', observed '{mismatch.observed}'. "
+            for mismatch in route.mismatches
+        )
+    return prefix + route.guidance
+
+
+def with_dispatch_guidance(
+    continuation: query_models.NonterminalAttemptContinuation,
+    snapshot: EvidenceSelectionSnapshot,
+    source_checkout: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.AcceptedBrief,
+) -> query_models.NonterminalAttemptContinuation:
+    if (
+        isinstance(continuation, query_models.ActiveAttemptContinuation)
+        and isinstance(continuation.next_operation.action, decision_models.DispatchAction)
+        and isinstance(brief, work_brief_models.WorkBrief)
+    ):
+        return replace(
+            continuation,
+            next_operation=replace(
+                continuation.next_operation,
+                condition=_selected_dispatch_guidance(snapshot, source_checkout, attempt, brief),
+            ),
+        )
+    return continuation

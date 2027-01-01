@@ -3,10 +3,20 @@
 from pathlib import Path
 from typing import Final, Literal, assert_never
 
+import msgspec
+
 from pinboard.adapters import review_operations
 from pinboard.adapters.files.root import BaseAdvanceProblem
-from pinboard.application import agreed_work, ports, query_models, work_brief_models
-from pinboard.domain import work_models
+from pinboard.application import (
+    agreed_work,
+    brief_review_lineage,
+    ports,
+    query_models,
+    stored_state,
+    work_brief_models,
+    work_briefs,
+)
+from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import (
     DecisionFailure,
     DecisionFailureCode,
@@ -21,8 +31,8 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CandidateId
 REFRESH_RECOVERY: Final = (
     "The ready-reviewed candidate can sync its base without a correction return. Use pinboard_brief_draft_export "
     "with the updated base_revision, an unused artifact_revision and any refreshed reviewed_authorities, and keep the "
-    "agreed work. Use pinboard_brief_publish_file, obtain any required independent brief review, then use "
-    "rebind-attempt from review, submit-review, and obtain fresh full candidate review."
+    "agreed work. Use pinboard_brief_publish_file and rebind-attempt from review, then read the current "
+    "pinboard_brief_review status for any required independent brief review. Use submit-review and obtain fresh full candidate review."
 )
 
 
@@ -95,6 +105,105 @@ def observe_base_sync(
         ready.brief_reference.artifact_ref_id,
         replacement_ref_id,
         None if early is None else early.landing.followup_preimage,
+    )
+
+
+def observe_rebind_review_evidence(
+    store: ports.EvidenceSelectionSnapshot,
+    command: decision_models.RebindAttemptCommand,
+    replacement_ref: stored_state.ArtifactReference,
+    replacement: work_brief_models.AcceptedBrief,
+) -> brief_review_lineage.BaseSyncReviewEvidence | None:
+    """Select the immutable prior review or the exact negative correction of a pending rebind."""
+    commits = command.base_commits
+    attempt = store.read_attempt_context(command.action.capability.subject)
+    if (
+        not isinstance(replacement, work_brief_models.WorkBrief)
+        or not isinstance(attempt, query_models.NonterminalAttemptContextFacts)
+        or command.early_continuation is not None
+        or commits is None
+        or commits.previous_commit_id is None
+        or attempt.work_item.route_facts is None
+        or not attempt.work_item.route_facts.size_class.requires_cross_boundary_brief_review
+        or (attempt.work_item.current_definition_revision, attempt.work_item.current_definition_digest)
+        != (attempt.accepted_scope_revision, attempt.accepted_scope_digest)
+    ):
+        return None
+    previous_ref = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+    if previous_ref is None or previous_ref.artifact_ref_id == replacement_ref.artifact_ref_id:
+        return None
+    previous = work_briefs.decode_canonical_accepted_brief(store.read(previous_ref))
+    if not isinstance(previous, work_brief_models.WorkBrief):
+        return None
+    binding = attempt.brief_review_binding
+    if (
+        command.base_sync is not None
+        and commits.previous_commit_id != commits.accepted_commit_id
+        and binding is not None
+    ):
+        bound = brief_review_lineage.verify_bound_review(store, store.read, previous_ref, previous, binding)
+        if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
+            return None
+        prior_brief = brief_review_lineage.pin(previous_ref)
+        prior_review = brief_review_lineage.pin(bound.reference)
+        if isinstance(
+            brief_review_lineage.partition_review_scope(previous, replacement, prior_brief, prior_review),
+            brief_review_lineage.FullReviewScope,
+        ):
+            return None
+        return brief_review_lineage.BaseSyncReviewEvidence(
+            "pinboard-base-sync-brief-review-evidence/v1",
+            previous.attempt_id,
+            brief_review_lineage.pin(replacement_ref),
+            prior_brief,
+            prior_review,
+            brief_review_lineage.pin(bound.reviewed_brief_reference),
+            binding.binding_kind,
+            brief_review_lineage.BaseSyncReviewMove(
+                previous.base_revision, commits.previous_commit_id, commits.accepted_commit_id
+            ),
+        )
+    if (
+        attempt.state != work_models.AttemptState.ACTIVE
+        or binding is not None
+        or commits.previous_commit_id != commits.accepted_commit_id
+        or previous.base_revision != replacement.base_revision
+    ):
+        return None
+    selected = work_briefs.read_brief_review_status(store, store, previous_ref.artifact_ref_id)
+    if not isinstance(selected, work_brief_models.NeedsCorrectionEvidence):
+        return None
+    witness = brief_review_lineage.read_witness(store, store.read, previous_ref, previous)
+    if witness is None:
+        return None
+    witness_ref, evidence = witness
+    original_ref = store.read_artifact_reference_by_id(evidence.prior_brief.artifact_ref_id)
+    if original_ref is None or brief_review_lineage.pin(original_ref) != evidence.prior_brief:
+        return None
+    original = work_briefs.decode_canonical_accepted_brief(store.read(original_ref))
+    if (
+        not isinstance(original, work_brief_models.WorkBrief)
+        or isinstance(
+            brief_review_lineage.partition_review_scope(
+                original, replacement, evidence.prior_brief, evidence.prior_review
+            ),
+            brief_review_lineage.FullReviewScope,
+        )
+        or isinstance(
+            brief_review_lineage.current_review_scope(store, store.read, attempt, previous_ref, previous),
+            brief_review_lineage.FullReviewScope,
+        )
+    ):
+        return None
+    return msgspec.structs.replace(
+        evidence,
+        replacement_brief=brief_review_lineage.pin(replacement_ref),
+        origin=brief_review_lineage.BaseSyncReviewCorrection(
+            brief_review_lineage.pin(witness_ref),
+            brief_review_lineage.pin(previous_ref),
+            brief_review_lineage.pin(selected.reference),
+            commits.accepted_commit_id,
+        ),
     )
 
 

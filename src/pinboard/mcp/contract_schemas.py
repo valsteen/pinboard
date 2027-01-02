@@ -7,7 +7,7 @@ from typing import TypeAliasType, TypeForm, assert_never, get_args
 
 import msgspec
 
-from pinboard.application import action_models, decision_batches, dispatch_models
+from pinboard.application import action_models, decision_batches, dispatch_models, work_brief_models
 from pinboard.domain import decision_models
 from pinboard.domain.history import CanonicalLine, Identity
 from pinboard.domain.identifiers import RUNTIME_IDENTITY_PATTERN, RuntimeIdentity
@@ -60,7 +60,7 @@ def _portable_pattern(pattern: str) -> tuple[str, str | None]:
     return projected, r"[\r\n" "\u2028\u2029]$"
 
 
-def project_regex_patterns(schema: dict[str, JsonSchemaValue]) -> None:
+def _project_regex_patterns(schema: dict[str, JsonSchemaValue]) -> None:
     """Expose canonical field formats with ECMAScript-compatible patterns."""
 
     seen: set[int] = set()
@@ -88,6 +88,25 @@ def project_regex_patterns(schema: dict[str, JsonSchemaValue]) -> None:
                 visit(child)
 
     visit(schema)
+
+
+def project_regex_patterns(schema: dict[str, JsonSchemaValue]) -> None:
+    """Expose canonical field formats with ECMAScript-compatible patterns."""
+
+    _project_regex_patterns(schema)
+
+
+@cache
+def _cached_delta_review_payload_schema() -> dict[str, JsonSchemaValue]:
+    schema = schema_for(work_brief_models.WorkBriefDeltaReview)
+    _project_regex_patterns(schema)
+    return schema
+
+
+def delta_review_payload_schema() -> dict[str, JsonSchemaValue]:
+    """Return the projected JSON schema for pinboard-work-brief-review/v4 payloads."""
+
+    return deepcopy(_cached_delta_review_payload_schema())
 
 
 @cache
@@ -522,6 +541,11 @@ def _cached_union_schema_for(boundary_types: tuple[type[msgspec.Struct], ...]) -
     _apply_action_constraints(definitions)
     _apply_transition_constraints(definitions)
     _apply_prompt_flag_constraints(definitions)
+    delta_scope = definitions.get("DeltaBriefReviewScope")
+    if isinstance(delta_scope, dict):
+        delta_properties = delta_scope.get("properties")
+        if isinstance(delta_properties, dict):
+            delta_properties["payload_schema"] = {"const": delta_review_payload_schema()}
     inspection = definitions.get("NonterminalAttemptInspectionSuccess")
     if isinstance(inspection, dict):
         # A review launch accompanies exactly the review next operation.

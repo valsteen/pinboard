@@ -1495,16 +1495,14 @@ class DispatchTest(unittest.TestCase):
         review_bytes = ready_review(value)
 
         read_artifact = SQLiteArtifactRepository.read
-        read_selected = SQLiteEvidenceSnapshot.read
+        review_read_failure = StorageError(StorageErrorCode.IO_ERROR, "review read failed")
 
         def fail_accepted_review_read(
-            repository: SQLiteArtifactRepository | SQLiteEvidenceSnapshot,
+            repository: SQLiteArtifactRepository,
             reference: stored_state.ArtifactReference | BriefArtifactRef,
         ) -> bytes:
             if "-brief-review-" in reference.key:
-                raise StorageError(StorageErrorCode.IO_ERROR, "review read failed")
-            if isinstance(repository, SQLiteEvidenceSnapshot):
-                return read_selected(repository, reference)
+                raise review_read_failure
             return read_artifact(repository, reference)
 
         before = inspect_state(store)
@@ -1526,11 +1524,15 @@ class DispatchTest(unittest.TestCase):
         after_files = {path.relative_to(roots.work_root) for path in roots.artifacts_root.rglob("*") if path.is_file()}
         self.assertEqual(before_files, after_files)
 
-        with patch.object(SQLiteEvidenceSnapshot, "read", autospec=True, side_effect=fail_accepted_review_read):
+        with patch(
+            "pinboard.adapters.sqlite.review_lineage.read_selected_blob_results",
+            autospec=True,
+            side_effect=review_read_failure,
+        ):
             before_no_effect = inspect_state(SQLiteWorkStore(roots.database_path))
             with self.assertRaises(UnexpectedToolError) as raised:
                 self.native_dispatch(project, roots, choice(action(), publish_review=False))
-        self.assertIsInstance(raised.exception.__cause__, StorageError)
+        self.assertIs(raised.exception.__cause__, review_read_failure)
         self.assertEqual(before_no_effect, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertEqual(after, inspect_state(SQLiteWorkStore(roots.database_path)))
         self.assertEqual(

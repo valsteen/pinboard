@@ -1887,13 +1887,17 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
         replacement_choice: JsonObject | None = None
         if publish_ready:
-            ordinary = deepcopy(old_choice)
-            ordinary["kind"] = "reviewed"
-            ordinary["brief_review"] = msgspec.json.decode(ready_review(replacement))
-            del ordinary["correction_history_id"]
-            rejected = self.dispatch_native(fixture, ordinary)
-            self.assertEqual("DISPATCH_AUTHORITY_UNREADABLE", rejected["code"], rejected)
-            self.assertFalse(rejected["state_changed"])
+            reviewed = deepcopy(old_choice)
+            reviewed["kind"] = "reviewed"
+            reviewed["brief_review"] = msgspec.json.decode(ready_review(replacement))
+            del reviewed["correction_history_id"]
+            rejected = self.dispatch_native(fixture, reviewed)
+            self.assertEqual(
+                ("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", "unchanged", False),
+                (rejected["code"], rejected["effect"], rejected["state_changed"]),
+                rejected,
+            )
+            self.assertIn("dispatch.kind 'replacement-readiness'", str(rejected["message"]))
             # Candidate bytes match both pins, but neither source exists at the replacement base.
             refused = self.dispatch_native(fixture, self.readiness_choice(fixture, old_history, candidate))
             self.assertEqual(

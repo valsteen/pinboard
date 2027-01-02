@@ -353,6 +353,14 @@ def partition_review_scope(
     return DeltaReviewScope(prior_brief, prior_review, carried, changed)
 
 
+def _origin_base_commit(origin: BaseSyncReviewMove | BaseSyncReviewCorrection) -> work_models.GitCommitId:
+    match origin:
+        case BaseSyncReviewMove(accepted_commit=commit) | BaseSyncReviewCorrection(base_commit=commit):
+            return commit
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _read_origin(
     facts: LineageFacts,
     read: _ReadBytes,
@@ -367,7 +375,15 @@ def _read_origin(
     original = witness
     current_ref = reference
     current_brief = brief
-    while isinstance(origin := witness.origin, BaseSyncReviewCorrection):
+    while True:
+        origin = witness.origin
+        match origin:
+            case BaseSyncReviewMove():
+                return original
+            case BaseSyncReviewCorrection():
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
         prior_ref = _pinned_reference(
             facts, origin.prior_witness, work_models.ArtifactKind.EVIDENCE, AttemptId(brief.attempt_id)
         )
@@ -403,12 +419,7 @@ def _read_origin(
             != (current_brief.base_revision, current_brief.accepted_scope)
         ):
             return None
-        prior_base = (
-            prior_witness.origin.accepted_commit
-            if isinstance(prior_witness.origin, BaseSyncReviewMove)
-            else prior_witness.origin.base_commit
-        )
-        if prior_base != origin.base_commit:
+        if _origin_base_commit(prior_witness.origin) != origin.base_commit:
             return None
         encoded = read(negative)
         if encoded is None or negative.key != work_briefs.needs_correction_review_key(previous, previous.checkpoint):
@@ -419,7 +430,6 @@ def _read_origin(
         ):
             return None
         witness, current_ref, current_brief = prior_witness, prior_ref, previous
-    return original
 
 
 def _binding_subject_matches(kind: work_models.BriefReviewBindingKind, same_subject: bool) -> bool:
@@ -507,11 +517,16 @@ def _prior_review(
     ):
         return None
     previous = _read_brief(read, prior_ref)
-    if previous is None or (
-        isinstance(witness.origin, BaseSyncReviewMove)
-        and witness.origin.previous_base_revision != previous.base_revision
-    ):
+    if previous is None:
         return None
+    match witness.origin:
+        case BaseSyncReviewMove(previous_base_revision=base):
+            if base != previous.base_revision:
+                return None
+        case BaseSyncReviewCorrection():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
     match partition_review_scope(previous, brief, witness.prior_brief, witness.prior_review):
         case FullReviewScope():
             return None

@@ -854,6 +854,19 @@ def _replacement_candidate_route(
     return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.ReboundDispatch())
 
 
+def _read_dispatch_return_evidence(
+    store: EvidenceSelectionSnapshot, attempt_id: AttemptId, history_id: HistoryId
+) -> ReturnedEvidence | dispatch_recovery.DispatchPrerequisite:
+    evidence = read_selected_returned_evidence(store, attempt_id, history_id)
+    if isinstance(evidence, CorrectionReadFailure):
+        return dispatch_recovery.DispatchPrerequisite(
+            evidence.message,
+            () if evidence.details is None else evidence.details.observed,
+            () if evidence.details is None else evidence.details.mismatches,
+        )
+    return evidence
+
+
 def observe_dispatch_route(
     store: EvidenceSelectionSnapshot,
     checkout: Path,
@@ -866,13 +879,9 @@ def observe_dispatch_route(
         return problem
     match round_:
         case dispatch_recovery.CurrentReturn(history_id=history_id):
-            evidence = read_selected_returned_evidence(store, attempt.attempt_id, history_id)
-            if isinstance(evidence, CorrectionReadFailure):
-                return dispatch_recovery.DispatchPrerequisite(
-                    evidence.message,
-                    () if evidence.details is None else evidence.details.observed,
-                    () if evidence.details is None else evidence.details.mismatches,
-                )
+            evidence = _read_dispatch_return_evidence(store, attempt.attempt_id, history_id)
+            if isinstance(evidence, dispatch_recovery.DispatchPrerequisite):
+                return evidence
             return dispatch_recovery.return_coverage_route(
                 store,
                 attempt,
@@ -890,13 +899,9 @@ def observe_dispatch_route(
             checkpoint = dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)
             if checkpoint is None:
                 return dispatch_recovery.select_dispatch_route(checkpoint, dispatch_recovery.ReboundDispatch())
-            evidence = read_selected_returned_evidence(store, attempt.attempt_id, history_id)
-            if isinstance(evidence, CorrectionReadFailure):
-                return dispatch_recovery.DispatchPrerequisite(
-                    evidence.message,
-                    () if evidence.details is None else evidence.details.observed,
-                    () if evidence.details is None else evidence.details.mismatches,
-                )
+            evidence = _read_dispatch_return_evidence(store, attempt.attempt_id, history_id)
+            if isinstance(evidence, dispatch_recovery.DispatchPrerequisite):
+                return evidence
             return dispatch_recovery.return_coverage_route(
                 store,
                 attempt,

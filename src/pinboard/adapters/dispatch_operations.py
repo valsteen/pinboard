@@ -923,37 +923,6 @@ def observe_dispatch_route(
             assert_never(unreachable)
 
 
-def _validate_initial_review_return(
-    store: EvidenceSelectionSnapshot,
-    checkout: Path,
-    attempt: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.WorkBrief,
-    review: work_brief_models.ReadyWorkBriefReview,
-) -> DispatchFailure | None:
-    match review:
-        case work_brief_models.WorkBriefReview():
-            return None
-        case work_brief_models.WorkBriefDeltaReview():
-            round_ = dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(store, attempt))
-            match round_:
-                case dispatch_recovery.NoReturn():
-                    return None
-                case (
-                    dispatch_recovery.CurrentReturn(history_id=history_id)
-                    | dispatch_recovery.HistoricalReturn(history_id=history_id)
-                ):
-                    route = observe_dispatch_route(store, checkout, attempt, brief, round_)
-                    return DispatchFailure(
-                        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
-                        f"Initial delta brief review cannot authorize dispatch after a candidate return. {route.guidance}",
-                        _route_failure_details(route, (FailureFact("current_review_history_id", history_id),), ()),
-                    )
-                case _ as unreachable:
-                    assert_never(unreachable)
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def _validate_dispatch_checkout(
     store: EvidenceSelectionFacts, checkout: Path, brief: work_brief_models.WorkBrief
 ) -> DispatchFailure | None:
@@ -2037,27 +2006,14 @@ def _recheck_correction_sources(
     return None
 
 
-def _validate_supplied_dispatch_review(
-    selection: EvidenceSelectionSnapshot,
-    brief_ref: stored_state.ArtifactReference,
-    brief: work_brief_models.WorkBrief,
-    review: work_brief_models.ReadyWorkBriefReview,
-    review_source: _ReviewBindingSource,
-) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
-    match review_source:
+def _supplied_review_scope(source: _ReviewBindingSource) -> brief_review_lineage.ReviewScope:
+    match source:
         case (brief_review_lineage.FullReviewScope() | brief_review_lineage.DeltaReviewScope()) as scope:
-            pass
+            return scope
         case _CorrectionReviewBindingSource() | _ReplacementReviewBindingSource():
-            scope = brief_review_lineage.FullReviewScope()
+            return brief_review_lineage.FullReviewScope()
         case _ as unreachable:
             assert_never(unreachable)
-    failure = brief_review_lineage.validate_supplied_review(selection, brief_ref, brief, review, scope)
-    if isinstance(failure, brief_review_lineage.ReviewScopeMismatch):
-        return work_brief_models.WorkBriefFailure(
-            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID,
-            dispatch_recovery.initial_review_route(failure.expected).guidance,
-        )
-    return failure
 
 
 def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and dispatch-family choices
@@ -2114,7 +2070,9 @@ def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and di
                 case _ as unreachable:
                     assert_never(unreachable)
             if (
-                failure := _validate_supplied_dispatch_review(selection, brief_ref, brief, review, review_source)
+                failure := dispatch_recovery.validate_supplied_review(
+                    selection, brief_ref, brief, review, _supplied_review_scope(review_source)
+                )
             ) is not None:
                 return _review_validation_failure(
                     failure, _CrossBoundaryReviewBinding(review, checkpoint), brief, review_source
@@ -2259,14 +2217,15 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         if (
             isinstance(choice, ReviewedDispatch)
             and isinstance(decoded_brief, work_brief_models.WorkBrief)
-            and (
-                return_failure := _validate_initial_review_return(
-                    selection, source_checkout_root, attempt, decoded_brief, choice.review
-                )
-            )
+            and (returned := dispatch_recovery.initial_review_return_conflict(selection, attempt, choice.review))
             is not None
         ):
-            return return_failure
+            route = observe_dispatch_route(selection, source_checkout_root, attempt, decoded_brief, returned)
+            return DispatchFailure(
+                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
+                f"Initial delta brief review cannot authorize dispatch after a candidate return. {route.guidance}",
+                _route_failure_details(route, (FailureFact("current_review_history_id", returned.history_id),), ()),
+            )
         if isinstance(
             accepted_brief_path := project_native_prerequisite(
                 artifacts.work_root, accepted_brief_reference.selector, accepted_brief_bytes

@@ -181,17 +181,18 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         return self.dispatch_delta_bytes(fixture, work_briefs.canonical_work_brief_review_bytes(review))
 
     def dispatch_delta_bytes(self, fixture: CheckpointFixture, raw: bytes) -> JsonObject:
-        path = fixture.work / "selected-delta-review.json"
+        return self.dispatch(fixture, self.review_file_choice(fixture, raw, "delta-brief-review"))
+
+    @staticmethod
+    def review_file_choice(fixture: CheckpointFixture, raw: bytes, review_id: str) -> JsonObject:
+        path = fixture.work / "selected-brief-review.json"
         path.write_bytes(raw)
-        return self.dispatch(
-            fixture,
-            {
-                "kind": "reviewed-file",
-                "brief_review_path": str(path),
-                "brief_review_sha256": hashlib.sha256(raw).hexdigest(),
-                "review_id": "delta-brief-review",
-            },
-        )
+        return {
+            "kind": "reviewed-file",
+            "brief_review_path": str(path),
+            "brief_review_sha256": hashlib.sha256(raw).hexdigest(),
+            "review_id": review_id,
+        }
 
     def verify_board(self, fixture: CheckpointFixture) -> JsonObject:
         reopened = test_base_sync._reopened(fixture)
@@ -228,15 +229,7 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
             )
         )
 
-    def test_return_status_keeps_review_evidence_while_actions_select_both_return_routes(self) -> None:
-        fixture, candidate = self.fixture_with_pending_delta()
-        delta = self.delta(fixture, "delta-reviewer")
-        initial = self.dispatch_delta(fixture, delta)
-        self.assertEqual("ready", initial["status"], initial)
-        retry = self.dispatch_delta(fixture, delta)
-        self.assertEqual("ready", retry["status"], retry)
-        self.assertEqual("unchanged", retry["effect"], retry)
-        bound = self.scope(fixture, "bound")
+    def return_candidate(self, fixture: CheckpointFixture, candidate: str) -> int:
         self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
         returned = _project_transition(
             fixture, "return-for-correction", fixture.brief.attempt_id, {"reason": "Independently reassess the repair."}
@@ -244,10 +237,25 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         self.assertEqual("committed", returned["status"], returned)
         history_id = returned["history_id"]
         assert isinstance(history_id, int)
+        return history_id
+
+    def test_return_status_keeps_review_evidence_while_actions_select_both_return_routes(self) -> None:
+        fixture, candidate = self.fixture_with_pending_delta()
+        delta = self.delta(fixture, "delta-reviewer")
+        reviewed = self.review_file_choice(
+            fixture, work_briefs.canonical_work_brief_review_bytes(delta), "delta-review"
+        )
+        initial = self.dispatch(fixture, reviewed)
+        self.assertEqual("ready", initial["status"], initial)
+        retry = self.dispatch(fixture, reviewed)
+        self.assertEqual("ready", retry["status"], retry)
+        self.assertEqual("unchanged", retry["effect"], retry)
+        bound = self.scope(fixture, "bound")
+        history_id = self.return_candidate(fixture, candidate)
         self.assertEqual(bound, self.scope(fixture, "bound"))
         current_action = self.action_label(fixture, "candidate-correction")
         self.assertIn("current-candidate", current_action)
-        self.assert_return_refuses_delta_file(fixture, delta, "candidate-correction")
+        self.assert_return_refuses_initial_dispatch(fixture, (reviewed,), "candidate-correction")
         current = self.return_context(fixture, history_id, "current-candidate")
         current_review = self.correction_review(fixture, self.json_object(current["review_context"]))
         launched = self.dispatch(
@@ -274,7 +282,7 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         fixture = replace(fixture, brief=replacement)
         self.assertEqual("pinboard-work-brief-review/v3", self.scope(fixture, "full")["review_schema"])
         self.assertIn("historical", self.action_label(fixture, "replacement-readiness"))
-        self.assert_return_refuses_delta_file(fixture, delta, "replacement-readiness")
+        self.assert_return_refuses_initial_dispatch(fixture, (reviewed,), "replacement-readiness")
         historical = self.return_context(fixture, history_id, "historical")
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
         observed = fixture.call_advertised_tool(
@@ -301,20 +309,104 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         self.assertEqual("replacement-ready", ready["status"], ready)
         self.verify_board(fixture)
 
-    def assert_return_refuses_delta_file(
-        self, fixture: CheckpointFixture, review: work_brief_models.WorkBriefDeltaReview, leaf: str
+    def test_bound_reviews_cannot_launch_after_current_or_same_brief_historical_returns(self) -> None:
+        for schema in ("v3", "v4"):
+            with self.subTest(schema=schema):
+                reviewed: JsonObject
+                if schema == "v3":
+                    fixture = self.checkpoint_fixture(
+                        submitted=False,
+                        candidate_form="current-head",
+                        checkout_selection=work_models.CheckoutSelection.ISOLATED,
+                        review_condition="missing",
+                    )
+                    candidate = fixture.candidate_revision
+                    raw = ready_review(fixture.brief, reviewer="full-reviewer")
+                    reviewed = {
+                        "kind": "reviewed",
+                        "brief_review": msgspec.json.decode(raw),
+                        "review_id": "initial-review",
+                    }
+                    supplied = (reviewed, self.review_file_choice(fixture, raw, "initial-review"))
+                else:
+                    fixture, candidate = self.fixture_with_pending_delta()
+                    delta = self.delta(fixture, "delta-reviewer")
+                    raw = work_briefs.canonical_work_brief_review_bytes(delta)
+                    reviewed = self.review_file_choice(fixture, raw, "initial-review")
+                    supplied = (reviewed,)
+
+                initial = self.dispatch(fixture, reviewed)
+                self.assertEqual("ready", initial["status"], initial)
+                ordinary: JsonObject = {"kind": "ordinary"}
+                for retry_choice in (*supplied, ordinary):
+                    retry = self.dispatch(fixture, retry_choice)
+                    self.assertEqual(("ready", "unchanged"), (retry["status"], retry["effect"]), retry)
+                bound = self.scope(fixture, "bound")
+                self.assertEqual(f"pinboard-work-brief-review/{schema}", bound["review_schema"])
+
+                history_id = self.return_candidate(fixture, candidate)
+                self.action_label(fixture, "candidate-correction")
+                self.assert_return_refuses_initial_dispatch(fixture, supplied, "candidate-correction")
+                context = self.return_context(fixture, history_id, "current-candidate")
+                review = self.json_object(context["review_context"])
+                self.assertTrue(review["reuse_eligible"], review)
+                correction = self.dispatch(
+                    fixture,
+                    {
+                        "kind": "reuse-correction",
+                        "review_id": "qualified-reuse",
+                        "correction_history_id": history_id,
+                        "brief_review": {
+                            "schema": "pinboard-correction-source-review/v2",
+                            "accepted_brief_sha256": review["effective_brief_sha256"],
+                            "reviewer_task_id": "independent-correction-reviewer",
+                            "starting_candidate": review["starting_candidate"],
+                            "correction_input": {"reason": review["correction_reason"]},
+                            "assessment": "The original source coverage applies to the exact returned checkout.",
+                        },
+                    },
+                )
+                self.assertEqual("ready", correction["status"], correction)
+
+                brief_ref_id = test_base_sync._attempt(fixture).brief_artifact_ref_id
+                rebound = _project_transition(
+                    fixture,
+                    "rebind-attempt",
+                    fixture.brief.attempt_id,
+                    {
+                        "branch": fixture.brief.branch,
+                        "base_revision": fixture.brief.base_revision,
+                        "brief_artifact_ref_id": int(brief_ref_id),
+                    },
+                )
+                self.assertEqual("committed", rebound["status"], rebound)
+                self.assertEqual(brief_ref_id, test_base_sync._attempt(fixture).brief_artifact_ref_id)
+                self.assertEqual(bound, self.scope(fixture, "bound"))
+                self.action_label(fixture, "replacement-readiness")
+                self.assert_return_refuses_initial_dispatch(fixture, supplied, "replacement-readiness")
+                self.verify_board(fixture)
+
+    def assert_return_refuses_initial_dispatch(
+        self, fixture: CheckpointFixture, supplied: tuple[JsonObject, ...], leaf: str
     ) -> None:
         before = inspect_state(fixture.store)
         inputs = fixture.work / "views" / "artifact-inputs"
-        before_inputs = set(inputs.iterdir())
-        replay = self.dispatch_delta(fixture, review)
-        self.assertEqual("rejected", replay["status"], replay)
-        self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", replay["code"], replay)
-        self.assertEqual("unchanged", replay["effect"], replay)
-        self.assertEqual([], replay["changed_surfaces"], replay)
-        self.assertIn(f"dispatch.kind '{leaf}'", str(replay["message"]), replay)
-        self.assertEqual(before, inspect_state(fixture.store))
-        self.assertEqual(before_inputs, set(inputs.iterdir()))
+        # A cold projection makes premature materialization observable even for a bound brief.
+        brief_sha256 = hashlib.sha256(work_briefs.canonical_work_brief_bytes(fixture.brief)).hexdigest()
+        (inputs / f"{brief_sha256}.json").unlink(missing_ok=True)
+        before_inputs = {path.name: path.read_bytes() for path in inputs.iterdir()}
+        ordinary: JsonObject = {"kind": "ordinary"}
+        for choice in (ordinary, *supplied):
+            with self.subTest(dispatch_kind=choice["kind"], route=leaf):
+                replay = self.dispatch(fixture, choice)
+                self.assertEqual("rejected", replay["status"], replay)
+                self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", replay["code"], replay)
+                self.assertEqual("unchanged", replay["effect"], replay)
+                self.assertEqual([], replay["changed_surfaces"], replay)
+                self.assertNotIn("native_launch", replay)
+                self.assertIn(f"dispatch.kind '{leaf}'", str(replay["message"]), replay)
+                self.assertEqual(before, inspect_state(fixture.store))
+                self.assertEqual(before_inputs, {path.name: path.read_bytes() for path in inputs.iterdir()})
 
     def action_label(self, fixture: CheckpointFixture, leaf: str) -> str:
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)

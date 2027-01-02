@@ -2215,15 +2215,21 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 None,
             )
         if (
-            isinstance(choice, ReviewedDispatch)
+            isinstance(choice, (OrdinaryDispatch, ReviewedDispatch))
             and isinstance(decoded_brief, work_brief_models.WorkBrief)
-            and (returned := dispatch_recovery.initial_review_return_conflict(selection, attempt, choice.review))
+            and (
+                returned := dispatch_recovery.initial_dispatch_return_conflict(
+                    dispatch_recovery.classify_review_event(dispatch_recovery.latest_review_event(selection, attempt)),
+                    decoded_brief.checkpoint,
+                    "ordinary" if isinstance(choice, OrdinaryDispatch) else "reviewed",
+                )
+            )
             is not None
         ):
             route = observe_dispatch_route(selection, source_checkout_root, attempt, decoded_brief, returned)
             return DispatchFailure(
                 DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
-                f"Initial delta brief review cannot authorize dispatch after a candidate return. {route.guidance}",
+                f"The selected dispatch cannot launch work after a candidate return. {route.guidance}",
                 _route_failure_details(route, (FailureFact("current_review_history_id", returned.history_id),), ()),
             )
         if isinstance(

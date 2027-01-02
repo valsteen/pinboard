@@ -83,22 +83,19 @@ def classify_review_event(event: query_models.ReviewEventFacts | None) -> Return
             assert_never(unreachable)
 
 
-def initial_review_return_conflict(
-    store: ports.EvidenceSelectionFacts,
-    attempt: query_models.NonterminalAttemptContextFacts,
-    review: work_brief_models.ReadyWorkBriefReview,
+def initial_dispatch_return_conflict(
+    round_: ReturnRound,
+    checkpoint: work_brief_models.WorkBriefCheckpoint,
+    kind: Literal["ordinary", "reviewed"],
 ) -> CurrentReturn | HistoricalReturn | None:
-    match review:
-        case work_brief_models.WorkBriefReview():
+    """Require the assessed return route before dispatching ordinary or reviewed work."""
+    match round_:
+        case NoReturn():
             return None
-        case work_brief_models.WorkBriefDeltaReview():
-            match classify_review_event(latest_review_event(store, attempt)):
-                case NoReturn():
-                    return None
-                case (CurrentReturn() | HistoricalReturn()) as returned:
-                    return returned
-                case _ as unreachable:
-                    assert_never(unreachable)
+        case HistoricalReturn() if kind == "ordinary" and isinstance(checkpoint, work_brief_models.LocalCheckpoint):
+            return None
+        case (CurrentReturn() | HistoricalReturn()) as returned:
+            return returned
         case _ as unreachable:
             assert_never(unreachable)
 

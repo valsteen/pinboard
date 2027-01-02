@@ -230,7 +230,12 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
 
     def test_return_status_keeps_review_evidence_while_actions_select_both_return_routes(self) -> None:
         fixture, candidate = self.fixture_with_pending_delta()
-        self.assertEqual("ready", self.dispatch_delta(fixture, self.delta(fixture, "delta-reviewer"))["status"])
+        delta = self.delta(fixture, "delta-reviewer")
+        initial = self.dispatch_delta(fixture, delta)
+        self.assertEqual("ready", initial["status"], initial)
+        retry = self.dispatch_delta(fixture, delta)
+        self.assertEqual("ready", retry["status"], retry)
+        self.assertEqual("unchanged", retry["effect"], retry)
         bound = self.scope(fixture, "bound")
         self.assertEqual("committed", _submit_candidate(fixture, candidate)["status"])
         returned = _project_transition(
@@ -242,6 +247,7 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         self.assertEqual(bound, self.scope(fixture, "bound"))
         current_action = self.action_label(fixture, "candidate-correction")
         self.assertIn("current-candidate", current_action)
+        self.assert_return_refuses_delta_file(fixture, delta, "candidate-correction")
         current = self.return_context(fixture, history_id, "current-candidate")
         current_review = self.correction_review(fixture, self.json_object(current["review_context"]))
         launched = self.dispatch(
@@ -268,6 +274,7 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         fixture = replace(fixture, brief=replacement)
         self.assertEqual("pinboard-work-brief-review/v3", self.scope(fixture, "full")["review_schema"])
         self.assertIn("historical", self.action_label(fixture, "replacement-readiness"))
+        self.assert_return_refuses_delta_file(fixture, delta, "replacement-readiness")
         historical = self.return_context(fixture, history_id, "historical")
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
         observed = fixture.call_advertised_tool(
@@ -293,6 +300,21 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
         )
         self.assertEqual("replacement-ready", ready["status"], ready)
         self.verify_board(fixture)
+
+    def assert_return_refuses_delta_file(
+        self, fixture: CheckpointFixture, review: work_brief_models.WorkBriefDeltaReview, leaf: str
+    ) -> None:
+        before = inspect_state(fixture.store)
+        inputs = fixture.work / "views" / "artifact-inputs"
+        before_inputs = set(inputs.iterdir())
+        replay = self.dispatch_delta(fixture, review)
+        self.assertEqual("rejected", replay["status"], replay)
+        self.assertEqual("DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID", replay["code"], replay)
+        self.assertEqual("unchanged", replay["effect"], replay)
+        self.assertEqual([], replay["changed_surfaces"], replay)
+        self.assertIn(f"dispatch.kind '{leaf}'", str(replay["message"]), replay)
+        self.assertEqual(before, inspect_state(fixture.store))
+        self.assertEqual(before_inputs, set(inputs.iterdir()))
 
     def action_label(self, fixture: CheckpointFixture, leaf: str) -> str:
         action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)

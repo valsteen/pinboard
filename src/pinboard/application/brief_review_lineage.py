@@ -67,6 +67,11 @@ class DeltaReviewScope:
 type ReviewScope = FullReviewScope | DeltaReviewScope
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewScopeMismatch:
+    expected: ReviewScope
+
+
 class LineageFacts(Protocol):
     def read_artifact_reference(
         self, kind: work_models.ArtifactKind, key: str, revision: int
@@ -465,11 +470,16 @@ def _read_bound(
     review = work_briefs.decode_bound_work_brief_review(raw, kind)
     if isinstance(review, work_brief_models.WorkBriefFailure):
         return review
-    if isinstance(review, work_brief_models.WorkBriefDeltaReview):
-        attempt = AttemptId(brief.attempt_id)
-        if not all(_own_source(reference, attempt) for reference in (brief_ref, reviewed_ref, review_ref)):
+    attempt = AttemptId(brief.attempt_id)
+    match review:
+        case work_brief_models.WorkBriefDeltaReview() if not all(
+            _own_source(reference, attempt) for reference in (brief_ref, reviewed_ref, review_ref)
+        ):
             return _invalid("The delta brief review and its subjects must belong to the same attempt.")
-    return VerifiedBoundReview(review_ref, reviewed_ref, reviewed, review)
+        case work_brief_models.WorkBriefReview() | work_brief_models.WorkBriefDeltaReview():
+            return VerifiedBoundReview(review_ref, reviewed_ref, reviewed, review)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _prior_review(
@@ -502,13 +512,14 @@ def _prior_review(
         and witness.origin.previous_base_revision != previous.base_revision
     ):
         return None
-    scope = partition_review_scope(previous, brief, witness.prior_brief, witness.prior_review)
-    if isinstance(scope, FullReviewScope):
-        return None
-    bound = _read_bound(facts, read, prior_ref, previous, reviewed_ref, review_ref, witness.binding_kind)
-    if not isinstance(bound, VerifiedBoundReview):
-        return None
-    return _PriorReview(scope, bound)
+    match partition_review_scope(previous, brief, witness.prior_brief, witness.prior_review):
+        case FullReviewScope():
+            return None
+        case DeltaReviewScope() as scope:
+            bound = _read_bound(facts, read, prior_ref, previous, reviewed_ref, review_ref, witness.binding_kind)
+            return _PriorReview(scope, bound) if isinstance(bound, VerifiedBoundReview) else None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def read_witness(
@@ -535,31 +546,76 @@ def validate_ready_review(
 ) -> _Failure | None:
     """Validate every changed partition back to the independently reviewed full root."""
     seen: set[ArtifactRefId] = set()
-    while isinstance(review, work_brief_models.WorkBriefDeltaReview):
-        if brief_ref.artifact_ref_id in seen:
-            return _invalid("Brief-review ancestry is cyclic.")
-        seen.add(brief_ref.artifact_ref_id)
-        if (failure := work_briefs.validate_ready_review_identity(review, brief)) is not None:
-            return failure
-        prior = _prior_review(facts, read, brief_ref, brief)
-        if prior is None or (review.prior_brief, review.prior_review, frozenset(review.carried_authority_ids)) != (
-            prior.scope.prior_brief,
-            prior.scope.prior_review,
-            frozenset(prior.scope.carried_authority_ids),
+    while True:
+        match review:
+            case work_brief_models.WorkBriefReview():
+                return work_briefs.validate_work_brief_review(review, brief)
+            case work_brief_models.WorkBriefDeltaReview():
+                if brief_ref.artifact_ref_id in seen:
+                    return _invalid("Brief-review ancestry is cyclic.")
+                seen.add(brief_ref.artifact_ref_id)
+                if (failure := work_briefs.validate_ready_review_identity(review, brief)) is not None:
+                    return failure
+                prior = _prior_review(facts, read, brief_ref, brief)
+                if prior is None or (
+                    review.prior_brief,
+                    review.prior_review,
+                    frozenset(review.carried_authority_ids),
+                ) != (prior.scope.prior_brief, prior.scope.prior_review, frozenset(prior.scope.carried_authority_ids)):
+                    return _invalid(
+                        "Delta review does not name its exact verified base-sync predecessor and carried scope."
+                    )
+                assert isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
+                changed = {authority.authority_id for authority in prior.scope.changed_authorities}
+                required = tuple(coverage for coverage in brief.checkpoint.coverage if coverage.authority_id in changed)
+                if (failure := work_briefs.validate_ready_review_coverage(review.coverage, required)) is not None:
+                    return failure
+                # The independently reviewed subject may predate the effective, refreshed predecessor.
+                predecessor = prior.review.reviewed_brief_reference
+                if predecessor.accepted_revision >= brief_ref.accepted_revision:
+                    return _invalid("The verified brief-review ancestor is not earlier than the reviewed brief.")
+                brief_ref, review, brief = predecessor, prior.review.review, prior.review.reviewed_brief
+            case _ as unreachable:
+                assert_never(unreachable)
+
+
+def validate_supplied_review(
+    snapshot: ports.EvidenceSelectionSnapshot,
+    reference: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+    review: work_brief_models.ReadyWorkBriefReview,
+    scope: ReviewScope,
+) -> _Failure | ReviewScopeMismatch | None:
+    match scope, review:
+        case FullReviewScope(), work_brief_models.WorkBriefReview():
+            return work_briefs.validate_work_brief_review(review, brief)
+        case DeltaReviewScope(), work_brief_models.WorkBriefDeltaReview():
+            lineage = snapshot.read_review_lineage(AttemptId(brief.attempt_id), reference.artifact_ref_id, bound=None)
+            return validate_ready_review(lineage, lineage.read, review, reference, brief)
+        case (FullReviewScope(), work_brief_models.WorkBriefDeltaReview()) | (
+            DeltaReviewScope(),
+            work_brief_models.WorkBriefReview(),
         ):
-            return _invalid("Delta review does not name its exact verified base-sync predecessor and carried scope.")
-        assert isinstance(brief.checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-        changed = {authority.authority_id for authority in prior.scope.changed_authorities}
-        required = tuple(coverage for coverage in brief.checkpoint.coverage if coverage.authority_id in changed)
-        if (failure := work_briefs.validate_ready_review_coverage(review.coverage, required)) is not None:
-            return failure
-        review, brief = prior.review.review, prior.review.reviewed_brief
-        # The independently reviewed subject may predate the effective, refreshed predecessor.
-        predecessor = prior.review.reviewed_brief_reference
-        if predecessor.accepted_revision >= brief_ref.accepted_revision:
-            return _invalid("The verified brief-review ancestor is not earlier than the reviewed brief.")
-        brief_ref = predecessor
-    return work_briefs.validate_work_brief_review(review, brief)
+            return ReviewScopeMismatch(scope)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def validate_review_readback(
+    review: work_brief_models.ReadyWorkBriefReview,
+    brief: work_brief_models.WorkBrief,
+    reviewed_brief: work_brief_models.WorkBrief,
+) -> _Failure | None:
+    """Recheck the read-back review subject after dispatch verified its selected evidence."""
+    match review:
+        case work_brief_models.WorkBriefReview():
+            return work_briefs.validate_work_brief_review(
+                review, reviewed_brief
+            ) or work_briefs.validate_carried_brief_review_subject(brief, reviewed_brief)
+        case work_brief_models.WorkBriefDeltaReview():
+            return work_briefs.validate_carried_brief_review_subject(brief, reviewed_brief)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def review_scope(
@@ -685,14 +741,17 @@ def validate_stored_reviews(
             else lineage.read_artifact_reference_by_id(evidence.replacement_brief.artifact_ref_id)
         )
         brief = None if brief_ref is None else _read_brief(lineage.read, brief_ref)
-        if (
-            brief_ref is None
-            or brief is None
-            or isinstance(review_scope(lineage, lineage.read, brief_ref, brief), FullReviewScope)
-        ):
-            return _stored_failure(
-                f"Base-sync brief review evidence {witness.artifact_ref_id} lacks verified predecessor coverage."
-            )
+        if brief_ref is not None and brief is not None:
+            match review_scope(lineage, lineage.read, brief_ref, brief):
+                case DeltaReviewScope():
+                    continue
+                case FullReviewScope():
+                    pass
+                case _ as unreachable:
+                    assert_never(unreachable)
+        return _stored_failure(
+            f"Base-sync brief review evidence {witness.artifact_ref_id} lacks verified predecessor coverage."
+        )
     return None
 
 

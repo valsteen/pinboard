@@ -477,7 +477,7 @@ def decode_ready_review_payload(data: bytes) -> work_brief_models.ReadyWorkBrief
     """Decode a strict ready review at a named input boundary that classifies decoder errors."""
     fields = msgspec.json.decode(data, type=dict[str, msgspec.Raw])
     schema = fields.get("schema")
-    if schema is not None and msgspec.json.decode(schema, type=str) == "pinboard-work-brief-review/v4":
+    if schema is not None and msgspec.json.decode(schema, type=str) == work_brief_models.DELTA_REVIEW_SCHEMA:
         return msgspec.json.decode(data, type=work_brief_models.WorkBriefDeltaReview)
     return msgspec.json.decode(data, type=work_brief_models.WorkBriefReview)
 
@@ -1407,14 +1407,3 @@ def validate_carried_brief_review_subject(
             "Carried brief review no longer matches the refreshed brief's checkpoint or reviewed authorities.",
         )
     return None
-
-
-def validate_bound_work_brief_review(
-    review: work_brief_models.WorkBriefReview,
-    brief: work_brief_models.WorkBrief,
-    reviewed_brief: work_brief_models.WorkBrief,
-) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
-    """Verify historical full review coverage and any refreshed subject."""
-    return validate_work_brief_review(review, reviewed_brief) or validate_carried_brief_review_subject(
-        brief, reviewed_brief
-    )

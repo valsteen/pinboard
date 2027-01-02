@@ -16,14 +16,12 @@ from pinboard.application import (
     candidate_snapshots,
     ports,
     query_models,
-    stored_state,
     work_brief_models,
-    work_briefs,
 )
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import FailureFact, FailureFactValue, FailureMismatch
-from pinboard.domain.identifiers import AttemptId, HistoryId
+from pinboard.domain.identifiers import HistoryId
 
 HISTORICAL_RETURN = (
     "Call pinboard_return_context with selection.kind 'historical' and verify the original return and snapshot."
@@ -252,25 +250,6 @@ def initial_review_scope(
     if reference is None:
         return brief_review_lineage.FullReviewScope()
     return brief_review_lineage.current_review_scope(store, attempt, reference, brief)
-
-
-def validate_initial_review(
-    store: ports.EvidenceSelectionSnapshot,
-    reference: stored_state.ArtifactReference,
-    brief: work_brief_models.WorkBrief,
-    review: work_brief_models.ReadyWorkBriefReview,
-    scope: brief_review_lineage.ReviewScope,
-) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
-    if isinstance(scope, brief_review_lineage.DeltaReviewScope) != isinstance(
-        review, work_brief_models.WorkBriefDeltaReview
-    ):
-        return work_brief_models.WorkBriefFailure(
-            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, initial_review_route(scope).guidance
-        )
-    if isinstance(review, work_brief_models.WorkBriefReview):
-        return work_briefs.validate_work_brief_review(review, brief)
-    lineage = store.read_review_lineage(AttemptId(brief.attempt_id), reference.artifact_ref_id, bound=None)
-    return brief_review_lineage.validate_ready_review(lineage, lineage.read, review, reference, brief)
 
 
 def observe_initial_dispatch(

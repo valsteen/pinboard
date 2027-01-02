@@ -1,7 +1,6 @@
 """Tests for sqlite-v19 explicit brief-review and derivation lineage and shortcut-transition invariants (A1-A6, B1-B3)."""
 
 import hashlib
-import sqlite3
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -975,7 +974,10 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
                 self.assertEqual("CANDIDATE_REVIEW_REQUIRED", rejected["code"], rejected)
 
     def test_correction_dispatch_publishes_and_binds_plain_work_brief_review(self) -> None:
-        fixture = self.checkpoint_fixture(candidate_form="current-head")
+        fixture = self.checkpoint_fixture(candidate_form="current-head", review_condition="missing")
+        before = fixture.store.read_attempt_context(AttemptId(fixture.brief.attempt_id))
+        assert isinstance(before, query_models.NonterminalAttemptContextFacts)
+        self.assertIsNone(before.brief_review_binding)
         snapshot_ctx = fixture.store.read_candidate_snapshot_context(AttemptId(fixture.brief.attempt_id))
         assert snapshot_ctx is not None
         returned = _project_transition(
@@ -986,12 +988,6 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         )
         self.assertEqual("committed", returned["status"], returned)
         return_history_id = _as_int(returned["history_id"])
-
-        # Remove existing binding to simulate an attempt whose ready review is established by correction dispatch,
-        # while keeping the prior plain WorkBriefReview artifact in place to verify collision-safe publication.
-        with sqlite3.connect(fixture.work / "state.sqlite3") as connection:
-            connection.execute("DELETE FROM brief_review_bindings")
-            connection.commit()
 
         review_obj = _make_correction_source_review(
             fixture.brief,
@@ -1037,12 +1033,12 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         assert ctx.brief_review_binding is not None
         self.assertEqual(work_models.BriefReviewBindingKind.DIRECT, ctx.brief_review_binding.binding_kind)
         self.assertEqual(ctx.brief_artifact_ref_id, ctx.brief_review_binding.reviewed_brief_artifact_ref_id)
-        # Bound artifact decodes as plain WorkBriefReview!
         state = inspect_state(fixture.store)
         ref_by_id = {ref.artifact_ref_id: ref for ref in state.artifact_references}
         bound_ref = ref_by_id[ctx.brief_review_binding.review_artifact_ref_id]
         decoded = work_briefs.decode_work_brief_review(read_artifact_bytes(fixture.work, bound_ref.selector))
         self.assertIsInstance(decoded, work_brief_models.WorkBriefReview)
+        self.assertEqual(review_obj.contract_review, decoded)
 
     def test_migrated_correction_attempt_supports_refresh_base_validate_and_export(self) -> None:
         """An existing correction binding remains usable after a base refresh."""

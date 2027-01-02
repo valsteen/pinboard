@@ -41,6 +41,7 @@ from pinboard.domain.ledger import LedgerSnapshot
 
 if TYPE_CHECKING:
     from pinboard.application.artifact_publication import ArtifactReader
+    from pinboard.application.brief_review_lineage import LineageSnapshot
 
 # A compare-and-set write whose recorded state changed after the transaction read it.
 type StaleWriteCode = Literal[DecisionFailureCode.ACTION_NOT_AVAILABLE]
@@ -285,14 +286,6 @@ class EvidenceSelectionFacts(CurrentItemDefinitionReader, Protocol):
 
     def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]: ...
 
-    def has_review_ancestor(self, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId) -> bool: ...
-
-    def read_rebind_evidence_receipt(
-        self, reference: stored_state.ArtifactReference
-    ) -> stored_state.StoredTransitionReceipt | None: ...
-
-    def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None: ...
-
     def read_brief_lineage_for_attempt(
         self, attempt_id: AttemptId
     ) -> tuple[tuple[work_models.BriefDerivation, ...], tuple[work_models.BriefReviewBinding, ...]]: ...
@@ -318,6 +311,12 @@ class EvidenceSelectionSnapshot(EvidenceSelectionFacts, Protocol):
     ) -> bytes: ...
 
     def read_artifacts(self, references: tuple[stored_state.ArtifactReference, ...]) -> ArtifactReader: ...
+
+    def read_review_lineage(
+        self, attempt_id: AttemptId, brief_ref_id: ArtifactRefId, *, bound: work_models.BriefReviewBinding | None
+    ) -> LineageSnapshot: ...
+
+    def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None: ...
 
     def read_proposal_continuation_attempts(self) -> tuple[query_models.ProposalContinuationAttempt, ...]: ...
 

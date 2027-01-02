@@ -425,8 +425,7 @@ def _small_work_review_basis(
 
 
 def _verify_bound_cross_boundary_review(
-    store: ports.EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    store: ports.EvidenceSelectionSnapshot,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
     *,
@@ -440,14 +439,14 @@ def _verify_bound_cross_boundary_review(
     reference = store.read_artifact_reference_by_id(context.brief_artifact_ref_id)
     if reference is None:
         return _unchanged(missing_message, candidate=candidate)
-    verified = brief_review_lineage.verify_bound_review(store, artifacts.read, reference, brief, binding)
+    verified = brief_review_lineage.read_bound_review(store, reference, brief, binding)
     if not isinstance(verified, brief_review_lineage.VerifiedBoundReview):
         return _unchanged(f"{invalid_prefix}: {verified.message}", candidate=candidate)
     return verified.reference
 
 
 def _checkpoint_context(
-    store: ports.EvidenceSelectionFacts,
+    store: ports.EvidenceSelectionSnapshot,
     artifacts: ArtifactReader,
     command: decision_models.AcceptCheckpointCommand,
 ) -> DecisionResult[_CheckpointContext, Literal[DecisionFailureCode.TRANSITION_INPUT_INVALID]]:
@@ -477,7 +476,6 @@ def _checkpoint_context(
             else:
                 stored_review = _verify_bound_cross_boundary_review(
                     store,
-                    artifacts,
                     context,
                     brief,
                     candidate=None,
@@ -846,7 +844,7 @@ def _completion_context(  # noqa: C901, PLR0912 - one exact completion-closure v
                 package,
                 tuple(references),
                 artifact_bytes,
-                lineage=store,
+                verify_bound_review=partial(brief_review_lineage.read_bound_review, store),
                 brief_review_bindings=brief_review_bindings,
             )
         ) is not None:
@@ -1240,8 +1238,7 @@ def _validate_refresh_base_checkout(
 
 def _validate_refresh_base_cross_boundary(
     source_checkout: Path,
-    store: ports.EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    store: ports.EvidenceSelectionSnapshot,
     context: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
     new_base_revision: str,
@@ -1300,7 +1297,6 @@ def _validate_refresh_base_cross_boundary(
     ):
         verified = _verify_bound_cross_boundary_review(
             store,
-            artifacts,
             context,
             brief,
             candidate=candidate,
@@ -1406,7 +1402,7 @@ def _refresh_base(
             isinstance(brief, work_brief_models.WorkBrief)
             and (
                 cb_failure := _validate_refresh_base_cross_boundary(
-                    source_checkout, evidence, evidence, context, brief, value.new_base_revision, candidate
+                    source_checkout, evidence, context, brief, value.new_base_revision, candidate
                 )
             )
             is not None

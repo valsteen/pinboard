@@ -18,11 +18,12 @@ from pinboard.application import (
     query_models,
     stored_state,
     work_brief_models,
+    work_briefs,
 )
 from pinboard.application.candidate_identity import candidate_diffs_match
 from pinboard.domain import decision_models, work_models
 from pinboard.domain.errors import FailureFact, FailureFactValue, FailureMismatch
-from pinboard.domain.identifiers import HistoryId
+from pinboard.domain.identifiers import AttemptId, HistoryId
 
 HISTORICAL_RETURN = (
     "Call pinboard_return_context with selection.kind 'historical' and verify the original return and snapshot."
@@ -219,14 +220,19 @@ def brief_review_readiness(
     return BriefReviewReadiness.MISSING if attempt.brief_review_binding is None else BriefReviewReadiness.BOUND
 
 
+DELTA_REVIEW_FILE_FORMAT = (
+    "The 'reviewed-file' input takes a complete pinboard-work-brief-review/v4 JSON file, "
+    "its brief_review_path and raw brief_review_sha256."
+)
+
+
 def initial_review_route(scope: brief_review_lineage.ReviewScope) -> DispatchAvailable:
     match scope:
         case brief_review_lineage.DeltaReviewScope():
             return DispatchAvailable(
                 "reviewed-file",
                 "Read pinboard_brief_review operation 'status' for the changed and carried scope and pinned predecessor. "
-                "Use pinboard_dispatch dispatch.kind 'reviewed-file' with a complete pinboard-work-brief-review/v4 JSON "
-                "file, its brief_review_path and raw brief_review_sha256.",
+                f"Use pinboard_dispatch dispatch.kind 'reviewed-file'. {DELTA_REVIEW_FILE_FORMAT}",
             )
         case brief_review_lineage.FullReviewScope():
             return DispatchAvailable(
@@ -245,7 +251,7 @@ def initial_review_scope(
     reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
     if reference is None:
         return brief_review_lineage.FullReviewScope()
-    return brief_review_lineage.current_review_scope(store, store.read, attempt, reference, brief)
+    return brief_review_lineage.current_review_scope(store, attempt, reference, brief)
 
 
 def validate_initial_review(
@@ -261,7 +267,10 @@ def validate_initial_review(
         return work_brief_models.WorkBriefFailure(
             work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, initial_review_route(scope).guidance
         )
-    return brief_review_lineage.validate_ready_review(store, store.read, review, reference, brief)
+    if isinstance(review, work_brief_models.WorkBriefReview):
+        return work_briefs.validate_work_brief_review(review, brief)
+    lineage = store.read_review_lineage(AttemptId(brief.attempt_id), reference.artifact_ref_id, bound=None)
+    return brief_review_lineage.validate_ready_review(lineage, lineage.read, review, reference, brief)
 
 
 def observe_initial_dispatch(
@@ -280,7 +289,7 @@ def observe_initial_dispatch(
             reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
             binding = attempt.brief_review_binding
             assert reference is not None and binding is not None
-            bound = brief_review_lineage.verify_bound_review(store, store.read, reference, brief, binding)
+            bound = brief_review_lineage.read_bound_review(store, reference, brief, binding)
             if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
                 return DispatchPrerequisite(bound.message, (), ())
             return _ordinary()

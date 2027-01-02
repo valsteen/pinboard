@@ -164,11 +164,11 @@ def _validate_bound_package_review(
     brief: work_brief_models.WorkBrief,
     review_reference: stored_state.ArtifactReference,
     binding: work_models.BriefReviewBinding,
-    lineage: brief_review_lineage.LineageSnapshot,
+    verify_bound_review: brief_review_lineage.VerifyBoundReview,
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     if binding.attempt_id != package.attempt_id or binding.review_artifact_ref_id != review_reference.artifact_ref_id:
         return _invalid("The cross-boundary review basis does not match its explicit brief-review binding.")
-    selected = brief_review_lineage.verify_bound_review(lineage, lineage.read, accepted_brief, brief, binding)
+    selected = verify_bound_review(accepted_brief, brief, binding)
     if not isinstance(selected, brief_review_lineage.VerifiedBoundReview):
         return _invalid(f"The package brief review is not ready: {selected.message}")
     return None
@@ -180,7 +180,7 @@ def _review_basis(
     brief: work_brief_models.WorkBrief,
     references: Mapping[tuple[str, str, int], stored_state.ArtifactReference],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
-    lineage: brief_review_lineage.LineageSnapshot,
+    verify_bound_review: brief_review_lineage.VerifyBoundReview,
     brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     match brief.checkpoint, package.review_basis:
@@ -223,7 +223,7 @@ def _review_basis(
                     brief,
                     review_reference,
                     binding,
-                    lineage,
+                    verify_bound_review,
                 )
             if (review_identity.kind, review_identity.key) != (
                 work_models.ArtifactKind.EVIDENCE.value,
@@ -300,7 +300,7 @@ def validate_checkpoint_package_closure(
     artifact_references: tuple[stored_state.ArtifactReference, ...],
     artifact_bytes: Mapping[ArtifactRefId, bytes],
     *,
-    lineage: brief_review_lineage.LineageSnapshot,
+    verify_bound_review: brief_review_lineage.VerifyBoundReview,
     brief_review_bindings: tuple[work_models.BriefReviewBinding, ...],
 ) -> work_brief_models.ReviewEvidenceFailure | None:
     references = {(value.kind.value, value.key, value.revision): value for value in artifact_references}
@@ -331,7 +331,7 @@ def validate_checkpoint_package_closure(
         brief,
         references,
         artifact_bytes,
-        lineage,
+        verify_bound_review,
         brief_review_bindings,
     )
 

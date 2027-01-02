@@ -130,20 +130,22 @@ def read_history_receipt(
     return None if row is None else stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
 
 
-def read_rebind_evidence_receipt(
-    connection: sqlite3.Connection, reference: stored_state.ArtifactReference
-) -> stored_state.StoredTransitionReceipt | None:
-    row = connection.execute(
-        """
-        SELECT history_id, project_revision, action_id, action_kind, subject_id, artifact_ref_id,
-               authorization_kind AS authorization, actor_task_id, actor_host_id, input_schema,
-               input_json, outcome_schema, outcome_json, committed_at
-        FROM transition_history
-        WHERE project_revision = ? AND action_kind = 'rebind-attempt' AND artifact_ref_id = ?
-        """,
-        (reference.accepted_revision, reference.artifact_ref_id),
-    ).fetchone()
-    return None if row is None else stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
+def read_rebind_evidence_receipts(
+    connection: sqlite3.Connection, witness_ids: tuple[ArtifactRefId, ...]
+) -> tuple[stored_state.StoredTransitionReceipt, ...]:
+    return tuple(
+        stored_receipt_from_row(decode_row(row, TransitionHistoryRow))
+        for row in select_by_ids(
+            connection,
+            """SELECT h.history_id, h.project_revision, h.action_id, h.action_kind, h.subject_id, h.artifact_ref_id,
+                      h.authorization_kind AS authorization, h.actor_task_id, h.actor_host_id, h.input_schema,
+                      h.input_json, h.outcome_schema, h.outcome_json, h.committed_at
+               FROM artifact_refs AS a JOIN transition_history AS h ON h.project_revision = a.accepted_revision
+               WHERE a.artifact_ref_id IN ({ids}) AND h.action_kind = 'rebind-attempt'
+                 AND h.artifact_ref_id = a.artifact_ref_id""",
+            witness_ids,
+        )
+    )
 
 
 def read_checkpoint_receipts(

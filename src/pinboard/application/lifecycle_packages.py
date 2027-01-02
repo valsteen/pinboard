@@ -1,6 +1,7 @@
 """Validate checkpoint and terminal packages from verified accepted facts without effects."""
 
 from collections.abc import Mapping
+from functools import partial
 from typing import assert_never
 
 import msgspec
@@ -70,7 +71,7 @@ def _validate_one_checkpoint_package(
             package,
             tuple(references.values()),
             artifact_bytes,
-            lineage=lineage,
+            verify_bound_review=partial(brief_review_lineage.verify_bound_review, lineage, lineage.read),
             brief_review_bindings=brief_review_bindings,
         )
     ) is not None:

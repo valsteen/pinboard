@@ -22,6 +22,7 @@ from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 type _Pin = work_brief_models.ReviewArtifactPin
 type _Failure = work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure
 type _ReadBytes = Callable[[stored_state.ArtifactReference], bytes | None]
+EVIDENCE_KEY_PREFIX = "base-sync-brief-review-"
 
 
 class BaseSyncReviewMove(msgspec.Struct, tag="base-move", tag_field="kind", frozen=True, forbid_unknown_fields=True):
@@ -94,7 +95,7 @@ class LoadedLineage:
     evidence_by_key: Mapping[str, stored_state.ArtifactReference]
     receipts: Mapping[ArtifactRefId, stored_state.StoredTransitionReceipt]
     derivations: Mapping[ArtifactRefId, work_models.BriefDerivation]
-    artifact_bytes: Mapping[ArtifactRefId, bytes]
+    read_bytes: _ReadBytes
 
     @classmethod
     def from_snapshot(
@@ -104,6 +105,16 @@ class LoadedLineage:
         derivations: tuple[work_models.BriefDerivation, ...],
         artifact_bytes: Mapping[ArtifactRefId, bytes],
     ) -> LoadedLineage:
+        return cls.from_selected(references, receipts, derivations, lambda ref: artifact_bytes.get(ref.artifact_ref_id))
+
+    @classmethod
+    def from_selected(
+        cls,
+        references: tuple[stored_state.ArtifactReference, ...],
+        receipts: tuple[stored_state.StoredTransitionReceipt, ...],
+        derivations: tuple[work_models.BriefDerivation, ...],
+        read_bytes: _ReadBytes,
+    ) -> LoadedLineage:
         return cls(
             {value.artifact_ref_id: value for value in references},
             {
@@ -111,7 +122,7 @@ class LoadedLineage:
                 for value in references
                 if value.kind == work_models.ArtifactKind.EVIDENCE
                 and value.revision == 1
-                and value.key.startswith("base-sync-brief-review-")
+                and value.key.startswith(EVIDENCE_KEY_PREFIX)
             },
             {
                 value.artifact_ref_id: value
@@ -119,7 +130,7 @@ class LoadedLineage:
                 if value.artifact_ref_id is not None and value.action_kind == decision_models.ActionKind.REBIND_ATTEMPT
             },
             {value.brief_artifact_ref_id: value for value in derivations},
-            artifact_bytes,
+            read_bytes,
         )
 
     def read_artifact_reference(
@@ -158,7 +169,7 @@ class LoadedLineage:
         return False
 
     def read(self, reference: stored_state.ArtifactReference) -> bytes | None:
-        return self.artifact_bytes.get(reference.artifact_ref_id)
+        return self.read_bytes(reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +180,12 @@ class VerifiedBoundReview:
     review: work_brief_models.ReadyWorkBriefReview
 
 
+type VerifyBoundReview = Callable[
+    [stored_state.ArtifactReference, work_brief_models.WorkBrief, work_models.BriefReviewBinding],
+    VerifiedBoundReview | _Failure,
+]
+
+
 @dataclass(frozen=True, slots=True)
 class _PriorReview:
     scope: DeltaReviewScope
@@ -176,7 +193,7 @@ class _PriorReview:
 
 
 def evidence_key(brief_ref_id: ArtifactRefId) -> str:
-    return f"base-sync-brief-review-{brief_ref_id}"
+    return f"{EVIDENCE_KEY_PREFIX}{brief_ref_id}"
 
 
 def pin(
@@ -400,6 +417,18 @@ def _read_origin(
     return original
 
 
+def _binding_subject_matches(kind: work_models.BriefReviewBindingKind, same_subject: bool) -> bool:
+    match kind:
+        case work_models.BriefReviewBindingKind.DIRECT:
+            return same_subject
+        case work_models.BriefReviewBindingKind.CARRIED:
+            return not same_subject
+        case work_models.BriefReviewBindingKind.MIGRATED_CORRECTION:
+            return True  # A migrated review may target this brief or its refresh ancestor.
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _read_bound(
     facts: LineageFacts,
     read: _ReadBytes,
@@ -410,9 +439,7 @@ def _read_bound(
     kind: work_models.BriefReviewBindingKind,
 ) -> VerifiedBoundReview | _Failure:
     same_subject = reviewed_ref.artifact_ref_id == brief_ref.artifact_ref_id
-    if (kind == work_models.BriefReviewBindingKind.DIRECT and not same_subject) or (
-        kind == work_models.BriefReviewBindingKind.CARRIED and same_subject
-    ):
+    if not _binding_subject_matches(kind, same_subject):
         return _invalid("The brief-review binding kind disagrees with its reviewed subject.")
     if same_subject:
         reviewed = brief
@@ -554,14 +581,12 @@ def review_scope(
     return prior.scope
 
 
-def current_review_scope(
-    facts: ports.EvidenceSelectionFacts,
-    read: _ReadBytes,
+def current_review_lineage(
+    snapshot: ports.EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief_ref: stored_state.ArtifactReference,
-    brief: work_brief_models.WorkBrief,
-) -> ReviewScope:
-    """Only the effective rebind can grant scope for a new review of the currently accepted brief."""
+) -> LineageSnapshot | None:
+    """Select lineage only when the effective rebind names this accepted brief's witness."""
     route = attempt.work_item.route_facts
     if (
         brief_ref.artifact_ref_id != attempt.brief_artifact_ref_id
@@ -570,14 +595,34 @@ def current_review_scope(
         or (attempt.work_item.current_definition_revision, attempt.work_item.current_definition_digest)
         != (attempt.accepted_scope_revision, attempt.accepted_scope_digest)
     ):
-        return FullReviewScope()
-    current = facts.read_current_rebind_evidence(attempt.attempt_id, int(attempt.subject_revision))
+        return None
+    current = snapshot.read_current_rebind_evidence(attempt.attempt_id, int(attempt.subject_revision))
     if current is None:
-        return FullReviewScope()
-    witness_ref = facts.read_artifact_reference_by_id(current)
+        return None
+    witness_ref = snapshot.read_artifact_reference_by_id(current)
     if witness_ref is None or witness_ref.key != evidence_key(brief_ref.artifact_ref_id):
-        return FullReviewScope()
-    return review_scope(facts, read, brief_ref, brief)
+        return None
+    return snapshot.read_review_lineage(attempt.attempt_id, brief_ref.artifact_ref_id, bound=None)
+
+
+def current_review_scope(
+    snapshot: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief_ref: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+) -> ReviewScope:
+    lineage = current_review_lineage(snapshot, attempt, brief_ref)
+    return FullReviewScope() if lineage is None else review_scope(lineage, lineage.read, brief_ref, brief)
+
+
+def read_bound_review(
+    snapshot: ports.EvidenceSelectionSnapshot,
+    brief_ref: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+    binding: work_models.BriefReviewBinding,
+) -> VerifiedBoundReview | _Failure:
+    lineage = snapshot.read_review_lineage(AttemptId(brief.attempt_id), brief_ref.artifact_ref_id, bound=binding)
+    return verify_bound_review(lineage, lineage.read, brief_ref, brief, binding)
 
 
 def verify_bound_review(

@@ -384,7 +384,40 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
                 self.assertEqual(bound, self.scope(fixture, "bound"))
                 self.action_label(fixture, "replacement-readiness")
                 self.assert_return_refuses_initial_dispatch(fixture, supplied, "replacement-readiness")
-                self.verify_board(fixture)
+                self.assert_replacement_reuses_incumbent(fixture, history_id, candidate, brief_ref_id)
+
+    def assert_replacement_reuses_incumbent(
+        self, fixture: CheckpointFixture, history_id: int, candidate: str, brief_ref_id: ArtifactRefId
+    ) -> None:
+        incumbent = fixture.store.read_brief_review_binding(brief_ref_id)
+        assert incumbent is not None
+        before = inspect_state(fixture.store)
+        historical = self.return_context(fixture, history_id, "historical")
+        action = self.native_actions(fixture, "dispatch", fixture.brief.attempt_id)
+        request: JsonObject = self.roots(fixture) | {
+            "dispatch": {
+                "kind": "replacement-readiness",
+                "receipt": {"action_id": action["action_id"], "subject_revision": action["subject_revision"]},
+                "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
+                "brief_review": self.correction_review(fixture, historical),
+                "review_id": "same-brief-replacement-review",
+                "correction_history_id": history_id,
+                "current_candidate": candidate,
+            }
+        }
+        ready = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
+        self.assertEqual(("replacement-ready", "committed"), (ready["status"], ready["effect"]), ready)
+        reference = self.json_object(ready["ready_review_reference"])
+        reopened = test_base_sync._reopened(fixture)
+        review = reopened.read_artifact_reference_by_id(incumbent.review_artifact_ref_id)
+        assert review is not None
+        self.assertEqual(review.selector, reference["selector"])
+        self.assertEqual(incumbent, reopened.read_brief_review_binding(brief_ref_id))
+        self.assertEqual(len(before.artifact_references) + 1, len(inspect_state(reopened).artifact_references))
+        retry = fixture.call_advertised_tool(server.DISPATCH_TOOL, request)
+        self.assertEqual(("replacement-ready", "unchanged"), (retry["status"], retry["effect"]), retry)
+        self.assertEqual(ready["proof_reference"], retry["proof_reference"])
+        self.verify_board(fixture)
 
     def assert_return_refuses_initial_dispatch(
         self, fixture: CheckpointFixture, supplied: tuple[JsonObject, ...], leaf: str

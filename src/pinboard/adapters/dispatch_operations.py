@@ -38,6 +38,7 @@ from pinboard.adapters.dispatch_failures import (
 from pinboard.adapters.dispatch_failures import (
     DispatchResult as DispatchResult,
 )
+from pinboard.adapters.dispatch_recovery import fresh_review_details as _fresh_review_details
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import (
     observe_base_brief_source,
@@ -75,7 +76,6 @@ from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.dispatch import (
     publish_dispatch_review,
     recheck_dispatch_authority,
-    select_correction_review_binding_key,
     select_dispatch,
 )
 from pinboard.application.dispatch_models import (
@@ -99,7 +99,6 @@ from pinboard.application.work_briefs import (
     decode_canonical_work_brief,
     decode_canonical_work_brief_review,
     ready_review_key_sha256,
-    validate_executable_work_brief,
     validate_local_correction_source_review,
     validate_reused_coverage_correction_review,
     validate_reviewed_authority_digests,
@@ -364,18 +363,22 @@ def _record_dispatch_review_binding(
     store: WorkStore,
     action: decision_models.DispatchAction,
     brief_ref_id: ArtifactRefId,
-    review: stored_state.EvidenceArtifactReference,
+    coverage: stored_state.EvidenceArtifactReference | dispatch_recovery.IncumbentReturnCoverage,
     surfaces: tuple[PublicationSurface, ...],
     scope: AggregateViewScope,
     selectors: tuple[FailureFact, ...],
 ) -> bool | DispatchFailure:
-    binding = work_models.BriefReviewBinding(
-        brief_ref_id,
-        action.capability.subject,
-        review.artifact_ref_id,
-        brief_ref_id,
-        work_models.BriefReviewBindingKind.DIRECT,
-    )
+    if isinstance(coverage, dispatch_recovery.IncumbentReturnCoverage):
+        review, binding = coverage.reference, coverage.binding
+    else:
+        review = coverage
+        binding = work_models.BriefReviewBinding(
+            brief_ref_id,
+            action.capability.subject,
+            review.artifact_ref_id,
+            brief_ref_id,
+            work_models.BriefReviewBindingKind.DIRECT,
+        )
     facts = (*selectors, FailureFact("binding_review_selector", review.selector))
     try:
         recorded = store.record_dispatch_review_binding(binding, action)
@@ -412,20 +415,6 @@ def _route_failure_details(
         observed += route.observed
         mismatches += route.mismatches
     return _fresh_review_details(observed, mismatches)
-
-
-def _fresh_review_details(
-    observed: tuple[FailureFact, ...],
-    mismatches: tuple[FailureMismatch, ...],
-) -> FailureDetails:
-    return FailureDetails(
-        observed=observed,
-        mismatches=mismatches,
-        retry=RetryDisposition.CORRECT_INPUT,
-        effect=EffectDisposition.UNCHANGED,
-        changed_surfaces=(),
-        alternatives=(),
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -884,8 +873,13 @@ def observe_dispatch_route(
                     () if evidence.details is None else evidence.details.observed,
                     () if evidence.details is None else evidence.details.mismatches,
                 )
-            return _correction_route(
-                brief, dispatch_recovery.observe_returned_checkout(checkout, brief, evidence.snapshot)
+            return dispatch_recovery.return_coverage_route(
+                store,
+                attempt,
+                brief,
+                _correction_route(
+                    brief, dispatch_recovery.observe_returned_checkout(checkout, brief, evidence.snapshot)
+                ),
             )
         case dispatch_recovery.HistoricalReturn(history_id=history_id):
             comparison, early = early_continuations.candidate_comparison(store, attempt)
@@ -903,8 +897,13 @@ def observe_dispatch_route(
                     () if evidence.details is None else evidence.details.observed,
                     () if evidence.details is None else evidence.details.mismatches,
                 )
-            return _replacement_candidate_route(
-                checkout, brief, checkpoint, comparison, evidence.snapshot, head, followup, None
+            return dispatch_recovery.return_coverage_route(
+                store,
+                attempt,
+                brief,
+                _replacement_candidate_route(
+                    checkout, brief, checkpoint, comparison, evidence.snapshot, head, followup, None
+                ),
             )
         case dispatch_recovery.NoReturn():
             early = store.read_early_continuation(
@@ -923,28 +922,12 @@ def observe_dispatch_route(
             assert_never(unreachable)
 
 
-def _validate_dispatch_checkout(
-    store: EvidenceSelectionFacts, checkout: Path, brief: work_brief_models.WorkBrief
-) -> DispatchFailure | None:
-    observed = root.classify_checkout(checkout)
-    if (problem := dispatch_recovery.checkout_selection_problem(brief, observed)) is not None:
-        return DispatchFailure(
-            DispatchErrorCode.DISPATCH_BRIEF_INVALID, problem.guidance, _route_failure_details(problem, (), ())
-        )
-    if (failure := validate_executable_work_brief(store, brief, observed)) is not None:
-        return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, None)
-    return None
-
-
-def _validate_replacement_brief(
-    store: EvidenceSelectionFacts,
-    checkout: Path,
-    attempt: query_models.NonterminalAttemptContextFacts,
-    brief: work_brief_models.WorkBrief,
-) -> DispatchFailure | None:
-    if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
-        return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, failure.details)
-    return _validate_dispatch_checkout(store, checkout, brief)
+@dataclass(frozen=True, slots=True)
+class _ReplacementReadinessContext:
+    brief: work_brief_models.WorkBrief
+    snapshot: candidate_snapshots.CandidateSnapshot
+    brief_ref_id: ArtifactRefId
+    coverage: dispatch_recovery.IncumbentReturnCoverage | dispatch_recovery.PublishReturnCoverage
 
 
 def _replacement_readiness_context(
@@ -955,7 +938,7 @@ def _replacement_readiness_context(
     review: work_brief_models.CorrectionSourceReview,
     current_candidate: str,
     history_id: HistoryId,
-) -> DispatchResult[tuple[work_brief_models.WorkBrief, candidate_snapshots.CandidateSnapshot, ArtifactRefId]]:
+) -> DispatchResult[_ReplacementReadinessContext]:
     selected = select_dispatch(store, action, datetime.now(UTC))
     if isinstance(selected, ApplicationDispatchFailure):
         return _dispatch_failure(selected)
@@ -965,7 +948,9 @@ def _replacement_readiness_context(
         return DispatchFailure(
             DispatchErrorCode.DISPATCH_BRIEF_INVALID, "Current canonical brief is unavailable.", None
         )
-    if (failure := _validate_replacement_brief(store, source_checkout_root, attempt, brief)) is not None:
+    if (
+        failure := dispatch_recovery.validate_replacement_brief(store, source_checkout_root, attempt, brief)
+    ) is not None:
         return failure
     event = dispatch_recovery.latest_review_event(store, attempt)
     return_round = dispatch_recovery.classify_review_event(event)
@@ -1024,49 +1009,13 @@ def _replacement_readiness_context(
             _ReplacementReviewBindingSource(route),
         )
     trusted_base = brief.base_revision if early is None else early.trusted_base_commit
-    if (
-        failure := _validate_replacement_sources(
-            source_checkout_root,
-            (comparison or trusted_base) if early is None else trusted_base,
-            checkpoint.reviewed_authorities,
-        )
-    ) is not None:
-        return failure
-    return brief, snapshot, attempt.brief_artifact_ref_id
-
-
-def _validate_replacement_sources(
-    source_checkout_root: Path,
-    base_revision: str,
-    authorities: tuple[work_brief_models.ReviewedAuthority, ...],
-) -> DispatchFailure | None:
-    """Apply the shared base-pin rule to each authority so one refusal names every failing pin; no effects."""
-    select_source = partial(select_base_brief_source, source_checkout_root, base_revision)
-    base_failures: list[FailureFact] = []
-    mismatches: list[FailureMismatch] = []
-    for authority in authorities:
-        failure = validate_reviewed_authority_digests(select_source, (authority,))
-        match failure:
-            case None:
-                pass
-            case work_brief_models.ReviewedAuthoritySelectionFailure(authority_id=authority_id, reason=reason):
-                base_failures.append(FailureFact(f"reviewed_authorities.{authority_id}.base", reason))
-            case work_brief_models.ReviewedAuthorityDigestMismatch(
-                authority_id=authority_id, expected_sha256=reviewed, observed_sha256=observed
-            ):
-                mismatches.append(
-                    FailureMismatch(f"reviewed_authorities.{authority_id}.reviewed_sha256", reviewed, observed)
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-    if not base_failures and not mismatches:
-        return None
-    return DispatchFailure(
-        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-        f"Cannot confirm replacement source pins at accepted base '{base_revision}'. "
-        f"Correct the accepted brief's source bindings at that base. {dispatch_recovery.REBIND}",
-        _fresh_review_details(tuple(base_failures), tuple(mismatches)),
+    base = (comparison or trusted_base) if early is None else trusted_base
+    coverage = dispatch_recovery.plan_replacement_coverage(
+        store, attempt, brief, checkpoint, review.contract_review, source_checkout_root, base
     )
+    if isinstance(coverage, DispatchFailure):
+        return coverage
+    return _ReplacementReadinessContext(brief, snapshot, attempt.brief_artifact_ref_id, coverage)
 
 
 def prepare_replacement_readiness(
@@ -1080,18 +1029,18 @@ def prepare_replacement_readiness(
     review_id: ReviewId,
     history_id: HistoryId,
 ) -> DispatchResult[ReplacementReadiness] | ArtifactAcceptanceFailure:
-    """Publish candidate proof then plain readiness; never publish a prompt or change lifecycle/authority."""
+    """Publish the candidate proof and supply exact brief coverage without launching a worker."""
     with store.evidence_snapshot() as selected:
         context = _replacement_readiness_context(
             selected, source_checkout_root, action, checkpoint_id, review, current_candidate, history_id
         )
     if isinstance(context, DispatchFailure):
         return context
-    brief, snapshot, brief_artifact_ref_id = context
+    brief, coverage = context.brief, context.coverage
     proof_key = (
         "replacement-readiness-"
         + hashlib.sha256(
-            msgspec.json.encode((_correction_review_subject(review, snapshot), current_candidate))
+            msgspec.json.encode((_correction_review_subject(review, context.snapshot), current_candidate))
         ).hexdigest()
     )
     proof_bytes = (
@@ -1106,10 +1055,10 @@ def prepare_replacement_readiness(
     selectors: tuple[FailureFact, ...] = ()
     publications: list[stored_state.EvidenceArtifactReference] = []
     try:
-        for key, content in (
-            (proof_key, proof_bytes),
-            (ready_review_key_sha256(brief), canonical_work_brief_review_bytes(review.contract_review)),
-        ):
+        review_writes = (
+            ((coverage.key, coverage.content),) if isinstance(coverage, dispatch_recovery.PublishReturnCoverage) else ()
+        )
+        for key, content in ((proof_key, proof_bytes), *review_writes):
             publication = publish_dispatch_review(
                 store,
                 artifacts,
@@ -1146,9 +1095,14 @@ def prepare_replacement_readiness(
                 rechecked = _replacement_readiness_context(
                     selected, source_checkout_root, action, checkpoint_id, review, current_candidate, history_id
                 )
-            if isinstance(rechecked, DispatchFailure):
+                failure = (
+                    rechecked
+                    if isinstance(rechecked, DispatchFailure)
+                    else dispatch_recovery.recheck_return_coverage(coverage, rechecked.coverage)
+                )
+            if failure is not None:
                 return _after_publication_failure(
-                    rechecked.code, rechecked.message, surfaces, scope, rechecked.details, selectors
+                    failure.code, failure.message, surfaces, scope, failure.details, selectors
                 )
     except (ArtifactError, WorkStoreError) as error:
         if (
@@ -1160,15 +1114,20 @@ def prepare_replacement_readiness(
         return _after_infrastructure_failure(
             DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, scope, selectors
         )
-    proof, ready_review = publications
+    binding_target = coverage if isinstance(coverage, dispatch_recovery.IncumbentReturnCoverage) else publications[1]
     binding_changed = _record_dispatch_review_binding(
-        store, action, brief_artifact_ref_id, ready_review, surfaces, scope, selectors
+        store, action, context.brief_ref_id, binding_target, surfaces, scope, selectors
     )
     if isinstance(binding_changed, DispatchFailure):
         return binding_changed
     if binding_changed:
         surfaces = _merge_changed_surfaces(surfaces, (ChangedSurface.LEDGER,))
-    return ReplacementReadiness(current_candidate, proof, ready_review, surfaces, scope)
+    ready_review = (
+        binding_target.reference
+        if isinstance(binding_target, dispatch_recovery.IncumbentReturnCoverage)
+        else binding_target
+    )
+    return ReplacementReadiness(current_candidate, publications[0], ready_review, surfaces, scope)
 
 
 def _validate_correction_history(
@@ -1658,7 +1617,7 @@ def _read_current_return(
         failure := _validate_correction_history(store, source_checkout_root, attempt, brief, correction_history_id)
     ) is not None:
         return failure
-    if (failure := _validate_dispatch_checkout(store, source_checkout_root, brief)) is not None:
+    if (failure := dispatch_recovery.validate_dispatch_checkout(store, source_checkout_root, brief)) is not None:
         details = failure.details
         return CorrectionReadFailure(
             DispatchErrorCode.DISPATCH_BRIEF_INVALID,
@@ -2232,15 +2191,6 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 f"The selected dispatch cannot launch work after a candidate return. {route.guidance}",
                 _route_failure_details(route, (FailureFact("current_review_history_id", returned.history_id),), ()),
             )
-        if isinstance(
-            accepted_brief_path := project_native_prerequisite(
-                artifacts.work_root, accepted_brief_reference.selector, accepted_brief_bytes
-            ),
-            DecisionFailure,
-        ):
-            return DispatchFailure(
-                DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE, accepted_brief_path.message, accepted_brief_path.details
-            )
         early = selection.read_early_continuation(
             attempt.attempt_id, attempt.brief_artifact_ref_id, attempt.base_revision, snapshot_ref_id=None
         )
@@ -2275,7 +2225,9 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         )
         if isinstance(validated_brief, DispatchFailure):
             return validated_brief
-        if (failure := _validate_dispatch_checkout(selection, source_checkout_root, validated_brief)) is not None:
+        if (
+            failure := dispatch_recovery.validate_dispatch_checkout(selection, source_checkout_root, validated_brief)
+        ) is not None:
             return failure
         readiness = dispatch_recovery.brief_review_readiness(
             attempt, dispatch_recovery.cross_boundary_checkpoint(validated_brief.checkpoint)
@@ -2285,7 +2237,8 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         accepted_source_brief = validated_brief
         correction_sources: CorrectionSources | None = None
         correction_subject: str | None = None
-        native_correction_snapshot: Path | None = None
+        correction_snapshot: candidate_snapshots.CandidateSnapshotEvidence | None = None
+        return_coverage: dispatch_recovery.ReturnCoveragePlan | None = None
         review_source: _ReviewBindingSource = brief_review_lineage.FullReviewScope()
         if isinstance(choice, ReviewedDispatch):
             review_source = dispatch_recovery.initial_review_scope(selection, attempt, validated_brief)
@@ -2313,14 +2266,8 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 if isinstance(reusable, DispatchFailure):
                     return reusable
                 reusable_ready_bytes, reusable_reviewed_brief = reusable
-            snapshot = starting_checkout.evidence
-            correction_subject = _correction_review_subject(choice.review, snapshot.snapshot)
-            projected = project_native_snapshot(artifacts.work_root, snapshot)
-            if isinstance(projected, DecisionFailure):
-                return DispatchFailure(
-                    DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE, projected.message, projected.details
-                )
-            native_correction_snapshot = projected
+            correction_snapshot = starting_checkout.evidence
+            correction_subject = _correction_review_subject(choice.review, correction_snapshot.snapshot)
             if isinstance(choice, CurrentCandidateCorrectionDispatch):
                 correction_subject = hashlib.sha256(
                     msgspec.json.encode((correction_subject, choice.binding))
@@ -2343,10 +2290,33 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
                 supplied = dataclass_replace(
                     supplied, review_key_sha256=correction_subject, candidate=_correction_review_bytes(choice)
                 )
+                if isinstance(choice.review, work_brief_models.CorrectionSourceReview):
+                    coverage = dispatch_recovery.plan_return_coverage(
+                        selection, attempt, accepted_source_brief, choice.review.contract_review
+                    )
+                    if isinstance(coverage, DispatchFailure):
+                        return coverage
+                    return_coverage = coverage
             review_choice = supplied
         bound = None
         if isinstance(review_choice, ReuseAcceptedDispatchReview):
             bound = _read_bound_ready_review(selection, attempt, accepted_source_brief)
+    accepted_brief_path = project_native_prerequisite(
+        artifacts.work_root, accepted_brief_reference.selector, accepted_brief_bytes
+    )
+    if isinstance(accepted_brief_path, DecisionFailure):
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE, accepted_brief_path.message, accepted_brief_path.details
+        )
+    native_correction_snapshot = (
+        None if correction_snapshot is None else project_native_snapshot(artifacts.work_root, correction_snapshot)
+    )
+    if isinstance(native_correction_snapshot, DecisionFailure):
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_ACTION_UNAVAILABLE,
+            native_correction_snapshot.message,
+            native_correction_snapshot.details,
+        )
     accepted_review_bytes: bytes | None = None
     reviewed_brief_for_validation: work_brief_models.WorkBrief = reusable_reviewed_brief
     review_selector_facts: tuple[FailureFact, ...] = ()
@@ -2400,42 +2370,44 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             binding_reference: stored_state.EvidenceArtifactReference | None = None
             if isinstance(choice, ReviewedDispatch):
                 binding_reference = accepted_review_reference
-            elif isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch)) and isinstance(
-                choice.review, work_brief_models.CorrectionSourceReview
-            ):
-                plain_bytes = canonical_work_brief_review_bytes(choice.review.contract_review)
-                assert correction_subject is not None
+            elif return_coverage is not None:
+                assert isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch))
+                assert isinstance(choice.review, work_brief_models.CorrectionSourceReview)
                 try:
                     with store.evidence_snapshot() as selection:
-                        plain_key = select_correction_review_binding_key(
-                            selection,
-                            attempt,
-                            ready_review_key_sha256(validated_brief),
-                            correction_subject,
-                            plain_bytes,
+                        current = select_dispatch(selection, selected_dispatch.action, datetime.now(UTC))
+                        failure = (
+                            _dispatch_failure(current)
+                            if isinstance(current, ApplicationDispatchFailure)
+                            else dispatch_recovery.recheck_return_coverage(
+                                return_coverage,
+                                dispatch_recovery.plan_return_coverage(
+                                    selection, current.attempt, accepted_source_brief, choice.review.contract_review
+                                ),
+                            )
                         )
-                    if isinstance(plain_key, ApplicationDispatchFailure):
+                    if failure is not None:
                         return _after_publication_failure(
-                            DispatchErrorCode.DISPATCH_AUTHORITY_STALE,
-                            plain_key.message,
+                            failure.code,
+                            failure.message,
                             review_publication_surfaces,
                             review_scope,
-                            plain_key.details,
+                            failure.details,
                             review_selector_facts,
                         )
                     plain_publication = (
-                        None
-                        if plain_key is None
-                        else publish_dispatch_review(
+                        publish_dispatch_review(
                             store,
                             artifacts,
                             attempt.work_item_id,
                             attempt.attempt_id,
-                            plain_key,
-                            plain_bytes,
+                            return_coverage.key,
+                            return_coverage.content,
                             review_id,
                             datetime.now(UTC),
                         )
+                        if isinstance(return_coverage, dispatch_recovery.PublishReturnCoverage)
+                        else None
                     )
                 except (ArtifactError, WorkStoreError) as error:
                     if not review_publication_surfaces or (

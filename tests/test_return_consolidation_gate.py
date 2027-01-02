@@ -22,7 +22,6 @@ from pinboard.adapters.dispatch_operations import (
     DispatchErrorCode,
     DispatchFailure,
     OrdinaryDispatch,
-    _BriefReviewBindingSource,
     _render_dispatch_prompt,
 )
 from pinboard.adapters.files import file_io, views
@@ -32,6 +31,7 @@ from pinboard.adapters.sqlite.models import OpenMode
 from pinboard.adapters.sqlite.store import SQLiteWorkStore
 from pinboard.application import (
     action_models,
+    brief_review_lineage,
     checkpoint_packages,
     diff_shape,
     ports,
@@ -1331,7 +1331,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=None,
             consolidation_decision=None,
             early=None,
-            review_source=_BriefReviewBindingSource.STATUS,
+            review_source=brief_review_lineage.FullReviewScope(),
         )
         assert isinstance(ordinary, str)
         self.assertNotIn("Correction context:", ordinary)
@@ -1354,7 +1354,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=None,
             early=None,
-            review_source=_BriefReviewBindingSource.STATUS,
+            review_source=brief_review_lineage.FullReviewScope(),
         )
         assert isinstance(v1_prompt, str)
         self.assertIn(
@@ -1380,7 +1380,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
             early=None,
-            review_source=_BriefReviewBindingSource.STATUS,
+            review_source=brief_review_lineage.FullReviewScope(),
         )
         assert isinstance(consolidate_prompt, str)
         self.assertIn("Elevated diff shape", consolidate_prompt)
@@ -1407,7 +1407,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=None,
             consolidation_decision=work_models.PatchForwardJustified("Two unrelated formatting fixes."),
             early=None,
-            review_source=_BriefReviewBindingSource.STATUS,
+            review_source=brief_review_lineage.FullReviewScope(),
         )
         assert isinstance(patch_forward_prompt, str)
         self.assertIn("Diff shape: retouch history unavailable.", patch_forward_prompt)
@@ -1433,7 +1433,7 @@ class ReturnConsolidationGateTest(CheckpointPackageSupport):
             diff_shape_summary=summary,
             consolidation_decision=work_models.ConsolidateSeam("parse_row", "src/parser.py"),
             early=None,
-            review_source=_BriefReviewBindingSource.STATUS,
+            review_source=brief_review_lineage.FullReviewScope(),
         )
         self.assertIsInstance(tampered, DispatchFailure)
         assert isinstance(tampered, DispatchFailure)

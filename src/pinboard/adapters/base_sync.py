@@ -146,23 +146,24 @@ def observe_rebind_review_evidence(
             return None
         prior_brief = brief_review_lineage.pin(previous_ref)
         prior_review = brief_review_lineage.pin(bound.reference)
-        if isinstance(
-            brief_review_lineage.partition_review_scope(previous, replacement, prior_brief, prior_review),
-            brief_review_lineage.FullReviewScope,
-        ):
-            return None
-        return brief_review_lineage.BaseSyncReviewEvidence(
-            "pinboard-base-sync-brief-review-evidence/v1",
-            previous.attempt_id,
-            brief_review_lineage.pin(replacement_ref),
-            prior_brief,
-            prior_review,
-            brief_review_lineage.pin(bound.reviewed_brief_reference),
-            binding.binding_kind,
-            brief_review_lineage.BaseSyncReviewMove(
-                previous.base_revision, commits.previous_commit_id, commits.accepted_commit_id
-            ),
-        )
+        match brief_review_lineage.partition_review_scope(previous, replacement, prior_brief, prior_review):
+            case brief_review_lineage.FullReviewScope():
+                return None
+            case brief_review_lineage.DeltaReviewScope():
+                return brief_review_lineage.BaseSyncReviewEvidence(
+                    "pinboard-base-sync-brief-review-evidence/v1",
+                    previous.attempt_id,
+                    brief_review_lineage.pin(replacement_ref),
+                    prior_brief,
+                    prior_review,
+                    brief_review_lineage.pin(bound.reviewed_brief_reference),
+                    binding.binding_kind,
+                    brief_review_lineage.BaseSyncReviewMove(
+                        previous.base_revision, commits.previous_commit_id, commits.accepted_commit_id
+                    ),
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
     if (
         attempt.state != work_models.AttemptState.ACTIVE
         or binding is not None
@@ -201,30 +202,33 @@ def _observe_corrected_review_evidence(
     if original_bytes is None:
         return None
     original = work_briefs.decode_canonical_accepted_brief(original_bytes)
-    if (
-        not isinstance(original, work_brief_models.WorkBrief)
-        or isinstance(
-            brief_review_lineage.partition_review_scope(
-                original, replacement, evidence.prior_brief, evidence.prior_review
-            ),
-            brief_review_lineage.FullReviewScope,
-        )
-        or isinstance(
-            brief_review_lineage.review_scope(lineage, lineage.read, previous_ref, previous),
-            brief_review_lineage.FullReviewScope,
-        )
-    ):
+    if not isinstance(original, work_brief_models.WorkBrief):
         return None
-    return msgspec.structs.replace(
-        evidence,
-        replacement_brief=brief_review_lineage.pin(replacement_ref),
-        origin=brief_review_lineage.BaseSyncReviewCorrection(
-            brief_review_lineage.pin(witness_ref),
-            brief_review_lineage.pin(previous_ref),
-            brief_review_lineage.pin(selected.reference),
-            base_commit,
-        ),
-    )
+    match brief_review_lineage.partition_review_scope(
+        original, replacement, evidence.prior_brief, evidence.prior_review
+    ):
+        case brief_review_lineage.FullReviewScope():
+            return None
+        case brief_review_lineage.DeltaReviewScope():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    match brief_review_lineage.review_scope(lineage, lineage.read, previous_ref, previous):
+        case brief_review_lineage.FullReviewScope():
+            return None
+        case brief_review_lineage.DeltaReviewScope():
+            return msgspec.structs.replace(
+                evidence,
+                replacement_brief=brief_review_lineage.pin(replacement_ref),
+                origin=brief_review_lineage.BaseSyncReviewCorrection(
+                    brief_review_lineage.pin(witness_ref),
+                    brief_review_lineage.pin(previous_ref),
+                    brief_review_lineage.pin(selected.reference),
+                    base_commit,
+                ),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _refuse[CodeT: DecisionFailureCode](

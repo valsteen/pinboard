@@ -11,7 +11,7 @@ from pinboard.adapters.sqlite.artifacts import read_artifact_references_by_ids
 from pinboard.adapters.sqlite.brief_lineage import read_brief_derivations_by_refs
 from pinboard.adapters.sqlite.database import decode_row
 from pinboard.adapters.sqlite.state import read_rebind_evidence_receipts
-from pinboard.application import brief_review_lineage
+from pinboard.application import brief_review_lineage, work_brief_models
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
 
@@ -30,7 +30,7 @@ WITH RECURSIVE
               JOIN artifact_blobs AS blob USING (artifact_ref_id)
               WHERE review.artifact_ref_id = :review
                 AND pinboard_review_json(blob.content_encoding, blob.payload, review.size_bytes,
-                                         review.content_sha256) ->> 'schema' = 'pinboard-work-brief-review/v4'
+                                         review.content_sha256) ->> 'schema' = :delta_schema
           ))
         UNION
         SELECT w.artifact_ref_id, w.accepted_revision,
@@ -54,7 +54,7 @@ WITH RECURSIVE
           AND EXISTS (SELECT 1 FROM artifact_ownership AS own
                       WHERE own.artifact_ref_id = review.artifact_ref_id AND own.attempt_id = :attempt)
           AND pinboard_review_json(rb.content_encoding, rb.payload, review.size_bytes,
-                                   review.content_sha256) ->> 'schema' = 'pinboard-work-brief-review/v4'
+                                   review.content_sha256) ->> 'schema' = :delta_schema
     ),
     origins(witness_id, accepted_revision, evidence) AS (
         SELECT witness_id, accepted_revision, evidence FROM reviews
@@ -163,6 +163,7 @@ def read_review_lineage(
             "reviewed": brief_ref_id if bound is None else bound.reviewed_brief_artifact_ref_id,
             "review": None if bound is None else bound.review_artifact_ref_id,
             "prefix": brief_review_lineage.EVIDENCE_KEY_PREFIX,
+            "delta_schema": work_brief_models.DELTA_REVIEW_SCHEMA,
         },
     )
     selected = tuple(decode_row(row, _SelectedKey) for row in rows)

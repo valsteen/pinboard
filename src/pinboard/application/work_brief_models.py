@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Annotated, Literal, assert_never
+from typing import Annotated, Final, Literal, assert_never
 
 import msgspec
 
@@ -792,6 +792,9 @@ class WorkBriefReview(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 class ReviewArtifactPin(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     artifact_ref_id: Annotated[ArtifactRefId, msgspec.Meta(ge=1)]
     sha256: Sha256
+
+
+DELTA_REVIEW_SCHEMA: Final = "pinboard-work-brief-review/v4"
 
 
 class WorkBriefDeltaReview(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

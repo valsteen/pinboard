@@ -6,11 +6,10 @@ from pinboard.adapters.dispatch_operations import (
     DispatchFailure,
     DispatchResult,
     OrdinaryDispatch,
-    _BriefReviewBindingSource,
     _read_dispatch_brief,
     _render_dispatch_prompt,
 )
-from pinboard.application import stored_state, work_brief_models
+from pinboard.application import brief_review_lineage, stored_state, work_brief_models
 from pinboard.application.dispatch_models import DispatchEnvironment
 
 
@@ -42,7 +41,7 @@ def render_ordinary_prompt(
         None,
         None,
         None,
-        _BriefReviewBindingSource.STATUS,
+        brief_review_lineage.FullReviewScope(),
     )
 
 

@@ -174,6 +174,31 @@ def _validate_bound_package_review(
     return None
 
 
+def _validate_unbound_package_review(
+    review_identity: work_brief_models.PortableArtifactIdentity,
+    package: work_brief_models.CheckpointReviewPackageV3,
+    brief: work_brief_models.WorkBrief,
+    raw: bytes,
+) -> work_brief_models.ReviewEvidenceFailure | None:
+    if (review_identity.kind, review_identity.key) != (
+        work_models.ArtifactKind.EVIDENCE.value,
+        f"{package.attempt_id}-brief-review-{ready_review_key_sha256(brief)}",
+    ):
+        return _invalid("The cross-boundary review basis has a stale identity or digest.")
+    review = decode_canonical_work_brief_review(raw)
+    match review:
+        case work_brief_models.WorkBriefFailure():
+            return _invalid(f"The package brief review is invalid: {review.message}")
+        case work_brief_models.WorkBriefDeltaReview():
+            return _invalid("A delta brief review requires its explicit brief-review binding.")
+        case work_brief_models.WorkBriefReview():
+            if (failure := validate_work_brief_review(review, brief)) is not None:
+                return _invalid(f"The package brief review is not ready: {failure.message}")
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _review_basis(
     package: work_brief_models.CheckpointReviewPackageV3,
     accepted_brief: stored_state.ArtifactReference,
@@ -225,19 +250,9 @@ def _review_basis(
                     binding,
                     verify_bound_review,
                 )
-            if (review_identity.kind, review_identity.key) != (
-                work_models.ArtifactKind.EVIDENCE.value,
-                f"{package.attempt_id}-brief-review-{ready_review_key_sha256(brief)}",
-            ):
-                return _invalid("The cross-boundary review basis has a stale identity or digest.")
-            review = decode_canonical_work_brief_review(artifact_bytes[review_reference.artifact_ref_id])
-            if isinstance(review, work_brief_models.WorkBriefFailure):
-                return _invalid(f"The package brief review is invalid: {review.message}")
-            if isinstance(review, work_brief_models.WorkBriefDeltaReview):
-                return _invalid("A delta brief review requires its explicit brief-review binding.")
-            if (failure := validate_work_brief_review(review, brief)) is not None:
-                return _invalid(f"The package brief review is not ready: {failure.message}")
-            return None
+            return _validate_unbound_package_review(
+                review_identity, package, brief, artifact_bytes[review_reference.artifact_ref_id]
+            )
         case (
             work_brief_models.LocalCheckpoint(),
             work_brief_models.CrossBoundaryReviewBasis() | work_brief_models.SmallWorkReviewBasis(),

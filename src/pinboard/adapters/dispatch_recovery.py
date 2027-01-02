@@ -16,6 +16,7 @@ from pinboard.application import (
     candidate_snapshots,
     ports,
     query_models,
+    stored_state,
     work_brief_models,
 )
 from pinboard.application.candidate_identity import candidate_diffs_match
@@ -78,6 +79,26 @@ def classify_review_event(event: query_models.ReviewEventFacts | None) -> Return
             | decision_models.ActionKind.ACCEPT_CHECKPOINT
         ):
             return NoReturn()
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def initial_review_return_conflict(
+    store: ports.EvidenceSelectionFacts,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    review: work_brief_models.ReadyWorkBriefReview,
+) -> CurrentReturn | HistoricalReturn | None:
+    match review:
+        case work_brief_models.WorkBriefReview():
+            return None
+        case work_brief_models.WorkBriefDeltaReview():
+            match classify_review_event(latest_review_event(store, attempt)):
+                case NoReturn():
+                    return None
+                case (CurrentReturn() | HistoricalReturn()) as returned:
+                    return returned
+                case _ as unreachable:
+                    assert_never(unreachable)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -250,6 +271,21 @@ def initial_review_scope(
     if reference is None:
         return brief_review_lineage.FullReviewScope()
     return brief_review_lineage.current_review_scope(store, attempt, reference, brief)
+
+
+def validate_supplied_review(
+    snapshot: ports.EvidenceSelectionSnapshot,
+    reference: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+    review: work_brief_models.ReadyWorkBriefReview,
+    scope: brief_review_lineage.ReviewScope,
+) -> work_brief_models.WorkBriefFailure | work_brief_models.ReviewEvidenceFailure | None:
+    failure = brief_review_lineage.validate_supplied_review(snapshot, reference, brief, review, scope)
+    if isinstance(failure, brief_review_lineage.ReviewScopeMismatch):
+        return work_brief_models.WorkBriefFailure(
+            work_brief_models.WorkBriefErrorCode.REVIEW_INVALID, initial_review_route(failure.expected).guidance
+        )
+    return failure
 
 
 def observe_initial_dispatch(

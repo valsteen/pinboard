@@ -3463,6 +3463,7 @@ class DeltaBriefReviewScope(msgspec.Struct, tag="delta", tag_field="kind", froze
     carried_authority_ids: Annotated[tuple[work_brief_models.KebabId, ...], msgspec.Meta(min_length=1)]
     changed_authorities: Annotated[tuple[work_brief_models.ReviewedAuthority, ...], msgspec.Meta(min_length=1)]
     input_guidance: NonEmptyText
+    payload_schema: action_models.JsonSchema
 
 
 class BoundBriefReviewScope(msgspec.Struct, tag="bound", tag_field="kind", frozen=True, forbid_unknown_fields=True):

@@ -6,12 +6,13 @@ import re
 import unittest
 from collections.abc import Iterator
 from dataclasses import replace
+from typing import get_args
 from unittest.mock import patch
 
 import msgspec
 from mcp_types import Tool
 
-from pinboard.application import action_models
+from pinboard.application import action_models, work_brief_models
 from pinboard.domain import decision_models
 from pinboard.mcp import contract_schemas, contracts, execution, server
 from pinboard.mcp.contracts import JsonSchemaValue
@@ -83,6 +84,25 @@ def inline_records(schema: JsonSchemaValue, title: str) -> Iterator[dict[str, Js
     elif isinstance(schema, list):
         for child in schema:
             yield from inline_records(child, title)
+
+
+def advertised_object_schemas(value: JsonSchemaValue) -> Iterator[str]:
+    if isinstance(value, dict):
+        props = value.get("properties")
+        schema_prop = props.get("schema") if isinstance(props, dict) else None
+        if isinstance(schema_prop, dict):
+            enum = schema_prop.get("enum")
+            if isinstance(enum, list):
+                yield from (item for item in enum if isinstance(item, str))
+            const = schema_prop.get("const")
+            if isinstance(const, str):
+                yield const
+        for key, child in value.items():
+            if key not in {"const", "enum", "default", "examples"}:
+                yield from advertised_object_schemas(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from advertised_object_schemas(child)
 
 
 def accepts_record_text(field: dict[str, JsonSchemaValue]) -> bool:
@@ -357,6 +377,69 @@ class McpSchemaProjectionTest(unittest.TestCase):
         assert isinstance(narrow_defs, dict) and isinstance(restored_defs, dict)
         self.assertNotIn("CandidateObserved", narrow_defs)
         self.assertIn("CandidateObserved", restored_defs)
+
+    def _assert_portable_patterns(self, schema: JsonSchemaValue) -> None:
+        patterns = tuple(advertised_patterns(schema))
+        self.assertTrue(patterns)
+        for pattern in patterns:
+            with self.subTest(pattern=pattern):
+                self.assertFalse(any(marker in pattern for marker in (r"\A", r"\z", "(?=", "(?!", "(?<=", "(?<!")))
+                self.assertIsNone(REGEX_UNICODE_ESCAPE.search(pattern))
+
+    def test_delta_review_payload_schema_is_projected_cached_isolated_and_pinned(self) -> None:
+        def retain_canonical(_schema: dict[str, JsonSchemaValue]) -> None:
+            return None
+
+        contract_schemas._cached_delta_review_payload_schema.cache_clear()
+        try:
+            with patch.object(contract_schemas, "project_regex_patterns", side_effect=retain_canonical):
+                projected = contract_schemas.delta_review_payload_schema()
+        finally:
+            contract_schemas._cached_delta_review_payload_schema.cache_clear()
+
+        self._assert_portable_patterns(projected)
+        projected["title"] = "mutated"
+        fresh = contract_schemas.delta_review_payload_schema()
+        self.assertEqual("WorkBriefDeltaReview", fresh.get("title"))
+
+        result_schema = contract_schemas.typed_result_schema(contracts.BriefReviewResult)
+        pinned = schema_field(result_schema, "DeltaBriefReviewScope", "payload_schema")
+        self.assertEqual({"const": fresh}, pinned)
+
+    def test_file_only_review_payload_schemas_are_discoverable_and_dispatch_fits_budget(self) -> None:
+        tools = advertised_tools()
+        dispatch_tool = tools[server.DISPATCH_TOOL]
+        brief_review_tool = tools[server.BRIEF_REVIEW_TOOL]
+        self.assertLessEqual(len(msgspec.json.encode(dispatch_tool.input_schema)), 65_536)
+        assert dispatch_tool.description is not None and brief_review_tool.description is not None
+        for description in (brief_review_tool.description, dispatch_tool.description):
+            self.assertIn("review_scope.payload_schema", description)
+            self.assertIn("pinboard-work-brief-review/v4", description)
+
+        input_advertised = {name for tool in tools.values() for name in advertised_object_schemas(tool.input_schema)}
+        brief_review_output = brief_review_tool.output_schema
+        assert brief_review_output is not None
+        directed_payload_schemas: dict[str, dict[str, JsonSchemaValue]] = {}
+        for scope_name in ("FullBriefReviewScope", "DeltaBriefReviewScope"):
+            review_schema_prop = schema_field(brief_review_output, scope_name, "review_schema")
+            schema_names = review_schema_prop["enum"]
+            assert isinstance(schema_names, list)
+            for schema_name in schema_names:
+                assert isinstance(schema_name, str)
+                if schema_name in input_advertised:
+                    continue
+                payload_const = schema_field(brief_review_output, scope_name, "payload_schema").get("const")
+                self.assertIsInstance(payload_const, dict)
+                assert isinstance(payload_const, dict)
+                self.assertIn(schema_name, set(advertised_object_schemas(payload_const)))
+                self._assert_portable_patterns(payload_const)
+                directed_payload_schemas[schema_name] = payload_const
+
+        self.assertIn("pinboard-work-brief-review/v4", directed_payload_schemas)
+        for member in get_args(work_brief_models.ReadyWorkBriefReview.__value__):
+            member_schemas = set(advertised_object_schemas(contract_schemas.schema_for(member)))
+            self.assertTrue(member_schemas)
+            self.assertTrue(member_schemas <= input_advertised | set(directed_payload_schemas))
 
 
 REGEX_UNICODE_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\[uU]")

@@ -102,6 +102,7 @@ from pinboard.mcp import (
     attempt_continuation,
     attempt_review,
     common,
+    contract_schemas,
     contracts,
     execution,
     host_profiles,
@@ -1449,6 +1450,7 @@ def _brief_review_scope(
                 scope.carried_authority_ids,
                 scope.changed_authorities,
                 dispatch_recovery.DELTA_REVIEW_FILE_FORMAT,
+                contract_schemas.delta_review_payload_schema(),
             )
         case _ as unreachable:
             assert_never(unreachable)

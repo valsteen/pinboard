@@ -540,8 +540,8 @@ def brief_review_readiness(
 
 
 DELTA_REVIEW_FILE_FORMAT = (
-    "The 'reviewed-file' input takes a complete pinboard-work-brief-review/v4 JSON file, "
-    "its brief_review_path and raw brief_review_sha256."
+    "The 'reviewed-file' input takes a complete pinboard-work-brief-review/v4 JSON file "
+    "(schema in review_scope.payload_schema), its brief_review_path and raw brief_review_sha256."
 )
 
 

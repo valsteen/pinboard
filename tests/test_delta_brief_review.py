@@ -1,7 +1,10 @@
 """Exercise base-sync review scope through native actions, dispatch and v23 readback."""
 
 import hashlib
+from copy import deepcopy
 from dataclasses import replace
+from importlib import import_module
+from typing import Protocol, runtime_checkable
 
 import msgspec
 from msgspec.structs import replace as replace_struct
@@ -10,7 +13,7 @@ from pinboard.adapters.dispatch_recovery import initial_review_scope
 from pinboard.application import action_models, brief_review_lineage, query_models, work_brief_models, work_briefs
 from pinboard.domain import work_models
 from pinboard.domain.identifiers import ArtifactRefId, AttemptId
-from pinboard.mcp import server
+from pinboard.mcp import contract_schemas, contracts, server
 from tests import test_base_sync, test_dispatch
 from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport
 from tests.sqlite_support import inspect_state
@@ -885,3 +888,49 @@ class DeltaBriefReviewTest(CheckpointPackageSupport):
             code, output, error = self.run_cli(*fixture.common, command, "--json")
             self.assertNotEqual(0, code, f"{output}\n{error}")
             self.assertIn("verified base-sync predecessor", output + error)
+
+    def test_delta_status_advertises_validating_v4_payload_schema_and_matches_result_schema(self) -> None:
+        @runtime_checkable
+        class _Validator(Protocol):
+            def validate(self, instance: JsonObject) -> None: ...
+            def is_valid(self, instance: JsonObject) -> bool: ...
+
+        def make_validator(schema: JsonObject) -> _Validator:
+            validator = import_module("jsonschema").Draft202012Validator(schema)
+            assert isinstance(validator, _Validator)
+            return validator
+
+        fixture, _ = self.fixture_with_pending_delta()
+        status = self.status(fixture)
+        scope = self.json_object(status["review_scope"])
+        self.assertEqual("delta", scope["kind"], status)
+        self.assertIn("review_scope.payload_schema", str(scope["input_guidance"]))
+        self.assertIn("brief_review_path and raw brief_review_sha256", str(scope["input_guidance"]))
+        payload_schema = self.json_object(scope["payload_schema"])
+        self.assertEqual(contract_schemas.delta_review_payload_schema(), payload_schema)
+
+        result_schema = contract_schemas.typed_result_schema(contracts.BriefReviewResult)
+        contract_schemas.project_regex_patterns(result_schema)
+        result_validator = make_validator(result_schema)
+        result_validator.validate(status)
+
+        tampered = deepcopy(status)
+        tampered_scope = self.json_object(tampered["review_scope"])
+        tampered_scope["payload_schema"] = payload_schema | {"title": "TamperedDeltaReview"}
+        self.assertFalse(result_validator.is_valid(tampered))
+
+        payload_validator = make_validator(payload_schema)
+        real_delta = self.delta(fixture, "delta-reviewer")
+        real_payload = self.json_object(msgspec.json.decode(work_briefs.canonical_work_brief_review_bytes(real_delta)))
+        payload_validator.validate(real_payload)
+
+        missing_prior = {key: value for key, value in real_payload.items() if key != "prior_brief"}
+        for name, invalid in (
+            ("missing-prior-brief", missing_prior),
+            ("unknown-field", real_payload | {"unexpected": True}),
+            ("invalid-attempt-id", real_payload | {"attempt_id": "INVALID_UPPER"}),
+            ("trailing-newline-reviewer", real_payload | {"reviewer_task_id": "delta-reviewer\n"}),
+            ("invalid-sha256", real_payload | {"accepted_brief_sha256": "not-a-sha"}),
+        ):
+            with self.subTest(case=name):
+                self.assertFalse(payload_validator.is_valid(invalid))

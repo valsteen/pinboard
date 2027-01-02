@@ -3,25 +3,39 @@
 import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Literal, assert_never
 
 import msgspec
 
+from pinboard.adapters.dispatch_failures import DispatchErrorCode, DispatchFailure, DispatchResult
 from pinboard.adapters.files import root
+from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.application import (
     action_models,
+    artifact_identity,
     brief_review_lineage,
     candidate_identity,
     candidate_snapshots,
     ports,
+    queries,
     query_models,
     stored_state,
     work_brief_models,
+    work_briefs,
 )
 from pinboard.application.candidate_identity import candidate_diffs_match
+from pinboard.application.dispatch import find_dispatch_review_reference
 from pinboard.domain import decision_models, work_models
-from pinboard.domain.errors import FailureFact, FailureFactValue, FailureMismatch
+from pinboard.domain.errors import (
+    EffectDisposition,
+    FailureDetails,
+    FailureFact,
+    FailureFactValue,
+    FailureMismatch,
+    RetryDisposition,
+)
 from pinboard.domain.identifiers import HistoryId
 
 HISTORICAL_RETURN = (
@@ -33,6 +47,7 @@ REBIND = (
     "Then rediscover action_id.kind 'dispatch' for the rebound attempt."
 )
 _CURRENT_CANDIDATE_CONTEXT = "Call pinboard_return_context with selection.kind 'current-candidate'."
+_REPLACE_RETURN_BRIEF = "Publish a new brief revision and rebind before dispatch."
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +176,248 @@ class DispatchPrerequisite:
 
 
 type DispatchRoute = DispatchAvailable | DispatchPrerequisite
+
+
+@dataclass(frozen=True, slots=True)
+class IncumbentReturnCoverage:
+    reference: stored_state.EvidenceArtifactReference
+    binding: work_models.BriefReviewBinding
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingReturnCoverage:
+    reference: stored_state.EvidenceArtifactReference
+    content: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class _UnboundReturnCoverage:
+    key: str
+    pending: _PendingReturnCoverage | None
+
+
+@dataclass(frozen=True, slots=True)
+class PublishReturnCoverage:
+    key: str
+    content: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateAssessmentOnly:
+    """The correction's effective subject differs from the accepted brief."""
+
+
+type ReturnCoveragePlan = IncumbentReturnCoverage | PublishReturnCoverage | CandidateAssessmentOnly
+
+
+def _incompatible_return_coverage(
+    reason: str,
+    reference: stored_state.ArtifactReference | stored_state.EvidenceArtifactReference | None,
+    *,
+    code: Literal[DispatchErrorCode.STALE_ACTION, DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION],
+) -> DispatchFailure:
+    return DispatchFailure(
+        code,
+        f"{reason} {_REPLACE_RETURN_BRIEF}",
+        FailureDetails(
+            observed=() if reference is None else (FailureFact("brief_review_selector", reference.selector),),
+            mismatches=(),
+            retry=RetryDisposition.REFRESH_ACTION
+            if code == DispatchErrorCode.STALE_ACTION
+            else RetryDisposition.CORRECT_INPUT,
+            effect=EffectDisposition.UNCHANGED,
+            changed_surfaces=(),
+            alternatives=(),
+        ),
+    )
+
+
+def _return_coverage(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+) -> DispatchResult[IncumbentReturnCoverage | _UnboundReturnCoverage]:
+    if (binding := attempt.brief_review_binding) is not None:
+        reference = store.read_artifact_reference_by_id(attempt.brief_artifact_ref_id)
+        assert reference is not None
+        verified = brief_review_lineage.read_bound_review(store, reference, brief, binding)
+        if not isinstance(verified, brief_review_lineage.VerifiedBoundReview):
+            return _incompatible_return_coverage(
+                f"The bound ready review cannot verify the accepted brief. {verified.message}",
+                store.read_artifact_reference_by_id(binding.review_artifact_ref_id),
+                code=DispatchErrorCode.STALE_ACTION,
+            )
+        assert verified.reference.kind == work_models.ArtifactKind.EVIDENCE
+        return IncumbentReturnCoverage(
+            stored_state.evidence_reference(verified.reference, verified.reference.kind), binding
+        )
+    key = work_briefs.ready_review_key_sha256(brief)
+    reference = find_dispatch_review_reference(store, attempt.attempt_id, key)
+    if reference is None:
+        return _UnboundReturnCoverage(key, None)
+    content = store.read(reference)
+    review = work_briefs.decode_canonical_work_brief_review(content)
+    owner = artifact_identity.source_artifact_owner(attempt.work_item_id, attempt.attempt_id)
+    if (
+        not isinstance(review, work_brief_models.WorkBriefReview)
+        or owner.relationship not in reference.owners
+        or work_briefs.validate_work_brief_review(review, brief) is not None
+    ):
+        return _incompatible_return_coverage(
+            "The unbound ready-review address has incompatible evidence.",
+            reference,
+            code=DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION,
+        )
+    return _UnboundReturnCoverage(key, _PendingReturnCoverage(reference, content))
+
+
+def return_coverage_route(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    route: DispatchRoute,
+) -> DispatchRoute:
+    if isinstance(route, DispatchPrerequisite) or isinstance(brief.checkpoint, work_brief_models.LocalCheckpoint):
+        return route
+    match _return_coverage(store, attempt, brief):
+        case DispatchFailure(message=message, details=FailureDetails(observed=observed, mismatches=mismatches)):
+            return DispatchPrerequisite(message, observed, mismatches)
+        case DispatchFailure(message=message):
+            return DispatchPrerequisite(message, (), ())
+        case _UnboundReturnCoverage(pending=pending):
+            if pending is None:
+                return route
+            return replace(
+                route,
+                guidance=(
+                    f"Ready review evidence at '{pending.reference.selector}' is published and unbound. "
+                    f"Supply the exact ready review to finish binding. If it differs, {_REPLACE_RETURN_BRIEF.lower()} "
+                    f"{route.guidance}"
+                ),
+            )
+        case IncumbentReturnCoverage():
+            return route
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def plan_return_coverage(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    review: work_brief_models.WorkBriefReview,
+) -> DispatchResult[ReturnCoveragePlan]:
+    """Separate coverage of the accepted brief from the independent candidate assessment."""
+    selected = _return_coverage(store, attempt, brief)
+    match selected:
+        case DispatchFailure() | IncumbentReturnCoverage():
+            return selected
+        case _UnboundReturnCoverage(key=key, pending=pending):
+            content = work_briefs.canonical_work_brief_review_bytes(review)
+            if pending is not None and pending.content != content:
+                return _incompatible_return_coverage(
+                    "Different ready review evidence is already published without a binding.",
+                    pending.reference,
+                    code=DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION,
+                )
+            if review.accepted_brief_sha256 != key:
+                return CandidateAssessmentOnly()
+            return PublishReturnCoverage(key, content)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def recheck_return_coverage(
+    expected: ReturnCoveragePlan, observed: DispatchResult[ReturnCoveragePlan]
+) -> DispatchFailure | None:
+    if isinstance(observed, DispatchFailure):
+        return observed
+    if expected != observed:
+        return DispatchFailure(
+            DispatchErrorCode.STALE_ACTION,
+            "Brief coverage changed during return assessment publication. Inspect the current dispatch and retry.",
+            None,
+        )
+    return None
+
+
+def plan_replacement_coverage(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    checkpoint: work_brief_models.CrossBoundaryCheckpoint,
+    review: work_brief_models.WorkBriefReview,
+    checkout: Path,
+    base_revision: str,
+) -> DispatchResult[IncumbentReturnCoverage | PublishReturnCoverage]:
+    if (failure := _validate_replacement_sources(checkout, base_revision, checkpoint.reviewed_authorities)) is not None:
+        return failure
+    coverage = plan_return_coverage(store, attempt, brief, review)
+    assert not isinstance(
+        coverage, CandidateAssessmentOnly
+    )  # Replacement validates the accepted brief's exact digests.
+    return coverage
+
+
+def _validate_replacement_sources(
+    checkout: Path, base_revision: str, authorities: tuple[work_brief_models.ReviewedAuthority, ...]
+) -> DispatchFailure | None:
+    """Apply the base-pin rule to each authority so one refusal names every failing pin."""
+    select_source = partial(select_base_brief_source, checkout, base_revision)
+    base_failures: list[FailureFact] = []
+    mismatches: list[FailureMismatch] = []
+    for authority in authorities:
+        match work_briefs.validate_reviewed_authority_digests(select_source, (authority,)):
+            case None:
+                pass
+            case work_brief_models.ReviewedAuthoritySelectionFailure(authority_id=authority_id, reason=reason):
+                base_failures.append(FailureFact(f"reviewed_authorities.{authority_id}.base", reason))
+            case work_brief_models.ReviewedAuthorityDigestMismatch(
+                authority_id=authority_id, expected_sha256=reviewed, observed_sha256=observed
+            ):
+                mismatches.append(
+                    FailureMismatch(f"reviewed_authorities.{authority_id}.reviewed_sha256", reviewed, observed)
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+    if not base_failures and not mismatches:
+        return None
+    return DispatchFailure(
+        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+        f"Cannot confirm replacement source pins at accepted base '{base_revision}'. "
+        f"Correct the accepted brief's source bindings at that base. {REBIND}",
+        fresh_review_details(tuple(base_failures), tuple(mismatches)),
+    )
+
+
+def validate_dispatch_checkout(
+    store: ports.EvidenceSelectionFacts, checkout: Path, brief: work_brief_models.WorkBrief
+) -> DispatchFailure | None:
+    observed = root.classify_checkout(checkout)
+    if (problem := checkout_selection_problem(brief, observed)) is not None:
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_INVALID,
+            problem.guidance,
+            fresh_review_details(problem.observed, problem.mismatches),
+        )
+    if (failure := work_briefs.validate_executable_work_brief(store, brief, observed)) is not None:
+        return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, None)
+    return None
+
+
+def validate_replacement_brief(
+    store: ports.EvidenceSelectionFacts,
+    checkout: Path,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+) -> DispatchFailure | None:
+    if (failure := queries.validate_attempt_brief_identity(attempt, brief)) is not None:
+        return DispatchFailure(DispatchErrorCode.DISPATCH_BRIEF_INVALID, failure.message, failure.details)
+    return validate_dispatch_checkout(store, checkout, brief)
+
+
+def fresh_review_details(observed: tuple[FailureFact, ...], mismatches: tuple[FailureMismatch, ...]) -> FailureDetails:
+    return FailureDetails(observed, mismatches, RetryDisposition.CORRECT_INPUT, EffectDisposition.UNCHANGED, (), ())
 
 
 class BriefReviewReadiness(Enum):

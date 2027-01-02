@@ -62,7 +62,6 @@ from pinboard.application import (
 )
 from pinboard.application.artifact_publication import (
     ArtifactAcceptanceFailure,
-    ArtifactReader,
     PublicationSurface,
     PublishedFailureDetails,
     UnconfirmedWriteDetails,
@@ -1704,7 +1703,7 @@ def read_correction_context(
         observed = _observe_returned(checkout, brief, returned)
         if isinstance(observed, UnverifiedCheckoutDrift):
             return _exact_correction_failure(brief, observed.observation)
-        return _correction_context(snapshot, snapshot, checkout, attempt, brief, returned, observed)
+        return _correction_context(snapshot, checkout, attempt, brief, returned, observed)
 
 
 def read_current_correction_context(
@@ -1719,13 +1718,12 @@ def read_current_correction_context(
         binding = _read_current_correction_binding(checkout, brief, returned.snapshot, None)
         if isinstance(binding, CorrectionReadFailure):
             return binding
-        context = _correction_context(snapshot, snapshot, checkout, attempt, brief, returned, observed)
+        context = _correction_context(snapshot, checkout, attempt, brief, returned, observed)
         return context if isinstance(context, CorrectionReadFailure) else (context, binding)
 
 
 def _correction_context(
-    store: EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    store: EvidenceSelectionSnapshot,
     source_checkout_root: Path,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
@@ -1743,7 +1741,6 @@ def _correction_context(
     else:
         ready = _read_reusable_ready_review(
             store,
-            artifacts,
             attempt,
             brief,
             sources,
@@ -1906,8 +1903,7 @@ def _observe_correction_sources(
 
 
 def _read_bound_ready_review(
-    store: EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    store: EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     accepted_brief: work_brief_models.WorkBrief,
 ) -> DispatchResult[tuple[bytes, work_brief_models.WorkBrief]]:
@@ -1925,15 +1921,14 @@ def _read_bound_ready_review(
             "The accepted brief artifact is absent.",
             None,
         )
-    verified = brief_review_lineage.verify_bound_review(store, artifacts.read, reference, accepted_brief, binding)
+    verified = brief_review_lineage.read_bound_review(store, reference, accepted_brief, binding)
     if not isinstance(verified, brief_review_lineage.VerifiedBoundReview):
         return review_failure(verified)
     return canonical_work_brief_review_bytes(verified.review), verified.reviewed_brief
 
 
 def _read_reusable_ready_review(
-    store: EvidenceSelectionFacts,
-    artifacts: ArtifactReader,
+    store: EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     accepted_brief: work_brief_models.WorkBrief,
     sources: CorrectionSources,
@@ -1959,7 +1954,7 @@ def _read_reusable_ready_review(
             _fresh_review_details(sources.base_failures, sources.mismatches),
         )
     try:
-        bound = _read_bound_ready_review(store, artifacts, attempt, accepted_brief)
+        bound = _read_bound_ready_review(store, attempt, accepted_brief)
     except ArtifactError as error:
         if error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION:
             raise
@@ -2315,7 +2310,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             reusable_reviewed_brief: work_brief_models.WorkBrief = validated_brief
             if isinstance(choice.review, work_brief_models.ReusedCoverageCorrectionReview):
                 reusable = _read_reusable_ready_review(
-                    selection, selection, attempt, accepted_source_brief, observed, review_source
+                    selection, attempt, accepted_source_brief, observed, review_source
                 )
                 if isinstance(reusable, DispatchFailure):
                     return reusable
@@ -2353,7 +2348,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
             review_choice = supplied
         bound = None
         if isinstance(review_choice, ReuseAcceptedDispatchReview):
-            bound = _read_bound_ready_review(selection, selection, attempt, accepted_source_brief)
+            bound = _read_bound_ready_review(selection, attempt, accepted_source_brief)
     accepted_review_bytes: bytes | None = None
     reviewed_brief_for_validation: work_brief_models.WorkBrief = reusable_reviewed_brief
     review_selector_facts: tuple[FailureFact, ...] = ()

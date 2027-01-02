@@ -3,6 +3,7 @@
 import hashlib
 import sqlite3
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import msgspec
@@ -493,32 +494,28 @@ class BriefLineageAndInvariantsTest(CheckpointPackageSupport):
         }
         pkg = work_briefs.decode_canonical_checkpoint_review_package(data[pkg_ref.artifact_ref_id])
         assert isinstance(pkg, work_brief_models.CheckpointReviewPackageV3)
-        # Valid lineage passes
+        lineage = brief_review_lineage.LoadedLineage.from_snapshot(
+            state.artifact_references, state.transition_receipts, state.lifecycle.brief_derivations, data
+        )
         self.assertIsNone(
             checkpoint_packages.validate_checkpoint_package_closure(
                 pkg,
                 state.artifact_references,
                 data,
-                lineage=brief_review_lineage.LoadedLineage.from_snapshot(
-                    state.artifact_references,
-                    state.transition_receipts,
-                    state.lifecycle.brief_derivations,
-                    data,
-                ),
+                verify_bound_review=partial(brief_review_lineage.verify_bound_review, lineage, lineage.read),
                 brief_review_bindings=state.lifecycle.brief_review_bindings,
             )
         )
-        # Missing derivation lineage fails for CARRIED binding
+        missing_derivation = brief_review_lineage.LoadedLineage.from_snapshot(
+            state.artifact_references, state.transition_receipts, (), data
+        )
         self.assertIsInstance(
             checkpoint_packages.validate_checkpoint_package_closure(
                 pkg,
                 state.artifact_references,
                 data,
-                lineage=brief_review_lineage.LoadedLineage.from_snapshot(
-                    state.artifact_references,
-                    state.transition_receipts,
-                    (),
-                    data,
+                verify_bound_review=partial(
+                    brief_review_lineage.verify_bound_review, missing_derivation, missing_derivation.read
                 ),
                 brief_review_bindings=state.lifecycle.brief_review_bindings,
             ),

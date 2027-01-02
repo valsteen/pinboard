@@ -3454,12 +3454,10 @@ class BriefDraftExportPublishedFailure(msgspec.Struct, frozen=True, forbid_unkno
 
 class FullBriefReviewScope(msgspec.Struct, tag="full", tag_field="kind", frozen=True, forbid_unknown_fields=True):
     review_schema: Literal["pinboard-work-brief-review/v3"]
-    dispatch_kind: Literal["reviewed"]
 
 
 class DeltaBriefReviewScope(msgspec.Struct, tag="delta", tag_field="kind", frozen=True, forbid_unknown_fields=True):
     review_schema: Literal["pinboard-work-brief-review/v4"]
-    dispatch_kind: Literal["reviewed-file"]
     prior_brief: work_brief_models.ReviewArtifactPin
     prior_review: work_brief_models.ReviewArtifactPin
     carried_authority_ids: Annotated[tuple[work_brief_models.KebabId, ...], msgspec.Meta(min_length=1)]
@@ -3469,7 +3467,6 @@ class DeltaBriefReviewScope(msgspec.Struct, tag="delta", tag_field="kind", froze
 
 class BoundBriefReviewScope(msgspec.Struct, tag="bound", tag_field="kind", frozen=True, forbid_unknown_fields=True):
     review_schema: Literal["pinboard-work-brief-review/v3", "pinboard-work-brief-review/v4"]
-    dispatch_kind: Literal["ordinary"]
     review_reference: ReviewEvidenceReference
 
 

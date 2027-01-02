@@ -65,6 +65,29 @@ def verify_bytes(reference: ArtifactIdentity, content: bytes) -> None:
         )
 
 
+def _decompress_payload(payload: bytes, accepted_size: int) -> bytes:
+    # Bound decoding to the size originally accepted plus an overflow byte.
+    decoder = zlib.decompressobj()
+    content = decoder.decompress(payload, accepted_size + 1)
+    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise zlib.error("expected one complete compressed payload")
+    return content
+
+
+def sqlite_json_payload(encoding: str | None, payload: bytes | None, size: int, digest: str) -> str | None:
+    """Expose verified JSON text for a SQLite key selector; actual reads still report payload failures."""
+    if payload is None or encoding not in {"zlib", "raw"}:
+        return None
+    try:
+        content = _decompress_payload(payload, size) if encoding == "zlib" else payload
+        if len(content) != size or sha256(content).hexdigest() != digest:
+            return None
+        msgspec.json.decode(content, type=msgspec.Raw)
+        return content.decode()
+    except zlib.error, OverflowError, msgspec.DecodeError, UnicodeDecodeError:
+        return None
+
+
 def insert_blob(
     connection: sqlite3.Connection, artifact_ref_id: ArtifactRefId, reference: ArtifactIdentity, content: bytes
 ) -> None:
@@ -173,11 +196,7 @@ def _decode_available_payload(blob: _BlobRow, reference: ArtifactIdentity) -> by
             return blob.payload
         case "zlib":
             try:
-                # Bound decoding to the size originally accepted plus an overflow byte.
-                decoder = zlib.decompressobj()
-                content = decoder.decompress(blob.payload, reference.size_bytes + 1)
-                if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-                    raise zlib.error("expected one complete compressed payload")
+                content = _decompress_payload(blob.payload, reference.size_bytes)
             except (zlib.error, OverflowError) as error:
                 return ArtifactError(
                     ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION,

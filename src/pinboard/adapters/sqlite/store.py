@@ -55,7 +55,6 @@ from pinboard.adapters.sqlite.authority import (
     read_preparation_authority_statuses,
 )
 from pinboard.adapters.sqlite.brief_lineage import (
-    has_review_ancestor,
     read_brief_derivation_chain,
     read_brief_derivations_for_attempts,
     read_brief_review_binding,
@@ -114,12 +113,14 @@ from pinboard.adapters.sqlite.proposals import (
     read_proposals_by_ids,
 )
 from pinboard.adapters.sqlite.replacements import read_current_replacements
+from pinboard.adapters.sqlite.review_lineage import read_review_lineage
 from pinboard.adapters.sqlite.view_artifacts import BoardEvidenceReader
 from pinboard.adapters.sqlite.view_artifacts import read_generated_view_snapshot as select_generated_view_snapshot
 from pinboard.application import (
     amendments,
     artifact_identity,
     base_advances,
+    brief_review_lineage,
     cancellation_models,
     candidate_snapshots,
     consolidation_models,
@@ -778,13 +779,10 @@ class SQLiteEvidenceSnapshot:
         connection = self.connection
         return read_brief_derivation_chain(connection, brief_artifact_ref_id)
 
-    def has_review_ancestor(self, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId) -> bool:
-        return has_review_ancestor(self.connection, brief_ref_id, ancestor_ref_id)
-
-    def read_rebind_evidence_receipt(
-        self, reference: stored_state.ArtifactReference
-    ) -> stored_state.StoredTransitionReceipt | None:
-        return sqlite_state.read_rebind_evidence_receipt(self.connection, reference)
+    def read_review_lineage(
+        self, attempt_id: AttemptId, brief_ref_id: ArtifactRefId, *, bound: work_models.BriefReviewBinding | None
+    ) -> brief_review_lineage.LoadedLineage:
+        return read_review_lineage(self.connection, attempt_id, brief_ref_id, bound=bound)
 
     def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None:
         return review_base.read_current_rebind_evidence(self.connection, attempt_id, subject_revision)
@@ -1447,20 +1445,6 @@ class SQLiteWorkStore:
     def read_brief_derivation_chain(self, brief_artifact_ref_id: ArtifactRefId) -> tuple[ArtifactRefId, ...]:
         with self.evidence_snapshot() as snapshot:
             return snapshot.read_brief_derivation_chain(brief_artifact_ref_id)
-
-    def has_review_ancestor(self, brief_ref_id: ArtifactRefId, ancestor_ref_id: ArtifactRefId) -> bool:
-        with self.evidence_snapshot() as snapshot:
-            return snapshot.has_review_ancestor(brief_ref_id, ancestor_ref_id)
-
-    def read_rebind_evidence_receipt(
-        self, reference: stored_state.ArtifactReference
-    ) -> stored_state.StoredTransitionReceipt | None:
-        with self.evidence_snapshot() as snapshot:
-            return snapshot.read_rebind_evidence_receipt(reference)
-
-    def read_current_rebind_evidence(self, attempt_id: AttemptId, subject_revision: int) -> ArtifactRefId | None:
-        with self.evidence_snapshot() as snapshot:
-            return snapshot.read_current_rebind_evidence(attempt_id, subject_revision)
 
     def read_brief_lineage_for_attempt(
         self, attempt_id: AttemptId

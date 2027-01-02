@@ -141,7 +141,7 @@ def observe_rebind_review_evidence(
         and commits.previous_commit_id != commits.accepted_commit_id
         and binding is not None
     ):
-        bound = brief_review_lineage.verify_bound_review(store, store.read, previous_ref, previous, binding)
+        bound = brief_review_lineage.read_bound_review(store, previous_ref, previous, binding)
         if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
             return None
         prior_brief = brief_review_lineage.pin(previous_ref)
@@ -170,17 +170,37 @@ def observe_rebind_review_evidence(
         or previous.base_revision != replacement.base_revision
     ):
         return None
+    return _observe_corrected_review_evidence(
+        store, attempt, previous_ref, previous, replacement_ref, replacement, commits.accepted_commit_id
+    )
+
+
+def _observe_corrected_review_evidence(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    previous_ref: stored_state.ArtifactReference,
+    previous: work_brief_models.WorkBrief,
+    replacement_ref: stored_state.ArtifactReference,
+    replacement: work_brief_models.WorkBrief,
+    base_commit: work_models.GitCommitId,
+) -> brief_review_lineage.BaseSyncReviewEvidence | None:
     selected = work_briefs.read_brief_review_status(store, store, previous_ref.artifact_ref_id)
     if not isinstance(selected, work_brief_models.NeedsCorrectionEvidence):
         return None
-    witness = brief_review_lineage.read_witness(store, store.read, previous_ref, previous)
+    lineage = brief_review_lineage.current_review_lineage(store, attempt, previous_ref)
+    if lineage is None:
+        return None
+    witness = brief_review_lineage.read_witness(lineage, lineage.read, previous_ref, previous)
     if witness is None:
         return None
     witness_ref, evidence = witness
-    original_ref = store.read_artifact_reference_by_id(evidence.prior_brief.artifact_ref_id)
+    original_ref = lineage.read_artifact_reference_by_id(evidence.prior_brief.artifact_ref_id)
     if original_ref is None or brief_review_lineage.pin(original_ref) != evidence.prior_brief:
         return None
-    original = work_briefs.decode_canonical_accepted_brief(store.read(original_ref))
+    original_bytes = lineage.read(original_ref)
+    if original_bytes is None:
+        return None
+    original = work_briefs.decode_canonical_accepted_brief(original_bytes)
     if (
         not isinstance(original, work_brief_models.WorkBrief)
         or isinstance(
@@ -190,7 +210,7 @@ def observe_rebind_review_evidence(
             brief_review_lineage.FullReviewScope,
         )
         or isinstance(
-            brief_review_lineage.current_review_scope(store, store.read, attempt, previous_ref, previous),
+            brief_review_lineage.review_scope(lineage, lineage.read, previous_ref, previous),
             brief_review_lineage.FullReviewScope,
         )
     ):
@@ -202,7 +222,7 @@ def observe_rebind_review_evidence(
             brief_review_lineage.pin(witness_ref),
             brief_review_lineage.pin(previous_ref),
             brief_review_lineage.pin(selected.reference),
-            commits.accepted_commit_id,
+            base_commit,
         ),
     )
 

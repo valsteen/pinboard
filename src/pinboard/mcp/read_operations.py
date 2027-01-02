@@ -1430,30 +1430,25 @@ def _brief_review_scope(
         or (attempt.work_item.current_definition_revision, attempt.work_item.current_definition_digest)
         != (attempt.accepted_scope_revision, attempt.accepted_scope_digest)
     ):
-        return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3", "reviewed")
+        return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3")
     if attempt.brief_review_binding is not None:
-        bound = brief_review_lineage.verify_bound_review(
-            store, store.read, reference, accepted.brief, attempt.brief_review_binding
-        )
+        bound = brief_review_lineage.read_bound_review(store, reference, accepted.brief, attempt.brief_review_binding)
         if not isinstance(bound, brief_review_lineage.VerifiedBoundReview):
             return bound
         evidence = stored_state.evidence_reference(bound.reference, work_models.ArtifactKind.EVIDENCE)
-        return contracts.BoundBriefReviewScope(
-            bound.review.schema, "ordinary", common._review_evidence_reference(evidence)
-        )
-    scope = brief_review_lineage.current_review_scope(store, store.read, attempt, reference, accepted.brief)
+        return contracts.BoundBriefReviewScope(bound.review.schema, common._review_evidence_reference(evidence))
+    scope = brief_review_lineage.current_review_scope(store, attempt, reference, accepted.brief)
     match scope:
         case brief_review_lineage.FullReviewScope():
-            return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3", "reviewed")
+            return contracts.FullBriefReviewScope("pinboard-work-brief-review/v3")
         case brief_review_lineage.DeltaReviewScope():
             return contracts.DeltaBriefReviewScope(
                 "pinboard-work-brief-review/v4",
-                "reviewed-file",
                 scope.prior_brief,
                 scope.prior_review,
                 scope.carried_authority_ids,
                 scope.changed_authorities,
-                dispatch_recovery.initial_review_route(scope).guidance,
+                dispatch_recovery.DELTA_REVIEW_FILE_FORMAT,
             )
         case _ as unreachable:
             assert_never(unreachable)

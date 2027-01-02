@@ -18,7 +18,6 @@ import msgspec
 
 from pinboard.adapters import dispatch_operations
 from pinboard.adapters.files import brief_sources, root
-from pinboard.adapters.files.brief_sources import observe_checkout_brief_source
 from pinboard.adapters.files.errors import RootError, RootErrorCode
 from pinboard.adapters.sqlite.artifact_blobs import ArtifactIdentity
 from pinboard.adapters.sqlite.errors import StorageError, StorageErrorCode
@@ -28,7 +27,6 @@ from pinboard.application import (
     artifact_identity,
     candidate_snapshots,
     query_models,
-    stored_state,
     work_brief_models,
     work_briefs,
 )
@@ -38,17 +36,14 @@ from pinboard.application import (
 from pinboard.application.artifact_publication import ArtifactAcceptanceFailure
 from pinboard.application.brief_source_models import (
     AuthoritySelector,
-    BriefSourceFailure,
     BriefSourceResult,
     SelectedBriefSource,
-    parse_authority_selector,
 )
 from pinboard.application.brief_sources import AbsentBriefSource
 from pinboard.application.dispatch_models import DispatchArtifactPort
 from pinboard.application.ports import EvidenceSelectionSnapshot, WorkStore
-from pinboard.domain import decision_models, work_models
-from pinboard.domain.errors import DecisionFailureCode, DecisionResult
-from pinboard.domain.identifiers import ArtifactRefId, AttemptId, CheckpointId, HistoryId, ReviewId, WorkItemId
+from pinboard.domain import work_models
+from pinboard.domain.identifiers import AttemptId, CheckpointId, HistoryId, ReviewId, WorkItemId
 from pinboard.mcp import contracts, server
 from pinboard.mcp import execution as mcp_execution
 from pinboard.mcp import job_operations as mcp_jobs
@@ -56,7 +51,8 @@ from pinboard.mcp.contracts import JsonValue
 from tests import test_dispatch
 from tests.artifact_support import read_artifact_bytes, replace_artifact_payload
 from tests.candidate_diff_support import historical_candidate_diffs
-from tests.checkpoint_support import CheckpointFixture, CheckpointPackageSupport, seed_brief_review_binding
+from tests.checkpoint_support import CheckpointFixture, seed_brief_review_binding
+from tests.correction_source_review_support import CorrectionSourceReviewSupport
 from tests.native_support import advertised_reply, call_advertised_tool, validate_advertised_result
 from tests.sqlite_support import (
     block_sqlite_commit,
@@ -64,7 +60,6 @@ from tests.sqlite_support import (
     trace_evidence_read,
 )
 from tests.support import HOLD_UNBLOCKER, SQLITE_NOW, JsonObject
-from tests.test_merge_delta_and_refresh_base import _git
 from tests.work_brief_support import (
     correction_dispatch_review,
     ready_review,
@@ -82,7 +77,7 @@ REMOVED_SELECTIONS: tuple[tuple[str, str, str | None], ...] = (
 )
 
 
-class CorrectionSourceReviewTest(CheckpointPackageSupport):
+class CorrectionSourceReviewTest(CorrectionSourceReviewSupport):
     def test_correction_dispatch_recovers_after_binding_and_prompt_contention(self) -> None:
         self.fixed_native_time()
         fixture = self.correction_fixture(review_condition="missing")
@@ -122,191 +117,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertEqual(binding, fresh.read_brief_review_binding(attempt.brief_artifact_ref_id))
         self.assertEqual([], self.dispatch_native(fixture, choice)["changed_surfaces"])
         self.assert_divergent_dispatch_refused(fixture, choice)
-
-    def test_return_preflight_refuses_incompatible_interrupted_coverage_before_projection(self) -> None:
-        for route in ("current", "historical"):
-            with self.subTest(route=route):
-                fixture = self.correction_fixture(review_condition="missing")
-                history, original = self.submit_and_return(fixture, "interrupted-return", committed=True)
-                candidate = fixture.project / "tests" / "test_only.py"
-                if route == "historical":
-                    fixture, _ = self.bind_replacement(
-                        fixture,
-                        msgspec.structs.replace(fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1),
-                    )
-                    _, first_head = root.observe_candidate_checkout_identity(fixture.project)
-                    first = self.readiness_choice(fixture, history, first_head)
-                else:
-                    first = self.current_candidate_choice(fixture, history, original)
-                interrupted = self.dispatch_binding_busy(fixture, first, begin=True)
-                self.assertEqual("failed-after-publication", interrupted["status"], interrupted)
-                if route == "historical":
-                    collision = deepcopy(first)
-                    collision["review_id"] = "different-assessment-of-same-proof"
-                    self.json_object(collision["brief_review"])["assessment"] = (
-                        "Different assessment of the exact candidate."
-                    )
-                    refused = self.dispatch_native(fixture, collision)
-                    self.assertEqual(
-                        ("failed-after-publication", "DISPATCH_BRIEF_REVIEW_COLLISION", "committed"),
-                        (refused["status"], refused["code"], refused["effect"]),
-                        refused,
-                    )
-
-                baseline = inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3"))
-                attempt = baseline.lifecycle.attempts[0]
-                self.assertIsNone(fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id))
-                label = str(self.project_action(fixture, "dispatch:work-a-1")["label"])
-                self.assertIn("exact ready review to finish binding", label)
-                self.assertIn("publish a new brief revision and rebind", label)
-
-                prior = candidate.read_bytes()
-                candidate.write_bytes(prior + b"\nassert 'another assessed candidate'\n")
-                if route == "historical":
-                    next_head = self.commit_all(fixture.project, "Another independently assessed candidate")
-                    second = self.readiness_choice(fixture, history, next_head)
-                    assessment = self.json_object(second["brief_review"])
-                else:
-                    second = self.current_candidate_choice(fixture, history, original)
-                    assessment = self.json_object(self.json_object(second["brief_review"])["source_review"])
-                assessment["reviewer_task_id"] = "different-independent-reviewer"
-                second["review_id"] = "different-return-assessment"
-                self.assert_incompatible_coverage_unchanged(fixture, second, baseline)
-
-                # Retry on the assessed checkout that published the interrupted evidence.
-                if route == "historical":
-                    first_head = first["current_candidate"]
-                    assert isinstance(first_head, str)
-                    _git(fixture.project, "reset", "--hard", first_head)
-                else:
-                    candidate.write_bytes(prior)
-                ready = self.dispatch_native(fixture, first)
-                self.assertEqual("replacement-ready" if route == "historical" else "ready", ready["status"], ready)
-                self.assertIsNotNone(fixture.store.read_brief_review_binding(attempt.brief_artifact_ref_id))
-                self.assertEqual("unchanged", self.dispatch_native(fixture, first)["effect"])
-                self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-                self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
-
-    def assert_incompatible_coverage_unchanged(
-        self, fixture: CheckpointFixture, choice: JsonObject, baseline: stored_state.StoredWorkState
-    ) -> None:
-        inputs = fixture.work / "views" / "artifact-inputs"
-        for path in inputs.glob("*.json"):
-            path.unlink()
-        before = {path.name: path.read_bytes() for path in inputs.iterdir()}
-        rejected = self.dispatch_native(fixture, choice)
-        self.assertEqual(
-            ("rejected", "DISPATCH_BRIEF_REVIEW_COLLISION", "unchanged", []),
-            (rejected["status"], rejected["code"], rejected["effect"], rejected["changed_surfaces"]),
-            rejected,
-        )
-        self.assertIn("Publish a new brief revision and rebind", str(rejected["message"]))
-        self.assertEqual(baseline, inspect_state(SQLiteWorkStore(fixture.work / "state.sqlite3")))
-        self.assertEqual(before, {path.name: path.read_bytes() for path in inputs.iterdir()})
-
-    def test_second_current_candidate_assessment_keeps_the_accepted_brief_binding(self) -> None:
-        fixture = self.correction_fixture(review_condition="missing")
-        history, original = self.submit_and_return(fixture, "returned", committed=True)
-        brief_ref = inspect_state(fixture.store).lifecycle.attempts[0].brief_artifact_ref_id
-        first = self.current_candidate_choice(fixture, history, original)
-        self.assertEqual("ready", self.dispatch_native(fixture, first)["status"])
-        incumbent = fixture.store.read_brief_review_binding(brief_ref)
-        self.assertIsNotNone(incumbent)
-
-        self.change_architecture(fixture, "# Architecture\n\n## Contract\n\nAn independently reassessed candidate.\n")
-        second = self.current_candidate_choice(fixture, history, original)
-        assessed = self.json_object(self.json_object(second["brief_review"])["source_review"])
-        assessed["reviewer_task_id"] = "second-independent-reviewer"
-        second["review_id"] = "second-assessment-on-same-return"
-        self.assertEqual(first["receipt"], second["receipt"])
-        self.assertNotEqual(
-            self.json_object(first["brief_review"])["current_candidate"],
-            self.json_object(second["brief_review"])["current_candidate"],
-        )
-        stale = deepcopy(second)
-        original_review = self.json_object(self.json_object(first["brief_review"])["source_review"])
-        stale_review = self.json_object(self.json_object(stale["brief_review"])["source_review"])
-        original_contract = self.json_object(original_review["contract_review"])
-        stale_contract = self.json_object(stale_review["contract_review"])
-        self.assertNotEqual(original_contract["accepted_brief_sha256"], stale_contract["accepted_brief_sha256"])
-        stale_review["contract_review"] = original_contract
-        before = inspect_state(fixture.store)
-        rejected = self.dispatch_native(fixture, stale)
-        self.assertEqual(("DISPATCH_BRIEF_REVIEW_STALE", "unchanged"), (rejected["code"], rejected["effect"]), rejected)
-        self.assertEqual(before, inspect_state(fixture.store))
-
-        ready = self.dispatch_native(fixture, second)
-        self.assertEqual(("ready", "committed"), (ready["status"], ready["effect"]), ready)
-        reopened = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        self.assertEqual(incumbent, reopened.read_brief_review_binding(brief_ref))
-        new_references = set(inspect_state(reopened).artifact_references) - set(before.artifact_references)
-        (proof,) = (reference for reference in new_references if "-brief-review-" in reference.key)
-        self.assertIn(b"second-independent-reviewer", read_artifact_bytes(fixture.work, proof.selector))
-        self.assertEqual("unchanged", self.dispatch_native(fixture, second)["effect"])
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
-
-    def test_candidate_only_assessment_leaves_the_accepted_brief_unbound(self) -> None:
-        fixture = self.correction_fixture(review_condition="missing")
-        history, original = self.submit_and_return(fixture, "returned", committed=True)
-        self.change_architecture(fixture, "# Architecture\n\n## Contract\n\nA candidate-only authority digest.\n")
-        choice = self.current_candidate_choice(fixture, history, original)
-        attempt = inspect_state(fixture.store).lifecycle.attempts[0]
-        ready = self.dispatch_native(fixture, choice)
-        self.assertEqual("ready", ready["status"], ready)
-        self.assertEqual("unchanged", self.dispatch_native(fixture, choice)["effect"])
-        reopened = SQLiteWorkStore(fixture.work / "state.sqlite3")
-        self.assertIsNone(reopened.read_brief_review_binding(attempt.brief_artifact_ref_id))
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
-
-        candidate = self.submit_review(fixture, "candidate-only coverage", "correction-worker")
-        self.record_commissioned_review(fixture, candidate, "candidate-reviewer")
-        protected = inspect_state(reopened)
-        refused = fixture.call_native_tool(
-            server.ACTIONS_TOOL,
-            {
-                "request": {
-                    "project_root": str(fixture.project),
-                    "work_root": str(fixture.work),
-                    "role": "project",
-                    "action_id": {"kind": "accept-checkpoint", "subject": fixture.brief.attempt_id},
-                },
-            },
-        )
-        self.assertEqual(("ACTION_NOT_AVAILABLE", "unchanged"), (refused["code"], refused["effect"]), refused)
-        self.assertEqual(protected, inspect_state(reopened))
-
-        returned = self._return_pf(
-            fixture, "Repair the test-only candidate.", "new brief coverage", approved_candidate=candidate
-        )
-        self.assertEqual("committed", returned["status"], returned)
-        later_history = returned["history_id"]
-        assert isinstance(later_history, int)
-        replacement = msgspec.structs.replace(fixture.brief, artifact_revision=fixture.brief.artifact_revision + 1)
-        rebound, reference = self.bind_replacement(fixture, replacement)
-        choice = self.readiness_choice(rebound, later_history, candidate)
-        set_correction_contract_review(self.json_object(choice["brief_review"]), ready_review(replacement))
-        ready = self.dispatch_native(rebound, choice)
-        self.assertEqual("replacement-ready", ready["status"], ready)
-        replacement_ref_id = reference["artifact_ref_id"]
-        assert isinstance(replacement_ref_id, int)
-        self.assertIsNotNone(reopened.read_brief_review_binding(ArtifactRefId(replacement_ref_id)))
-        self.assertIsNone(reopened.read_brief_review_binding(attempt.brief_artifact_ref_id))
-        candidate = self.submit_review(rebound, "valid brief and candidate coverage", "replacement-worker")
-        self.record_commissioned_review(rebound, candidate, "replacement-candidate-reviewer")
-        accepted = self.transition_result(
-            rebound,
-            self.project_action(rebound, "accept-checkpoint:work-a-1"),
-            {
-                "checkpoint": replacement.checkpoint.checkpoint_id,
-                "candidate": candidate,
-                "evidence": "Verified coverage after rebind.",
-            },
-        )
-        self.assertEqual("committed", accepted["status"], accepted)
-        self.assertTrue(self.run_json_cli(*fixture.common, "validate")["valid"])
-        self.assertEqual("pinboard-project-export/v13", self.run_json_cli(*fixture.common, "export")["schema"])
 
     def test_late_correction_reads_report_committed_effects_under_sqlite_contention(self) -> None:
         self.fixed_native_time()
@@ -394,35 +204,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         self.assertIn("Publish a new brief revision and rebind", str(rejected["message"]))
         self.assertEqual(competing, fresh.read_brief_review_binding(attempt.brief_artifact_ref_id))
 
-    def dispatch_binding_busy(
-        self, fixture: CheckpointFixture, choice: JsonObject, *, begin: bool = False
-    ) -> JsonObject:
-        bind = SQLiteWorkStore.record_dispatch_review_binding
-
-        def blocked(
-            writer: SQLiteWorkStore,
-            binding: work_models.BriefReviewBinding,
-            action: decision_models.DispatchAction,
-        ) -> DecisionResult[bool, DecisionFailureCode]:
-            if begin:
-                with (
-                    contextlib.closing(sqlite3.connect(fixture.work / "state.sqlite3", isolation_level=None)) as other,
-                    patch("pinboard.adapters.sqlite.database.BUSY_TIMEOUT_MS", 0),
-                ):
-                    other.execute("BEGIN IMMEDIATE")
-                    return bind(writer, binding, action)
-            with block_sqlite_commit(fixture.work / "state.sqlite3"):
-                return bind(writer, binding, action)
-
-        with patch.object(SQLiteWorkStore, "record_dispatch_review_binding", autospec=True, side_effect=blocked):
-            failure = self.dispatch_native(fixture, choice)
-        self.assertEqual(
-            "STORAGE_BUSY" if self.json_array(failure["changed_surfaces"]) else "DISPATCH_BINDING_FAILED",
-            failure["code"],
-        )
-        self.assertEqual("retry-same-input", failure["retry"])
-        return failure
-
     def test_brief_entry_refuses_an_owner_no_runtime_can_issue(self) -> None:
         self.fixed_native_time()
         fixture = self.correction_fixture()
@@ -478,132 +259,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                 )
                 assert not isinstance(reloaded, dispatch_operations.CorrectionReadFailure)
                 self.assertEqual(snapshot, reloaded.snapshot)
-
-    def correction_fixture(
-        self,
-        *,
-        review_condition: Literal["ready", "missing", "malformed", "stale", "wrong-owner"] = "ready",
-        test_baseline: str = "assert True\n",
-        base_authority: str | None = None,
-    ) -> CheckpointFixture:
-        """Return the fixture candidate for correction on an accepted base that already holds the test file.
-
-        A drifted authority gives the accepted base reviewed-source bytes that differ from the brief's pin, so any
-        difference from the pin is external drift rather than the returned candidate's own edit.
-        """
-
-        drift = () if base_authority is None else (("architecture.md", base_authority),)
-        fixture = self.checkpoint_fixture(
-            review_condition=review_condition,
-            base_files=(("tests/test_only.py", test_baseline), *drift),
-        )
-        payload = fixture.work / "bootstrap-return.json"
-        payload.write_text('{"reason":"Prepare the real correction scenario."}', encoding="utf-8")
-        self.transition_json(fixture, self.project_action(fixture, "return-for-correction:work-a-1"), payload)
-        (fixture.project / "tracked.txt").write_text("base\n", encoding="utf-8")
-        return fixture
-
-    def submit_and_return(
-        self,
-        fixture: CheckpointFixture,
-        label: str,
-        *,
-        committed: bool,
-        reason: str = "Repair the test-only candidate.",
-        approved: bool = False,
-    ) -> tuple[int, JsonObject]:
-        (fixture.project / "tests" / "test_only.py").write_text(f"assert {label!r}\n", encoding="utf-8")
-        candidate = (
-            self.commit_all(fixture.project, label)
-            if committed
-            else root.read_working_tree_candidate(fixture.project).identity
-        )
-        lease = self.native_attempt_acquire(fixture, label)
-        action = self.native_actions(fixture, "submit-review", "work-a-1", role="worker", lease=lease)
-        payload = fixture.work / "submit.json"
-        payload.write_text(json.dumps({"candidate": candidate}), encoding="utf-8")
-        self.transition_json(fixture, action, payload)
-        context = SQLiteWorkStore(fixture.work / "state.sqlite3").read_candidate_snapshot_context(AttemptId("work-a-1"))
-        assert context is not None
-        reference = context.reference
-        receipt = self._return_pf(fixture, reason, label, approved_candidate=candidate if approved else None)
-        self.assertEqual("committed", receipt["status"], receipt)
-        history_id = receipt["history_id"]
-        assert isinstance(history_id, int)
-        return history_id, self.correction_choice(fixture, label, reference, history_id, reason)
-
-    def correction_choice(
-        self,
-        fixture: CheckpointFixture,
-        label: str,
-        reference: stored_state.ArtifactReference,
-        history_id: int,
-        reason: str,
-    ) -> JsonObject:
-        checkpoint = fixture.brief.checkpoint
-        assert isinstance(checkpoint, work_brief_models.CrossBoundaryCheckpoint)
-        authorities: list[work_brief_models.ReviewedAuthority] = []
-        for authority in checkpoint.reviewed_authorities:
-            selector = parse_authority_selector(authority.selector)
-            assert not isinstance(selector, BriefSourceFailure)
-            selected = observe_checkout_brief_source(fixture.project, selector, True)
-            assert not isinstance(selected, BriefSourceFailure)
-            if isinstance(selected, AbsentBriefSource):
-                authorities.append(authority)
-                continue
-            authorities.append(
-                msgspec.structs.replace(authority, reviewed_sha256=hashlib.sha256(selected.content).hexdigest())
-            )
-        effective_brief = msgspec.structs.replace(
-            fixture.brief, checkpoint=msgspec.structs.replace(checkpoint, reviewed_authorities=tuple(authorities))
-        )
-        review = work_brief_models.CorrectionSourceReview(
-            "pinboard-correction-source-review/v1",
-            msgspec.json.decode(ready_review(effective_brief), type=work_brief_models.WorkBriefReview),
-            work_brief_models.PortableArtifactIdentity(
-                "candidate",
-                "evidence",
-                reference.key,
-                reference.revision,
-                reference.selector,
-                reference.content_sha256,
-                reference.size_bytes,
-            ),
-            action_models.ReasonInputPayload(reason),
-            "The complete accepted starting snapshot includes the changed test; the proposed repair preserves the reviewed contracts.",
-        )
-        action = self.project_action(fixture, "dispatch:work-a-1")
-        environment = msgspec.structs.replace(
-            test_dispatch.DispatchTest().environment(fixture.project),
-            branch=fixture.brief.branch,
-            starting_revision=fixture.brief.base_revision,
-        )
-        choice = msgspec.to_builtins(
-            {
-                "kind": "correction",
-                "receipt": {
-                    "action_id": {"kind": "dispatch", "subject": "work-a-1"},
-                    "subject_revision": action["subject_revision"],
-                },
-                "checkpoint_id": fixture.brief.checkpoint.checkpoint_id,
-                "environment": environment,
-                "prompt": None,
-                "brief_review": correction_dispatch_review(review),
-                "review_id": label,
-                "correction_history_id": history_id,
-            },
-            enc_hook=test_dispatch.dispatch_environment_enc_hook,
-        )
-        assert isinstance(choice, dict)
-        return choice
-
-    def dispatch_native(self, fixture: CheckpointFixture, choice: JsonObject) -> JsonObject:
-        return mcp_execution.wire_content(
-            mcp_jobs._dispatch_job(
-                {"project_root": str(fixture.project), "work_root": str(fixture.work), "dispatch": choice},
-                mcp_execution.CancellationToken(),
-            ).record
-        )
 
     def reuse_choice(self, fixture: CheckpointFixture, choice: JsonObject) -> JsonObject:
         selected = deepcopy(choice)
@@ -869,13 +524,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
 
         with patch("tests.checkpoint_support.work_a_brief", selected_brief):
             return self.correction_fixture()
-
-    def change_architecture(self, fixture: CheckpointFixture, text: str | None) -> None:
-        source = fixture.project / "architecture.md"
-        if text is None:
-            source.unlink()
-        else:
-            source.write_text(text, encoding="utf-8")
 
     def correction_contexts(self, fixture: CheckpointFixture, history_id: int) -> tuple[JsonObject, JsonObject]:
         roots: JsonObject = {
@@ -1969,49 +1617,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
         action = self.project_action(fixture, "dispatch:work-a-1")
         choice["receipt"] = {"action_id": action["action_id"], "subject_revision": action["subject_revision"]}
 
-    def bind_replacement(
-        self, fixture: CheckpointFixture, replacement: work_brief_models.WorkBrief
-    ) -> tuple[CheckpointFixture, JsonObject]:
-        published = fixture.call_native_tool(
-            server.BRIEF_PUBLISH_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "brief": msgspec.to_builtins(replacement),
-            },
-        )
-        self.assertEqual("committed", published["status"], published)
-        reference = self.json_object(published["reference"])
-        rebound = self.transition_result(
-            fixture,
-            self.project_action(fixture, "rebind-attempt:work-a-1"),
-            {
-                "branch": replacement.branch,
-                "base_revision": replacement.base_revision,
-                "brief_artifact_ref_id": reference["artifact_ref_id"],
-            },
-        )
-        self.assertEqual("committed", rebound["status"], rebound)
-        return dataclasses.replace(fixture, brief=replacement), reference
-
-    def readiness_choice(self, fixture: CheckpointFixture, history_id: int, candidate: str) -> JsonObject:
-        returned = SQLiteWorkStore(fixture.work / "state.sqlite3").read_review_job_context(
-            AttemptId("work-a-1"), None, HistoryId(history_id), None, None
-        )
-        assert returned is not None and returned.returned_candidate_snapshot is not None
-        choice = self.correction_choice(
-            fixture,
-            "replacement-readiness",
-            returned.returned_candidate_snapshot.reference,
-            history_id,
-            "Repair the test-only candidate.",
-        )
-        choice["kind"] = "replacement-readiness"
-        choice["current_candidate"] = candidate
-        del choice["environment"]
-        del choice["prompt"]
-        return choice
-
     def replacement_brief_recovery(self, publish_ready: bool, failure: str) -> None:  # noqa: PLR0915 - one complete causal recovery journey
         fixture = self.correction_fixture()
         old_history, old_choice = self.submit_and_return(fixture, "returned-test", committed=True)
@@ -2707,34 +2312,6 @@ class CorrectionSourceReviewTest(CheckpointPackageSupport):
                     self.assertEqual("DISPATCH_INVALID", rejected["code"])
                     self.assertFalse(rejected["state_changed"])
                     self.assertEqual(before, inspect_state(fixture.store))
-
-    def current_candidate_choice(self, fixture: CheckpointFixture, history_id: int, choice: JsonObject) -> JsonObject:
-        context = fixture.call_advertised_tool(
-            server.RETURN_CONTEXT_TOOL,
-            {
-                "project_root": str(fixture.project),
-                "work_root": str(fixture.work),
-                "attempt_id": "work-a-1",
-                "selection": {"kind": "current-candidate", "return_history_id": history_id},
-            },
-        )
-        self.assertEqual("ready", context["status"], context)
-        selected = self.json_object(context["context"])
-        correction = self.json_object(selected["review_context"])
-        result = deepcopy(choice)
-        source = self.json_object(result["brief_review"])
-        effective = msgspec.convert(correction["effective_brief"], type=work_brief_models.WorkBrief, strict=True)
-        set_correction_contract_review(source, ready_review(effective))
-        source["starting_candidate"] = correction["starting_candidate"]
-        source["correction_input"] = {"reason": correction["correction_reason"]}
-        result["kind"] = "candidate-correction"
-        result["brief_review"] = {
-            "schema": "pinboard-dispatch-current-correction-source-review/v1",
-            "boundary": "cross-boundary",
-            "source_review": source,
-            "current_candidate": selected["current_candidate"],
-        }
-        return result
 
     def test_advertised_candidate_correction_accepts_tracked_and_untracked_drift(self) -> None:
         for tracked_drift in (False, True):

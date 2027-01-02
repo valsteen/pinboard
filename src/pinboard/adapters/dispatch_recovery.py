@@ -313,13 +313,12 @@ def return_coverage_route(
             assert_never(unreachable)
 
 
-def plan_return_coverage(
+def _plan_return_publication(
     store: ports.EvidenceSelectionSnapshot,
     attempt: query_models.NonterminalAttemptContextFacts,
     brief: work_brief_models.WorkBrief,
     review: work_brief_models.WorkBriefReview,
-) -> DispatchResult[ReturnCoveragePlan]:
-    """Separate coverage of the accepted brief from the independent candidate assessment."""
+) -> DispatchResult[IncumbentReturnCoverage | PublishReturnCoverage]:
     selected = _return_coverage(store, attempt, brief)
     match selected:
         case DispatchFailure() | IncumbentReturnCoverage():
@@ -332,9 +331,24 @@ def plan_return_coverage(
                     pending.reference,
                     code=DispatchErrorCode.DISPATCH_BRIEF_REVIEW_COLLISION,
                 )
-            if review.accepted_brief_sha256 != key:
-                return CandidateAssessmentOnly()
             return PublishReturnCoverage(key, content)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def plan_return_coverage(
+    store: ports.EvidenceSelectionSnapshot,
+    attempt: query_models.NonterminalAttemptContextFacts,
+    brief: work_brief_models.WorkBrief,
+    review: work_brief_models.WorkBriefReview,
+) -> DispatchResult[ReturnCoveragePlan]:
+    """Separate coverage of the accepted brief from the independent candidate assessment."""
+    coverage = _plan_return_publication(store, attempt, brief, review)
+    match coverage:
+        case PublishReturnCoverage(key=key) if review.accepted_brief_sha256 != key:
+            return CandidateAssessmentOnly()
+        case DispatchFailure() | IncumbentReturnCoverage() | PublishReturnCoverage():
+            return coverage
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -364,16 +378,13 @@ def plan_replacement_coverage(
 ) -> DispatchResult[IncumbentReturnCoverage | PublishReturnCoverage]:
     if (failure := _validate_replacement_sources(checkout, base_revision, checkpoint.reviewed_authorities)) is not None:
         return failure
-    coverage = plan_return_coverage(store, attempt, brief, review)
+    coverage = _plan_return_publication(store, attempt, brief, review)
     match coverage:
-        case DispatchFailure() | IncumbentReturnCoverage() | PublishReturnCoverage():
+        case DispatchFailure() | IncumbentReturnCoverage():
             return coverage
-        case CandidateAssessmentOnly():
-            return DispatchFailure(
-                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
-                "Replacement readiness requires review of the exact accepted brief.",
-                None,
-            )
+        case PublishReturnCoverage(key=key):
+            assert review.accepted_brief_sha256 == key  # Replacement already verified the brief pin.
+            return coverage
         case _ as unreachable:
             assert_never(unreachable)
 

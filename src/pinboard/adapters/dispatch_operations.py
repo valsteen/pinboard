@@ -990,15 +990,10 @@ def _replacement_readiness_context(
     route = _replacement_candidate_route(
         source_checkout_root, brief, checkpoint, comparison, snapshot, head, followup, current_candidate
     )
-    match route:
-        case dispatch_recovery.DispatchPrerequisite():
-            return DispatchFailure(
-                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE, route.guidance, _route_failure_details(route, (), ())
-            )
-        case dispatch_recovery.DispatchAvailable():
-            pass
-        case _ as unreachable:
-            assert_never(unreachable)
+    if isinstance(route, dispatch_recovery.DispatchPrerequisite):
+        return DispatchFailure(
+            DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE, route.guidance, _route_failure_details(route, (), ())
+        )
     if (
         failure := _match_returned_evidence(
             returned, review.starting_candidate, review.correction_input.reason, lambda: route
@@ -1022,6 +1017,81 @@ def _replacement_readiness_context(
     return _ReplacementReadinessContext(brief, snapshot, attempt.brief_artifact_ref_id, coverage)
 
 
+@dataclass(slots=True)
+class _ReadinessEffects:
+    surfaces: tuple[PublicationSurface, ...]
+    scope: AggregateViewScope
+    selectors: tuple[FailureFact, ...]
+
+
+def _publish_readiness_artifact(
+    store: WorkStore,
+    artifacts: DispatchArtifactPort,
+    context: _ReplacementReadinessContext,
+    review_id: ReviewId,
+    recheck: Callable[[EvidenceSelectionSnapshot], DispatchResult[_ReplacementReadinessContext]],
+    effects: _ReadinessEffects,
+    key: str,
+    content: bytes,
+) -> DispatchResult[stored_state.EvidenceArtifactReference] | ArtifactAcceptanceFailure:
+    try:
+        publication = publish_dispatch_review(
+            store,
+            artifacts,
+            WorkItemId(context.brief.item_id),
+            AttemptId(context.brief.attempt_id),
+            key,
+            content,
+            review_id,
+            datetime.now(UTC),
+        )
+        if isinstance(publication, ApplicationDispatchFailure):
+            failure = _dispatch_failure(publication)
+            return _after_publication_failure(
+                failure.code,
+                failure.message,
+                _merge_changed_surfaces(effects.surfaces, _published_surfaces(failure.details)),
+                effects.scope,
+                failure.details,
+                effects.selectors,
+            )
+        if isinstance(publication, ArtifactAcceptanceFailure):
+            return (
+                _artifact_failure_after_publication(publication, effects.surfaces, effects.scope, effects.selectors)
+                if effects.surfaces
+                else publication
+            )
+        effects.surfaces = _merge_changed_surfaces(effects.surfaces, publication.changed_surfaces)
+        effects.scope = _publication_scope(effects.scope, publication.aggregate_scope)
+        effects.selectors += _published_selector(
+            "published_readiness_selector", publication.reference.selector, publication.changed_surfaces
+        )
+        with store.evidence_snapshot() as selected:
+            if selected.read(publication.reference) != content:
+                raise AssertionError("Accepted readiness bytes differ from their immutable publication.")
+            rechecked = recheck(selected)
+            failure = (
+                rechecked
+                if isinstance(rechecked, DispatchFailure)
+                else dispatch_recovery.recheck_return_coverage(context.coverage, rechecked.coverage)
+            )
+        if failure is not None:
+            return _after_publication_failure(
+                failure.code, failure.message, effects.surfaces, effects.scope, failure.details, effects.selectors
+            )
+    except (ArtifactError, WorkStoreError) as error:
+        if not effects.surfaces or (
+            error.invariant_violation
+            if isinstance(error, WorkStoreError)
+            else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
+        ):
+            raise
+        return _after_infrastructure_failure(
+            DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, effects.surfaces, effects.scope, effects.selectors
+        )
+    return publication.reference
+
+
 def prepare_replacement_readiness(
     store: WorkStore,
     artifacts: DispatchArtifactPort,
@@ -1034,13 +1104,19 @@ def prepare_replacement_readiness(
     history_id: HistoryId,
 ) -> DispatchResult[ReplacementReadiness] | ArtifactAcceptanceFailure:
     """Publish the candidate proof and supply exact brief coverage without launching a worker."""
+    recheck = partial(
+        _replacement_readiness_context,
+        source_checkout_root=source_checkout_root,
+        action=action,
+        checkpoint_id=checkpoint_id,
+        review=review,
+        current_candidate=current_candidate,
+        history_id=history_id,
+    )
     with store.evidence_snapshot() as selected:
-        context = _replacement_readiness_context(
-            selected, source_checkout_root, action, checkpoint_id, review, current_candidate, history_id
-        )
+        context = recheck(selected)
     if isinstance(context, DispatchFailure):
         return context
-    brief, coverage = context.brief, context.coverage
     proof_key = (
         "replacement-readiness-"
         + hashlib.sha256(
@@ -1054,77 +1130,13 @@ def prepare_replacement_readiness(
         )
         + b"\n"
     )
-    surfaces: tuple[PublicationSurface, ...] = ()
-    scope = AggregateViewScope.BOARD_ONLY
-    selectors: tuple[FailureFact, ...] = ()
-
-    def publish_and_recheck(
-        key: str,
-        content: bytes,
-    ) -> DispatchResult[stored_state.EvidenceArtifactReference] | ArtifactAcceptanceFailure:
-        nonlocal surfaces, scope, selectors
-        try:
-            publication = publish_dispatch_review(
-                store,
-                artifacts,
-                WorkItemId(brief.item_id),
-                AttemptId(brief.attempt_id),
-                key,
-                content,
-                review_id,
-                datetime.now(UTC),
-            )
-            if isinstance(publication, ApplicationDispatchFailure):
-                failure = _dispatch_failure(publication)
-                return _after_publication_failure(
-                    failure.code,
-                    failure.message,
-                    _merge_changed_surfaces(surfaces, _published_surfaces(failure.details)),
-                    scope,
-                    failure.details,
-                    selectors,
-                )
-            if isinstance(publication, ArtifactAcceptanceFailure):
-                if not surfaces:
-                    return publication
-                return _artifact_failure_after_publication(publication, surfaces, scope, selectors)
-            surfaces = _merge_changed_surfaces(surfaces, publication.changed_surfaces)
-            scope = _publication_scope(scope, publication.aggregate_scope)
-            selectors += _published_selector(
-                "published_readiness_selector", publication.reference.selector, publication.changed_surfaces
-            )
-            with store.evidence_snapshot() as selected:
-                if selected.read(publication.reference) != content:
-                    raise AssertionError("Accepted readiness bytes differ from their immutable publication.")
-                rechecked = _replacement_readiness_context(
-                    selected, source_checkout_root, action, checkpoint_id, review, current_candidate, history_id
-                )
-                failure = (
-                    rechecked
-                    if isinstance(rechecked, DispatchFailure)
-                    else dispatch_recovery.recheck_return_coverage(coverage, rechecked.coverage)
-                )
-            if failure is not None:
-                return _after_publication_failure(
-                    failure.code, failure.message, surfaces, scope, failure.details, selectors
-                )
-        except (ArtifactError, WorkStoreError) as error:
-            if not surfaces or (
-                error.invariant_violation
-                if isinstance(error, WorkStoreError)
-                else error.code == ArtifactErrorCode.STORAGE_INVARIANT_VIOLATION
-            ):
-                raise
-            return _after_infrastructure_failure(
-                DispatchErrorCode.DISPATCH_REVIEW_READ_FAILED, error, surfaces, scope, selectors
-            )
-        return publication.reference
-
+    effects = _ReadinessEffects((), AggregateViewScope.BOARD_ONLY, ())
+    publish_and_recheck = partial(_publish_readiness_artifact, store, artifacts, context, review_id, recheck, effects)
     proof_ref = publish_and_recheck(proof_key, proof_bytes)
     if isinstance(proof_ref, (DispatchFailure, ArtifactAcceptanceFailure)):
         return proof_ref
     binding_target: stored_state.EvidenceArtifactReference | dispatch_recovery.IncumbentReturnCoverage
-    match coverage:
+    match context.coverage:
         case dispatch_recovery.IncumbentReturnCoverage(reference=ready_review) as incumbent:
             binding_target = incumbent
         case dispatch_recovery.PublishReturnCoverage(key=key, content=content):
@@ -1135,13 +1147,13 @@ def prepare_replacement_readiness(
         case _ as unreachable:
             assert_never(unreachable)
     binding_changed = _record_dispatch_review_binding(
-        store, action, context.brief_ref_id, binding_target, surfaces, scope, selectors
+        store, action, context.brief_ref_id, binding_target, effects.surfaces, effects.scope, effects.selectors
     )
     if isinstance(binding_changed, DispatchFailure):
         return binding_changed
     if binding_changed:
-        surfaces = _merge_changed_surfaces(surfaces, (ChangedSurface.LEDGER,))
-    return ReplacementReadiness(current_candidate, proof_ref, ready_review, surfaces, scope)
+        effects.surfaces = _merge_changed_surfaces(effects.surfaces, (ChangedSurface.LEDGER,))
+    return ReplacementReadiness(current_candidate, proof_ref, ready_review, effects.surfaces, effects.scope)
 
 
 def _validate_correction_history(
@@ -1969,79 +1981,84 @@ def _supplied_review_scope(source: _ReviewBindingSource) -> brief_review_lineage
             assert_never(unreachable)
 
 
-def _select_supplied_dispatch_review(  # noqa: PLR0912 - exact checkpoint and dispatch-family choices
+def _select_supplied_dispatch_review(
     selection: EvidenceSelectionSnapshot,
     brief_ref: stored_state.ArtifactReference,
     brief: work_brief_models.WorkBrief,
     choice: ReviewedDispatch | CorrectionDispatch | CurrentCandidateCorrectionDispatch,
     review_source: _ReviewBindingSource,
 ) -> DispatchResult[PublishSuppliedDispatchReview]:
-    match brief.checkpoint:
-        case work_brief_models.LocalCheckpoint():
-            match choice:
-                case (
-                    CorrectionDispatch(review=work_brief_models.LocalCorrectionSourceReview() as review)
-                    | CurrentCandidateCorrectionDispatch(
-                        review=work_brief_models.LocalCorrectionSourceReview() as review
-                    )
-                ):
-                    if (failure := validate_local_correction_source_review(review, brief)) is not None:
-                        return _review_validation_failure(failure, review, brief, review_source)
+    if (checkpoint := dispatch_recovery.cross_boundary_checkpoint(brief.checkpoint)) is not None:
+        return _select_cross_boundary_review(selection, brief_ref, brief, checkpoint, choice, review_source)
+    match choice:
+        case (
+            CorrectionDispatch(review=work_brief_models.LocalCorrectionSourceReview() as review)
+            | CurrentCandidateCorrectionDispatch(review=work_brief_models.LocalCorrectionSourceReview() as review)
+        ):
+            if (failure := validate_local_correction_source_review(review, brief)) is not None:
+                return _review_validation_failure(failure, review, brief, review_source)
+            return PublishSuppliedDispatchReview(
+                ready_review_key_sha256(brief),
+                canonical_correction_source_review_bytes(review),
+                choice.review_id,
+            )
+        case ReviewedDispatch() | CorrectionDispatch() | CurrentCandidateCorrectionDispatch():
+            return DispatchFailure(
+                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
+                "Local checkpoints do not publish cross-boundary brief reviews.",
+                None,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _select_cross_boundary_review(
+    selection: EvidenceSelectionSnapshot,
+    brief_ref: stored_state.ArtifactReference,
+    brief: work_brief_models.WorkBrief,
+    checkpoint: work_brief_models.CrossBoundaryCheckpoint,
+    choice: ReviewedDispatch | CorrectionDispatch | CurrentCandidateCorrectionDispatch,
+    review_source: _ReviewBindingSource,
+) -> DispatchResult[PublishSuppliedDispatchReview]:
+    match choice:
+        case ReviewedDispatch():
+            review = choice.review
+        case CorrectionDispatch() | CurrentCandidateCorrectionDispatch():
+            match choice.review:
+                case work_brief_models.CorrectionSourceReview(contract_review=review):
+                    pass
+                case work_brief_models.ReusedCoverageCorrectionReview() as reused:
+                    if (failure := validate_reused_coverage_correction_review(reused, brief)) is not None:
+                        return _review_validation_failure(failure, reused, brief, review_source)
                     return PublishSuppliedDispatchReview(
                         ready_review_key_sha256(brief),
-                        canonical_correction_source_review_bytes(review),
+                        canonical_correction_source_review_bytes(reused),
                         choice.review_id,
                     )
-                case ReviewedDispatch() | CorrectionDispatch() | CurrentCandidateCorrectionDispatch():
+                case work_brief_models.LocalCorrectionSourceReview():
                     return DispatchFailure(
                         DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
-                        "Local checkpoints do not publish cross-boundary brief reviews.",
+                        "Cross-boundary correction requires a contract review.",
                         None,
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-        case work_brief_models.CrossBoundaryCheckpoint() as checkpoint:
-            match choice:
-                case ReviewedDispatch():
-                    review = choice.review
-                case CorrectionDispatch() | CurrentCandidateCorrectionDispatch():
-                    match choice.review:
-                        case work_brief_models.CorrectionSourceReview(contract_review=review):
-                            pass
-                        case work_brief_models.ReusedCoverageCorrectionReview() as reused:
-                            if (failure := validate_reused_coverage_correction_review(reused, brief)) is not None:
-                                return _review_validation_failure(failure, reused, brief, review_source)
-                            return PublishSuppliedDispatchReview(
-                                ready_review_key_sha256(brief),
-                                canonical_correction_source_review_bytes(reused),
-                                choice.review_id,
-                            )
-                        case work_brief_models.LocalCorrectionSourceReview():
-                            return DispatchFailure(
-                                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_ARGUMENT_INVALID,
-                                "Cross-boundary correction requires a contract review.",
-                                None,
-                            )
-                        case _ as unreachable:
-                            assert_never(unreachable)
-                case _ as unreachable:
-                    assert_never(unreachable)
-            if (
-                failure := dispatch_recovery.validate_supplied_review(
-                    selection, brief_ref, brief, review, _supplied_review_scope(review_source)
-                )
-            ) is not None:
-                return _review_validation_failure(
-                    failure, _CrossBoundaryReviewBinding(review, checkpoint), brief, review_source
-                )
-            candidate = (
-                canonical_correction_source_review_bytes(choice.review)
-                if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch))
-                else canonical_work_brief_review_bytes(review)
-            )
-            return PublishSuppliedDispatchReview(ready_review_key_sha256(brief), candidate, choice.review_id)
         case _ as unreachable:
             assert_never(unreachable)
+    if (
+        failure := dispatch_recovery.validate_supplied_review(
+            selection, brief_ref, brief, review, _supplied_review_scope(review_source)
+        )
+    ) is not None:
+        return _review_validation_failure(
+            failure, _CrossBoundaryReviewBinding(review, checkpoint), brief, review_source
+        )
+    candidate = (
+        canonical_correction_source_review_bytes(choice.review)
+        if isinstance(choice, (CorrectionDispatch, CurrentCandidateCorrectionDispatch))
+        else canonical_work_brief_review_bytes(review)
+    )
+    return PublishSuppliedDispatchReview(ready_review_key_sha256(brief), candidate, choice.review_id)
 
 
 def _validate_accepted_review(
@@ -2526,11 +2543,7 @@ def prepare_dispatch(  # noqa: C901, PLR0912, PLR0915 - one ordered selection, r
         match choice.review:
             case work_brief_models.LocalCorrectionSourceReview() as local_review:
                 if (failure := validate_local_correction_source_review(local_review, validated_brief)) is not None:
-                    mapped = (
-                        _stale_review_failure(local_review, validated_brief, review_source)
-                        if failure.code == work_brief_models.WorkBriefErrorCode.REVIEW_STALE
-                        else review_failure(failure)
-                    )
+                    mapped = _review_validation_failure(failure, local_review, validated_brief, review_source)
                     return _after_publication_failure(
                         mapped.code,
                         mapped.message,

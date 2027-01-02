@@ -9,7 +9,13 @@ from typing import Literal, assert_never
 
 import msgspec
 
-from pinboard.adapters.dispatch_failures import DispatchErrorCode, DispatchFailure, DispatchResult
+from pinboard.adapters.dispatch_failures import (
+    CorrectionReadDetails,
+    CorrectionReadFailure,
+    DispatchErrorCode,
+    DispatchFailure,
+    DispatchResult,
+)
 from pinboard.adapters.files import root
 from pinboard.adapters.files.brief_sources import select_base_brief_source
 from pinboard.application import (
@@ -107,7 +113,7 @@ def initial_dispatch_return_conflict(
     match round_:
         case NoReturn():
             return None
-        case HistoricalReturn() if kind == "ordinary" and isinstance(checkpoint, work_brief_models.LocalCheckpoint):
+        case HistoricalReturn() if kind == "ordinary" and cross_boundary_checkpoint(checkpoint) is None:
             return None
         case (CurrentReturn() | HistoricalReturn()) as returned:
             return returned
@@ -277,8 +283,14 @@ def return_coverage_route(
     brief: work_brief_models.WorkBrief,
     route: DispatchRoute,
 ) -> DispatchRoute:
-    if isinstance(route, DispatchPrerequisite) or isinstance(brief.checkpoint, work_brief_models.LocalCheckpoint):
-        return route
+    match route:
+        case DispatchPrerequisite():
+            return route
+        case DispatchAvailable():
+            if cross_boundary_checkpoint(brief.checkpoint) is None:
+                return route
+        case _ as unreachable:
+            assert_never(unreachable)
     match _return_coverage(store, attempt, brief):
         case DispatchFailure(message=message, details=FailureDetails(observed=observed, mismatches=mismatches)):
             return DispatchPrerequisite(message, observed, mismatches)
@@ -353,10 +365,17 @@ def plan_replacement_coverage(
     if (failure := _validate_replacement_sources(checkout, base_revision, checkpoint.reviewed_authorities)) is not None:
         return failure
     coverage = plan_return_coverage(store, attempt, brief, review)
-    assert not isinstance(
-        coverage, CandidateAssessmentOnly
-    )  # Replacement validates the accepted brief's exact digests.
-    return coverage
+    match coverage:
+        case DispatchFailure() | IncumbentReturnCoverage() | PublishReturnCoverage():
+            return coverage
+        case CandidateAssessmentOnly():
+            return DispatchFailure(
+                DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+                "Replacement readiness requires review of the exact accepted brief.",
+                None,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _validate_replacement_sources(
@@ -420,6 +439,18 @@ def fresh_review_details(observed: tuple[FailureFact, ...], mismatches: tuple[Fa
     return FailureDetails(observed, mismatches, RetryDisposition.CORRECT_INPUT, EffectDisposition.UNCHANGED, (), ())
 
 
+def route_failure_details(
+    route: DispatchRoute, observed: tuple[FailureFact, ...], mismatches: tuple[FailureMismatch, ...]
+) -> FailureDetails:
+    match route:
+        case DispatchPrerequisite():
+            return fresh_review_details((*observed, *route.observed), (*mismatches, *route.mismatches))
+        case DispatchAvailable():
+            return fresh_review_details(observed, mismatches)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 class BriefReviewReadiness(Enum):
     NOT_REQUIRED = "not-required"
     BOUND = "bound"
@@ -460,6 +491,10 @@ class ReboundDispatch:
 
 
 type SelectedDispatch = CorrectionDispatch | ReboundDispatch
+
+
+def correction_route(brief: work_brief_models.WorkBrief, observation: ReturnedCheckout) -> DispatchRoute:
+    return select_dispatch_route(cross_boundary_checkpoint(brief.checkpoint), CorrectionDispatch(observation))
 
 
 def select_dispatch_route(
@@ -579,10 +614,23 @@ def _candidate_correction(prerequisite: str) -> DispatchAvailable:
     )
 
 
-def exact_correction_refusal_route(
+def exact_correction_failure(
     checkpoint: work_brief_models.WorkBriefCheckpoint, drift: ReturnedCheckoutDrift
-) -> DispatchRoute:
-    return _correction_route(cross_boundary_checkpoint(checkpoint), drift, exact_refusal=True)
+) -> CorrectionReadFailure:
+    route = _correction_route(cross_boundary_checkpoint(checkpoint), drift, exact_refusal=True)
+    match route:
+        case DispatchPrerequisite(observed=observed):
+            pass
+        case DispatchAvailable():
+            observed = ()
+        case _ as unreachable:
+            assert_never(unreachable)
+    return CorrectionReadFailure(
+        DispatchErrorCode.DISPATCH_BRIEF_REVIEW_STALE,
+        "Correction review does not identify the exact returned candidate, reason and starting checkout. "
+        + route.guidance,
+        CorrectionReadDetails(observed, drift.mismatches, RetryDisposition.CORRECT_INPUT),
+    )
 
 
 def _exact_correction_route(
